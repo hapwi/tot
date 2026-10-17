@@ -1,0 +1,22 @@
+# Working on Tot
+
+Read `README.md` and `docs/product-brief.md` for the agreed product direction. Tot is the user's persistent head developer and project lead, built as a separately installed companion to T3 Code. Its primary interface is a simple, polished chat with compact work activity.
+
+## Working preferences
+
+- Work efficiently. Read only the files and context needed for the task.
+- Only use subagents when the user explicitly requests them.
+- Make focused changes. Avoid unrelated cleanup, speculative features, unnecessary dependencies, and package upgrades outside the request.
+- Make reasonable assumptions for routine choices. Ask only when missing information materially affects the result.
+- Do not perform a separate general review or routine full-suite validation.
+- Run the smallest check needed to diagnose a reported failure, satisfy an explicit acceptance criterion, or meet an applicable repository requirement. Otherwise omit tests, builds, linters, and type checks unless requested.
+- Inspect only the affected UI when browser inspection is requested or needed to assess visual behavior.
+- Keep updates and final responses concise. State what changed, which checks ran, and any unresolved limitation. Never claim verification that was not performed.
+
+## Authority
+
+Workspace access does not expand the user's requested scope. Preserve explicit approval gates and action-specific authorization. External messages require sending authority. Deployment requires authorization for the target environment and audience. Do not infer permission for production database writes, destructive migrations, or unrelated deletion from a request to implement or fix code.
+
+## Integration
+
+Validate T3 integration against its current supported interfaces. Keep durable Tot state separate from T3-owned execution state. The product's future ability to delegate to workers does not authorize development subagents in the current session.
