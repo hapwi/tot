@@ -64,7 +64,8 @@ test('a next-stage handoff in a completion followup restores exact ownership and
   let engine = new Engine(f.store, f.t3); engine.stopped = true;
   assert.equal(await engine.readWork(engine.work('ship-request')), 'waiting_for_workers');
   assert.equal(f.calls.filter(c => c.name === 't3_thread_send').length, 0);
-  f.done(); f.lose(); await assert.rejects(engine.readWork(engine.work('ship-request')), /response lost/);
+  f.done(); f.lose(); assert.equal(await engine.readWork(engine.work('ship-request')), 'waiting_for_workers');
+  assert.match(f.store.get('completion-intent:ship-request').error, /response lost/);
   const key = f.calls.find(c => c.name === 't3_thread_send').args.clientRequestId;
   f.reopen(); engine = new Engine(f.store, f.t3); engine.stopped = true;
   await engine.readWork(engine.work('ship-request'));

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { modelOptions, optionSelections } from './model-options.js';
 import { workerAssignments } from './agents.js';
+import { delegatedLineage } from './worker-lineage.js';
 import { pendingPhotos } from './photos.js';
 import { readPublishedArtifacts, rememberMedia, persistArtifactMessages } from './artifacts.js';
 import { finishQueuedWork, scopedAssessment } from './queue.js';
@@ -69,13 +70,13 @@ export class Engine {
     }
     this.store.set(`coordinator-archived:${threadId}`, false);
   }
-  async sendCoordinator(threadId, input) {
-    if (this.store.get(`coordinator-archived:${threadId}`)) {
+  async sendCoordinator(threadId, input, { reopen = true } = {}) {
+    if (reopen && this.store.get(`coordinator-archived:${threadId}`)) {
       await this.unarchiveCoordinator(threadId);
     }
     try { return await this.t3.call('t3_thread_send', { threadId, ...input }); }
     catch (error) {
-      if (!/archived.*cannot receive messages/i.test(error.message)) throw error;
+      if (!reopen || !/archived.*cannot receive messages/i.test(error.message)) throw error;
       // A concurrent idle watcher may have archived between intake and send.
       // Only our coordinator is reopened; the stable send ID prevents duplicates.
       if (!this.store.all('coordinators').some(c => c.thread_id === threadId)) throw error;
@@ -87,7 +88,8 @@ export class Engine {
     const pending = workers.some(worker => !terminal.has(worker.status));
     if (!pending) return null;
     const eventKey = worker => `worker-event:${work.coordinator_id}:${worker.threadId}:${worker.runId}:${worker.status}`;
-    const changes = workers.filter(worker => ['waiting', 'failed', 'completed'].includes(worker.status)).filter(worker => {
+    const changes = workers.filter(worker => ['waiting', 'failed', 'completed'].includes(worker.status))
+      .filter(worker => worker.status !== 'completed' || (!worker.delegatedFrom && !worker.continuationOf && !worker.delegatedTasks?.length)).filter(worker => {
       const event = this.store.get(eventKey(worker));
       return !event?.sent && (!event || event.workId === work.id);
     });
@@ -97,7 +99,7 @@ export class Engine {
     for (const worker of changes) this.store.set(eventKey(worker), { workId: work.id, sent: false });
     const existing = this.store.get(key);
     const changed = new Set(changes);
-    const delivery = existing?.runId ? existing : await this.sendCoordinator(work.thread_id, { mode: 'queue', clientRequestId: `tot-update-${digest(key).slice(0, 40)}`, message: `A real project-work lifecycle change needs a concise first-person update in our ongoing conversation. Assignment ${work.id}: ${work.request}\nChanged workers: ${JSON.stringify(changes)}\nOther workers: ${JSON.stringify(workers.filter(worker => !changed.has(worker)))}\nInspect supported pending requests when a worker is waiting; do not assume approval is needed from status alone. For completed/failed workers read their actual result, distinguish reported progress from verified completion, preserve remaining tasks, and mention only useful milestones/blockers/decisions. Do not launch or restart work. End this conversational turn after the update; durable monitoring continues.` });
+    const delivery = existing?.runId ? existing : await this.sendCoordinator(work.thread_id, { mode: 'queue', clientRequestId: `tot-update-${digest(key).slice(0, 40)}`, message: `A real project-work lifecycle change needs a concise first-person update in our ongoing conversation. Assignment ${work.id}: ${work.request}\nChanged workers: ${JSON.stringify(changes)}\nOther workers: ${JSON.stringify(workers.filter(worker => !changed.has(worker)))}\nInspect supported pending requests when a worker is waiting; do not assume approval is needed from status alone. For completed/failed workers read their actual result, distinguish reported progress from verified completion, preserve remaining tasks, and mention only useful milestones/blockers/decisions. Do not launch or restart work. End this conversational turn after the update; durable monitoring continues.` }, { reopen: false });
     this.store.transaction(() => {
       this.store.set(key, delivery);
       for (const worker of changes) this.store.set(eventKey(worker), { workId: work.id, sent: true, runId: delivery.runId });
@@ -384,6 +386,18 @@ ${request}`;
     }
     return false;
   }
+  async workerLineage(work, worker, data) {
+    const key = `worker-lineage:${work.id}:${worker.threadId}:${worker.runId}`;
+    const saved = this.store.get(key);
+    // Latest is only a cache invalidation signal, never a run-ownership source.
+    if (saved && saved.latestRunId === data.thread.latestRunId && saved.tasks.every(task => saved.consumed.includes(task.taskId))) return saved;
+    const timeline = await this.timeline(worker.threadId);
+    const items = [];
+    for (const item of timeline.items) items.push(item.type === 'dynamic_tool' && /delegate_task|task_status/.test(item.text ?? '') && item.nextTextOffset != null ? await this.fullItem(worker.threadId, item) : item);
+    const lineage = { ...delegatedLineage(items, worker), latestRunId: data.thread.latestRunId };
+    this.store.set(key, lineage);
+    return lineage;
+  }
   async readWork(work) {
     if (this.store.get(`stop:${work.id}`)?.completed || (terminal.has(work.status) && work.result)) return work.status;
     // Re-read this run's window so edits to live items remain visible, but leave
@@ -415,7 +429,8 @@ ${request}`;
       && (other.run_id === work.run_id || this.store.get(`work-runs:${other.id}`, []).includes(work.run_id)));
     const references = sharedRun ? [] : workerAssignments(items).filter(worker => worker.threadId !== work.thread_id);
     // Later references match workers written earlier in this pass, including run ids discovered above.
-    for (const reference of new Map([...workers.values(), ...references].map(worker => [workerKey(worker), worker])).values()) {
+    const pendingReferences = new Map([...workers.values(), ...references].map(worker => [workerKey(worker), worker]));
+    for (const reference of pendingReferences.values()) {
       const { threadId } = reference;
       const previous = workers.get(workerKey(reference)) ?? (!reference.runId ? [...workers.values()].find(worker => worker.threadId === reference.threadId) : undefined);
       try {
@@ -424,6 +439,7 @@ ${request}`;
         const thread = child.thread;
         if (previous?.environmentId && previous.environmentId !== this.t3.connection()?.environmentId) throw new Error('Worker environment changed.');
         if (!this.store.get('discovery')?.projects.some(project => project.id === thread.projectId) && thread.projectId) throw new Error('Worker project is no longer authorized.');
+        if (reference.delegatedFrom && (thread.parentThreadId !== reference.delegatedFrom.threadId || thread.relationshipToParent !== 'subagent')) throw new Error('Delegated worker parent changed.');
         const runId = reference.runId ?? previous?.runId;
         if (!runId) throw new Error('The accepted handoff has no exact worker run identity.');
         let childRun = child.recentRuns?.find(run => run.runId === runId);
@@ -433,17 +449,34 @@ ${request}`;
           childRun = { ...pending, runId };
         }
         workers.delete(workerKey(reference));
-        const worker = { ...previous, threadId, environmentId: this.t3.connection()?.environmentId, title: thread.title, taskId: reference.taskId ?? previous?.taskId, status: childRun?.status ?? (previous?.runId && previous.runId !== thread.latestRunId ? previous.status : thread.status), providerInstanceId: thread.providerInstanceId, originRunId: previous?.originRunId ?? work.run_id,
+        const worker = { ...reference, ...previous, threadId, environmentId: this.t3.connection()?.environmentId, title: thread.title, taskId: reference.taskId ?? previous?.taskId, status: childRun?.status ?? (previous?.runId && previous.runId !== thread.latestRunId ? previous.status : thread.status), providerInstanceId: thread.providerInstanceId, originRunId: previous?.originRunId ?? work.run_id,
           projectId: thread.projectId ?? previous?.projectId, projectTitle: this.store.get('discovery')?.projects.find(project => project.id === thread.projectId)?.title ?? previous?.projectTitle,
           startedAt: childRun?.startedAt ?? previous?.startedAt, completedAt: childRun?.completedAt ?? previous?.completedAt,
           runId,
           model: thread.model, driverKind: this.store.get('discovery')?.providers.find(p => p.providerInstanceId === thread.providerInstanceId)?.driverKind };
         workers.set(workerKey(worker), worker);
+        if (terminal.has(childRun?.status)) {
+          const lineage = await this.workerLineage(work, worker, child);
+          worker.delegatedTasks = lineage.tasks;
+          worker.consumedTasks = lineage.consumed;
+          for (const next of [...lineage.tasks.map(task => ({ ...task, delegatedFrom: { threadId, runId } })), ...lineage.continuations]) {
+            if (!pendingReferences.has(workerKey(next))) pendingReferences.set(workerKey(next), next);
+          }
+        }
       } catch {
         // An accepted worker reference is still owned when its status cannot be
         // read. Never turn a temporary read failure into a completed outcome.
         const worker = { ...reference, ...previous, title: previous?.title ?? 'Project work', status: 'unverified', error: 'T3 worker status could not be verified.' };
         workers.set(workerKey(worker), worker);
+      }
+    }
+    for (const worker of workers.values()) {
+      if (worker.delegatedTasks?.some(task => {
+        const child = workers.get(workerKey(task));
+        return child && terminal.has(child.status) && !worker.consumedTasks?.includes(task.taskId);
+      })) {
+        worker.status = 'unverified';
+        worker.error = 'Delegated work ended, but its parent result or automatic continuation is not yet verified.';
       }
     }
     if (workers.size) this.store.set(`workers:${work.id}`, [...workers.values()]);
@@ -457,6 +490,8 @@ ${request}`;
     if (this.store.get(`conversation-yield:${work.id}:${work.run_id}`) && ['interrupted', 'cancelled'].includes(status)) status = 'completed';
     if (this.store.get(`continued-workers:${work.id}`) && ['interrupted', 'cancelled'].includes(status)) status = 'completed';
     const pendingWorkers = [...workers.values()].filter(worker => !terminal.has(worker.status));
+    const workerSnapshot = [...workers.values()].map(worker => [worker.threadId, worker.runId, worker.status]).sort();
+    const workerFingerprint = digest(workerSnapshot);
     if (await this.recoverScopedAssessment(work, data, [...workers.values()], items)) return this.readWork(this.work(work.id));
     if (report && ['interrupted', 'cancelled'].includes(run?.status)) status = 'completed';
     if (status === 'completed' && pendingWorkers.length) {
@@ -467,7 +502,8 @@ ${request}`;
     if (status === 'completed' && pendingWorkers.length) {
       this.store.set(waitingKey, true);
       status = 'waiting_for_workers';
-    } else if (status === 'completed' && this.store.get(waitingKey) && (!report || run?.status !== 'completed')) {
+    } else if (status === 'completed' && this.store.get(waitingKey) && (!report || run?.status !== 'completed'
+      || this.store.get(`completion-run:${work.thread_id}:${work.run_id}`)?.workers !== workerFingerprint)) {
       // Never adopt latestRunId: it may belong to the user's independent request B.
       // T3 deduplicates this stable delivery ID even after a lost response/restart.
       if (this.store.get(`stop:${work.id}`)) return this.finishStop(work);
@@ -479,16 +515,28 @@ ${request}`;
       }
       const workerRun = [...workers.values()].sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))[0];
       const retry = report && ['interrupted', 'cancelled'].includes(run?.status) ? `:retry:${work.run_id}` : '';
-      const deliveryKey = `worker-delivery:${work.coordinator_id}:${workerRun?.threadId}:${workerRun?.runId}${yielded ? `:after:${yielded.requestId}` : ''}${retry}`;
+      const deliveryKey = `worker-delivery:${work.coordinator_id}:${workerRun?.threadId}:${workerRun?.runId}:${workerFingerprint}${yielded ? `:after:${yielded.requestId}` : ''}${retry}`;
       const delivery = this.store.get(deliveryKey);
       const related = this.store.all('work').filter(request => request.coordinator_id === work.coordinator_id && !this.store.get(`stop:${request.id}`) && this.store.get(`workers:${request.id}`, []).some(worker => worker.threadId === workerRun?.threadId && worker.runId === workerRun?.runId));
-      const followup = delivery?.runId ? delivery : await this.sendCoordinator(work.thread_id, { mode: 'queue', clientRequestId: `tot-workers-${digest(deliveryKey).slice(0, 40)}`,
-        message: `Project worker update for existing requests ${related.map(request => request.id).join(', ')}. Do not relaunch work or resume runs the user stopped. All workers for assignment ${work.id} are terminal. Read their actual results and report concise completed/failed/blocked outcomes; separate unfinished backlog. A completed T3 turn alone is not a completed outcome. Assess EACH request separately with <tot-outcome work-id="EXACT_REQUEST_ID" status="completed|blocked|failed">evidence or reason</tot-outcome>. A prerequisite completing never completes a later shipment. Register every accepted next-stage handoff through the app receipt endpoint before ending, including handoffs from this follow-up turn.\nRequests: ${JSON.stringify(related.map(request => ({ id: request.id, request: request.request })))}\nWorker references: ${JSON.stringify([...workers.values()])}\n${this.memoryOrigin ? receiptInstructions(this.memoryOrigin) : ''}` });
+      const clientRequestId = `tot-workers-${digest(deliveryKey).slice(0, 40)}`;
+      const intent = { deliveryKey, clientRequestId, environmentId: this.t3.connection()?.environmentId, phase: 'pending', workers: workerSnapshot };
+      this.store.set(`completion-intent:${work.id}`, intent);
+      let followup;
+      try {
+        if (data.thread.archived) throw new Error('The coordinator is archived; completion reporting will retry when it is available.');
+        followup = delivery?.runId ? delivery : await this.sendCoordinator(work.thread_id, { mode: 'queue', clientRequestId,
+        message: `Project worker update for existing requests ${related.map(request => request.id).join(', ')}. Do not relaunch work or resume runs the user stopped. All workers for assignment ${work.id} are terminal. Read their actual results and report concise completed/failed/blocked outcomes; separate unfinished backlog. A completed T3 turn alone is not a completed outcome. Assess EACH request separately with <tot-outcome work-id="EXACT_REQUEST_ID" status="completed|blocked|failed">evidence or reason</tot-outcome>. A prerequisite completing never completes a later shipment. Register every accepted next-stage handoff through the app receipt endpoint before ending, including handoffs from this follow-up turn.\nRequests: ${JSON.stringify(related.map(request => ({ id: request.id, request: request.request })))}\nWorker references: ${JSON.stringify([...workers.values()])}\n${this.memoryOrigin ? receiptInstructions(this.memoryOrigin) : ''}` }, { reopen: false });
+      } catch (error) {
+        this.store.set(`completion-intent:${work.id}`, { ...intent, error: error.message });
+        this.update(work.id, { status: 'waiting_for_workers', result: null, error: `Completion report pending: ${error.message}` });
+        return 'waiting_for_workers';
+      }
       this.store.set(deliveryKey, followup);
-      this.store.set(`completion-run:${work.thread_id}:${followup.runId}`, { deliveryKey });
+      this.store.set(`completion-intent:${work.id}`, { ...intent, phase: 'accepted', runId: followup.runId });
+      this.store.set(`completion-run:${work.thread_id}:${followup.runId}`, { deliveryKey, workers: digest(intent.workers) });
       this.store.set(`waiting-workers:${work.id}:${followup.runId}`, true);
       for (const request of related) this.store.set(`assessment-scope:${request.id}`, related.map(request => request.id));
-      this.update(work.id, { run_id: followup.runId, message_id: followup.messageId, status: followup.status }); return followup.status;
+      this.update(work.id, { run_id: followup.runId, message_id: followup.messageId, status: followup.status, error: null }); return followup.status;
     }
     this.update(work.id, { status, activity: JSON.stringify(activity), error: [...workers.values()].some(worker => worker.status === 'unverified') ? 'A project worker is saved, but its live status could not be verified. Tot will retry.' : null });
     if (!terminal.has(status)) return status;
@@ -535,12 +583,16 @@ ${request}`;
       const finished = this.store.get(`message-final:${messageId}`);
       if (!finished) this.store.set(`message-final:${messageId}`, { eventAt: stamp() });
       this.store.put('work', { ...this.work(work.id), result: text, status, updated_at: stamp() });
+      const intent = this.store.get(`completion-intent:${work.id}`);
+      if (intent && (intent.runId === work.run_id || scopedAssessment(final?.text ?? '', work.id))) {
+        this.store.set(`completion-intent:${work.id}`, { ...intent, phase: 'delivered', runId: work.run_id, itemId: final?.itemId, outcomeStatus: status });
+      }
     });
     this.notify(); return status;
   }
   async archiveIdle(threadId) {
     if (!threadId || !this.store.all('coordinators').some(c => c.thread_id === threadId)) return;
-    if (this.store.all('work').some(work => work.thread_id === threadId && active.has(work.status) && work.status !== 'waiting_for_workers')) return;
+    if (this.store.all('work').some(work => work.thread_id === threadId && active.has(work.status))) return;
     try {
       const data = await this.t3.call('t3_thread_read', { threadId, limit: 1, runLimit: 1, maxCharsPerItem: 1 });
       if (data.thread.activeRunId || !['completed', 'failed', 'cancelled', 'interrupted', 'idle'].includes(data.thread.status)) return;

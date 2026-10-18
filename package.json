@@ -1,6 +1,6 @@
 {
   "name": "tot-companion",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "A persistent local head developer, powered by T3 Code.",

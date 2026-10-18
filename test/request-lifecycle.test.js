@@ -22,7 +22,7 @@ function fixture(t) {
     if (name === 't3_thread_interrupt') { if (args.threadId === 'worker-a') workerStatus = 'interrupted'; else if (runs.has(args.runId)) runs.get(args.runId).status = 'interrupted'; return {}; }
     if (name === 't3_thread_wait') return { status: runs.get(args.runId)?.status ?? workerStatus };
     if (name === 't3_thread_organize') return {};
-    if (name === 't3_thread_read' && args.threadId === 'worker-a') return { thread: { threadId: 'worker-a', projectId: 'project-a', title: 'Implement A', latestRunId: 'worker-run', status: workerStatus, providerInstanceId: 'codex' }, recentRuns: [{ runId: 'worker-run', status: workerStatus }] };
+    if (name === 't3_thread_read' && args.threadId === 'worker-a') return { thread: { threadId: 'worker-a', projectId: 'project-a', title: 'Implement A', latestRunId: 'worker-run', status: workerStatus, providerInstanceId: 'codex' }, recentRuns: [{ runId: 'worker-run', status: workerStatus }], items: [], hasMore: false };
     if (name === 't3_thread_read') return { thread: { threadId: 'coordinator', projectId: 'scratch', latestRunId: [...runs.keys()].at(-1), status: 'completed' }, recentRuns: [...runs].map(([runId, run]) => ({ runId, status: run.status })), items: [...runs].flatMap(([runId, run]) => run.items.map(i => ({ ...i, runId }))), hasMore: false };
     throw new Error(name);
   } };
@@ -186,7 +186,7 @@ test('a real waiting-worker transition wakes one conversational update across re
   assert.equal(f.engine.work(id).status, 'waiting_for_workers');
 });
 
-test('an archived coordinator is reopened for completion delivery without a new conversation', async t => {
+test('completion waits for an archived coordinator without reopening it or creating a conversation', async t => {
   const f = fixture(t), id = 'archived-request-aaa';
   await f.engine.submit('Implement A.', id); await f.start(id);
   f.runs.set(`run-${id}`, { status: 'completed', items: [ordinary] }); await f.engine.readWork(f.engine.work(id));
@@ -197,7 +197,11 @@ test('an archived coordinator is reopened for completion delivery without a new 
     return call(name, args);
   };
   await f.engine.readWork(f.engine.work(id));
-  assert.equal(archived, false);
+  assert.equal(archived, true);
+  assert.equal(f.engine.work(id).status, 'waiting_for_workers');
+  assert.match(f.store.get('completion-intent:' + id).error, /archived/);
+  archived = false;
+  await f.engine.readWork(f.engine.work(id));
   assert.ok(f.engine.work(id).run_id.startsWith('run-tot-workers-'));
   assert.equal(f.calls.filter(c => c.name === 't3_thread_launch').length, 1);
 });
