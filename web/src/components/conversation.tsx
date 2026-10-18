@@ -108,7 +108,7 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
   const messageById = useMemo(() => new Map(state.messages.map((m) => [m.id, m])), [state.messages])
   const rows = useMemo(() => {
     const built = buildRows(state.messages, state.pullRequests, state.releases)
-    return working ? [...built, { kind: 'activity', key: 'activity' } as const] : built
+    return working && !built.length ? [{ kind: 'activity', key: 'activity' } as const] : built
   }, [state.messages, state.pullRequests, state.releases, working])
   scrollToEndRef.current = scrollToEnd
   const previousInset = useRef(composerInset)
@@ -121,7 +121,7 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
     previousInset.current = composerInset
   }, [composerInset, following, listRef])
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null)
-  const rowData = useMemo(() => ({ workById, messageById, highlightedMessage }), [workById, messageById, highlightedMessage])
+  const rowData = useMemo(() => ({ workById, messageById, highlightedMessage, working }), [workById, messageById, highlightedMessage, working])
   const conversationRef = useRef<HTMLElement | null>(null)
   const jumpSequence = useRef(0)
   // LegendList reorders row nodes after scrolling settles; moving a focused node blurs it.
@@ -208,6 +208,9 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
           <WorkingLine name={name} />
         ) : (
           <PullRequestCard pr={item.pr} />
+        )}
+        {working && item.kind !== 'activity' && item.key === rows.at(-1)?.key && (
+          <div className="mt-2.5"><WorkingLine name={name} /></div>
         )}
       </div>
     )
