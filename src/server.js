@@ -61,7 +61,7 @@ function state() {
     const preview = !terminal.has(work.status) && !messages.some(message => message.work_id === work.id && message.role === 'assistant') && store.get(`live-response:${work.id}`);
     if (preview?.text && !messages.some(message => message.id === `${work.id}:result`)) messages.push({ id: `${work.id}:result`, project_id: work.project_id, role: 'assistant', text: preview.text, work_id: work.id, created_at: preview.createdAt, streaming: true });
   }
-  return { instanceId: pairing.instanceId, connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label,
+  return { instanceId: pairing.instanceId, coordinatorPolicy: engine.policy(), connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label,
     version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
     selection: saved ? { ...selectedModel, options: selectedOptions, runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null, discovery, local: localExecutables(), hapstack: hapstackUpdates.view(),
     preferences: { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }) },
