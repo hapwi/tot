@@ -1,5 +1,5 @@
 import { ResourceLink } from '@/hooks/use-resource-url'
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { ArrowDownIcon, CornerLeftUpIcon, PaperclipIcon, ReplyIcon } from 'lucide-react'
 
@@ -103,10 +103,14 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
   const rows = useMemo(() => buildRows(state.messages, state.pullRequests, state.releases), [state.messages, state.pullRequests, state.releases])
   scrollToEndRef.current = scrollToEnd
   const previousInset = useRef(composerInset)
-  useEffect(() => {
-    if (previousInset.current !== composerInset && following) scrollToEnd(false)
+  useLayoutEffect(() => {
+    if (previousInset.current !== composerInset && following) {
+      // Align the resized footer before paint; LegendList's end scroll commits later.
+      const node = listRef.current?.getScrollableNode()
+      if (node) node.scrollTop = node.scrollHeight
+    }
     previousInset.current = composerInset
-  }, [composerInset, following, scrollToEnd])
+  }, [composerInset, following, listRef])
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null)
   const rowData = useMemo(() => ({ workById, messageById, highlightedMessage }), [workById, messageById, highlightedMessage])
   const conversationRef = useRef<HTMLElement | null>(null)
