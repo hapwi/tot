@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { subscribeChanges } from '@/lib/machines'
 import { getJson, type TotState } from '@/lib/api'
 import { useOutgoingMessages } from '@/hooks/use-outgoing-messages'
 
-// Loads /api/state and refetches whenever the backend signals a change.
-// EventSource reconnects on its own; every (re)open triggers a fresh read.
+// Read and subscribe through the same selected-machine authorization.
 export function useTotState() {
   const [state, setState] = useState<TotState | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -36,15 +36,7 @@ export function useTotState() {
 
   useEffect(() => {
     void refresh()
-    const events = new EventSource('/api/events')
-    const onChange = () => void refresh()
-    events.addEventListener('change', onChange)
-    events.addEventListener('open', () => {
-      setLive(true)
-      void refresh()
-    })
-    events.addEventListener('error', () => setLive(false))
-    return () => events.close()
+    return subscribeChanges(() => void refresh(), setLive)
   }, [refresh])
 
   const visible = state && outgoing.messages.length ? { ...state, messages: [...state.messages, ...outgoing.messages] } : state

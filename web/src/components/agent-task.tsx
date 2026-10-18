@@ -1,3 +1,4 @@
+import { ResourceImage } from '@/hooks/use-resource-url'
 // Adapted from T3 Code AgentElapsed and ProviderSubagentBar,
 // MIT, revision 13aa882c22d584de5388dfce3b3ca413387ba059. See vendor/t3/LICENSE.
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -8,7 +9,7 @@ import { cn } from '@/lib/utils'
 export function ProjectFavicon({ project, className = 'size-5' }: { project?: Project; className?: string }) {
   const [failed, setFailed] = useState(false)
   return project?.faviconPath && !failed
-    ? <img src={`/api/project-icon?projectId=${encodeURIComponent(project.id)}`} alt="" className={cn('shrink-0 rounded-sm object-contain', className)} onError={() => setFailed(true)} />
+    ? <ResourceImage src={`/api/project-icon?projectId=${encodeURIComponent(project.id)}`} alt="" className={cn('shrink-0 rounded-sm object-contain', className)} onError={() => setFailed(true)} />
     : <FolderIcon aria-hidden className={cn('shrink-0 text-muted-foreground', className)} />
 }
 

@@ -1,12 +1,12 @@
+import { machineStorageKey } from '@/lib/machines'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { post, type ChatMessage, type Photo, type ReplyScope, type TotState, type Work } from '@/lib/api'
 
-const OUTBOX_KEY = 'tot:outgoingMessages'
 const ACK_TIMEOUT_MS = 30000
 export type OutgoingDraft = { text: string; photos: Photo[]; replyTo: ReplyScope | null }
 export type OutgoingMessage = OutgoingDraft & { id: string; scope: string; createdAt: string; status: 'sending' | 'unconfirmed' | 'accepted'; error?: string }
 
-const scopeOf = (state: TotState | null) => state?.connection ? JSON.stringify([state.connection.endpoint, state.connection.environmentId, state.selection?.providerId, state.selection?.modelId]) : ''
+const scopeOf = (state: TotState | null) => state?.connection ? JSON.stringify([state.instanceId, state.connection.endpoint, state.connection.environmentId, state.selection?.providerId, state.selection?.modelId]) : ''
 export const outgoingFingerprint = (draft: OutgoingDraft) => JSON.stringify([draft.text.trim(), draft.photos.map(photo => photo.id), draft.replyTo])
 const canonicalText = (entry: OutgoingDraft) => entry.text.trim() || (entry.photos.length ? 'Please look at the attached photo(s).' : '')
 export function matchesOutgoingMessage(entry: OutgoingMessage, message: ChatMessage) {
@@ -18,9 +18,9 @@ export function matchesOutgoingMessage(entry: OutgoingMessage, message: ChatMess
     && JSON.stringify(message.photos?.map(photo => photo.id) ?? []) === JSON.stringify(entry.photos.map(photo => photo.id))
     && JSON.stringify(reply) === JSON.stringify(entry.replyTo)
 }
-function savedOutgoing(): OutgoingMessage[] {
+function savedOutgoing(key: string): OutgoingMessage[] {
   try {
-    const saved: OutgoingMessage[] = JSON.parse(localStorage.getItem(OUTBOX_KEY) ?? '[]')
+    const saved: OutgoingMessage[] = JSON.parse(localStorage.getItem(key) ?? '[]')
     return saved.filter(entry => entry.id && entry.scope && typeof entry.text === 'string' && Array.isArray(entry.photos))
       .map(entry => entry.status === 'sending' ? { ...entry, status: 'unconfirmed', error: 'Confirmation was interrupted. Retry uses the same request.' } : entry)
   } catch { return [] }
@@ -28,7 +28,8 @@ function savedOutgoing(): OutgoingMessage[] {
 
 // T3's local echo pattern: stage real content before dispatch and retire only its exact durable ID.
 export function useOutgoingMessages(durable: TotState | null) {
-  const [entries, setEntries] = useState(savedOutgoing)
+  const OUTBOX_KEY = machineStorageKey('tot:outgoingMessages')
+  const [entries, setEntries] = useState(() => savedOutgoing(OUTBOX_KEY))
   const entriesRef = useRef(entries)
   const durableRef = useRef(durable)
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { currentMachine } from '@/lib/machines'
 import { useState } from 'react'
 import { ArrowUpRightIcon, RefreshCwIcon } from 'lucide-react'
 
@@ -63,7 +64,11 @@ export function ConnectForm({ state, onError }: { state: TotState; onError: (mes
     try {
       const { url } = await post<{ url: string }>('/api/connect', { endpoint })
       setLeaving(true)
-      location.assign(url)
+      if (currentMachine()) {
+        window.open(url, '_blank', 'noopener,noreferrer')
+        onError('Complete approval on your Tot host, then refresh the T3 connection here.')
+        setLeaving(false)
+      } else location.assign(url)
     } catch (e) {
       onError(e instanceof Error ? e.message : 'Could not reach T3 Code.')
     } finally {

@@ -1,11 +1,12 @@
 import { cpSync, createReadStream, existsSync, statSync } from 'node:fs'
-import { extname, normalize } from 'node:path'
+import { extname, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, type Plugin } from 'vite'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
+const output = process.env.TOT_BUILD_DIR ? resolve(process.env.TOT_BUILD_DIR) : `${root}dist`
 const backend = `http://127.0.0.1:${process.env.TOT_PORT ?? 4317}`
 
 // Dev only: present proxied requests as same-origin to the local Tot service,
@@ -39,19 +40,21 @@ function companionAssets(): Plugin {
     },
     closeBundle() {
       if (!building) return
-      cpSync(`${root}web/manifest.webmanifest`, `${root}dist/manifest.webmanifest`)
+      cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`)
+      cpSync(`${root}src/theme-init.js`, `${output}/theme-init.js`)
       const source = `${root}public/assets`
-      if (existsSync(source)) cpSync(source, `${root}dist/assets`, { recursive: true })
+      if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true })
     },
   }
 }
 
 export default defineConfig({
+  define: { __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === '1' },
   root: 'web',
   publicDir: false,
   plugins: [react(), tailwindcss(), companionAssets()],
   resolve: { alias: { '@': `${root}web/src` } },
-  build: { outDir: '../dist', emptyOutDir: true, assetsDir: 'static', chunkSizeWarningLimit: 1000 },
+  build: { outDir: output, emptyOutDir: true, assetsDir: 'static', chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
     proxy: {

@@ -15,6 +15,9 @@ export function workExecution(work: Work, observation: Run | null = null): WorkE
     : runs.some(run => run.status === 'unverified') || workers.some(run => !run.runId) || (!coordinator && (live.has(work.status) || ['saved', 'sending', 'recovering', 'waiting_for_workers'].includes(work.status))) ? 'unknown' : 'idle'
   return { phase, coordinator }
 }
+export function needsWorkVerification(work: Work & { execution?: WorkExecution }) {
+  return work.execution?.phase === 'unknown' && Boolean(work.run_id || work.workers?.length || !['saved', 'sending', 'queued'].includes(work.status))
+}
 export function hasLiveExecution(work: { execution?: WorkExecution }) {
   return Boolean(work.execution && ['running', 'reporting', 'waiting', 'queued'].includes(work.execution.phase))
 }

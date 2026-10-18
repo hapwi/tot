@@ -4,6 +4,7 @@ import { AlertCircleIcon, HandIcon, RefreshCwIcon } from 'lucide-react'
 import { post, type TotState, type Work } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { needsWorkVerification } from '../../../src/work-execution'
 
 function workHeadline(work: Work, name: string) {
   if (work.error) return 'Connection to T3 needs attention'
@@ -52,7 +53,7 @@ export function WorkNotice({ work, name, onError }: WorkNoticeProps) {
   const [busy, setBusy] = useState(false)
   const waiting = work.execution?.phase === 'waiting'
   const reportPending = work.status === 'waiting_for_workers' && work.execution?.phase === 'idle'
-  const unknown = work.execution?.phase === 'unknown'
+  const unknown = needsWorkVerification(work)
   if (!work.error && !waiting && !reportPending && !unknown) return null
   const detail = waiting ? 'A response is needed.' : reportPending ? 'Execution has ended.' : work.error
 

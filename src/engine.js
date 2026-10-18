@@ -363,6 +363,7 @@ ${request}`;
     this.confirmContext(work);
     const queue = this.store.get('queue', []); const item = queue.find(item => item.workId === work.id);
     if (item) { item.status = 'running'; item.updatedAt = stamp(); this.store.set('queue', queue); }
+    this.store.set(`run-state:${work.id}`, { runId: sentResult.runId, status: sentResult.status, purpose: 'request', observedAt: stamp() });
     this.update(work.id, { run_id: sentResult.runId, message_id: sentResult.messageId, status: sentResult.status, error: null });
   }
   async recoverScopedAssessment(work, data, workers, selected) {
@@ -559,6 +560,7 @@ ${request}`;
         if (!w.run_id && !this.canDispatch(w) && !await this.yieldForConversation(w)) return;
         if (!w.thread_id) { const thread = await this.ensureThread(w); this.update(id, { thread_id: thread }); }
         w = this.work(id);
+        if (!w.run_id && w.credential_id) this.update(id, { status: 'recovering' });
         if (!w.run_id) await this.reconcileSend(w);
         while (!this.stopped) {
           w = this.work(id);

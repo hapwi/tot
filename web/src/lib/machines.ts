@@ -1,0 +1,92 @@
+export type Machine = { protocol?: string; instanceId: string; endpoint: string; origin: string; label: string; deviceLabel: string; deviceId: string; accessToken: string; scopes: string[]; expiresAt: number }
+declare const __TOT_HOSTED__: boolean
+export const hosted = typeof __TOT_HOSTED__ !== 'undefined' && __TOT_HOSTED__
+const RECORDS_KEY = 'tot:machines:v1'
+const SELECTED_KEY = 'tot:selected-machine:v1'
+let epoch = 0
+const listeners = new Set<() => void>()
+let controller = new AbortController()
+export function savedMachines(): Machine[] {
+  try { return JSON.parse(localStorage.getItem(RECORDS_KEY) ?? '[]').filter((record: Machine) => record.instanceId && record.deviceId && record.origin === location.origin && record.endpoint === endpointOrigin(record.endpoint)) } catch { return [] }
+}
+let selected: Machine | null = typeof window === 'undefined' ? null : savedMachines().find(record => record.deviceId === localStorage.getItem(SELECTED_KEY)) ?? null
+export const currentMachine = () => selected
+export const machineEpoch = () => epoch
+export const subscribeMachines = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+export const machineStorageKey = (key: string) => selected ? `${key}:machine:${selected.instanceId}@${selected.endpoint}` : key
+export function selectMachine(machine: Machine | null) {
+  controller.abort(); controller = new AbortController(); selected = machine; epoch++
+  if (machine) localStorage.setItem(SELECTED_KEY, machine.deviceId)
+  else localStorage.removeItem(SELECTED_KEY)
+  for (const listener of listeners) listener()
+}
+export function rememberMachine(record: Machine) {
+  const records = savedMachines().filter(saved => saved.deviceId !== record.deviceId)
+  localStorage.setItem(RECORDS_KEY, JSON.stringify([...records, record])); selectMachine(record)
+}
+export function forgetMachine(record: Machine) {
+  localStorage.setItem(RECORDS_KEY, JSON.stringify(savedMachines().filter(saved => saved.deviceId !== record.deviceId)))
+  if (selected?.deviceId === record.deviceId) selectMachine(null)
+}
+export function endpointOrigin(value: string) {
+  const url = new URL(value)
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
+      !(url.protocol === 'https:' || (!hosted && url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) throw new Error('Use the machine’s exact HTTPS origin.')
+  return url.origin
+}
+export async function pairMachine(invitation: unknown, deviceLabel: string) {
+  const input = invitation as { protocol: string; endpoint: string; instanceId: string; origin: string; code: string; expiresAt: number }
+  if (input?.protocol !== 'tot-pairing-v1' || input.origin !== location.origin || input.expiresAt <= Date.now() || typeof input.instanceId !== 'string' || !/^[\w-]{43}$/.test(input.code)) throw new Error('This invitation is expired or belongs to another website.')
+  const endpoint = endpointOrigin(input.endpoint)
+  const response = await fetch(`${endpoint}/pairing/exchange`, { method: 'POST', mode: 'cors', credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15000),
+    headers: { 'Content-Type': 'application/json', 'X-Tot-Instance': input.instanceId }, body: JSON.stringify({ code: input.code, deviceLabel }) })
+  const record = await response.json()
+  if (!response.ok) throw new Error(record.error ?? 'The machine refused pairing.')
+  if (record.instanceId !== input.instanceId || record.endpoint !== endpoint || record.origin !== location.origin || !/^[\w-]{43}$/.test(record.accessToken) || typeof record.deviceId !== 'string' || !Array.isArray(record.scopes)) throw new Error('Pairing identity did not match the invitation.')
+  rememberMachine(record)
+}
+export function machineRequest(path: string, machine = selected) {
+  if (!/^\/(api|pairing)\//.test(path) || path.startsWith('//')) throw new Error('Only local Tot API paths are supported.')
+  if (hosted && !machine) throw new Error('Pair a machine to continue.')
+  return { url: machine ? `${endpointOrigin(machine.endpoint)}${path}` : path,
+    headers: machine ? { Authorization: `Bearer ${machine.accessToken}`, 'X-Tot-Instance': machine.instanceId } : {}, machine, signal: controller.signal }
+}
+export async function apiFetch(path: string, options: RequestInit = {}) {
+  const target = machineRequest(path)
+  const response = await fetch(target.url, { ...options, credentials: 'omit', redirect: 'error', cache: 'no-store',
+    signal: options.signal ? AbortSignal.any([target.signal, options.signal]) : target.signal,
+    headers: { ...Object.fromEntries(new Headers(options.headers)), ...target.headers } })
+  if (target.machine && response.status === 401) {
+    if (selected?.deviceId === target.machine.deviceId) selectMachine(null)
+    throw new Error('Machine access expired or was revoked. Pair again from the host.')
+  }
+  if (target.machine && response.ok && response.headers.get('x-tot-instance') !== target.machine.instanceId) throw new Error('The response came from a different Tot instance.')
+  return response
+}
+export function subscribeChanges(onChange: () => void, onLive: (live: boolean) => void) {
+  const abort = new AbortController()
+  let retry: ReturnType<typeof setTimeout>
+  const run = async () => {
+    try {
+      const response = await apiFetch('/api/events', { signal: abort.signal, headers: { Accept: 'text/event-stream' } })
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Event connection refused.')
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      onLive(true); onChange()
+      let buffer = ''
+      while (!abort.signal.aborted) {
+        const { value, done } = await reader.read(); if (done) break
+        buffer += value.replace(/\r\n/g, '\n')
+        let end
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          const event = buffer.slice(0, end); buffer = buffer.slice(end + 2)
+          if (event.split('\n').some(line => line.startsWith('data:'))) onChange()
+        }
+        if (buffer.length > 65536) throw new Error('Event frame too large.')
+      }
+    } catch { /* Reconnect through the same authenticated machine after a transient disconnect. */ }
+    onLive(false)
+    if (!abort.signal.aborted) retry = setTimeout(run, 2000)
+  }
+  void run()
+  return () => { abort.abort(); clearTimeout(retry); onLive(false) }
+}

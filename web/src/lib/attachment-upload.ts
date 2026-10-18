@@ -1,12 +1,16 @@
 // T3 Code attachmentUploadQueue.uploadBytes, adapted to Tot's same-origin MCP
 // proxy (MIT, 13aa882c22d584de5388dfce3b3ca413387ba059). See vendor/t3/LICENSE.
 import type { Photo } from './api'
+import { machineRequest } from './machines'
 
 export function uploadAttachment(file: File, onProgress: (progress: number) => void): { done: Promise<Photo>; abort: () => void } {
   const xhr = new XMLHttpRequest()
   let lastStep = -1
   const done = new Promise<Photo>((resolve, reject) => {
-    xhr.open('POST', '/api/photos', true)
+    const target = machineRequest('/api/photos')
+    xhr.open('POST', target.url, true)
+    for (const [name, value] of Object.entries(target.headers)) xhr.setRequestHeader(name, value)
+    target.signal.addEventListener('abort', () => xhr.abort(), { once: true })
     xhr.timeout = 5 * 60_000
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream')
     xhr.setRequestHeader('x-tot-request', '1')

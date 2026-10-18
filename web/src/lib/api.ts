@@ -1,3 +1,5 @@
+import { apiFetch } from './machines'
+
 export type ModelOptionChoice = { id: string; label: string; isDefault?: boolean; description?: string }
 export type ModelOption =
   | {
@@ -209,6 +211,7 @@ export type ReleaseEvent = {
   commitUrl: string
 }
 export type TotState = {
+  instanceId?: string
   releases?: ReleaseEvent[]
   pendingInputs?: PendingInput[]
   pullRequests?: PullRequest[]
@@ -254,7 +257,7 @@ export const terminalStatuses = new Set(['completed', 'failed', 'interrupted', '
 export const defaultPreferences: Preferences = { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [] }
 
 export async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { accept: 'application/json' } })
+  const response = await apiFetch(path, { headers: { accept: 'application/json' } })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     throw new Error(data.error ?? 'The request failed.')
@@ -264,7 +267,7 @@ export async function getJson<T>(path: string): Promise<T> {
 }
 
 export async function post<T = { ok: true }>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
+  const response = await apiFetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-tot-request': '1' },
     body: JSON.stringify(body),

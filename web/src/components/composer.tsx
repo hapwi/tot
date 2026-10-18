@@ -1,3 +1,4 @@
+import { machineStorageKey } from '@/lib/machines'
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from 'lucide-react'
 
@@ -16,11 +17,6 @@ import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from '../../../src/photo-limit
 import { matchesOutgoingMessage, outgoingFingerprint, type OutgoingDraft, type OutgoingMessage } from '@/hooks/use-outgoing-messages'
 import { confirmedStop, preserveEditorFocus } from '@/lib/confirmed-stop'
 
-const DRAFT_KEY = 'tot:draft'
-const REQUEST_KEY = 'tot:requestId'
-const REQUEST_REPLY_KEY = 'tot:requestReplyTo'
-const PHOTOS_KEY = 'tot:draftPhotos'
-const REQUEST_SNAPSHOT_KEY = 'tot:requestSnapshot'
 
 const controlButton = 'size-8 rounded-full text-muted-foreground hover:text-foreground'
 const isDraftImage = (item: DraftPhoto) => item.photo ? item.photo.type !== 'file' : (item.file?.type ?? '').startsWith('image/')
@@ -44,8 +40,8 @@ type ComposerProps = {
 
 export type ReplyTarget = { id: string; text: string; kind?: 'message' | 'group'; workId?: string }
 
-function readRequestSnapshot(): OutgoingMessage | null {
-  try { return JSON.parse(localStorage.getItem(REQUEST_SNAPSHOT_KEY) ?? 'null') } catch { return null }
+function readRequestSnapshot(key: string): OutgoingMessage | null {
+  try { return JSON.parse(localStorage.getItem(key) ?? 'null') } catch { return null }
 }
 
 function replyScopeFor(replyTo?: ReplyTarget | null): ReplyScope | null {
@@ -196,12 +192,17 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
 ) {
   const ref = useRef<HTMLTextAreaElement>(null)
   useImperativeHandle(forwardedRef, () => ref.current!, [])
+  const DRAFT_KEY = machineStorageKey('tot:draft')
+  const REQUEST_KEY = machineStorageKey('tot:requestId')
+  const REQUEST_REPLY_KEY = machineStorageKey('tot:requestReplyTo')
+  const PHOTOS_KEY = machineStorageKey('tot:draftPhotos')
+  const REQUEST_SNAPSHOT_KEY = machineStorageKey('tot:requestSnapshot')
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '')
   const [focused, setFocused] = useState(false)
   const [sending, setSending] = useState(false)
   const submitting = useRef(false)
   const stopPending = useRef(false)
-  const [submission] = useState(() => ({ current: readRequestSnapshot() }))
+  const [submission] = useState(() => ({ current: readRequestSnapshot(REQUEST_SNAPSHOT_KEY) }))
   const [stopping, setStopping] = useState(false)
   const [photos, setPhotos] = useState<DraftPhoto[]>(() => { try { return JSON.parse(localStorage.getItem(PHOTOS_KEY) ?? '[]').map((photo: Photo) => ({ ...photo, photo })) } catch { return [] } })
   const photoRef = useRef(photos)

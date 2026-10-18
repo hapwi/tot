@@ -1,3 +1,4 @@
+import { ResourceImage } from '@/hooks/use-resource-url'
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronRightIcon, FolderCodeIcon, NotebookPenIcon, SearchIcon, XIcon } from 'lucide-react'
 
@@ -47,7 +48,7 @@ function ProjectIcon({ project }: { project: Project }) {
   const [failed, setFailed] = useState(false)
   if (isScratch(project)) return <NotebookPenIcon aria-hidden className="text-sidebar-foreground/60" />
   return project.faviconPath && !failed ? (
-    <img
+    <ResourceImage
       src={`/api/project-icon?projectId=${encodeURIComponent(project.id)}`}
       alt=""
       loading="lazy"

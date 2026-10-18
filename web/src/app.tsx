@@ -1,3 +1,4 @@
+import { machineStorageKey } from '@/lib/machines'
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { LayoutGridIcon, XIcon } from 'lucide-react'
@@ -32,7 +33,6 @@ import { cn } from '@/lib/utils'
 import { hasLiveExecution, isExecuting, isAgentExecuting } from '../../src/work-execution'
 
 type View = 'chat' | 'routines'
-const REPLY_KEY = 'tot:replyTo'
 
 const IDLE_MS = 15 * 60 * 1000
 // Every floating header control shares one size and icon size on both sides.
@@ -152,6 +152,7 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: Non
   const [notice, setNotice] = useState<string | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   // A reply target persists like the draft, independently of its text and files.
+  const REPLY_KEY = machineStorageKey('tot:replyTo')
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(() => { try { return JSON.parse(localStorage.getItem(REPLY_KEY) ?? 'null') } catch { return null } })
   const reply = (message: ChatMessage, kind: 'message' | 'group' = 'message') => {
     const next: ReplyTarget = { id: message.id, text: excerpt(kind === 'group' ? state.messages.find(item => item.id === message.work_id) ?? message : message).slice(0, 240), kind, workId: message.work_id ?? undefined }

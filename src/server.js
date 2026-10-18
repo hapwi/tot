@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { workExecution } from './work-execution.ts';
 import { Store } from './store.js';
+import { Pairing } from './pairing.js';
 import { registerWorkerReference } from './work-references.js';
 import { recordRelease, releaseEvents } from './releases.js';
 import { T3, localExecutables } from './t3.js';
@@ -32,6 +33,8 @@ const allowedOrigins = new Set([origin, `http://localhost:${port}`, publicOrigin
 const allowedHosts = new Set([...allowedOrigins].map(value => new URL(value).host));
 const dataDir = process.env.TOT_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'tot');
 const store = new Store(dataDir);
+const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
+await pairing.control(dataDir);
 const t3 = new T3(store);
 const clients = new Set();
 const notify = () => { for (const response of clients) response.write('event: change\ndata: {}\n\n'); };
@@ -58,7 +61,7 @@ function state() {
     const preview = !terminal.has(work.status) && !messages.some(message => message.work_id === work.id && message.role === 'assistant') && store.get(`live-response:${work.id}`);
     if (preview?.text && !messages.some(message => message.id === `${work.id}:result`)) messages.push({ id: `${work.id}:result`, project_id: work.project_id, role: 'assistant', text: preview.text, work_id: work.id, created_at: preview.createdAt, streaming: true });
   }
-  return { connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label,
+  return { instanceId: pairing.instanceId, connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label,
     version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
     selection: saved ? { ...selectedModel, options: selectedOptions, runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null, discovery, local: localExecutables(), hapstack: hapstackUpdates.view(),
     preferences: { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }) },
@@ -85,8 +88,10 @@ const server = createServer(async (req, res) => {
   }
   const url = new URL(req.url, origin);
   try {
+    const access = url.pathname.startsWith('/api/') || url.pathname.startsWith('/pairing/') ? await pairing.guard(req, res, url) : { device: null };
+    if (!access) return;
     if (req.method === 'POST') {
-      if (!allowedOrigins.has(req.headers.origin) || req.headers['x-tot-request'] !== '1') return json(res, 403, { error: 'Open Tot at its configured address to perform this action.' });
+      if ((!access.device && !allowedOrigins.has(req.headers.origin)) || req.headers['x-tot-request'] !== '1') return json(res, 403, { error: 'Open Tot at its configured address to perform this action.' });
       if (url.pathname === '/api/photos') {
         const buffers = []; let size = 0;
         const limit = req.headers['content-type']?.startsWith('image/') ? MAX_PHOTO_BYTES : 50 * 1024 * 1024;
@@ -96,7 +101,7 @@ const server = createServer(async (req, res) => {
       const input = await body(req);
       if (url.pathname === '/api/pending-input/answer') return json(res, 200, await pendingInputs.respond(input));
       if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id); return json(res, 200, { ok: true }); }
-      if (url.pathname === '/api/connect') return json(res, 200, await t3.beginAuth(input.endpoint, `${req.headers.origin}/auth/callback`));
+      if (url.pathname === '/api/connect') return json(res, 200, await t3.beginAuth(input.endpoint, `${access.device ? publicOrigin : req.headers.origin}/auth/callback`));
       if (url.pathname === '/api/discover') { const data = await t3.discover(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
       if (url.pathname === '/api/hapstack/check') { void hapstackUpdates.check(); return json(res, 202, hapstackUpdates.view()); }
       if (url.pathname === '/api/preferences') {
@@ -238,7 +243,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write('data: {}\n\n');
-      clients.add(res); req.on('close', () => clients.delete(res)); return;
+      clients.add(res); pairing.stream(access.device, res); req.on('close', () => clients.delete(res)); return;
     }
     if (url.pathname === '/auth/callback') {
       await t3.finishAuth(url.searchParams); await t3.discover(); store.set('connectionError', null); engine.recover(); notify();
@@ -256,7 +261,7 @@ const server = createServer(async (req, res) => {
       store.set('connectionError', error.message); notify();
       // Never return codes, state, or tokens in a page or logs.
       res.writeHead(303, { location: `/?connectionError=${encodeURIComponent(error.message)}` }); res.end();
-    } else json(res, 400, { error: error.message });
+    } else json(res, error.status ?? 400, { error: error.message });
   }
 });
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
@@ -279,5 +284,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { engine.stopped = true; clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { engine.stopped = true; pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

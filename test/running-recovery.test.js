@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store.js';
 import { Engine } from '../src/engine.js';
-import { workExecution } from '../src/work-execution.ts';
+import { needsWorkVerification, workExecution } from '../src/work-execution.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -257,4 +257,66 @@ test('providers without verified native steering use an explicit queue, never re
   await assert.rejects(e.reconcileSend(e.work(photoId)), /attachment send only supports auto/);
   assert.equal(f.store.get('send-intent:' + photoId).phase, 'unconfirmed');
   assert.equal(f.calls.filter(call => call.name === 't3_thread_send_attachments').length, 0);
+});
+
+test('normal send uses its authoritative ACK as the initial run observation', async t => {
+  const f = fixture(t);
+  const e = new Engine(f.store, f.t3);
+  e.stopped = true;
+  const id = 'normal-send-status-bbb';
+  await e.submit('An ordinary followup', id);
+  let release;
+  const ack = new Promise(resolve => { release = resolve; });
+  const call = f.t3.call;
+  f.t3.call = async (name, args) => {
+    if (name === 't3_thread_send') await ack;
+    return call(name, args);
+  };
+  const pending = e.reconcileSend(e.work(id));
+  await new Promise(resolve => setImmediate(resolve));
+  const sending = workExecution(e.work(id), f.store.get('run-state:' + id));
+  assert.equal(e.work(id).status, 'sending');
+  assert.equal(sending.phase, 'unknown', 'no execution is invented while the send is pending');
+  assert.equal(needsWorkVerification({ ...e.work(id), execution: sending }), false);
+  release();
+  await pending;
+  const accepted = workExecution(e.work(id), f.store.get('run-state:' + id));
+  assert.equal(accepted.phase, 'running', 'the exact acknowledged native run is already authoritative before the first read');
+  assert.equal(accepted.coordinator.runId, 'new-user');
+});
+
+
+test('routine local intake is quiet but real verification and recovery remain visible', () => {
+  const notice = work => needsWorkVerification({ ...work, execution: workExecution(work, work.observation) });
+  for (const status of ['saved', 'sending', 'queued']) assert.equal(notice({ status }), false);
+  assert.equal(notice({ status: 'running', run_id: 'saved-run' }), true);
+  assert.equal(notice({ status: 'recovering' }), true);
+  assert.equal(notice({ status: 'running', run_id: 'saved-run', observation: { runId: 'saved-run', status: 'unverified' } }), true);
+  assert.equal(notice({ status: 'queued', workers: [{ status: 'unverified' }] }), true);
+  const queued = { status: 'queued', run_id: 'accepted', observation: { runId: 'accepted', status: 'queued' } };
+  assert.equal(notice(queued), false);
+  assert.equal(workExecution(queued, queued.observation).phase, 'queued');
+  const waiting = { status: 'waiting', run_id: 'question', observation: { runId: 'question', status: 'waiting' } };
+  assert.equal(workExecution(waiting, waiting.observation).phase, 'waiting');
+});
+
+test('a send recovered after restart remains visibly unconfirmed during upstream reconciliation', async t => {
+  const f = fixture(t);
+  const e = new Engine(f.store, f.t3);
+  e.update(f.work.id, { run_id: null, status: 'sending', credential_id: 'fixture' });
+  f.store.set('workers:' + f.work.id, []);
+  let failRead;
+  const gate = new Promise((resolve, reject) => { failRead = reject; });
+  f.t3.call = async name => {
+    assert.equal(name, 't3_thread_read');
+    return gate;
+  };
+  e.watch(f.work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  e.stopped = true;
+  const work = e.work(f.work.id);
+  const visible = needsWorkVerification({ ...work, execution: workExecution(work) });
+  failRead(new Error('Controlled reconciliation unavailable'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(visible, true, 'a previous uncertain RPC attempt is verification, not fresh local intake');
 });

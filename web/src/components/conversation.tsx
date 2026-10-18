@@ -1,3 +1,4 @@
+import { ResourceLink } from '@/hooks/use-resource-url'
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { ArrowDownIcon, CornerLeftUpIcon, PaperclipIcon, ReplyIcon } from 'lucide-react'
@@ -380,7 +381,7 @@ function MessageAttachments({ message, highlighted }: { message: ChatMessage; hi
     {message.photos.map(photo => <Attachment key={photo.id} orientation="vertical" size="sm" className={cn(photo.type === 'file' ? undefined : 'w-52 max-w-full', highlighted && highlightRing)}>
       {photo.type === 'file' ? <AttachmentMedia variant="icon"><PaperclipIcon /></AttachmentMedia> : <ImageView url={photo.url} alt={photo.name} className="block w-full cursor-zoom-in rounded-lg focus-visible:ring-2 focus-visible:ring-ring" imageClassName="max-h-64 w-full object-contain" />}
       <span className="max-w-48 truncate px-2 py-1 text-xs">{photo.name}</span>
-      {photo.type === 'file' && <AttachmentTrigger asChild><a href={photo.url} target="_blank" rel="noreferrer" aria-label={`Open ${photo.name}`} /></AttachmentTrigger>}
+      {photo.type === 'file' && <AttachmentTrigger asChild><ResourceLink href={photo.url} target="_blank" rel="noreferrer" aria-label={`Open ${photo.name}`} /></AttachmentTrigger>}
     </Attachment>)}
   </div>
 }
