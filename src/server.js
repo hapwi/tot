@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { workbenchCapabilities, projectFiles, projectFile, projectContent, projectChanges } from './workbench.js';
 import { workExecution } from './work-execution.ts';
 import { Store } from './store.js';
 import { Pairing } from './pairing.js';
@@ -18,7 +19,7 @@ import { PendingInputs } from './pending-input.js';
 import { routines } from './routines.js';
 import { readThreadWindow } from './thread-window.js';
 import { projectIcon } from './project-icons.js';
-import { readMemory } from './memory.js';
+import { readMemory, exportPersonalMemory } from './memory.js';
 import { syncPullRequests } from './pull-requests.js';
 import { stopAgent, resumeAgent } from './job-control.js';
 import { uploadPhoto, photoBytes, photoView, discardPhoto } from './photos.js';
@@ -155,6 +156,22 @@ const server = createServer(async (req, res) => {
     }
     if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed.' });
     if (url.pathname === '/api/state') return json(res, 200, state());
+    if (url.pathname === '/api/workbench/capabilities') {
+      const discovery = store.get('discovery'), environmentId = t3.connection()?.environmentId ?? null;
+      return json(res, 200, { ...workbenchCapabilities, environmentId, authorizedProjectIds: environmentId && discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : [] });
+    }
+    if (url.pathname.startsWith('/api/workbench/')) {
+      const projectId = url.searchParams.get('projectId'), path = url.searchParams.get('path') ?? '';
+      if (url.pathname === '/api/workbench/files') return json(res, 200, await projectFiles(store, projectId, path));
+      if (url.pathname === '/api/workbench/file') return json(res, 200, await projectFile(store, projectId, path));
+      if (url.pathname === '/api/workbench/changes') return json(res, 200, await projectChanges(store, projectId, url.searchParams.get('path')));
+      if (url.pathname === '/api/workbench/content') {
+        const file = await projectContent(store, projectId, path);
+        res.setHeader('content-type', file.mimeType);
+        res.setHeader('content-security-policy', "default-src 'none'; sandbox");
+        return res.end(file.bytes);
+      }
+    }
     if (url.pathname === '/api/interrupt') {
       const id = url.searchParams.get('workId'), work = engine.work(id);
       if (!work || !store.get(`stop:${id}`)) throw new Error('This request has no recorded stop intent.');
@@ -193,6 +210,14 @@ const server = createServer(async (req, res) => {
         res.setHeader('content-security-policy', "default-src 'none'; sandbox");
       }
       res.setHeader('content-type', photo.mimeType); return res.end(photo.bytes);
+    }
+    if (url.pathname === '/api/memory/export') {
+      const text = await exportPersonalMemory(store, { projectId: url.searchParams.get('projectId') ?? '__workspace__' });
+      if (typeof text !== 'string') throw new Error('The memory export is unavailable.');
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.setHeader('content-disposition', 'attachment; filename="tot-memory.txt"');
+      res.setHeader('content-security-policy', "default-src 'none'; sandbox");
+      return res.end(text);
     }
     if (url.pathname === '/api/memory') return json(res, 200, readMemory(store, {
       projectId: url.searchParams.get('projectId') ?? undefined, query: url.searchParams.get('q') ?? '',

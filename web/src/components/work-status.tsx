@@ -46,10 +46,12 @@ type WorkNoticeProps = {
   work: Work
   name: string
   onError: (message: string) => void
+  /** Opens this assignment in the work area. */
+  onOpen?: () => void
 }
 
 /** One line, shown only when work needs the user: an error or a question waiting in T3. */
-export function WorkNotice({ work, name, onError }: WorkNoticeProps) {
+export function WorkNotice({ work, name, onError, onOpen }: WorkNoticeProps) {
   const [busy, setBusy] = useState(false)
   const waiting = work.execution?.phase === 'waiting'
   const reportPending = work.status === 'waiting_for_workers' && work.execution?.phase === 'idle'
@@ -75,6 +77,7 @@ export function WorkNotice({ work, name, onError }: WorkNoticeProps) {
         <span className="font-medium">{reportPending ? 'Work finished; completion update pending' : unknown ? 'Verifying saved work status' : workHeadline(work, name)}</span>
         {detail && <span className="text-muted-foreground"> · {detail}</span>}
       </p>
+      {onOpen && <Button variant="ghost" size="xs" onClick={onOpen}>Details</Button>}
       <Button variant="ghost" size="xs" disabled={busy} onClick={reconcile}>
         {busy ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
         Reconcile

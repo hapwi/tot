@@ -1,0 +1,10 @@
+import { packager } from '@electron/packager';
+import { mkdir, cp, readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+const root = resolve(import.meta.dirname, '..');
+const out = resolve(process.env.TOT_DESKTOP_OUTPUT ?? `${root}/out/desktop`);
+const [directory] = await packager({ dir: `${root}/desktop`, out, name: 'Tot', executableName: 'tot', platform: 'linux', arch: 'x64', electronVersion: '44.4.5', overwrite: true, asar: false, prune: true, icon: `${root}/desktop/icon.png` });
+await cp(`${root}/desktop/T3-LICENSE.txt`, `${directory}/T3-LICENSE.txt`);
+await mkdir(`${root}/out`, { recursive: true });
+await writeFile(`${root}/out/desktop-artifact.json`, JSON.stringify({ path: directory, service: 'http://127.0.0.1:4317', electron: '44.4.5', version: JSON.parse(await readFile(`${root}/package.json`)).version }, null, 2));
+console.log(directory);

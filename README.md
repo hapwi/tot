@@ -47,6 +47,22 @@ Optional environment variables:
 
 The React/Vite/shadcn frontend requires its local dependencies and a production build. T3 remains the agent runtime; no paid provider SDK or parallel runtime is embedded. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
 
+## Linux desktop workbench
+
+Tot Desktop connects to the existing local service at `http://127.0.0.1:4317`. Keep that service running. The desktop shell never starts a second server or opens a second conversation database.
+
+```sh
+npm run build
+npm run desktop:build
+npm run desktop:install
+```
+
+Open **Tot** from the application launcher, or run `~/.local/bin/tot-desktop`. For development, `npm run desktop` opens the shell directly from this checkout. `TOT_DESKTOP_SERVICE` may select another exact loopback HTTP origin.
+
+The installed shell provides sandboxed native project browser tabs. Navigation and capture are manual controls. T3's agent browser automation remains in T3; its external MCP interface cannot register Tot's native guest as an automation host. Phone and web continue to use the same service and show native previews as desktop-only.
+
+The workbench's file browser and Git changes are read-only views of authorized registered project roots on this machine. They do not imply that a remote T3 filesystem or a worker's separate worktree is available. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
+
 ## Implementation and verification
 
 See [integration findings](docs/integration-research.md) and [local architecture and limitations](docs/local-architecture.md). The targeted milestone checks run with `npm run test:milestone`; they cover persistence, recovery without duplicate launches/sends, project context scope, failure reporting, OAuth callback validation and the workflow toggle. They use an isolated test store and controlled T3 responses; they do not establish a live provider run.

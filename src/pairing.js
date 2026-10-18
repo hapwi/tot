@@ -11,7 +11,7 @@ const writes = {
   '/api/pending-input/answer': 'approvals:answer', '/api/connect': 't3:connect', '/api/discover': 't3:connect',
   '/api/reconcile': 'work:manage', '/api/work/reference': 'work:manage', '/api/releases/receipt': 'work:manage',
 };
-const reads = new Set(['/api/state', '/api/events', '/api/pending-input', '/api/routines', '/api/media', '/api/artifact', '/api/photo', '/api/project-icon', '/api/agents', '/api/agent', '/api/overview', '/api/memory']);
+const reads = new Set(['/api/memory/export', '/api/workbench/capabilities', '/api/workbench/files', '/api/workbench/file', '/api/workbench/content', '/api/workbench/changes', '/api/state', '/api/events', '/api/pending-input', '/api/routines', '/api/media', '/api/artifact', '/api/photo', '/api/project-icon', '/api/agents', '/api/agent', '/api/overview', '/api/memory']);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
 const reject = (status, message) => { throw Object.assign(new Error(message), { status }); };

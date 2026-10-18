@@ -20,7 +20,7 @@ export function useResourceUrl(source: string | undefined) {
     })().catch(() => {})
     return () => { abort.abort(); if (url) URL.revokeObjectURL(url) }
   }, [source, authenticated])
-  return authenticated ? resolved?.source === source ? resolved.url : undefined : source
+  return authenticated ? resolved && resolved.source === source ? resolved.url : undefined : source
 }
 
 export function ResourceImage({ src, ...props }: ComponentProps<'img'>) {

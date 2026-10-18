@@ -43,7 +43,7 @@ function getHighlighter() {
       import("shiki/themes/github-light.mjs"),
       import("shiki/themes/github-dark.mjs").then(({ default: theme }) => ({
         ...theme,
-        tokenColors: [...theme.tokenColors, {
+        tokenColors: [...(theme.tokenColors ?? []), {
           scope: ["comment", "punctuation.definition.comment", "string.comment"],
           settings: { foreground: "#9A9CA5" },
         }],

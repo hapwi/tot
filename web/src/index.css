@@ -100,6 +100,10 @@
     --sidebar-accent-foreground: #1d2840;
     --sidebar-border: #e2e7f0;
     --sidebar-ring: color-mix(in oklab, var(--tot-accent) 55%, white);
+    /* Workbench: a second ground one step off the chat, plus the states the assignment spine shows. */
+    --tot-bench: #fbfcfe;
+    --tot-waiting: #b7791f;
+    --tot-settled: #3f7d5c;
 }
 
 :root[data-tot-color="violet"] { --tot-accent: #8057c9; }
@@ -134,6 +138,9 @@
     --sidebar-accent-foreground: #f2f3f5;
     --sidebar-border: #26282d;
     --sidebar-ring: color-mix(in oklab, var(--tot-accent) 70%, white);
+    --tot-bench: #1c1d21;
+    --tot-waiting: #d9a24a;
+    --tot-settled: #6fb08c;
 }
 
 @layer base {
@@ -161,6 +168,33 @@
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   :root[data-keyboard] { --tot-safe-bottom: 0px; }
+}
+
+/* Slim scrollbars for every Tot pane: a quiet rounded 6px thumb on a transparent 8px track that
+   fills and darkens under the pointer. Chromium ignores ::-webkit-scrollbar wherever the standard
+   scrollbar-width/color properties are set, so each engine gets only its own form. Touch devices
+   keep native overlay indicators and forced colors keep system scrollbars. Utilities that hide a
+   scrollbar (no-scrollbar, scrollbar-none) still win. Guest pages are separate documents. */
+@layer base {
+  :root {
+    --tot-scrollbar: color-mix(in oklab, var(--foreground) 18%, transparent);
+    --tot-scrollbar-hover: color-mix(in oklab, var(--foreground) 32%, transparent);
+    --tot-scrollbar-active: color-mix(in oklab, var(--foreground) 44%, transparent);
+  }
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports not selector(::-webkit-scrollbar) {
+      * { scrollbar-width: thin; scrollbar-color: var(--tot-scrollbar) transparent; }
+    }
+    @supports selector(::-webkit-scrollbar) {
+      ::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+      ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+      ::-webkit-scrollbar-thumb { border: 1px solid transparent; border-radius: 999px; background: var(--tot-scrollbar) padding-box; }
+      ::-webkit-scrollbar-thumb:vertical { min-height: 2rem; }
+      ::-webkit-scrollbar-thumb:horizontal { min-width: 2rem; }
+      ::-webkit-scrollbar-thumb:hover { border-width: 0; background-color: var(--tot-scrollbar-hover); }
+      ::-webkit-scrollbar-thumb:active { border-width: 0; background-color: var(--tot-scrollbar-active); }
+    }
+  }
 }
 
 /* Pinned to the visual viewport (see useVisualViewport) so the composer stays above the iOS keyboard. */
@@ -305,3 +339,52 @@
 @media (prefers-reduced-motion: reduce) {
   .tot-companion * { animation: none !important; transition: none !important; }
 }
+
+/* Workbench: the work area beside (or over) the conversation. */
+@layer components {
+  .tot-workbench { background: var(--tot-bench); }
+  .tot-workbench[data-overlay] { box-shadow: 0 1px 0 var(--border); }
+  @media (prefers-reduced-motion: no-preference) {
+    .tot-workbench { animation: tot-bench-in 160ms cubic-bezier(.2, 0, 0, 1); }
+    .tot-workbench[data-overlay] { animation-name: tot-bench-cover; }
+  }
+  .tot-tab { color: var(--muted-foreground); }
+  .tot-tab:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); color: var(--foreground); }
+  .tot-tab-active { background: var(--background); color: var(--foreground); box-shadow: inset 0 0 0 1px var(--border); }
+  .tot-tab-live { background: var(--primary); box-shadow: 0 0 0 2px var(--tot-bench); }
+
+  /* The assignment spine: a node per station on one rail. Filled means reached, ringed means
+     in motion or waiting, hollow means not reached. Only the live node moves. */
+  .tot-station-node { box-shadow: inset 0 0 0 2px var(--border); background: var(--tot-bench); }
+  .tot-station-rail { background: var(--border); }
+  .tot-station[data-mark="done"] .tot-station-node { background: var(--primary); box-shadow: inset 0 0 0 4px color-mix(in oklab, var(--primary) 70%, var(--tot-bench)); }
+  .tot-station[data-mark="done"] .tot-station-rail { background: color-mix(in oklab, var(--primary) 45%, var(--border)); }
+  .tot-station[data-mark="live"] .tot-station-node { box-shadow: inset 0 0 0 2px var(--primary), 0 0 0 4px color-mix(in oklab, var(--primary) 18%, transparent); }
+  .tot-station[data-mark="waiting"] .tot-station-node { box-shadow: inset 0 0 0 2px var(--tot-waiting), 0 0 0 4px color-mix(in oklab, var(--tot-waiting) 18%, transparent); }
+  .tot-station[data-mark="failed"] .tot-station-node { background: var(--destructive); box-shadow: none; }
+  .tot-station[data-mark="idle"] > div > h3 { color: var(--muted-foreground); }
+  @media (prefers-reduced-motion: no-preference) {
+    .tot-station[data-mark="live"] .tot-station-node { animation: tot-station-pulse 2.4s ease-in-out infinite; }
+  }
+
+  .tot-status-pill { border-radius: 999px; padding: 0 .5rem; line-height: 1.25rem; background: var(--muted); color: var(--foreground); }
+  .tot-status-pill[data-mark="live"] { background: color-mix(in oklab, var(--primary) 14%, transparent); color: var(--primary); }
+  .tot-status-pill[data-mark="waiting"] { background: color-mix(in oklab, var(--tot-waiting) 16%, transparent); color: var(--tot-waiting); }
+  .tot-status-pill[data-mark="failed"] { background: color-mix(in oklab, var(--destructive) 14%, transparent); color: var(--destructive); }
+  .tot-status-pill[data-mark="done"] { background: color-mix(in oklab, var(--tot-settled) 16%, transparent); color: var(--tot-settled); }
+
+  .tot-worker-dot { background: var(--muted-foreground); }
+  .tot-worker-dot:is([data-status="running"], [data-status="starting"], [data-status="preparing"], [data-status="queued"]) { background: var(--primary); }
+  .tot-worker-dot[data-status="waiting"] { background: var(--tot-waiting); }
+  .tot-worker-dot[data-status="completed"] { background: var(--tot-settled); }
+  .tot-worker-dot:is([data-status="failed"], [data-status="interrupted"], [data-status="cancelled"]) { background: var(--destructive); }
+
+  .tot-assignment-mark-live { background: var(--sidebar-primary); }
+  .tot-assignment-mark-waiting { background: var(--tot-waiting); }
+  .tot-assignment-mark-failed { background: var(--destructive); }
+  .tot-assignment-mark-done { box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--sidebar-foreground) 40%, transparent); }
+}
+
+@keyframes tot-bench-in { from { opacity: 0; translate: 12px 0; } }
+@keyframes tot-bench-cover { from { opacity: 0; translate: 0 8px; } }
+@keyframes tot-station-pulse { 50% { box-shadow: inset 0 0 0 2px var(--primary), 0 0 0 7px color-mix(in oklab, var(--primary) 8%, transparent); } }

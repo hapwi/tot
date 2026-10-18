@@ -35,10 +35,10 @@ function threadChrome(snapshot: AgentThreadResponse | null, agent: Agent) {
   return { thread, activeId, currentRun, status, title, artifacts: snapshot?.artifacts ?? [], startedAt: currentRun?.startedAt ?? agent.startedAt, completedAt: currentRun?.completedAt }
 }
 
-function AgentThreadHeader({ agent, title, onBack }: { agent: Agent; title: string; onBack: () => void }) {
+function AgentThreadHeader({ agent, title, onBack, embedded }: { agent: Agent; title: string; onBack: () => void; embedded?: boolean }) {
   return (
-    <div className="flex shrink-0 items-center gap-2 px-5 pt-16 pb-4 text-sm sm:px-6">
-      <Button variant="ghost" size="icon-sm" onClick={onBack} aria-label="Back to Tot"><ArrowLeftIcon /></Button>
+    <div className={cn('flex shrink-0 items-center gap-2 text-sm', embedded ? 'border-b border-border/70 px-4 py-2.5' : 'px-5 pt-16 pb-4 sm:px-6')}>
+      {!embedded && <Button variant="ghost" size="icon-sm" onClick={onBack} aria-label="Back to Tot"><ArrowLeftIcon /></Button>}
       <span className="shrink-0 text-muted-foreground">{agent.projectTitle || 'Workspace'}</span><span aria-hidden className="text-muted-foreground/50">/</span>
       <h2 className="min-w-0 truncate font-medium" title={title}>{title}</h2>
     </div>
@@ -70,7 +70,7 @@ function AgentThreadJump({ showJump, onJump }: { showJump: boolean; onJump: () =
 }
 
 /** T3 turn folds + supported recent-window reads. This view never sends to a worker. */
-export function AgentThreadView({ agent, onBack, environmentKey }: { agent: Agent; onBack: () => void; environmentKey: string }) {
+export function AgentThreadView({ agent, onBack, environmentKey, embedded = false }: { agent: Agent; onBack: () => void; environmentKey: string; embedded?: boolean }) {
   const cacheKey = threadCacheKey(environmentKey, agent.threadId)
   const cached = useMemo(() => cachedThread(cacheKey), [cacheKey])
   const [expanded, setExpanded] = useState(() => threadDisclosures.get(cacheKey) ?? new Set<string>())
@@ -164,13 +164,13 @@ export function AgentThreadView({ agent, onBack, environmentKey }: { agent: Agen
   </div>
   const historyEmpty = items.length === 0 && !error
   return <section aria-label={`Viewing agent: ${title}`} className="relative flex min-h-0 flex-1 flex-col">
-    <AgentThreadHeader agent={agent} title={title} onBack={onBack} />
+    <AgentThreadHeader agent={agent} title={title} onBack={onBack} embedded={embedded} />
     <AgentThreadError error={error} onRetry={() => void read()} />
     <div className="relative min-h-0 flex-1">
       {loaded ? <LegendList<TurnRow> ref={listRef} data={rows} extraData={expanded} keyExtractor={row => row.key} renderItem={renderItem} estimatedItemSize={100}
         initialScrollOffset={initialScrollOffset} initialScrollAtEnd={initialScrollOffset === undefined}
         maintainScrollAtEnd={following ? MAINTAIN_SCROLL_AT_END : false} maintainScrollAtEndThreshold={1} maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION} onScroll={onScroll}
-        className="h-full min-h-0 overflow-x-hidden overscroll-y-contain scrollbar-thin [overflow-anchor:none]"
+        className="h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
         ListHeaderComponent={<AgentThreadHistory subagent={thread?.relationshipToParent === 'subagent'} historyBefore={historyBefore} readingOlder={readingOlder} empty={historyEmpty} onLoad={() => { pauseFollow(); void read(true) }} />}
         ListFooterComponent={<div className="mx-auto flex max-w-3xl flex-col gap-3 px-5 pb-6">{artifacts.filter(artifact => !artifact.itemId).map(artifact => <ArtifactFrame key={artifact.id} artifact={artifact} />)}</div>} />
         : <div role="status" className="mx-auto flex max-w-3xl items-center gap-2 px-5 py-4 text-sm text-muted-foreground"><Spinner /> Reading recent activity…</div>}

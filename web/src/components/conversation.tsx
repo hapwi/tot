@@ -1,7 +1,7 @@
 import { ResourceLink } from '@/hooks/use-resource-url'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
-import { ArrowDownIcon, CornerLeftUpIcon, PaperclipIcon, ReplyIcon } from 'lucide-react'
+import { ArrowDownIcon, CornerLeftUpIcon, FlagIcon, PaperclipIcon, ReplyIcon } from 'lucide-react'
 
 import { relativeTime, terminalStatuses, type ChatMessage, type ReleaseEvent, type TotState, type Work } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -94,9 +94,11 @@ type ConversationProps = {
   onReply: (message: ChatMessage, kind?: 'message' | 'group') => void
   onRetryMessage?: (id: string) => void
   composerInset?: number
+  /** Opens a response's assignment in the work area. */
+  onOpenWork?: (workId: string) => void
 }
 
-export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMessage, composerInset = 0 }: ConversationProps) {
+export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } = useTimelineFollow('tot-conversation')
   const workById = useMemo(() => new Map(state.work.map((w) => [w.id, w])), [state.work])
   const messageById = useMemo(() => new Map(state.messages.map((m) => [m.id, m])), [state.messages])
@@ -115,12 +117,39 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
   const rowData = useMemo(() => ({ workById, messageById, highlightedMessage }), [workById, messageById, highlightedMessage])
   const conversationRef = useRef<HTMLElement | null>(null)
   const jumpSequence = useRef(0)
+  // LegendList reorders row nodes after scrolling settles; moving a focused node blurs it.
+  // While the jump highlight shows, focus returns to the target unless the reader moved it.
+  const jumpFocus = useRef<{ id: string; until: number } | null>(null)
+  const keepJumpFocus = (event: FocusEvent<HTMLElement>) => {
+    const jump = jumpFocus.current
+    if (!jump || event.relatedTarget || performance.now() > jump.until || (event.target as HTMLElement).dataset.messageId === undefined) return
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return
+      conversationRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jump.id)}"], [data-message-aliases~="${CSS.escape(jump.id)}"]`)?.focus({ preventScroll: true })
+    })
+  }
   useEffect(() => () => { jumpSequence.current++ }, [])
   useEffect(() => {
     if (!highlightedMessage) return
-    const timer = setTimeout(() => setHighlightedMessage(null), 2400)
+    const timer = setTimeout(() => setHighlightedMessage(null), HIGHLIGHT_MS)
     return () => clearTimeout(timer)
   }, [highlightedMessage])
+
+  // The readable band is the scroll viewport minus the floating header (the list's own start
+  // spacer) and the measured composer overlay. A jump target lands a third of the way into that
+  // band, or at its top with breathing room when it is taller than the band.
+  const landJumpTarget = (target: HTMLElement) => {
+    const node = listRef.current?.getScrollableNode()
+    if (!node || !target.isConnected) return
+    const view = node.getBoundingClientRect()
+    const header = conversationRef.current?.querySelector<HTMLElement>('.tot-conversation-start')?.offsetHeight ?? 0
+    const top = view.top + Math.max(0, header - JUMP_BREATHING_ROOM)
+    const bottom = view.bottom - composerInset - JUMP_BREATHING_ROOM
+    const box = target.getBoundingClientRect()
+    const room = bottom - top - 2 * JUMP_BREATHING_ROOM
+    const desired = top + JUMP_BREATHING_ROOM + (box.height < room ? (room - box.height) / 3 : 0)
+    node.scrollTop += box.top - desired
+  }
 
   // Jumps to one exact message: a user message, or one child of a grouped response.
   const jumpToMessage = async (id: string) => {
@@ -134,27 +163,38 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
     // LegendList can finish positioning before its scroll promise settles. Focus the
     // materialized row directly rather than waiting on that promise indefinitely.
     void listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.35 })
+    const find = () => Array.from(conversationRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []).find(node => node.dataset.messageId === id || node.dataset.messageAliases?.split(' ').includes(id))
     for (let attempt = 0; attempt < 24 && sequence === jumpSequence.current; attempt++) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      const target = Array.from(conversationRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []).find(node => node.dataset.messageId === id || node.dataset.messageAliases?.split(' ').includes(id))
-      if (target) {
-        target.focus({ preventScroll: true })
-        setHighlightedMessage(target.dataset.messageId ?? id)
-        return
+      if (!find()) continue
+      // Landing scrolls, and scrolling can recycle row nodes, so land twice (the second pass after
+      // newly materialized rows settle their measured size) and focus the node that remains.
+      for (let pass = 0; pass < 2 && sequence === jumpSequence.current; pass++) {
+        const node = find()
+        if (node) landJumpTarget(node)
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
       }
+      const target = find()
+      if (!target || sequence !== jumpSequence.current) return
+      target.focus({ preventScroll: true })
+      jumpFocus.current = { id, until: performance.now() + HIGHLIGHT_MS }
+      setHighlightedMessage(target.dataset.messageId ?? id)
+      return
     }
   }
 
   const renderItem = ({ item }: { item: Row }) => {
     const user = item.kind === 'message' && item.message.role === 'user'
     return (
-      <div data-message-id={user ? item.message.id : undefined} tabIndex={user ? -1 : undefined} className={cn('mx-auto w-full max-w-3xl px-5 outline-none sm:px-6', user ? 'pb-3' : 'pb-6')}>
+      // LegendList paints each row inside a `contain: paint` box. The top padding keeps a jump
+      // highlight drawn outside a bubble's or update's edge inside that box instead of clipped flat.
+      <div data-message-id={user ? item.message.id : undefined} tabIndex={user ? -1 : undefined} className={cn('mx-auto w-full max-w-3xl px-5 pt-2 outline-none sm:px-6', user ? 'pb-1' : 'pb-4')}>
         {item.kind === 'day' ? (
           <Marker variant="separator" className="text-xs">
             <MarkerContent>{item.label}</MarkerContent>
           </Marker>
         ) : item.kind === 'message' ? (
-          <ChatRow message={item.message} updates={item.updates} showRequest={item.showRequest} highlighted={highlightedMessage} work={item.message.work_id ? workById.get(item.message.work_id) : undefined} messageById={messageById} state={state} name={name} onJumpToMessage={jumpToMessage} onReply={onReply} onRetryMessage={onRetryMessage} />
+          <ChatRow message={item.message} updates={item.updates} showRequest={item.showRequest} highlighted={highlightedMessage} work={item.message.work_id ? workById.get(item.message.work_id) : undefined} messageById={messageById} state={state} name={name} onJumpToMessage={jumpToMessage} onReply={onReply} onRetryMessage={onRetryMessage} onOpenWork={onOpenWork} />
         ) : item.kind === 'release' ? (
           <ReleaseCard release={item.release} />
         ) : (
@@ -165,7 +205,7 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
   }
 
   return (
-    <section ref={conversationRef} aria-label={`Conversation with ${name}`} className="relative flex min-h-0 flex-1 flex-col">
+    <section ref={conversationRef} onBlur={keepJumpFocus} aria-label={`Conversation with ${name}`} className="relative flex min-h-0 flex-1 flex-col">
       <div className="relative min-h-0 flex-1">
       <LegendList<Row>
         ref={listRef}
@@ -180,7 +220,7 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
         maintainScrollAtEndThreshold={1}
         maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
         onScroll={onScroll}
-        className="h-full min-h-0 overflow-x-hidden overscroll-y-contain scrollbar-thin [overflow-anchor:none]"
+        className="h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
         ListHeaderComponent={<div className="tot-conversation-start" />}
         ListFooterComponent={<div style={{ height: composerInset + 16 }} />}
       />
@@ -206,8 +246,13 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
   )
 }
 
-// A jump target is marked on its own bubble and media only, as a box-shadow ring, so nothing reflows.
+// A jump target is marked on its own bubble, media or text as a box shadow, so nothing reflows.
+// Each mark reaches at most 6px past its element, within the row's 8px top padding.
+const JUMP_BREATHING_ROOM = 24
+const HIGHLIGHT_MS = 2400
 const highlightRing = 'ring-2 ring-primary/55 ring-offset-2 ring-offset-background motion-safe:transition-shadow motion-safe:duration-300'
+// Bubbleless text gets a soft wash that extends just past the words rather than a hard outline.
+const highlightWash = 'rounded-md bg-primary/10 shadow-[0_0_0_6px_color-mix(in_oklab,var(--primary)_10%,transparent)] motion-safe:transition-[background-color,box-shadow] motion-safe:duration-300'
 
 /** One compact reference to an exact earlier message; jumps to it. */
 function ReferenceChip({ target, label, onJump, className }: { target: ChatMessage; label: string; onJump: (id: string) => void; className?: string }) {
@@ -220,7 +265,7 @@ function ReferenceChip({ target, label, onJump, className }: { target: ChatMessa
   )
 }
 
-type ChatRowProps = { message: ChatMessage; updates?: ChatMessage[]; showRequest?: boolean; highlighted: string | null; work?: Work; messageById: Map<string, ChatMessage>; state: TotState; name: string; onJumpToMessage: (id: string) => void; onReply: (message: ChatMessage, kind?: 'message' | 'group') => void; onRetryMessage?: (id: string) => void }
+type ChatRowProps = { message: ChatMessage; updates?: ChatMessage[]; showRequest?: boolean; highlighted: string | null; work?: Work; messageById: Map<string, ChatMessage>; state: TotState; name: string; onJumpToMessage: (id: string) => void; onReply: (message: ChatMessage, kind?: 'message' | 'group') => void; onRetryMessage?: (id: string) => void; onOpenWork?: (workId: string) => void }
 
 function deliveryLabel(delivery: NonNullable<ChatMessage['localDelivery']>) {
   if (delivery === 'sending') return 'Sending…'
@@ -263,13 +308,20 @@ function UserChatRow({ message, highlighted, messageById, name, onJumpToMessage,
   )
 }
 
-function ResponseReply({ latest, message, name, onReply }: { latest?: ChatMessage; message: ChatMessage; name: string; onReply: ChatRowProps['onReply'] }) {
+function ResponseReply({ latest, message, name, onReply, onOpenWork }: { latest?: ChatMessage; message: ChatMessage; name: string; onReply: ChatRowProps['onReply']; onOpenWork?: (workId: string) => void }) {
   if (!latest) return null
   const whole = Boolean(message.work_id)
   const target = whole ? message : latest
   const kind = whole ? 'group' : 'message'
+  const workId = message.work_id
   return (
     <MessageFooter className="tot-response-action -mt-1 self-start px-0">
+      {workId && onOpenWork && (
+        <button type="button" onClick={() => onOpenWork(workId)} aria-label={`Open the assignment behind ${name}’s response`} title="Open the assignment in the work area"
+          className="-ml-1.5 flex min-h-7 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 [@media(hover:none)]:min-h-11">
+          <FlagIcon className="size-3.5" aria-hidden />Assignment
+        </button>
+      )}
       <button type="button" onClick={() => onReply(target, kind)} aria-label={whole ? `Reply to ${name}’s whole response` : `Reply to ${name}’s message`} title={whole ? 'Reply to the whole response' : 'Reply to this message'}
         className="-ml-1.5 flex min-h-7 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 [@media(hover:none)]:min-h-11">
         <ReplyIcon className="size-3.5" aria-hidden />Reply
@@ -323,8 +375,9 @@ function responseParts(children: ChatMessage[], settled: boolean): ResponsePart[
 }
 
 const proseWidth = 'w-fit max-w-[min(100%,38rem)] self-start'
+const answerWidth = 'w-fit max-w-[min(100%,42rem)] self-start'
 
-function AssistantChatRow({ message, updates, showRequest, highlighted, work, state, name, onJumpToMessage, onReply }: ChatRowProps) {
+function AssistantChatRow({ message, updates, showRequest, highlighted, work, state, name, onJumpToMessage, onReply, onOpenWork }: ChatRowProps) {
   const original = showRequest ? replyTarget(state.messages, work?.id ?? message.work_id ?? undefined) : undefined
   const { children, aliases } = responseChildren(message, updates)
   const latest = [...children].reverse().find(child => !child.streaming)
@@ -351,7 +404,7 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, work, st
           <div key={part.key} className={cn(proseWidth, 'flex min-w-0 flex-col items-start gap-4 border-l-2 border-border py-0.5 pr-4 pl-3.5')}>
             {part.updates.map(update => (
               <div key={update.id} {...source(update)}
-                className={cn('tot-response-update relative flex w-fit max-w-full min-w-0 flex-col rounded-sm outline-none', highlighted === update.id && 'ring-2 ring-primary/45 ring-offset-4 ring-offset-background motion-safe:transition-shadow')}>
+                className={cn('tot-response-update relative flex w-fit max-w-full min-w-0 flex-col rounded-sm outline-none', highlighted === update.id && highlightWash)}>
                 <MessageAttachments message={update} />
                 <Markdown text={update.text} messageId={update.id} streaming={update.streaming} className="text-muted-foreground" />
                 {updateReply(update, 'Reply to this update')}
@@ -359,16 +412,15 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, work, st
             ))}
           </div>
         ) : (
-          <Bubble key={part.key} variant="secondary" className={cn(proseWidth, 'gap-1')}>
-            <BubbleContent {...source(part.message)}
-              className={cn('tot-response-update relative flex w-full flex-col overflow-visible rounded-2xl rounded-tl-md px-4 py-3 text-left outline-none', highlighted === part.message.id && 'ring-2 ring-primary/45 ring-offset-2 ring-offset-background motion-safe:transition-shadow')}>
-              <MessageAttachments message={part.message} />
-              <Markdown text={part.message.text} messageId={part.message.id} streaming={part.message.streaming} />
-              {updateReply(part.message, 'Reply to this update')}
-            </BubbleContent>
-          </Bubble>
+          // Tot's answer reads as inline agent output, as in a T3 thread: no bubble, full text color.
+          <div key={part.key} {...source(part.message)} data-slot="chat-answer"
+            className={cn(answerWidth, 'tot-response-update relative flex min-w-0 flex-col gap-1 outline-none', highlighted === part.message.id && highlightWash)}>
+            <MessageAttachments message={part.message} />
+            <Markdown text={part.message.text} messageId={part.message.id} streaming={part.message.streaming} className="text-[0.9375rem] text-foreground" />
+            {updateReply(part.message, 'Reply to this update')}
+          </div>
         ))}
-        <ResponseReply latest={latest} message={message} name={name} onReply={onReply} />
+        <ResponseReply latest={latest} message={message} name={name} onReply={onReply} onOpenWork={onOpenWork} />
       </MessageContent>
     </Message>
   )

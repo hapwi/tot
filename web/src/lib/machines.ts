@@ -45,7 +45,7 @@ export async function pairMachine(invitation: unknown, deviceLabel: string) {
   if (record.instanceId !== input.instanceId || record.endpoint !== endpoint || record.origin !== location.origin || !/^[\w-]{43}$/.test(record.accessToken) || typeof record.deviceId !== 'string' || !Array.isArray(record.scopes)) throw new Error('Pairing identity did not match the invitation.')
   rememberMachine(record)
 }
-export function machineRequest(path: string, machine = selected) {
+export function machineRequest(path: string, machine = selected): { url: string; headers: Record<string, string>; machine: Machine | null; signal: AbortSignal } {
   if (!/^\/(api|pairing)\//.test(path) || path.startsWith('//')) throw new Error('Only local Tot API paths are supported.')
   if (hosted && !machine) throw new Error('Pair a machine to continue.')
   return { url: machine ? `${endpointOrigin(machine.endpoint)}${path}` : path,

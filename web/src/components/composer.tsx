@@ -16,9 +16,15 @@ import { uploadAttachment } from '@/lib/attachment-upload'
 import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from '../../../src/photo-limits.ts'
 import { matchesOutgoingMessage, outgoingFingerprint, type OutgoingDraft, type OutgoingMessage } from '@/hooks/use-outgoing-messages'
 import { confirmedStop, preserveEditorFocus } from '@/lib/confirmed-stop'
+import { isPastedTextName, isPasteAsTextShortcut, nextPastedTextFileName, pastedTextDisposition, wouldTextPasteExceedLimit } from '@/lib/text-paste'
+import { PastedTextViewer } from '@/components/pasted-text-viewer'
 
 
 const controlButton = 'size-8 rounded-full text-muted-foreground hover:text-foreground'
+const MAX_DRAFT = 30000
+const MAX_FILE_BYTES = 50 * 1024 * 1024
+const macPlatform = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform)
+type PasteNotice = { id: string; name: string; sizeBytes: number; text: string; inline: boolean }
 const isDraftImage = (item: DraftPhoto) => item.photo ? item.photo.type !== 'file' : (item.file?.type ?? '').startsWith('image/')
 
 type ComposerProps = {
@@ -36,6 +42,8 @@ type ComposerProps = {
   /** The assistant update or whole response this draft replies to; persisted separately from text and files. */
   replyTo?: ReplyTarget | null
   onClearReply?: () => void
+  /** Receives this composer's attach action, so other surfaces (a preview capture) add files to the same draft. */
+  attachRef?: RefObject<((files: File[]) => void) | null>
 }
 
 export type ReplyTarget = { id: string; text: string; kind?: 'message' | 'group'; workId?: string }
@@ -92,7 +100,7 @@ function ComposerReply({ replyTo, name, sending, onClear }: { replyTo?: ReplyTar
   )
 }
 
-function ComposerAttachments({ photos, sending, onRemove, onRetry }: { photos: DraftPhoto[]; sending: boolean; onRemove: (id: string) => void; onRetry: (id: string) => void }) {
+function ComposerAttachments({ photos, sending, onRemove, onRetry, onOpen }: { photos: DraftPhoto[]; sending: boolean; onRemove: (id: string) => void; onRetry: (id: string) => void; onOpen: (item: DraftPhoto) => void }) {
   if (!photos.length) return null
   return (
     <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-3 pb-0">
@@ -104,11 +112,27 @@ function ComposerAttachments({ photos, sending, onRemove, onRetry }: { photos: D
           <li key={item.id} className="contents">
             {isDraftImage(item)
               ? <ComposerImage item={item} removeDisabled={sending} onRemove={() => onRemove(item.id)} onRetry={() => onRetry(item.id)} />
-              : <ComposerFile item={item} removeDisabled={sending} onRemove={() => onRemove(item.id)} onRetry={() => onRetry(item.id)} />}
+              : <ComposerFile item={item} removeDisabled={sending} onRemove={() => onRemove(item.id)} onRetry={() => onRetry(item.id)} onOpen={isPastedTextName(item.name) ? () => onOpen(item) : undefined} />}
           </li>
         ))}
       </ul>
     </InputGroupAddon>
+  )
+}
+
+/** Follows a large paste, as T3's toast does, with the inline choice as a control rather than only a shortcut. */
+function ComposerPasteNotice({ notice, onInline, onDismiss }: { notice: PasteNotice | null; onInline: () => void; onDismiss: () => void }) {
+  if (!notice) return null
+  const size = notice.sizeBytes < 1024 * 1024 ? `${Math.max(1, Math.round(notice.sizeBytes / 1024))} KB` : `${(notice.sizeBytes / 1024 / 1024).toFixed(1)} MB`
+  return (
+    <div role="status" className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-1 text-xs text-muted-foreground">
+      <span className="min-w-0">Large paste attached as {notice.name} ({size}).</span>
+      {notice.inline
+        ? <button type="button" onClick={onInline} className="rounded-sm font-medium text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60">Keep as text</button>
+        : <span>It is longer than a message can hold, so it stays attached.</span>}
+      <span className="max-sm:hidden">{notice.inline ? `Or paste with ${macPlatform ? '⌘⇧V' : 'Ctrl+Shift+V'} next time.` : null}</span>
+      <button type="button" onClick={onDismiss} aria-label="Dismiss" className="ml-auto flex size-6 items-center justify-center rounded-md outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"><XIcon className="size-3.5" /></button>
+    </div>
   )
 }
 
@@ -187,7 +211,7 @@ function ComposerToolbar({ state, locked, activeWork, onError, onSent, uploading
 }
 
 export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
-  { state, name, activeWork, runningAgent, blocked, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply },
+  { state, name, activeWork, runningAgent, blocked, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef },
   forwardedRef,
 ) {
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -211,6 +235,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const [readingFiles, setReadingFiles] = useState(0)
   const fileInput = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
+  // T3 arms the paste-as-text shortcut for one second; the paste that follows stays inline.
+  const pasteAsTextUntil = useRef(0)
+  const [pasteNotice, setPasteNotice] = useState<PasteNotice | null>(null)
+  const [viewing, setViewing] = useState<DraftPhoto | null>(null)
   const { uploading, overBudget, canSend, stopAction } = composerGates(draft, photos, readingFiles, blocked, sending, activeWork, runningAgent)
   function setAttachments(next: DraftPhoto[]) {
     photoRef.current = next
@@ -283,6 +311,46 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     } catch (error) { onError(error instanceof Error ? error.message : 'The pasted photo could not be read.') }
     finally { setReadingFiles(count => count - 1); if (fileInput.current) fileInput.current.value = '' }
   }
+
+  // Large clipboard text becomes a pasted-text.txt file through the existing upload path, so the
+  // exact text reaches T3 as an attachment instead of a wall in the transcript. The rule and the
+  // 32 KiB threshold are T3's (see lib/text-paste.ts). A paste longer than the message limit is
+  // always attached: kept inline, the editor would silently cut it.
+  function foldPastedText(text: string, selection: { start: number; end: number }, bypass: boolean) {
+    const wouldExceedInputLimit = wouldTextPasteExceedLimit({ valueLength: draft.length, selection, textLength: text.length, maxLength: MAX_DRAFT })
+    if (pastedTextDisposition({ text, canAttach: true, bypassAutoAttachment: bypass && !wouldExceedInputLimit, wouldExceedInputLimit }) === 'inline') return false
+    if (sending) { onError('Wait for this message to send, then paste again. Your clipboard is unchanged.'); return true }
+    const file = new File([text], nextPastedTextFileName(photoRef.current.map(item => item.name)), { type: 'text/plain;charset=utf-8' })
+    if (photoRef.current.length >= MAX_PHOTO_COUNT || file.size > MAX_FILE_BYTES) {
+      if (!wouldExceedInputLimit) return false
+      onError(photoRef.current.length >= MAX_PHOTO_COUNT ? `T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message. Remove one, then paste again.` : 'Pasted text is too large to attach. Your clipboard is unchanged; save a smaller excerpt as a file.')
+      return true
+    }
+    const id = crypto.randomUUID()
+    setAttachments([...photoRef.current, { id, name: file.name, url: '', file }])
+    setPasteNotice({ id, name: file.name, sizeBytes: file.size, text, inline: !wouldExceedInputLimit })
+    void uploadPending()
+    return true
+  }
+  function keepPasteInline() {
+    const notice = pasteNotice
+    const input = ref.current
+    if (!notice || !input) return
+    const start = input.selectionStart, end = input.selectionEnd
+    if (wouldTextPasteExceedLimit({ valueLength: draft.length, selection: { start, end }, textLength: notice.text.length, maxLength: MAX_DRAFT })) {
+      setPasteNotice({ ...notice, inline: false })
+      return
+    }
+    removePhoto(notice.id)
+    setPasteNotice(null)
+    update(draft.slice(0, start) + notice.text + draft.slice(end))
+    input.focus()
+    requestAnimationFrame(() => input.setSelectionRange(start + notice.text.length, start + notice.text.length))
+  }
+  // The notice belongs to one staged file; it goes when that file does.
+  if (pasteNotice && !photos.some(item => item.id === pasteNotice.id)) setPasteNotice(null)
+
+  if (attachRef) attachRef.current = files => void attach(files)
 
   function update(value: string) {
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the text draft clears only after the sent message is confirmed in the transcript
@@ -374,6 +442,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (isPasteAsTextShortcut(event.nativeEvent, macPlatform)) pasteAsTextUntil.current = Date.now() + 1000
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
       event.preventDefault()
       void submit()
@@ -428,7 +497,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         )}
       >
         <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
-        <ComposerAttachments photos={photos} sending={sending} onRemove={removePhoto} onRetry={retry} />
+        <ComposerAttachments photos={photos} sending={sending} onRemove={removePhoto} onRetry={retry} onOpen={setViewing} />
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}
         </label>
@@ -440,26 +509,35 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           onChange={(e) => update(e.target.value)}
           onKeyDown={onKeyDown}
           onPaste={event => {
+            const bypass = Date.now() <= pasteAsTextUntil.current
+            pasteAsTextUntil.current = 0
             const files = clipboardImages(event.clipboardData)
-            if (!files.length) return // Ordinary text paste keeps native caret/undo behavior.
-            event.preventDefault()
             const input = event.currentTarget
             const text = event.clipboardData.getData('text/plain')
-            if (text && !sending) {
+            const selection = { start: input.selectionStart, end: input.selectionEnd }
+            if (!files.length) {
+              // Ordinary text paste keeps native caret/undo behavior.
+              if (text && foldPastedText(text, selection, bypass)) event.preventDefault()
+              return
+            }
+            event.preventDefault()
+            if (text && !sending && !foldPastedText(text, selection, bypass)) {
               const start = input.selectionStart, end = input.selectionEnd
-              update((draft.slice(0, start) + text + draft.slice(end)).slice(0, 30000))
+              update((draft.slice(0, start) + text + draft.slice(end)).slice(0, MAX_DRAFT))
               requestAnimationFrame(() => input.setSelectionRange(start + text.length, start + text.length))
             }
             void attach(files)
           }}
           placeholder={placeholder}
-          maxLength={30000}
+          maxLength={MAX_DRAFT}
           rows={1}
           className="tot-composer-editor max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-[min(4.875rem,calc(var(--tot-viewport-height,100dvh)*0.16))] px-4 pt-4 pb-2 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
         />
+        <ComposerPasteNotice notice={pasteNotice} onInline={keepPasteInline} onDismiss={() => setPasteNotice(null)} />
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar state={state} locked={locked} activeWork={activeWork} onError={onError} onSent={onSent} uploading={uploading} blocked={blocked} sending={sending} onAttach={() => fileInput.current?.click()} stopAction={stopAction} stopping={stopping} canSend={canSend} onStop={() => void stop()} label={primaryLabel} editorRef={ref} />
       </InputGroup>
+      <PastedTextViewer item={viewing} onOpenChange={open => { if (!open) setViewing(null) }} />
     </form>
   )
 })

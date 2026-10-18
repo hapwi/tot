@@ -8,7 +8,7 @@ Tot is installed separately from T3 Code and builds on top of its Orchestrator V
 
 ## Primary experience
 
-The main screen is one ongoing conversation with Tot across sessions and connected projects. This is the user's continuing relationship with their head developer, rather than a new chat for every assignment. A user can discuss a project, assign a goal, change priorities, ask for progress, or redirect work without managing each worker conversation.
+Tot is an installed desktop coding workbench built around one ongoing conversation across sessions and connected projects. The composer remains available while inspecting project files, changes, agent activity and native desktop previews. Phone and web connect to the same local service; embedded browsing is desktop-only. This is the user's continuing relationship with their head developer, rather than a new chat for every assignment. A user can discuss a project, assign a goal, change priorities, ask for progress, or redirect work without managing each worker conversation.
 
 The interface must be simple, clean, modern, and carefully designed. Show relevant work in progress without turning the primary experience into a dashboard. Use compact activity indicators and expandable details. Put project management and customization behind secondary icon controls with accessible labels.
 
@@ -49,7 +49,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 - A separately installed Tot companion service owns persistent knowledge, goals, assignments, and recovery state.
 - A T3-managed coordinator runs Tot's reasoning and uses supported orchestration operations.
 - T3 runs coding agents and owns their threads, workspaces, and execution lifecycle.
-- Tot's chat interface shows the conversation and compact activity, with links to T3 details.
+- Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and desktop previews. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.
 
 This is a direction, not a validated integration contract. First verify external connection/authentication, coordinator-session lifecycle, access to authorized projects, and completion delivery against the installed T3 version. Do not borrow transient credentials from another agent session or depend on undocumented private database writes.

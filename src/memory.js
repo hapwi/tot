@@ -1,5 +1,7 @@
 import { WORKSPACE_ID } from './engine.js';
 import { knowledgeDetails } from './knowledge.js';
+import { memoryProfile, memoryScopes, safeMemoryText, exportPersonalMemory } from './personal-memory.js';
+export { exportPersonalMemory };
 
 // Durable history retrieval is independent of a finite provider context window.
 export function readMemory(store, { projectId = WORKSPACE_ID, query = '', before, limit = 20 } = {}) {
@@ -31,5 +33,13 @@ export function readMemory(store, { projectId = WORKSPACE_ID, query = '', before
   const scopeSet = new Set(scopes);
   const storedNotes = store.all('knowledge').filter(note => scopeSet.has(note.project_id) && terms.every(term => `${note.text} ${note.details ?? ''}`.toLowerCase().includes(term)))
     .map(note => ({ projectId: note.project_id, text: note.text, ...knowledgeDetails(note), updatedAt: note.updated_at, source: 'stored knowledge; not a fresh live check' }));
-  return { scope: projectId, totalMessages, firstUserMessage, storedNotes, results, hasMore, nextCursor: hasMore ? results.at(-1).id : null };
+  return { scope: projectId, totalMessages, firstUserMessage, storedNotes, results, hasMore, nextCursor: hasMore ? results.at(-1).id : null, profile: memoryProfile(store, { projectId, query }), matchedHistory: query ? searchConversation(store, { projectId, query, limit: count }) : [] };
+}
+
+export function searchConversation(store, { projectId = '__workspace__', query = '', limit = 5 } = {}) {
+  const scopes = memoryScopes(store, projectId);
+  const terms = (query.match(/[\p{L}\p{N}_-]+/gu) ?? []).filter(term => term.length > 2 && !/^(what|when|where|about|that|this|with|have|does|did|the|and|for|you|our|was|are|can|please|remember)$/i.test(term)).slice(0, 12);
+  if (!terms.length) return [];
+  const match = terms.map(term => '"' + term.replaceAll('"', '""') + '"').join(' OR ');
+  return store.db.prepare(`SELECT m.id,m.project_id,m.role,m.created_at,m.text FROM memory_message_search s JOIN messages m ON m.rowid=s.rowid WHERE memory_message_search MATCH ? AND m.project_id IN (${scopes.map(() => '?').join(',')}) ORDER BY rank LIMIT ?`).all(match, ...scopes, Math.min(10, limit)).filter(row => safeMemoryText(row.text)).map(row => ({ ...row, text: row.text.slice(0, 1200), source: 'Stored conversation, not a fresh status check' }));
 }

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
+import { migratePersonalMemory } from './personal-memory.js';
 
 export class Store {
   constructor(directory) {
@@ -25,6 +26,7 @@ export class Store {
         project_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, created_at);`);
     if (!this.db.prepare('PRAGMA table_info(knowledge)').all().some(column => column.name === 'details')) this.db.exec("ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
+    migratePersonalMemory(this.db);
   }
   get(key, fallback = null) {
     const row = this.db.prepare('SELECT value FROM settings WHERE key=?').get(key);

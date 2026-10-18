@@ -19,7 +19,7 @@ function fileDetail(item: DraftPhoto) {
   return [extension, size === undefined ? undefined : formatBytes(size)].filter(Boolean).join(' · ')
 }
 
-type AttachmentProps = { item: DraftPhoto; removeDisabled: boolean; onRemove: () => void; onRetry: () => void }
+type AttachmentProps = { item: DraftPhoto; removeDisabled: boolean; onRemove: () => void; onRetry: () => void; onOpen?: () => void }
 
 // Small overlay controls keep a 32px touch target while drawing a 20px chip.
 const overlayButton = 'relative size-5 rounded-full border border-border/70 bg-background/90 p-0 text-foreground shadow-xs backdrop-blur-sm hover:bg-background after:absolute after:-inset-1.5 [&_svg:not([class*=size-])]:size-3'
@@ -56,7 +56,7 @@ export function ComposerImage({ item, removeDisabled, onRemove, onRetry }: Attac
 }
 
 /** Files read as cards: type tile, name and size or live status, so they never pass for images. */
-export function ComposerFile({ item, removeDisabled, onRemove, onRetry }: AttachmentProps) {
+export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }: AttachmentProps) {
   const detail = fileDetail(item)
   return (
     <div data-slot="composer-file" className={cn('relative flex h-16 w-60 max-w-full shrink-0 items-center gap-2.5 overflow-hidden rounded-xl border border-border/80 bg-muted/40 pr-1.5 pl-2', item.error && 'border-destructive/50 bg-destructive/5')}>
@@ -64,10 +64,12 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry }: Attach
         {item.uploading ? <Spinner className="size-4" /> : <FileTextIcon className="size-4" />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
-        <span className="truncate text-[0.8125rem] font-medium text-foreground">{item.name}</span>
+        {onOpen
+          ? <button type="button" onClick={onOpen} aria-label={`View ${item.name}`} className="truncate rounded-sm text-left text-[0.8125rem] font-medium text-foreground underline-offset-2 outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">{item.name}</button>
+          : <span className="truncate text-[0.8125rem] font-medium text-foreground">{item.name}</span>}
         <span role={item.error ? 'alert' : item.uploading ? 'status' : undefined} className={cn('truncate text-xs text-muted-foreground tabular-nums', item.error && 'text-destructive')}>{detail}</span>
       </span>
-      <span className="flex shrink-0 flex-col items-center gap-0.5">
+      <span className="relative z-10 flex shrink-0 flex-col items-center gap-0.5">
         <Button type="button" size="icon-xs" variant="ghost" className="rounded-full text-muted-foreground" disabled={removeDisabled} aria-label={`Remove ${item.name}`} onClick={onRemove}><XIcon /></Button>
         {item.error && <Button type="button" size="icon-xs" variant="ghost" className="rounded-full text-destructive" aria-label={`Retry ${item.name}`} onClick={onRetry}><RotateCwIcon /></Button>}
       </span>

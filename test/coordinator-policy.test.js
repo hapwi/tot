@@ -15,6 +15,7 @@ const coordinator = { id: 'coordinator', selection: '{"providerId":"directgrok",
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'tot-policy-'));
   const store = new Store(directory), calls = [];
+  store.set('discovery', discovery);
   const t3 = { connection: () => ({ environmentId: 'fixture' }), async call(name, args) { calls.push({ name, args }); return { runId: 'update-run', messageId: 'update-message', status: 'running' }; } };
   const engine = new Engine(store, t3, () => {}, { memoryOrigin: 'http://127.0.0.1:4317' });
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -54,7 +55,8 @@ test('bootstrap and continuation carry the same routing boundaries, without full
   const next = f.engine.preparePrompt('next', { id: WORKSPACE_ID }, request, discovery, coordinator);
   assertBoundaries(next.prompt); assertReceipts(next.prompt);
   assert.ok(next.prompt.includes(request)); assert.match(next.prompt, /Current assignment ID: next\n/);
-  assert.ok(next.prompt.startsWith(reminder));
+  assert.ok(next.prompt.includes(reminder));
+  assert.ok(next.prompt.startsWith('<tot-live-context>'));
   assert.ok(reminder.length < role.length / 2);
   assert.doesNotMatch(next.prompt, /## Operating details|Response preferences:|"recentConversation":/);
   assert.match(next.prompt, /History: .*\/api\/memory .*read-only/);
@@ -103,4 +105,68 @@ test('lifecycle wake-up restores the same capsule and one receipt schema, then d
   assert.equal(f.calls.length, 1);
   assert.equal(f.engine.policy().hash, createHash('sha256').update(role).digest('hex'));
   assert.equal(f.engine.policy().reminderHash, createHash('sha256').update(reminder).digest('hex'));
+});
+
+test('setup facts distinguish provider instances, disabled entries and validated selected options without secrets', t => {
+  const f = fixture(t);
+  const option = { id: 'reasoningEffort', type: 'select', options: [{ id: 'high' }, { id: 'low' }] };
+  const providers = [
+    { providerInstanceId: 'grok', displayName: 'Grok', driverKind: 'grok', canRunChildTask: true, constraints: [], models: [{ id: 'same-model', options: [option] }], token: 'catalog-secret' },
+    { providerInstanceId: 'cursor', displayName: 'Cursor', driverKind: 'cursor', canRunChildTask: true, models: [{ id: 'same-model', options: [] }] },
+    { providerInstanceId: 'pi', displayName: 'Pi', canRunChildTask: false, constraints: ['Provider instance is disabled.', 'Provider executable is not installed.'], models: [{ id: 'default' }] },
+  ];
+  f.store.set('preferences', { customInstructions: 'Respect my provider restrictions.', credentials: 'preference-secret', progressUpdates: false });
+  const selected = { selection: JSON.stringify({ providerId: 'grok', modelId: 'same-model', options: { reasoningEffort: 'high', token: 'selection-secret' }, runtimeMode: 'full-access', apiKey: 'coordinator-secret' }) };
+  const setup = f.engine.setupContext({ ...discovery, providers, environmentId: 'env', checkedAt: '2026-10-18T00:00:00Z', credentialId: 'discovery-secret' }, selected);
+  assert.equal(setup.selected.providerInstanceId, 'grok');
+  assert.equal(setup.providers[1].providerInstanceId, 'cursor');
+  assert.deepEqual(setup.selected.options, { reasoningEffort: 'high' });
+  assert.equal(setup.selected.optionsVerified, false, 'unknown options stay unverified and are not echoed');
+  assert.equal(setup.selected.runtimeMode, 'full-access');
+  assert.equal(setup.providers[2].canRunChildTask, false);
+  assert.equal(setup.providers[2].modelCount, 1);
+  assert.match(setup.providers[2].constraints.join(' '), /disabled.*not installed/);
+  assert.match(setup.readiness, /not authenticated readiness/);
+  assert.equal(setup.preferences.progressUpdates, false);
+  assert.doesNotMatch(JSON.stringify(setup), /catalog-secret|preference-secret|selection-secret|coordinator-secret|discovery-secret|apiKey|credentialId/);
+  assert.equal(f.calls.length, 0);
+});
+test('catalog and selected-runtime changes refresh setup without replaying the full role or unchanged catalog', t => {
+  const f = fixture(t);
+  const catalog = { ...discovery, checkedAt: '2026-10-18T00:00:00Z', providers: [{ providerInstanceId: 'grok', displayName: 'Grok', canRunChildTask: true, models: [{ id: 'grok-model', options: [] }] }] };
+  const selected = { ...coordinator, selection: '{"providerId":"grok","modelId":"grok-model","runtimeMode":"full-access"}' };
+  const first = f.engine.preparePrompt('first', project, 'Inspect.', catalog, selected);
+  assert.match(first.prompt, /persistent local head developer and project lead/);
+  assert.match(first.prompt, /T3 Code is the execution runtime/);
+  assert.match(first.prompt, /same Tot service when private access is configured/);
+  assert.equal(first.prompt.split('"providerCount":').length - 1, 1);
+  f.store.set('coordinator-context:coordinator', first.snapshot);
+  const refreshedTime = { ...catalog, checkedAt: '2026-10-18T00:01:00Z' };
+  const unchanged = f.engine.preparePrompt('next', project, 'Status?', refreshedTime, selected);
+  assert.equal(unchanged.snapshot.setup, first.snapshot.setup, 'refresh timestamp alone is not a catalog change');
+  assert.match(unchanged.prompt, /T3 setup unchanged/);
+  assert.doesNotMatch(unchanged.prompt, /"providerCount":|## Operating details/);
+  const changed = f.engine.preparePrompt('third', project, 'Continue.', { ...refreshedTime, providers: [...catalog.providers, { providerInstanceId: 'new-provider', displayName: 'New', canRunChildTask: false }] }, selected);
+  assert.notEqual(changed.snapshot.setup, first.snapshot.setup);
+  assert.equal(changed.snapshot.policy, first.snapshot.policy);
+  assert.match(changed.prompt, /T3 setup context changed/);
+  assert.match(changed.prompt, /new-provider/);
+  assert.doesNotMatch(changed.prompt, /## Operating details|"recentConversation":/);
+  const mode = f.engine.preparePrompt('fourth', project, 'Continue.', catalog, { ...selected, selection: '{"providerId":"grok","modelId":"grok-model","runtimeMode":"approval-required"}' });
+  assert.match(mode.prompt, /T3 setup context changed/);
+  assert.match(mode.prompt, /"runtimeMode":"approval-required"/);
+});
+test('large catalog setup is bounded and preserves selected model identity beyond its sample', t => {
+  const f = fixture(t);
+  const providers = Array.from({ length: 30 }, (_, i) => ({ providerInstanceId: 'provider-' + i, models: Array.from({ length: 60 }, (_, j) => ({ id: 'model-' + j })) }));
+  const setup = f.engine.setupContext({ ...discovery, providers }, { selection: '{"providerId":"provider-0","modelId":"model-59"}' });
+  assert.equal(setup.providerCount, 30); assert.equal(setup.providers.length, 16);
+  assert.equal(setup.providers[0].modelCount, 60); assert.equal(setup.providers[0].models.length, 6);
+  assert.ok(setup.providers[0].models.includes('model-59'));
+  assert.ok(JSON.stringify(setup).length < 8000);
+  const selectedOutside = f.engine.setupContext({ ...discovery, providers }, { selection: '{"providerId":"provider-29","modelId":"model-59"}' });
+  assert.equal(selectedOutside.providers[0].providerInstanceId, 'provider-29');
+  assert.ok(selectedOutside.providers[0].models.includes('model-59'));
+  const changed = f.engine.setupContext({ ...discovery, providers: providers.map((p, i) => i === 29 ? { ...p, models: [{ id: 'changed-hidden-model' }] } : p) });
+  assert.notEqual(setup.catalogHash, changed.catalogHash, 'omitted provider/model changes still invalidate the summary');
 });

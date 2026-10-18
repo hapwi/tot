@@ -162,10 +162,10 @@ export function SidebarProjects({ projects, activity, selectedProjectId, onSelec
     <>
       <Collapsible open={open} onOpenChange={setOpen} asChild>
         <SidebarGroup className="p-0 pt-3">
-          <SidebarGroupLabel asChild className="h-7 px-2 text-[11px] font-medium tracking-wide text-sidebar-foreground/55 uppercase">
+          <SidebarGroupLabel asChild className="h-7 px-2 text-xs font-medium text-sidebar-foreground/60">
             <CollapsibleTrigger className="group/label w-full rounded-md transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground max-md:h-9">
               <span>Projects</span>
-              <span className="ml-1.5 font-normal tracking-normal tabular-nums normal-case">{projects.length}</span>
+              <span className="ml-1.5 font-normal tabular-nums">{projects.length}</span>
               <ChevronRightIcon aria-hidden className="ml-auto transition-transform group-data-[state=open]/label:rotate-90" />
             </CollapsibleTrigger>
           </SidebarGroupLabel>

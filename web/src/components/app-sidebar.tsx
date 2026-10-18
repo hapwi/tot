@@ -1,6 +1,8 @@
-import { CalendarClockIcon, LayoutDashboardIcon, MessageSquareTextIcon, Settings2Icon } from 'lucide-react'
+import { CalendarClockIcon, GlobeIcon, LayoutDashboardIcon, MessageSquareTextIcon, Settings2Icon } from 'lucide-react'
 
-import { isConnected, type Agent, type Project, type TotState, type Work } from '@/lib/api'
+import { isConnected, terminalStatuses, type Agent, type TotState, type Work } from '@/lib/api'
+import { activeSurface, surfaces, type Surface, type WorkbenchState } from '@/lib/workbench'
+import { cn } from '@/lib/utils'
 import { Companion } from '@/components/companion'
 import { SidebarProjects, useProjectActivity } from '@/components/sidebar-projects'
 import {
@@ -9,6 +11,7 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -19,26 +22,43 @@ import {
 type AppSidebarProps = {
   state: TotState
   name: string
-  view: 'chat' | 'routines'
-  overviewOpen: boolean
-  onOverviewToggle: () => void
-  activeWork: Work | undefined
+  bench: WorkbenchState
+  /** False while a work-area surface covers the conversation. */
+  conversationShown: boolean
   live: boolean
   /** The shared T3 agents snapshot; without it only Tot's own active workers show. */
   agents?: Agent[]
-  /** The project whose details are open, if any. */
-  selectedProjectId?: string
-  onView: (view: 'chat' | 'routines') => void
+  onConversation: () => void
+  onOpen: (surface: Surface) => void
+  onToggle: (surface: Surface) => void
   onSettings: () => void
-  onProject: (project: Project) => void
 }
 
-export function AppSidebar({ state, name, view, overviewOpen, onOverviewToggle, agents, selectedProjectId, onView, onSettings, onProject }: AppSidebarProps) {
+const RECENT_SETTLED = 3
+
+/** Unfinished assignments first, then the few most recently settled; the conversation holds the rest. */
+function sidebarAssignments(work: Work[]) {
+  const open = work.filter(item => !terminalStatuses.has(item.status))
+  const settled = work.filter(item => terminalStatuses.has(item.status)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, RECENT_SETTLED)
+  return [...open, ...settled]
+}
+
+function assignmentTone(work: Work) {
+  if (work.error && !work.result) return 'failed'
+  if (work.execution?.phase === 'waiting' || work.status === 'waiting') return 'waiting'
+  if (!terminalStatuses.has(work.status)) return 'live'
+  return ['failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'].includes(work.status) ? 'failed' : 'done'
+}
+
+export function AppSidebar({ state, name, bench, conversationShown, agents, onConversation, onOpen, onToggle, onSettings }: AppSidebarProps) {
   const { isMobile, setOpenMobile } = useSidebar()
   const connected = isConnected(state)
   const projects = state.discovery?.projects ?? []
   const activity = useProjectActivity(agents, state.work)
   const runningTotal = [...activity.values()].reduce((sum, a) => sum + a.running + a.waiting, 0)
+  const current = bench.open ? activeSurface(bench) : null
+  const selectedProjectId = current?.kind === 'project' ? current.projectId : undefined
+  const assignments = sidebarAssignments(state.work)
 
   // The drawer gets out of the way once a choice is made; the desktop sidebar stays put.
   const choose = (action: () => void) => () => {
@@ -61,9 +81,8 @@ export function AppSidebar({ state, name, view, overviewOpen, onOverviewToggle, 
             <SidebarMenu className="gap-px">
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={view === 'chat'}
-                  aria-current={view === 'chat' ? 'page' : undefined}
-                  onClick={choose(() => onView('chat'))}
+                  isActive={conversationShown && !current}
+                  onClick={choose(onConversation)}
                   className="max-md:h-10"
                 >
                   <MessageSquareTextIcon />
@@ -73,10 +92,9 @@ export function AppSidebar({ state, name, view, overviewOpen, onOverviewToggle, 
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={overviewOpen}
-                  aria-expanded={overviewOpen}
-                  aria-controls="overview-panel"
-                  onClick={choose(onOverviewToggle)}
+                  isActive={current?.kind === 'overview'}
+                  aria-pressed={current?.kind === 'overview'}
+                  onClick={choose(() => onToggle(surfaces.overview()))}
                   disabled={!connected}
                   className="max-md:h-10"
                 >
@@ -92,14 +110,25 @@ export function AppSidebar({ state, name, view, overviewOpen, onOverviewToggle, 
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={view === 'routines'}
-                  aria-current={view === 'routines' ? 'page' : undefined}
-                  onClick={choose(() => onView('routines'))}
+                  isActive={current?.kind === 'routines'}
+                  aria-pressed={current?.kind === 'routines'}
+                  onClick={choose(() => onToggle(surfaces.routines()))}
                   disabled={!connected}
                   className="max-md:h-10"
                 >
                   <CalendarClockIcon />
                   <span>Routines</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  isActive={current?.kind === 'preview'}
+                  aria-pressed={current?.kind === 'preview'}
+                  onClick={choose(() => onToggle(surfaces.preview()))}
+                  className="max-md:h-10"
+                >
+                  <GlobeIcon />
+                  <span>Preview</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -109,10 +138,32 @@ export function AppSidebar({ state, name, view, overviewOpen, onOverviewToggle, 
       <div aria-hidden className="mx-3.5 h-px shrink-0 bg-sidebar-border" />
       <SidebarContent
         aria-label="Projects"
-        className="scroll-fade-y scrollbar-thin gap-0 overscroll-contain px-2 pb-3 [--scroll-fade-reveal:12px] [--scroll-fade-size:28px]"
+        className="scroll-fade-y gap-0 overscroll-contain px-2 pb-3 [--scroll-fade-reveal:12px] [--scroll-fade-size:28px]"
       >
+        {assignments.length > 0 && (
+          <SidebarGroup className="p-0 pt-3">
+            <SidebarGroupLabel className="h-7 px-2 text-xs font-medium text-sidebar-foreground/60">Assignments</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu className="gap-px">
+                {assignments.map(work => {
+                  const tone = assignmentTone(work)
+                  const selected = current?.kind === 'work' && current.workId === work.id
+                  return (
+                    <SidebarMenuItem key={work.id}>
+                      <SidebarMenuButton isActive={selected} aria-current={selected ? 'true' : undefined} onClick={choose(() => onOpen(surfaces.work(work.id)))}
+                        aria-label={`${work.request.split('\n')[0]}, ${work.status.replaceAll('_', ' ')}`} title={work.request} className="max-md:h-10 [&>span]:min-w-0">
+                        <span aria-hidden className="flex size-4 shrink-0 items-center justify-center"><span className={cn('tot-assignment-mark size-2 rounded-full', `tot-assignment-mark-${tone}`)} /></span>
+                        <span className={cn('truncate', tone === 'done' && 'text-sidebar-foreground/65')}>{work.request.split('\n')[0]}</span>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
         {projects.length ? (
-          <SidebarProjects projects={projects} activity={activity} selectedProjectId={selectedProjectId} onSelect={(project) => choose(() => onProject(project))()} />
+          <SidebarProjects projects={projects} activity={activity} selectedProjectId={selectedProjectId} onSelect={(project) => choose(() => onOpen(surfaces.project(project.id)))()} />
         ) : (
           <p className="px-2 py-4 text-[13px] leading-relaxed text-muted-foreground">
             {connected ? 'No projects authorized yet. Projects you allow in T3 appear here.' : 'Connect T3 to see your projects.'}
