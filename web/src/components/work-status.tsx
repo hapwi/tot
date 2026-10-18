@@ -50,8 +50,11 @@ type WorkNoticeProps = {
 /** One line, shown only when work needs the user: an error or a question waiting in T3. */
 export function WorkNotice({ work, name, onError }: WorkNoticeProps) {
   const [busy, setBusy] = useState(false)
-  const waiting = work.status === 'waiting'
-  if (!work.error && !waiting) return null
+  const waiting = work.execution?.phase === 'waiting'
+  const reportPending = work.status === 'waiting_for_workers' && work.execution?.phase === 'idle'
+  const unknown = work.execution?.phase === 'unknown'
+  if (!work.error && !waiting && !reportPending && !unknown) return null
+  const detail = waiting ? 'A response is needed.' : reportPending ? 'Execution has ended.' : work.error
 
   async function reconcile() {
     setBusy(true)
@@ -68,8 +71,8 @@ export function WorkNotice({ work, name, onError }: WorkNoticeProps) {
     <div role="status" className="flex items-center gap-2 rounded-xl border bg-card/80 py-1.5 pr-1.5 pl-3 text-sm">
       {waiting ? <HandIcon className="size-4 shrink-0 text-primary" /> : <AlertCircleIcon className="size-4 shrink-0 text-destructive" />}
       <p className="min-w-0 flex-1 truncate" title={work.error ?? undefined}>
-        <span className="font-medium">{workHeadline(work, name)}</span>
-        <span className="text-muted-foreground"> · {waiting ? 'Answer it in T3, then reconcile.' : work.error}</span>
+        <span className="font-medium">{reportPending ? 'Work finished; completion update pending' : unknown ? 'Verifying saved work status' : workHeadline(work, name)}</span>
+        {detail && <span className="text-muted-foreground"> · {detail}</span>}
       </p>
       <Button variant="ghost" size="xs" disabled={busy} onClick={reconcile}>
         {busy ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}

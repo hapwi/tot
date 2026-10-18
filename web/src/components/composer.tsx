@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from 'lucide-react'
 
 import { post, type ReplyScope, type Agent, type Photo, type TotState, type Work } from '@/lib/api'
@@ -290,6 +290,28 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     else localStorage.removeItem(DRAFT_KEY)
   }
 
+  const compact = composerCompact(focused, draft, photos, replyTo)
+  // Without field-sizing support a textarea stays one row; size it to its content within the CSS bounds.
+  useLayoutEffect(() => {
+    const input = ref.current
+    if (!input || getComputedStyle(input).getPropertyValue('field-sizing') === 'content') return
+    const measure = () => {
+      input.style.flexBasis = 'auto'
+      input.style.height = 'auto'
+      input.style.height = `${input.scrollHeight}px`
+    }
+    let width = input.getBoundingClientRect().width
+    measure()
+    const observer = new ResizeObserver(() => {
+      const nextWidth = input.getBoundingClientRect().width
+      if (nextWidth === width) return
+      width = nextWidth
+      measure()
+    })
+    observer.observe(input)
+    return () => observer.disconnect()
+  }, [draft, compact])
+
   const clearReplyRef = useRef(onClearReply)
   useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
   useEffect(() => {
@@ -368,15 +390,22 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   return (
     <form
       data-chat-composer-form
-      data-compact={composerCompact(focused, draft, photos, replyTo)}
+      data-compact={compact}
       className="tot-composer-form pointer-events-auto"
       onFocusCapture={() => setFocused(true)}
       onBlurCapture={event => {
         const form = event.currentTarget
         requestAnimationFrame(() => {
           const target = document.activeElement
+          // Switching windows or apps is not a click-away; focus returns to the editor.
+          if (!document.hasFocus()) return
           if (!form.contains(target) && !(target instanceof Element && target.closest('[role=dialog], [role=menu], [role=listbox]'))) setFocused(false)
         })
+      }}
+      // Pressing the composer's own padding or toolbar gaps keeps the editor's focus, so a held
+      // pointer cannot collapse the composer and move the target before release.
+      onMouseDown={event => {
+        if (event.button === 0 && !(event.target as Element).closest('textarea, input, button, a, [tabindex], [role=button], [role=combobox], [role=menuitem], [role=option]')) event.preventDefault()
       }}
       onSubmit={submit}
       onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) setDragging(true) }}

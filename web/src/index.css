@@ -18,9 +18,9 @@
 }
 .dark .tot-composer-main[data-slot="input-group"] { border-color: rgb(255 255 255 / 7%); box-shadow: none; }
 .tot-composer-models [aria-label="Composer settings"] { height: 1.75rem; width: 1.75rem; }
-.tot-composer-editor { transition: min-height 140ms ease; }
+/* Rest and active geometry switch in one layout, as in T3: animating min-height resized the
+   overlay every frame, and each frame re-rendered the shell to move the timeline inset. */
 .tot-composer-form[data-compact="true"] .tot-composer-editor { min-height: 2.5rem; padding-top: 0.75rem; padding-bottom: 0.25rem; }
-@media (prefers-reduced-motion: reduce) { .tot-composer-editor { transition: none; } }
 
 @theme inline {
     --font-heading: var(--font-sans);
@@ -174,13 +174,25 @@
   }
   .tot-conversation-start { height: calc(7rem + var(--tot-safe-top)); }
   .tot-response-action { opacity: 1; }
+  /* Reply affordances reveal by opacity only, so hovering never reflows the reading column. */
   @media (hover: hover) and (pointer: fine) {
+    .tot-response-action, .tot-update-action { transition: opacity 120ms ease; }
     .tot-response-action { opacity: 0; }
     .tot-response:hover .tot-response-action,
     .tot-response:focus-within .tot-response-action { opacity: 1; }
     .tot-update-action { opacity: 0; }
     .tot-response-update:hover .tot-update-action,
     .tot-response-update:focus-within .tot-update-action { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) { .tot-response-action, .tot-update-action { transition: none; } }
+  /* With a fine pointer and room beside the bounded reading column, the exact-update reply sits
+     next to its update as an icon instead of reserving a row under every update. */
+  .tot-response { container-type: inline-size; }
+  @media (hover: hover) and (pointer: fine) {
+    @container (min-width: 44rem) {
+      .tot-update-action-aside { position: absolute; left: 100%; bottom: 0; margin: 0 0 0 0.375rem; min-height: 1.75rem; padding-inline: 0.375rem; }
+      .tot-update-action-aside .tot-update-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    }
   }
 }
 

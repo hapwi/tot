@@ -60,6 +60,7 @@ export type Preferences = {
 export type VisualArtifact = { id: string; itemId?: string; attachmentId?: string; runId?: string; position?: number; title: string; height: number; heights?: [number, number][] }
 export type ReplyScope = { kind: 'message'; messageId: string } | { kind: 'group'; messageId: string; workId: string }
 export type ChatMessage = {
+  delivery?: { phase: 'sending' | 'accepted' | 'unconfirmed'; delivery?: string; reason?: string | null; error?: string } | null
   localDelivery?: 'sending' | 'unconfirmed' | 'accepted'
   localError?: string
   localRequestId?: string
@@ -165,6 +166,7 @@ export type HapstackInfo = {
 export type AgentsResponse = { checkedAt: string; agents: Agent[]; paused?: Agent[]; errors: { projectId: string; message: string }[] }
 export type Activity = { type?: string; status?: string; title: string; text?: string; itemId?: string }
 export type Work = {
+  execution?: import('../../../src/work-execution').WorkExecution
   id: string
   project_id?: string | null
   request: string
@@ -191,7 +193,23 @@ export type Connection = {
   scope?: string
 } | null
 export type LocalExecutable = { name: string; installed: boolean }
+export type ReleaseEvent = {
+  id: string
+  workId: string
+  projectId: string
+  projectTitle: string
+  version: string
+  status: 'shipped'
+  shippedAt: string
+  summary: string
+  changes: string[]
+  checks: string[]
+  repositoryUrl: string
+  commit: string
+  commitUrl: string
+}
 export type TotState = {
+  releases?: ReleaseEvent[]
   pendingInputs?: PendingInput[]
   pullRequests?: PullRequest[]
   connection: Connection
@@ -231,7 +249,7 @@ export type Overview = {
   limits: string
 }
 
-export const terminalStatuses = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'])
+export const terminalStatuses = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
 
 export const defaultPreferences: Preferences = { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [] }
 

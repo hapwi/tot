@@ -102,7 +102,16 @@ export function workerAssignments(items) {
     if (item.type !== 'dynamic_tool') continue;
     try {
       const tool = JSON.parse(item.text);
-      if (/(?:^|__|\.)(delegate_task|t3_thread_launch|create_threads|t3_thread_send)$/.test(tool.toolName)) output(tool.output);
+      const accepted = /(?:^|__|\.)(delegate_task|t3_thread_launch|create_threads|t3_thread_send)$/;
+      function envelope(value, depth = 0) {
+        if (depth > 8 || value == null) return;
+        if (typeof value === 'string') { try { envelope(JSON.parse(value), depth + 1); } catch {} return; }
+        if (Array.isArray(value)) { for (const part of value) envelope(part, depth + 1); return; }
+        if (typeof value !== 'object') return;
+        if (accepted.test(value.toolName ?? '')) output(value.output);
+        else for (const key of ['output', 'content', 'text', 'structuredContent', 'result']) if (value[key]) envelope(value[key], depth + 1);
+      }
+      envelope(tool);
     } catch {}
   }
   return [...ids].map(threadId => assignments.get(threadId) ?? { threadId });

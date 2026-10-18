@@ -3,7 +3,10 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { workExecution } from './work-execution.ts';
 import { Store } from './store.js';
+import { registerWorkerReference } from './work-references.js';
+import { recordRelease, releaseEvents } from './releases.js';
 import { T3, localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
@@ -60,9 +63,9 @@ function state() {
     selection: saved ? { ...selectedModel, options: selectedOptions, runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null, discovery, local: localExecutables(), hapstack: hapstackUpdates.view(),
     preferences: { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }) },
     t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null, connectionError: store.get('connectionError'),
-    messages: messages.sort((a, b) => a.created_at.localeCompare(b.created_at)).map(message => ({ ...message, reply_to_message_id: store.get(`message-reply:${message.id}`), reply_to: store.get(`message-reply-target:${message.id}`), response_event_at: store.get(`message-final:${message.id}`)?.eventAt ?? null, run_id: store.get(`message-source:${message.id}`)?.runId ?? null, streaming: store.get(`message-source:${message.id}`)?.streaming ?? message.streaming ?? false, artifacts: messageArtifacts(store, message), photos: store.get(`message-photos:${message.id}`, []).map(id => store.get(`photo:${id}`)).filter(Boolean).map(photoView) })),
-    work: store.all('work', '1 ORDER BY created_at DESC').map(({ prompt, credential_id, ...w }) => ({ ...w, outcome: store.get('queue', []).find(item => item.workId === w.id) ?? null, usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, activity: JSON.parse(w.activity), workers: store.get(`workers:${w.id}`, []) })),
-    pendingInputs: pendingInputs.view(), pullRequests: store.get('pull-request-cards', []), knowledge: store.all('knowledge'), dataDir };
+    messages: messages.sort((a, b) => a.created_at.localeCompare(b.created_at)).map(message => ({ ...message, delivery: message.role === 'user' && message.work_id ? store.get(`send-intent:${message.work_id}`) : null, reply_to_message_id: store.get(`message-reply:${message.id}`), reply_to: store.get(`message-reply-target:${message.id}`), response_event_at: store.get(`message-final:${message.id}`)?.eventAt ?? null, run_id: store.get(`message-source:${message.id}`)?.runId ?? null, streaming: store.get(`message-source:${message.id}`)?.streaming ?? message.streaming ?? false, artifacts: messageArtifacts(store, message), photos: store.get(`message-photos:${message.id}`, []).map(id => store.get(`photo:${id}`)).filter(Boolean).map(photoView) })),
+    work: store.all('work', '1 ORDER BY created_at DESC').map(({ prompt, credential_id, ...w }) => ({ ...w, execution: workExecution({ ...w, workers: store.get(`workers:${w.id}`, []) }, store.get(`run-state:${w.id}`)), outcome: store.get('queue', []).find(item => item.workId === w.id) ?? null, usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, activity: JSON.parse(w.activity), workers: store.get(`workers:${w.id}`, []) })),
+    releases: releaseEvents(store, c?.environmentId), pendingInputs: pendingInputs.view(), pullRequests: store.get('pull-request-cards', []), knowledge: store.all('knowledge'), dataDir };
 }
 function json(res, status, value) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
 async function body(req) {
@@ -132,6 +135,8 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === '/api/message') return json(res, 202, await engine.submit(input.text, input.id, input.photos ?? [], input.replyTo ?? input.replyToMessageId ?? null));
       if (url.pathname === '/api/steer') { await engine.steer(input.workId, input.text, input.id); return json(res, 202, { ok: true }); }
+      if (url.pathname === '/api/work/reference') { const worker = await registerWorkerReference(store, t3, input); engine.recover(); notify(); return json(res, 200, worker); }
+      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); notify(); return json(res, 200, release); }
       if (url.pathname === '/api/reconcile') { engine.recover(); return json(res, 202, { ok: true }); }
       if (url.pathname === '/api/interrupt') {
         const status = await engine.stop(input.workId, input.runId); return json(res, 200, { status: status === 'waiting' ? 'pending' : 'confirmed' });

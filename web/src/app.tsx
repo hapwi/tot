@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { LayoutGridIcon, XIcon } from 'lucide-react'
 
 import { getJson, isConnected, terminalStatuses, type Agent, type AgentsResponse, type ChatMessage, type Overview as OverviewData, type Project } from '@/lib/api'
@@ -28,6 +29,8 @@ import { setupStage } from '@/lib/setup-stage'
 import { WorkNotice } from '@/components/work-status'
 import { cn } from '@/lib/utils'
 
+import { hasLiveExecution, isExecuting, isAgentExecuting } from '../../src/work-execution'
+
 type View = 'chat' | 'routines'
 const REPLY_KEY = 'tot:replyTo'
 
@@ -40,8 +43,8 @@ type ShellState = NonNullable<ReturnType<typeof useTotState>['state']>
 function shellFrame(state: ShellState, nickname: string, ui: { settingsOpen: boolean; project: Project | null; agentView: Agent | null; overviewMode: OverviewPanelMode; view: View }) {
   const name = nickname.trim() || 'Tot'
   const stage = setupStage(state)
-  const activeWork = state.work.find((work) => !terminalStatuses.has(work.status) && work.status !== 'queued') ?? state.work.find(work => work.status === 'queued')
-  const latestWork = activeWork ?? state.work.find((work) => work.error && !work.result)
+  const activeWork = state.work.find(hasLiveExecution)
+  const latestWork = activeWork ?? state.work.find((work) => !terminalStatuses.has(work.status) || (work.error && !work.result))
   const blocked = stage === 'connect' ? 'Connect T3 to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null
   const showWelcome = stage !== 'ready' || state.messages.length === 0
   const blockIdle = ui.settingsOpen || Boolean(ui.project) || Boolean(ui.agentView) || ui.overviewMode !== 'closed' || ui.view !== 'chat' || !isConnected(state)
@@ -63,11 +66,11 @@ function shellHeading(view: View, agentView: Agent | null, name: string) {
 }
 
 function companionWorking(activeWork: ShellState['work'][number] | undefined, agentCount: number) {
-  return Boolean(activeWork) || agentCount > 0
+  return Boolean(activeWork && isExecuting(activeWork)) || agentCount > 0
 }
 
 function visibleAgentCount(data: AgentsResponse | null | undefined) {
-  return data?.agents.length ?? 0
+  return data?.agents.filter(isAgentExecuting).length ?? 0
 }
 
 function listedAgents(data: AgentsResponse | null | undefined) {
@@ -130,11 +133,13 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: Non
   const composerOverlay = useRef<HTMLDivElement>(null)
   const [composerInset, setComposerInset] = useState(0)
   // T3 ChatView measures the overlay; the timeline reserves only its actual footprint.
+  // The observer runs after layout and before paint; committing synchronously keeps the timeline
+  // footer and its scroll-to-end in the same frame as the composer's new geometry.
   useEffect(() => {
     const node = composerOverlay.current
     if (!node || view !== 'chat' || agentView) return
     const measure = () => setComposerInset(Math.ceil(node.getBoundingClientRect().height))
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(() => flushSync(measure))
     observer.observe(node); measure()
     return () => observer.disconnect()
   }, [view, agentView])

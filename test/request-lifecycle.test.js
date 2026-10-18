@@ -74,26 +74,26 @@ test('ordinary T3 dotted tool names establish workers, user text never does', ()
   assert.deepEqual(workerReferences([{ ...ordinary, type: 'user_message' }]), []);
 });
 
-test('a conversational followup yields only the coordinator turn while project work keeps running', async t => {
+test('a conversational followup dispatches without interrupting the active coordinator or its project worker', async t => {
   const f = fixture(t), a = 'yield-request-aaaaa', b = 'yield-question-bbbb';
   await f.engine.submit('Implement A.', a); await f.start(a);
   f.runs.set(`run-${a}`, { status: 'running', items: [ordinary, message('progress', 'A is working.')] });
   await f.engine.readWork(f.engine.work(a));
   await f.engine.submit('Who are you?', b);
   assert.equal(await f.engine.yieldForConversation(f.engine.work(b)), true);
-  assert.equal(f.engine.work(a).status, 'waiting_for_workers');
+  assert.equal(f.engine.work(a).status, 'running');
   assert.equal(f.store.get(`workers:${a}`)[0].status, 'running');
-  assert.equal(await f.engine.readWork(f.engine.work(a)), 'waiting_for_workers');
-  assert.deepEqual(f.calls.filter(c => c.name === 't3_thread_interrupt').map(c => [c.args.threadId, c.args.runId]), [['coordinator', `run-${a}`]]);
+  assert.equal(await f.engine.readWork(f.engine.work(a)), 'running');
+  assert.equal(f.calls.filter(c => c.name === 't3_thread_interrupt').length, 0);
   await f.start(b); f.runs.set(`run-${b}`, { status: 'completed', items: [message('answer', 'A real model response is represented here by the test fixture.')] });
   await f.engine.readWork(f.engine.work(b));
   assert.equal(f.engine.work(b).status, 'completed');
   f.reopen(); await f.engine.readWork(f.engine.work(a));
-  assert.equal(f.calls.filter(c => c.name === 't3_thread_interrupt').length, 1);
+  assert.equal(f.calls.filter(c => c.name === 't3_thread_interrupt').length, 0);
   assert.equal(f.engine.work(a).result, null);
 });
 
-test('a question can interrupt only coordinator result assembly and the original result resumes afterwards', async t => {
+test('a question leaves coordinator result assembly intact while its own durable input is dispatched', async t => {
   const f = fixture(t), a = 'assembly-original-aa', b = 'assembly-question-b';
   await f.engine.submit('Implement A.', a); await f.start(a);
   f.runs.set(`run-${a}`, { status: 'completed', items: [ordinary] }); await f.engine.readWork(f.engine.work(a));
@@ -106,7 +106,8 @@ test('a question can interrupt only coordinator result assembly and the original
   assert.equal(f.engine.work(a).run_id, assembling, 'no result requeue ahead of the new question');
   await f.start(b); f.runs.set(`run-${b}`, { status: 'completed', items: [message('answer-now', 'Fixture answer while A remains owned.')] }); await f.engine.readWork(f.engine.work(b));
   await f.engine.readWork(f.engine.work(a));
-  assert.notEqual(f.engine.work(a).run_id, assembling);
+  assert.equal(f.engine.work(a).run_id, assembling);
+  assert.equal(f.calls.filter(c => c.name === 't3_thread_interrupt').length, 0);
   assert.equal(f.calls.filter(c => c.name === 't3_thread_launch').length, 1);
   assert.ok(f.store.all('messages').some(m => m.text === 'I have the project result.'));
 });
@@ -199,6 +200,42 @@ test('an archived coordinator is reopened for completion delivery without a new 
   assert.equal(archived, false);
   assert.ok(f.engine.work(id).run_id.startsWith('run-tot-workers-'));
   assert.equal(f.calls.filter(c => c.name === 't3_thread_launch').length, 1);
+});
+
+test('stale archived state recovers intake and sends on the existing coordinator after restart', async t => {
+  const f = fixture(t), id = 'stale-archive-request';
+  await f.engine.submit('Continue the saved request.', id);
+  const threadId = await f.engine.ensureThread(f.engine.work(id));
+  f.engine.update(id, { thread_id: threadId });
+  f.reopen();
+  const call = f.t3.call;
+  f.t3.call = async (name, args) => {
+    if (name === 't3_thread_organize') throw new Error(`Thread ${args.threadId} is not archived.`);
+    return call(name, args);
+  };
+  f.store.set(`coordinator-archived:${threadId}`, true);
+  assert.equal(await f.engine.ensureThread(f.engine.work(id)), threadId);
+  assert.equal(f.store.get(`coordinator-archived:${threadId}`), false);
+  f.store.set(`coordinator-archived:${threadId}`, true);
+  await f.engine.reconcileSend(f.engine.work(id));
+  assert.equal(f.store.get(`coordinator-archived:${threadId}`), false);
+  assert.equal(f.engine.work(id).run_id, `run-${id}`);
+  f.store.set(`coordinator-archived:${threadId}`, true);
+  await f.engine.sendCoordinator(threadId, { message: 'Worker completion.', clientRequestId: 'stable-completion' });
+  assert.equal(f.store.get(`coordinator-archived:${threadId}`), false);
+  assert.equal(f.calls.filter(c => c.name === 't3_thread_launch').length, 1);
+  assert.deepEqual(f.calls.filter(c => c.name === 't3_thread_send').map(c => c.args.clientRequestId), [id, 'stable-completion']);
+});
+
+test('unarchive failures keep saved state and prevent sends', async t => {
+  const f = fixture(t);
+  for (const message of ['T3 authorization expired.', 'Thread other is not archived.', 'Thread coordinator does not exist.']) {
+    f.store.set('coordinator-archived:coordinator', true);
+    f.t3.call = async () => { throw new Error(message); };
+    await assert.rejects(f.engine.sendCoordinator('coordinator', { message: 'Continue.', clientRequestId: 'saved-request' }), { message });
+    assert.equal(f.store.get('coordinator-archived:coordinator'), true);
+  }
+  assert.equal(f.calls.filter(c => c.name === 't3_thread_send').length, 0);
 });
 
 test('A survives new B, committed progress persists, ordinary worker completion wakes A exactly once across restart', async t => {

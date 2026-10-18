@@ -1,0 +1,49 @@
+import { workerAssignments } from './agents.js';
+
+export async function registerWorkerReference(store, t3, input) {
+  const work = store.all('work', 'id=?', input.workId)[0];
+  const environmentId = t3.connection()?.environmentId;
+  if (!work || !environmentId || store.get(`work-environment:${work.id}`) !== environmentId) throw new Error('This assignment belongs to another or unverified environment.');
+  if (store.get(`stop:${work.id}`)) throw new Error('The user stopped this assignment. A handoff cannot resume it.');
+  if (input.stage != null && input.stage !== 'release') throw new Error('Unknown handoff stage.');
+  if (![input.itemId, input.coordinatorRunId, input.threadId, input.runId].every(value => typeof value === 'string' && value.length)) throw new Error('Provide the exact accepted handoff item and run identities.');
+  const source = await t3.call('t3_thread_read', { threadId: work.thread_id, itemId: input.itemId, maxCharsPerItem: 12000 });
+  const coordinator = store.all('coordinators', 'id=?', work.coordinator_id)[0];
+  if (source.thread.projectId !== coordinator?.project_id) throw new Error('The handoff source changed workspace.');
+  let item = source.items.find(item => item.itemId === input.itemId);
+  if (!item || item.runId !== input.coordinatorRunId || item.type !== 'dynamic_tool') throw new Error('No server-produced handoff exists in that coordinator run.');
+  let offset = item.nextTextOffset;
+  while (offset != null) {
+    if (item.text.length > 500000) throw new Error('Handoff receipt is too large.');
+    const page = await t3.call('t3_thread_read', { threadId: work.thread_id, itemId: input.itemId, textOffset: offset, maxCharsPerItem: 12000 });
+    const part = page.items.find(part => part.itemId === input.itemId);
+    if (!part || part.nextTextOffset === offset) throw new Error('Incomplete handoff receipt.');
+    item = { ...item, text: item.text + (part.text ?? '') }; offset = part.nextTextOffset;
+  }
+  const reference = workerAssignments([item]).find(reference => reference.threadId === input.threadId && reference.runId === input.runId);
+  if (!reference || reference.threadId === work.thread_id) throw new Error('The tool did not accept this exact worker run.');
+  const data = await t3.call('t3_thread_read', { threadId: reference.threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
+  const project = store.get('discovery')?.projects.find(project => project.id === data.thread.projectId);
+  if (!project || (work.project_id !== '__workspace__' && work.project_id !== project.id)) throw new Error('The worker is outside this assignment’s authorized project scope.');
+  const run = data.recentRuns?.find(run => run.runId === reference.runId) ?? await t3.call('t3_thread_wait', { threadId: reference.threadId, runId: reference.runId, timeoutMs: 1 });
+  if (!run?.status) throw new Error('The exact worker run could not be verified.');
+  const worker = { ...reference, environmentId, originRunId: input.coordinatorRunId, sourceItemId: input.itemId, projectId: project.id, projectTitle: project.title,
+    title: data.thread.title, providerInstanceId: data.thread.providerInstanceId, model: run.model ?? data.thread.model, status: run.status, startedAt: run.startedAt, completedAt: run.completedAt };
+  const previousOutcome = store.get('queue', []).find(entry => entry.workId === work.id);
+  store.transaction(() => {
+    if (store.get(`stop:${work.id}`) || store.get(`work-environment:${work.id}`) !== t3.connection()?.environmentId) throw new Error('The assignment stopped or changed environment during verification.');
+    if (input.stage === 'release') store.set(`release-required:${work.id}`, true);
+    const saved = store.get(`workers:${work.id}`, []);
+    const previous = saved.find(worker => worker.threadId === reference.threadId && worker.runId === reference.runId);
+    if (!previous) {
+      store.set(`workers:${work.id}`, [...saved, worker]);
+      store.set(`waiting-workers:${work.id}:${work.run_id}`, true);
+      store.put('work', { ...store.all('work', 'id=?', work.id)[0], status: 'waiting_for_workers', result: null, error: null, updated_at: new Date().toISOString() });
+      const queue = store.get('queue', []), entry = queue.find(entry => entry.workId === work.id);
+      if (entry) { entry.status = 'running'; entry.updatedAt = new Date().toISOString(); entry.completion = null; entry.evidence = 'A verified next-stage handoff is tracked.'; entry.blockKind = null; store.set('queue', queue); }
+    }
+    store.set(`work-runs:${work.id}`, [...new Set([...store.get(`work-runs:${work.id}`, []), work.run_id, input.coordinatorRunId].filter(Boolean))]);
+    if (!store.get(`handoff:${work.id}:${input.itemId}`)) store.set(`handoff:${work.id}:${input.itemId}`, { ...input, environmentId, previousResult: work.result, previousOutcome, recordedAt: new Date().toISOString() });
+  });
+  return worker;
+}

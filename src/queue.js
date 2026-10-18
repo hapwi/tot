@@ -6,15 +6,30 @@ export function validateScope(store, projectId) {
   if (projectId !== '__workspace__' && !store.get('discovery')?.projects.some(p => p.id === projectId)) throw new Error('Choose an authorized project.');
 }
 
+export function scopedAssessment(text, workId) {
+  const values = [...text.matchAll(/<tot-outcome\b([^>]*)>([\s\S]*?)<\/tot-outcome>/g)].filter(([, attrs]) => /\bwork-id="([^"]+)"/.exec(attrs)?.[1] === workId);
+  if (values.length !== 1) return null;
+  const status = /\bstatus="(completed|blocked|failed)"/.exec(values[0][1])?.[1];
+  return status ? { status, evidence: values[0][2].trim() } : null;
+}
+
 export function finishQueuedWork(store, workId, runStatus, text) {
   const queue = store.get('queue', []); const item = queue.find(item => item.workId === workId);
   if (!item || done.has(item.status)) return text;
-  const match = /<tot-outcome status="(completed|blocked|failed)">([\s\S]*?)<\/tot-outcome>/.exec(text);
-  const responseOnly = item.kind === 'request' && !store.get(`workers:${workId}`, []).length;
-  const status = runStatus === 'completed' ? match?.[1] ?? (responseOnly ? 'completed' : 'blocked') : runStatus === 'failed' ? 'failed' : 'blocked';
+  const shared = store.get(`assessment-scope:${workId}`, []).length > 1;
+  const assessments = [...text.matchAll(/<tot-outcome\b([^>]*)>([\s\S]*?)<\/tot-outcome>/g)].map(([, attributes, evidence]) => ({
+    workId: /\bwork-id="([^"]+)"/.exec(attributes)?.[1],
+    status: /\bstatus="(completed|blocked|failed)"/.exec(attributes)?.[1], evidence,
+  }));
+  const selected = assessments.filter(value => value.workId === workId || (!value.workId && !shared));
+  const assessment = selected.length === 1 && selected[0].status ? selected[0] : null;
+  const responseOnly = item.kind === 'request' && !shared && !store.get(`workers:${workId}`, []).length;
+  let status = runStatus === 'completed' ? assessment?.status ?? (responseOnly ? 'completed' : 'blocked') : runStatus === 'failed' ? 'failed' : 'blocked';
+  const missingRelease = status === 'completed' && store.get(`release-required:${workId}`) && !store.get('release-events', []).some(release => release.workId === workId);
+  if (missingRelease) status = 'blocked';
   item.status = status;
-  item.completion = match ? 'assessed_outcome' : responseOnly ? 'coordinator_response' : 'unassessed_outcome';
-  item.evidence = match?.[2]?.trim().slice(0, 6000) || (runStatus === 'completed' ? 'The run ended without a completion assessment. The outcome remains unfinished.' : `The T3 run ${runStatus}.`);
+  item.completion = assessment ? 'assessed_outcome' : responseOnly ? 'coordinator_response' : 'unassessed_outcome';
+  item.evidence = missingRelease ? 'The shipment remains unfinished until its release receipt is verified and delivered.' : assessment?.evidence?.trim().slice(0, 6000) || (runStatus === 'completed' ? 'The run ended without a completion assessment. The outcome remains unfinished.' : `The T3 run ${runStatus}.`);
   item.blockKind = status === 'blocked' ? 'outcome' : null; item.updatedAt = stamp();
   store.set('queue', queue);
   return text.replace(/<tot-outcome\b[^>]*>[\s\S]*?<\/tot-outcome>/g, '').trim();
