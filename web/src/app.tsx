@@ -39,7 +39,7 @@ import { setupStage } from '@/lib/setup-stage'
 import { WorkNotice } from '@/components/work-status'
 import { cn } from '@/lib/utils'
 
-import { hasLiveExecution, isExecuting, isAgentExecuting } from '../../src/work-execution'
+import { hasLiveExecution, isAgentExecuting, isTotWorking } from '../../src/work-execution'
 
 const IDLE_MS = 15 * 60 * 1000
 // Every floating header control shares one size and icon size on both sides.
@@ -55,10 +55,6 @@ function shellFrame(state: ShellState, nickname: string) {
   const blocked = stage === 'connect' ? 'Connect T3 to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null
   const showWelcome = stage !== 'ready' || state.messages.length === 0
   return { name, stage, activeWork, latestWork, blocked, showWelcome }
-}
-
-function companionWorking(activeWork: ShellState['work'][number] | undefined, agentCount: number) {
-  return Boolean(activeWork && isExecuting(activeWork)) || agentCount > 0
 }
 
 function listedAgents(data: AgentsResponse | null | undefined) {
@@ -240,7 +236,8 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: She
   }
 
   const agents = listedAgents(agentSnapshot.data)
-  const agentCount = agentSnapshot.data?.agents.filter(isAgentExecuting).length ?? 0
+  // One derived activity value drives both the header companion and the chat's working line.
+  const working = connected && isTotWorking(state.work, agentSnapshot.data?.agents)
   const projects = discoveredProjects(state)
   const openWork = (workId: string) => open(surfaces.work(workId))
 
@@ -302,8 +299,8 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: She
       />
       <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <ShellHeader name={name} showWelcome={showWelcome} activeWork={activeWork} agentCount={agentCount} connected={connected} bench={bench} dispatch={dispatch} onOverview={() => open(surfaces.overview())} />
-          <ShellStage covered={overlay} showWelcome={showWelcome} state={state} name={name} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} refresh={refresh} suggest={suggest} onOpenWork={openWork} />
+          <ShellHeader name={name} showWelcome={showWelcome} working={working} connected={connected} bench={bench} dispatch={dispatch} onOverview={() => open(surfaces.overview())} />
+          <ShellStage covered={overlay} showWelcome={showWelcome} state={state} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} refresh={refresh} suggest={suggest} onOpenWork={openWork} />
           <ShellComposerDock composerOverlay={composerOverlay} state={state} notice={notice} onDismissNotice={() => setNotice(null)} latestWork={latestWork} stage={stage} name={name} showNotice={showNotice} refresh={refresh} agentSnapshot={agentSnapshot} onOpenAgent={agent => open(surfaces.agent(agent))} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} activeWork={activeWork} blocked={blocked} sendMessage={sendMessage} onSubmitted={() => scrollToEndRef.current?.()} replyTo={replyTo} onClearReply={clearReply} />
           {overlay && current && (
             <WorkbenchPanel state={bench} dispatch={dispatch} overlay narrow={narrow} composerInset={composerInset} describe={describe} onReturnToComposer={returnToComposer}>
@@ -353,11 +350,10 @@ function OverviewSurface({ data, loading, error, auto, onRefresh }: { data: Over
   )
 }
 
-function ShellHeader({ name, showWelcome, activeWork, agentCount, connected, bench, dispatch, onOverview }: {
+function ShellHeader({ name, showWelcome, working, connected, bench, dispatch, onOverview }: {
   name: string
   showWelcome: boolean
-  activeWork: ShellState['work'][number] | undefined
-  agentCount: number
+  working: boolean
   connected: boolean
   bench: WorkbenchState
   dispatch: Dispatch<WorkbenchAction>
@@ -371,7 +367,7 @@ function ShellHeader({ name, showWelcome, activeWork, agentCount, connected, ben
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
-        <Companion className="size-16" mood={companionWorking(activeWork, agentCount) ? 'working' : 'idle'} />
+        <Companion className="size-16" mood={working ? 'working' : 'idle'} />
         <span className="-mt-0.5 text-xs font-medium tracking-tight">{name}</span>
       </div>
       <div className="ml-auto flex items-center gap-2">
@@ -398,11 +394,12 @@ function ShellHeader({ name, showWelcome, activeWork, agentCount, connected, ben
   )
 }
 
-function ShellStage({ covered, showWelcome, state, name, scrollToEndRef, reply, retryMessage, showNotice, composerInset, refresh, suggest, onOpenWork }: {
+function ShellStage({ covered, showWelcome, state, name, working, scrollToEndRef, reply, retryMessage, showNotice, composerInset, refresh, suggest, onOpenWork }: {
   covered: boolean
   showWelcome: boolean
   state: ShellState
   name: string
+  working: boolean
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>
   reply: (message: ChatMessage, kind?: 'message' | 'group') => void
   retryMessage: ReturnType<typeof useTotState>['retryMessage']
@@ -422,7 +419,7 @@ function ShellStage({ covered, showWelcome, state, name, scrollToEndRef, reply, 
         </div>
       ) : (
         <div className="absolute inset-0 flex min-h-0 flex-col">
-          <Conversation state={state} name={name} scrollToEndRef={scrollToEndRef} onReply={reply} onOpenWork={onOpenWork} onRetryMessage={id => void retryMessage(id).catch(error => showNotice(error.message))} composerInset={composerInset} />
+          <Conversation state={state} name={name} working={working} scrollToEndRef={scrollToEndRef} onReply={reply} onOpenWork={onOpenWork} onRetryMessage={id => void retryMessage(id).catch(error => showNotice(error.message))} composerInset={composerInset} />
         </div>
       )}
     </div>

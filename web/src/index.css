@@ -228,7 +228,20 @@
       .tot-update-action-aside .tot-update-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     }
   }
+  /* The chat's working line appears with the header companion's dots (same .15s delay) and stays
+     still whenever companion motion is off or reduced motion is requested. */
+  .tot-working-text { color: var(--muted-foreground); }
+  .tot-working-text[data-motion="on"] {
+    color: transparent;
+    background: linear-gradient(90deg, var(--muted-foreground) 0 38%, var(--foreground) 50%, var(--muted-foreground) 62% 100%) 100% 0 / 250% 100%;
+    -webkit-background-clip: text; background-clip: text;
+    animation: tot-working-in .3s ease .15s both, tot-shimmer 2.7s linear .15s infinite;
+  }
+  @media (prefers-reduced-motion: reduce) { .tot-working-text[data-motion="on"] { animation: none; color: var(--muted-foreground); background: none; } }
 }
+
+@keyframes tot-working-in { from { opacity: 0; } }
+@keyframes tot-shimmer { to { background-position: 0 0; } }
 
 @media (max-width: 767px), (pointer: coarse) {
   html, body { touch-action: pan-x pan-y; }

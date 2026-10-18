@@ -27,3 +27,9 @@ export function isExecuting(work: { execution?: WorkExecution }) {
 export function isAgentExecuting(agent: { status: string; runId?: string | null }) {
   return Boolean(agent.runId && executing.has(agent.status))
 }
+const settled = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
+/** The one answer to "is Tot working right now": a coordinator or tracked worker run actually executing on
+ * unsettled work, or an executing T3 run Tot owns. Queued, waiting, saved, stopped and historical work never count. */
+export function isTotWorking(works: ({ status: string; execution?: WorkExecution })[], agents: { status: string; runId?: string | null; ownedByTot?: boolean }[] = []) {
+  return works.some(work => !settled.has(work.status) && isExecuting(work)) || agents.some(agent => agent.ownedByTot === true && isAgentExecuting(agent))
+}

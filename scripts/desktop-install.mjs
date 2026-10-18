@@ -1,29 +1,56 @@
 import { cp, mkdir, readFile, writeFile, rename, chmod, access } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-const root = resolve(import.meta.dirname, '..');
-const artifact = JSON.parse(await readFile(`${root}/out/desktop-artifact.json`));
-await access(join(artifact.path, 'tot'));
-const data = process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share');
-const base = join(data, 'tot-desktop');
-const destination = join(base, `app-${Date.now()}`);
-const bins = join(homedir(), '.local/bin'), applications = join(data, 'applications');
-await mkdir(bins, { recursive: true }); await mkdir(applications, { recursive: true });
-const launcher = join(bins, 'tot-desktop');
-let previous = null;
-try { previous = await readFile(launcher, 'utf8'); } catch {}
-if (previous && !previous.includes('# Tot managed desktop launcher')) throw new Error('An unrelated tot-desktop launcher already exists. Preserve it before installing.');
-const entry = join(applications, 'tot-desktop.desktop');
-let oldEntry; try { oldEntry = await readFile(entry, 'utf8'); } catch {}
-if (oldEntry && !oldEntry.includes('X-Tot-Managed=true')) throw new Error('An unrelated Tot desktop entry already exists.');
-await mkdir(base, { recursive: true });
-await cp(artifact.path, destination, { recursive: true });
-if (previous) await writeFile(`${launcher}.backup-${Date.now()}`, previous, { mode: 0o700 });
-const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
-const staged = `${launcher}.next`;
-await writeFile(staged, `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE ${quote(join(destination, 'tot'))} "$@"\n`, { mode: 0o755 });
-await chmod(staged, 0o755); await rename(staged, launcher);
-if (oldEntry) await writeFile(`${entry}.backup-${Date.now()}`, oldEntry, { mode: 0o600 });
-await writeFile(`${entry}.next`, `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your local developer workbench\nExec="${launcher.replaceAll('"', '\\"')}"\nIcon=${join(destination, 'resources/app/icon.png')}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=tot-desktop\nX-Tot-Managed=true\n`, { mode: 0o644 });
-await rename(`${entry}.next`, entry);
-console.log(JSON.stringify({ destination, launcher, entry, service: artifact.service }, null, 2));
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { prepareDesktopService } from './desktop-service.mjs';
+
+export async function installDesktop({ root = resolve(import.meta.dirname, '..'), home = homedir(), environment = process.env, node = process.execPath, run, readProcess, platform = process.platform } = {}) {
+  const artifact = JSON.parse(await readFile(join(root, 'out/desktop-artifact.json')));
+  await access(join(artifact.path, 'tot'));
+  const data = environment.XDG_DATA_HOME ?? join(home, '.local/share');
+  const base = join(data, 'tot-desktop');
+  const suffix = `${Date.now()}-${randomUUID()}`;
+  const destination = join(base, `app-${suffix}`);
+  const bins = join(home, '.local/bin'), applications = join(data, 'applications');
+  const launcher = join(bins, 'tot-desktop');
+  let previous = null;
+  try { previous = await readFile(launcher, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (previous && !previous.includes('# Tot managed desktop launcher')) throw new Error('An unrelated tot-desktop launcher already exists. Preserve it before installing.');
+  const entry = join(applications, 'tot-desktop.desktop');
+  let oldEntry;
+  try { oldEntry = await readFile(entry, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (oldEntry && !oldEntry.includes('X-Tot-Managed=true')) throw new Error('An unrelated Tot desktop entry already exists.');
+  const service = await prepareDesktopService({ root, home, environment, node, run, readProcess, platform });
+  await mkdir(bins, { recursive: true }); await mkdir(applications, { recursive: true });
+  await mkdir(base, { recursive: true });
+  await cp(artifact.path, destination, { recursive: true });
+  const provisioned = await service.apply();
+  if (previous) await writeFile(`${launcher}.backup-${suffix}`, previous, { mode: 0o700 });
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const staged = `${launcher}.next-${suffix}`;
+  await writeFile(staged, `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE TOT_DESKTOP_SERVICE="\${TOT_DESKTOP_SERVICE:-${service.origin}}" ${quote(join(destination, 'tot'))} "$@"\n`, { mode: 0o755 });
+  await chmod(staged, 0o755); await rename(staged, launcher);
+  if (oldEntry) await writeFile(`${entry}.backup-${suffix}`, oldEntry, { mode: 0o600 });
+  const desktopValue = value => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('`', '\\`').replaceAll('$', '\\$').replaceAll('%', '%%');
+  await writeFile(`${entry}.next-${suffix}`, `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your local developer workbench\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, 'resources/app/icon.png')}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=tot-desktop\nX-Tot-Managed=true\n`, { mode: 0o644 });
+  await rename(`${entry}.next-${suffix}`, entry);
+  return { destination, launcher, entry, service: service.origin, serviceInstallation: provisioned };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  if (process.argv.includes('--help')) console.log(`Usage: npm run desktop:install
+
+Supported install: Linux x64 with a logged-in systemd user manager and Node 24+.
+Keep this complete checkout and its selected Node executable available after installation.
+Prepare the frontend and desktop artifact with npm run build and npm run desktop:build.
+This command installs the shell and a durable per-user tot-local.service, without starting,
+restarting or enabling it at login. Opening Tot starts that same service after reboot.
+No dependencies are installed. No sudo, system-wide unit or login settings are used.
+The service references this checkout's .env.local without copying its contents.
+Existing data and explicitly supplied Tot/XDG/Node environment overrides are retained.
+TOT_DESKTOP_SERVICE may select an exact localhost or 127.0.0.1 origin on TOT_PORT.
+Existing custom or mismatched units and drop-ins are preserved and block installation.
+This is a checkout-and-runtime installation, not a self-contained standalone binary.`);
+  else console.log(JSON.stringify(await installDesktop(), null, 2));
+}

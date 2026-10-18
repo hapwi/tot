@@ -176,6 +176,7 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
             <SidebarMenuButton onClick={choose(onSettings)} className="h-auto gap-2.5 py-2">
               <Settings2Icon />
               <span>Settings</span>
+              {state.service?.version && <span className="ml-auto font-mono text-[11px] text-sidebar-foreground/55 tabular-nums" title={`Running Tot ${state.service.version}`}><span className="sr-only">, running Tot </span>v{state.service.version}</span>}
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

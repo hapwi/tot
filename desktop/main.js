@@ -3,6 +3,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { capturePage } from './capture.js';
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from './guards.js';
+import { serviceConnection } from './service-startup.js';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const origin = serviceOrigin(process.env.TOT_DESKTOP_SERVICE ?? 'http://127.0.0.1:4317');
@@ -124,10 +125,44 @@ async function start() {
     emit();
   });
   window.on('closed', () => { for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); window = null; });
-  try { const response = await fetch(`${origin}/api/workbench/capabilities`, { signal: AbortSignal.timeout(5000) }); if (!response.ok) throw new Error(`Tot returned ${response.status}`); }
-  catch { await dialog.showMessageBox(window, { type: 'warning', title: 'Start the Tot service', message: 'Tot Desktop connects to your existing local Tot service.', detail: `Start the service at ${origin}, then reload. No second server or database is started by this app.`, buttons: ['Continue'] }); }
-  await window.loadURL(origin);
-  if (process.env.TOT_DESKTOP_VERIFY_DIR) {
+  const desktopWindow = window;
+  const service = serviceConnection({ origin });
+  let recovery = null, monitor;
+  const watchService = () => {
+    if (desktopWindow.isDestroyed()) return;
+    monitor = setTimeout(async () => {
+      try {
+        if (await service.probe() === 'ready') { watchService(); return; }
+      } catch {}
+      void loadService();
+    }, 5000);
+  };
+  const loadService = () => {
+    if (recovery || desktopWindow.isDestroyed()) return recovery;
+    clearTimeout(monitor);
+    recovery = (async () => {
+      while (!desktopWindow.isDestroyed()) {
+        try {
+          await service.connect();
+          if (desktopWindow.isDestroyed()) return;
+          await desktopWindow.loadURL(origin);
+          watchService();
+          return;
+        } catch (error) {
+          if (desktopWindow.isDestroyed()) return;
+          const { response } = await dialog.showMessageBox(desktopWindow, { type: 'error', title: 'Tot could not connect', message: 'The local Tot service is unavailable.', detail: `${error.message}\n\nRetry after resolving the service or connection problem at ${origin}.`, buttons: ['Retry', 'Close Tot'], defaultId: 0, cancelId: 1 });
+          if (response !== 0) { desktopWindow.close(); return; }
+        }
+      }
+    })().finally(() => { recovery = null; });
+    return recovery;
+  };
+  desktopWindow.on('closed', () => { clearTimeout(monitor); service.close(); });
+  desktopWindow.webContents.on('did-fail-load', (_event, code, _description, url, mainFrame) => {
+    if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) void loadService();
+  });
+  await loadService();
+  if (!desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {
     const { verifyDesktop } = await import('./verify.js');
     await verifyDesktop({ window, tabs, create, command, bounds, snapshot, origin, directory: process.env.TOT_DESKTOP_VERIFY_DIR });
   }

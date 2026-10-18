@@ -209,9 +209,14 @@ export type ReleaseEvent = {
   repositoryUrl: string
   commit: string
   commitUrl: string
+  /** When the service checked the default branch and package version on GitHub. */
+  verifiedAt?: string
+  verification?: 'github_default_branch_and_package_version'
 }
 export type TotState = {
   instanceId?: string
+  /** The running Tot service, from its own package manifest at startup. */
+  service?: { version: string }
   releases?: ReleaseEvent[]
   pendingInputs?: PendingInput[]
   pullRequests?: PullRequest[]

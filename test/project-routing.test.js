@@ -23,7 +23,7 @@ function fixture(t) {
   const t3 = { connection: () => ({ environmentId: 'fixture', credentialId: 'credential' }), async call(name, args) {
     calls.push({ name, args });
     if (name === 't3_project_read') return { id: 'project', title: 'Client', workspaceRoot: '/projects/client' };
-    if (name === 't3_thread_read') return { thread: threads.get(args.threadId), recentRuns: [], items: [] };
+    if (name === 't3_thread_read') { const thread = threads.get(args.threadId); return { thread, recentRuns: thread.recentRuns ?? [], items: args.itemId && thread.manualMessage ? [thread.manualMessage] : [] }; }
     if (name === 'list_thread_pull_requests') return { pullRequests: [{ state: prState, number: 83 }] };
     if (name === 't3_thread_organize') { threads.get(args.threadId).settled = false; return {}; }
     if (name === 't3_thread_launch') { if (failLaunch) throw new Error('Connection lost after acceptance'); return { threadId: 'fresh', runId: 'fresh-run', projectId: 'project', status: 'running' }; }
@@ -42,6 +42,29 @@ function unfinished(f) {
   f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'running' }]);
 }
 const continuation = f => ({ ...f.input, intent: 'continue', threadId: 'owner', assignmentWorkId: 'prior' });
+
+for (const status of ['blocked', 'failed']) {
+  test(`${status} unfinished work retains its exact owner and rejects a duplicate launch`, async t => {
+    const f = fixture(t);
+    f.store.put('work', { ...f.prior, status });
+    Object.assign(f.threads.get('owner'), { status: 'failed', settled: false, activeRunId: null });
+    f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'failed' }]);
+    await assert.rejects(f.router.dispatch({ ...f.input, assignmentWorkId: 'prior' }), /unfinished or stopped/);
+    assert.equal(mutations(f).length, 0);
+    await f.router.dispatch(continuation(f));
+    assert.deepEqual(mutations(f).map(call => [call.name, call.args.threadId, call.args.mode]), [['t3_thread_send', 'owner', 'auto']]);
+  });
+}
+
+test('blocked work cannot bypass settlement or an explicit user stop', async t => {
+  const f = fixture(t);
+  f.store.put('work', { ...f.prior, status: 'blocked' });
+  await assert.rejects(f.router.dispatch(continuation(f)), /historical/);
+  Object.assign(f.threads.get('owner'), { status: 'failed', settled: false });
+  f.store.set('stop:prior', { requestedAt: '2026-10-18' });
+  await assert.rejects(f.router.dispatch(continuation(f)), /stopped/);
+  assert.equal(mutations(f).length, 0);
+});
 
 test('settled completed CRM owner rejects reuse; new bug launches a correctly bound clean thread once', async t => {
   const f = fixture(t);
@@ -142,4 +165,71 @@ test('continuation chooses the exact latest tracked run and preserves the permis
   f.threads.get('owner').runtimeMode = 'approval-required';
   await f.router.dispatch(continuation(f));
   assert.equal(mutations(f)[0].args.threadId, 'owner');
+});
+
+
+test('an active coordinator can route while a later follow-up is queued', async t => {
+  const f = fixture(t);
+  Object.assign(f.threads.get('coordinator'), { activeRunId: 'coordinator-run', latestRunId: 'queued-follow-up' });
+  await f.router.dispatch(f.input);
+  assert.equal(mutations(f).length, 1);
+  assert.equal(mutations(f)[0].name, 't3_thread_launch');
+});
+test('a different active coordinator rejects a stale caller even when latest matches', async t => {
+  const f = fixture(t);
+  Object.assign(f.threads.get('coordinator'), { activeRunId: 'other-active-run', latestRunId: 'coordinator-run' });
+  await assert.rejects(f.router.dispatch(f.input), /coordinator has moved/);
+  assert.equal(mutations(f).length, 0);
+});
+
+function manualContinuation(f) {
+  f.store.put('work', { ...f.work, request: 'I restarted the thread myself with Claude.' });
+  f.store.put('work', { ...f.prior, status: 'blocked' });
+  Object.assign(f.threads.get('owner'), { latestRunId: 'manual-run', activeRunId: 'manual-run', status: 'running', settled: false,
+    recentRuns: [{ runId: 'owner-run', status: 'failed' }, { runId: 'manual-run', status: 'running' }],
+    manualMessage: { itemId: 'user-retry-message', runId: 'manual-run', createdBy: 'user', creationSource: 'web', type: 'user_message' } });
+  f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'failed' }]);
+  return { ...continuation(f), manualContinuation: { runId: 'manual-run', itemId: 'user-retry-message' } };
+}
+
+test('a verified user retry updates the exact unfinished assignment without dispatching again', async t => {
+  const f = fixture(t), input = manualContinuation(f);
+  const accepted = await f.router.dispatch(input);
+  assert.equal(accepted.runId, 'manual-run');
+  assert.equal(accepted.delivery, 'observed-user-continuation');
+  assert.equal(mutations(f).length, 0);
+  assert.equal(f.store.get('workers:prior')[0].runId, 'manual-run');
+  assert.equal(f.store.all('work', 'id=?', 'prior')[0].status, 'waiting_for_workers');
+  assert.deepEqual(await f.router.dispatch(input), accepted);
+  assert.equal(mutations(f).length, 0);
+});
+test('a model flag cannot grant manual retry authority or adopt an agent-created message', async t => {
+  const f = fixture(t), input = manualContinuation(f);
+  f.store.put('work', f.work);
+  await assert.rejects(f.router.dispatch(input), /recorded user restart/);
+  f.store.put('work', { ...f.work, request: 'I restarted the thread myself.' });
+  f.threads.get('owner').manualMessage.createdBy = 'agent';
+  await assert.rejects(f.router.dispatch(input), /could not be verified/);
+  assert.equal(mutations(f).length, 0);
+});
+test('manual retry tracking rejects unrelated runs and preserves user stops and settlement', async t => {
+  const f = fixture(t), input = manualContinuation(f);
+  await assert.rejects(f.router.dispatch({ ...input, manualContinuation: { ...input.manualContinuation, runId: 'unrelated-run' } }), /could not be verified/);
+  f.threads.get('owner').settled = true;
+  await assert.rejects(f.router.dispatch(input), /historical/);
+  f.threads.get('owner').settled = false;
+  f.store.set('stopped-run:owner-run', true);
+  await assert.rejects(f.router.dispatch(input), /could not be verified/);
+  assert.equal(mutations(f).length, 0);
+});
+test('a stop arriving during manual retry verification prevents tracking changes', async t => {
+  const f = fixture(t), input = manualContinuation(f), call = f.t3.call;
+  f.t3.call = async (name, args) => {
+    const result = await call(name, args);
+    if (name === 't3_thread_read' && args.threadId === 'coordinator') f.store.set('stop:prior', true);
+    return result;
+  };
+  await assert.rejects(f.router.dispatch(input), /changed or stopped/);
+  assert.equal(f.store.get('workers:prior')[0].runId, 'owner-run');
+  assert.equal(mutations(f).length, 0);
 });

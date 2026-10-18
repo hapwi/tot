@@ -11,7 +11,8 @@ import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Marker, MarkerContent } from '@/components/ui/marker'
 import { Message, MessageContent, MessageFooter } from '@/components/ui/message'
 import { Markdown } from '@/components/markdown'
-import { ArtifactFrame, ImageView } from '@/components/chat-media'
+import { ArtifactFrame, ChatImage } from '@/components/chat-media'
+import { usePreferences } from '@/components/preferences'
 import { PullRequestCard } from '@/components/pull-request-card'
 import { isShippedRelease, ReleaseCard } from '@/components/release-card'
 import { excerpt } from '@/lib/excerpt'
@@ -32,6 +33,7 @@ type Row =
   | { kind: 'message'; key: string; message: ChatMessage; updates?: ChatMessage[]; showRequest?: boolean }
   | { kind: 'pr'; key: string; pr: NonNullable<TotState['pullRequests']>[number] }
   | { kind: 'release'; key: string; release: ReleaseEvent }
+  | { kind: 'activity'; key: string }
 
 type Entry = { key: string; order: number; messages: ChatMessage[]; release?: ReleaseEvent }
 const time = (value?: string | null) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : undefined }
@@ -88,6 +90,8 @@ function buildRows(messages: ChatMessage[], prs: TotState['pullRequests'], relea
 type ConversationProps = {
   state: TotState
   name: string
+  /** True only while real T3 execution runs; the same value moves the header companion. */
+  working?: boolean
   /** Receives the follow-to-end action so the composer can pin the view on the user's own send. */
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>
   /** Starts a direct reply to one exact assistant message. */
@@ -98,11 +102,14 @@ type ConversationProps = {
   onOpenWork?: (workId: string) => void
 }
 
-export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
+export function Conversation({ state, name, working = false, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } = useTimelineFollow('tot-conversation')
   const workById = useMemo(() => new Map(state.work.map((w) => [w.id, w])), [state.work])
   const messageById = useMemo(() => new Map(state.messages.map((m) => [m.id, m])), [state.messages])
-  const rows = useMemo(() => buildRows(state.messages, state.pullRequests, state.releases), [state.messages, state.pullRequests, state.releases])
+  const rows = useMemo(() => {
+    const built = buildRows(state.messages, state.pullRequests, state.releases)
+    return working ? [...built, { kind: 'activity', key: 'activity' } as const] : built
+  }, [state.messages, state.pullRequests, state.releases, working])
   scrollToEndRef.current = scrollToEnd
   const previousInset = useRef(composerInset)
   useLayoutEffect(() => {
@@ -197,6 +204,8 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
           <ChatRow message={item.message} updates={item.updates} showRequest={item.showRequest} highlighted={highlightedMessage} work={item.message.work_id ? workById.get(item.message.work_id) : undefined} messageById={messageById} state={state} name={name} onJumpToMessage={jumpToMessage} onReply={onReply} onRetryMessage={onRetryMessage} onOpenWork={onOpenWork} />
         ) : item.kind === 'release' ? (
           <ReleaseCard release={item.release} />
+        ) : item.kind === 'activity' ? (
+          <WorkingLine name={name} />
         ) : (
           <PullRequestCard pr={item.pr} />
         )}
@@ -244,6 +253,11 @@ export function Conversation({ state, name, scrollToEndRef, onReply, onRetryMess
 
     </section>
   )
+}
+
+function WorkingLine({ name }: { name: string }) {
+  const { animate } = usePreferences()
+  return <p role="status" data-motion={animate ? 'on' : 'off'} className="tot-working-text w-fit text-sm font-medium">{name} is working</p>
 }
 
 // A jump target is marked on its own bubble, media or text as a box shadow, so nothing reflows.
@@ -431,13 +445,16 @@ function ChatRow(props: ChatRowProps) {
   return <AssistantChatRow {...props} />
 }
 
+// Images show as the picture itself at a readable size; the name stays in the accessible label and the
+// expanded view. Other files keep the compact attachment chip.
 function MessageAttachments({ message, highlighted }: { message: ChatMessage; highlighted?: boolean }) {
   if (!message.photos?.length) return null
-  return <div data-slot="message-attachments" className={cn('flex min-w-0 max-w-full flex-wrap gap-3 py-1', message.role === 'user' && 'justify-end')}>
-    {message.photos.map(photo => <Attachment key={photo.id} orientation="vertical" size="sm" className={cn(photo.type === 'file' ? undefined : 'w-52 max-w-full', highlighted && highlightRing)}>
-      {photo.type === 'file' ? <AttachmentMedia variant="icon"><PaperclipIcon /></AttachmentMedia> : <ImageView url={photo.url} alt={photo.name} className="block w-full cursor-zoom-in rounded-lg focus-visible:ring-2 focus-visible:ring-ring" imageClassName="max-h-64 w-full object-contain" />}
+  const images = message.photos.filter(photo => photo.type !== 'file')
+  return <div data-slot="message-attachments" className={cn('flex min-w-0 max-w-full flex-wrap gap-2 py-1', message.role === 'user' && 'justify-end')}>
+    {message.photos.map(photo => photo.type === 'file' ? <Attachment key={photo.id} orientation="vertical" size="sm" className={cn(highlighted && highlightRing)}>
+      <AttachmentMedia variant="icon"><PaperclipIcon /></AttachmentMedia>
       <span className="max-w-48 truncate px-2 py-1 text-xs">{photo.name}</span>
-      {photo.type === 'file' && <AttachmentTrigger asChild><ResourceLink href={photo.url} target="_blank" rel="noreferrer" aria-label={`Open ${photo.name}`} /></AttachmentTrigger>}
-    </Attachment>)}
+      <AttachmentTrigger asChild><ResourceLink href={photo.url} target="_blank" rel="noreferrer" aria-label={`Open ${photo.name}`} /></AttachmentTrigger>
+    </Attachment> : <ChatImage key={photo.id} url={photo.url} alt={photo.name} size={images.length > 1 ? 'grid' : 'single'} className={cn(highlighted && highlightRing)} />)}
   </div>
 }

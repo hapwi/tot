@@ -42,5 +42,8 @@ export async function recordRelease(store, t3, input, { readRepository = async p
 
 export function releaseEvents(store, environmentId) {
   const projects = new Set(store.get('discovery')?.projects.map(project => project.id));
-  return store.get('release-events', []).filter(event => store.get(`release-source:${event.id}`)?.environmentId === environmentId && projects.has(event.projectId));
+  return store.get('release-events', []).flatMap(event => {
+    const source = store.get(`release-source:${event.id}`);
+    return source?.environmentId === environmentId && projects.has(event.projectId) ? [{ ...event, verifiedAt: source.verifiedAt, verification: source.verification }] : [];
+  });
 }

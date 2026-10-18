@@ -102,6 +102,7 @@ test('real release receipts require terminal exact-run and remote branch/version
   f.reopen(); await recordRelease(f.store, f.t3, receipt, { readGithub: github, readRepository: async () => 'https://github.com/hapwi/tot.git' });
   assert.equal(releaseEvents(f.store, 'env').length, 1); assert.equal(releaseEvents(f.store, 'other').length, 0);
   assert.equal(releaseEvents(f.store, 'env')[0].commitUrl, `https://github.com/hapwi/tot/commit/${receipt.commit}`);
+  assert.equal(releaseEvents(f.store, 'env')[0].verification, 'github_default_branch_and_package_version');
 });
 
 test('a shared completion run leaves the ship work unfinished while independently completing UI', async t => {

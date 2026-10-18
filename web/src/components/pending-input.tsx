@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, LoaderCircleIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -77,14 +77,16 @@ function QuestionCard({ request, onChanged, onAnswered }: { request: PendingInpu
       onAnswered(result.status); await onChanged()
     } catch (e) { setError(e instanceof Error ? e.message : 'Answer not confirmed. Your draft is kept.') } finally { setSubmitting(false) }
   }
-  return <div>
+  // The card is bounded by the visible viewport (keyboard included): header and actions stay put and
+  // only the question body scrolls, so Send answer is never pushed out of view.
+  return <div className="flex max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))] min-h-0 flex-col">
     <QuestionHeader request={request} index={index} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
     {!collapsed && <QuestionBody request={request} question={question} answer={answer} error={error} index={index} blocked={blocked} checking={checking} submitting={submitting} complete={complete} onCheck={() => void check()} onChange={change} onBack={() => setIndex(index - 1)} onAdvance={() => { if (index < request.questions.length - 1) setIndex(index + 1); else void submit() }} />}
   </div>
 }
 
 function QuestionHeader({ request, index, collapsed, onToggle }: { request: PendingInput; index: number; collapsed: boolean; onToggle: () => void }) {
-  return <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+  return <div className="flex min-w-0 shrink-0 items-center gap-2 px-3 py-2">
     <div className="min-w-0 flex-1 text-xs text-muted-foreground"><p className="truncate font-medium text-foreground">{request.title}</p>{request.projectTitle && <p className="truncate">{request.projectTitle}</p>}</div>
     {request.questions.length > 1 && <span className="shrink-0 text-xs text-muted-foreground">Question {index + 1} of {request.questions.length}</span>}
     <Button variant="ghost" size="icon-sm" className="min-h-10 min-w-10" aria-label={collapsed ? 'Show question' : 'Minimize question'} aria-expanded={!collapsed} onClick={onToggle}>{collapsed ? <ChevronDownIcon /> : <ChevronUpIcon />}</Button>
@@ -92,23 +94,27 @@ function QuestionHeader({ request, index, collapsed, onToggle }: { request: Pend
 }
 
 function QuestionBody({ request, question, answer, error, index, blocked, checking, submitting, complete, onCheck, onChange, onBack, onAdvance }: { request: PendingInput; question: PendingInput['questions'][number] | undefined; answer: QuestionDrafts[string] | undefined; error: string | null; index: number; blocked: boolean; checking: boolean; submitting: boolean; complete: ReturnType<typeof buildAnswers>; onCheck: () => void; onChange: (value: NonNullable<typeof answer>) => void; onBack: () => void; onAdvance: () => void }) {
-  return <div className="max-h-[min(22rem,calc(var(--tot-viewport-height,100dvh)*0.30))] overflow-y-auto overscroll-contain px-3 pb-3">
+  const notices = <>
     {(request.error || error) && <p role="alert" className="mb-2 text-xs text-destructive">{error ?? request.error}</p>}
     {!question && <p className="mb-2 text-sm text-muted-foreground">T3 still has this question open. Tot couldn’t read it on the last check.</p>}
     {request.status !== 'pending' && <Button variant="outline" size="sm" className="mb-2 min-h-10" disabled={checking || submitting} onClick={onCheck}>{checking && <LoaderCircleIcon className="animate-spin" />}Check again</Button>}
-    {question && <QuestionForm request={request} question={question} answer={answer} index={index} blocked={blocked} submitting={submitting} complete={Boolean(complete)} onChange={onChange} onBack={onBack} onAdvance={onAdvance} />}
-  </div>
+  </>
+  if (!question) return <div className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3">{notices}</div>
+  return <QuestionForm request={request} question={question} answer={answer} index={index} blocked={blocked} submitting={submitting} complete={Boolean(complete)} notices={notices} onChange={onChange} onBack={onBack} onAdvance={onAdvance} />
 }
 
-function QuestionForm({ request, question, answer, index, blocked, submitting, complete, onChange, onBack, onAdvance }: { request: PendingInput; question: PendingInput['questions'][number]; answer: QuestionDrafts[string] | undefined; index: number; blocked: boolean; submitting: boolean; complete: boolean; onChange: (value: NonNullable<QuestionDrafts[string]>) => void; onBack: () => void; onAdvance: () => void }) {
+function QuestionForm({ request, question, answer, index, blocked, submitting, complete, notices, onChange, onBack, onAdvance }: { request: PendingInput; question: PendingInput['questions'][number]; answer: QuestionDrafts[string] | undefined; index: number; blocked: boolean; submitting: boolean; complete: boolean; notices: ReactNode; onChange: (value: NonNullable<QuestionDrafts[string]>) => void; onBack: () => void; onAdvance: () => void }) {
   const last = index >= request.questions.length - 1
-  return <form onSubmit={event => { event.preventDefault(); onAdvance() }}>
-    <fieldset disabled={blocked} className="flex min-w-0 flex-col gap-2">
-      <legend className="mb-2 text-sm leading-snug font-medium">{question.question}</legend>
-      <QuestionOptions request={request} question={question} answer={answer} onChange={onChange} />
-    </fieldset>
-    <div className="mt-3 flex items-center justify-between gap-2">
-      <Button type="button" variant="ghost" size="sm" className="min-h-10" disabled={!index || submitting} onClick={onBack}>Back</Button>
+  return <form className="flex min-h-0 flex-1 flex-col" onSubmit={event => { event.preventDefault(); onAdvance() }}>
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-2">
+      {notices}
+      <fieldset disabled={blocked} className="flex min-w-0 flex-col gap-1.5">
+        <legend className="mb-2 text-sm leading-snug font-medium">{question.question}</legend>
+        <QuestionOptions request={request} question={question} answer={answer} onChange={onChange} />
+      </fieldset>
+    </div>
+    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 px-3 py-2">
+      {request.questions.length > 1 ? <Button type="button" variant="ghost" size="sm" className="min-h-10" disabled={!index || submitting} onClick={onBack}>Back</Button> : <span />}
       {last ? <Button type="submit" size="sm" className="min-h-10" disabled={blocked || !complete}>{submitting && <LoaderCircleIcon className="animate-spin" />}{submitting ? 'Sending answer…' : 'Send answer'}</Button> : <Button type="submit" size="sm" className="min-h-10" disabled={blocked || (resolveAnswer(question, answer) === null && question.required !== false)}>Continue</Button>}
     </div>
   </form>
@@ -119,7 +125,7 @@ function QuestionOptions({ request, question, answer, onChange }: { request: Pen
   return <>
     {question.options.map((option, optionIndex) => { const value = option.value ?? option.label; return <label key={`${optionIndex}:${value}`} className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg px-2 py-2 hover:bg-muted/60 has-checked:bg-muted">
       <input type={question.multiSelect ? 'checkbox' : 'radio'} name={`${request.key}:${question.id}`} value={value} checked={selected.has(value)} onChange={() => onChange(selectOption(question, answer, value))} className="mt-0.5 size-4 shrink-0 accent-primary" />
-      <span className="min-w-0 text-sm leading-snug"><span>{option.label}</span>{option.description && <span className="mt-0.5 block text-xs text-muted-foreground">{option.description}</span>}</span>
+      <span className="min-w-0 text-sm leading-snug"><span>{option.label}</span>{option.description && option.description.trim() !== option.label.trim() && <span className="mt-0.5 block text-xs text-muted-foreground">{option.description}</span>}</span>
     </label> })}
     {question.allowCustomAnswer !== false && <label className="flex flex-col gap-1 text-xs text-muted-foreground"><span>{question.options.length ? 'Your own answer' : 'Your answer'}</span><Textarea value={answer?.customAnswer ?? ''} maxLength={24000} onChange={event => onChange({ customAnswer: event.target.value, selectedOptionValues: question.initialAnswer !== undefined || event.target.value.trim() ? [] : answer?.selectedOptionValues })} className="max-h-32 min-h-16 resize-y" /></label>}
   </>
