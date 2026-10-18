@@ -1,0 +1,52 @@
+// Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
+// list_thread_pull_requests snapshots. Tot persists references, never T3 state.
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const execute = promisify(execFile);
+
+export function pullRequestIdentity(pr) {
+  const url = new URL(pr.url);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || typeof pr.repository !== 'string' || !Number.isSafeInteger(pr.number) || pr.number < 1 || pr.host?.toLowerCase() !== url.host.toLowerCase()) throw new Error('Invalid T3 pull request reference.');
+  const host = url.hostname === 'cursor.com' && url.pathname.startsWith('/codebase/') ? 'origin.cursor.com' : url.host.toLowerCase();
+  return `${host}/${pr.repository.toLowerCase()}#${pr.number}`;
+}
+export function githubSnapshot(value) {
+  const checks = value.statusCheckRollup;
+  return { title: value.title, state: value.state?.toLowerCase(), isDraft: value.isDraft, headBranch: value.headRefName, baseBranch: value.baseRefName,
+    checks: Array.isArray(checks) ? { total: checks.length, passed: checks.filter(check => ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion) || check.state === 'SUCCESS').length, failed: checks.filter(check => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'].includes(check.conclusion) || ['FAILURE', 'ERROR'].includes(check.state)).length, pending: checks.filter(check => ['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED'].includes(check.status ?? check.state)).length } : null,
+    review: value.reviewDecision || null, mergeState: value.mergeStateStatus || null };
+}
+export async function syncPullRequests(store, t3, work, { readGithub } = {}) {
+  const now = Date.now(), key = `pr-check:${work.id}`;
+  if (now - store.get(key, 0) < 30000) return;
+  store.set(key, now);
+  const cards = store.get('pull-request-cards', []);
+  const threads = new Set([work.thread_id, ...store.get(`workers:${work.id}`, []).map(worker => worker.threadId)].filter(Boolean));
+  // Cards are one shared array, and GitHub reads stay serial so a later card sees the earlier write.
+  for (const threadId of threads) {
+    let linked;
+    try {
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request cards share one array across threads
+      linked = await t3.call('list_thread_pull_requests', { threadId });
+    }
+    catch { continue; } // Unsupported grants leave existing references intact.
+    for (const pr of linked.pullRequests ?? []) {
+      let id; try { id = pullRequestIdentity(pr); } catch { continue; }
+      const previous = cards.find(card => card.id === id);
+      if (previous?.host === 'origin.cursor.com' && pr.host === 'cursor.com') continue;
+      let card = { ...previous, ...pr, id, workId: previous?.workId ?? work.id, linkedThreadId: threadId, checkedAt: new Date(now).toISOString(), source: 't3_snapshot', checks: null, review: null, mergeState: null };
+      if (pr.host.toLowerCase() === 'github.com') {
+        try {
+          const read = readGithub ?? (async () => JSON.parse((await execute('gh', ['pr', 'view', String(pr.number), '--repo', pr.repository, '--json', 'title,state,isDraft,headRefName,baseRefName,statusCheckRollup,reviewDecision,mergeStateStatus,url'], { timeout: 10000, maxBuffer: 500000 })).stdout));
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- each card updates the shared cards array before the next GitHub read
+          const fresh = await read(pr);
+          if (fresh.url !== pr.url) throw new Error('GitHub returned a different PR.');
+          card = { ...card, ...githubSnapshot(fresh), source: 'github_live', error: undefined };
+        } catch { card.error = 'Live GitHub status unavailable; showing T3’s last known snapshot.'; }
+      }
+      const index = cards.findIndex(card => card.id === id);
+      if (index < 0) cards.push(card); else cards[index] = card;
+    }
+  }
+  store.set('pull-request-cards', cards);
+}

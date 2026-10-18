@@ -1,0 +1,47 @@
+{
+  "name": "tot-companion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A persistent local head developer, powered by T3 Code.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env.local src/server.js",
+    "dev": "vite",
+    "dev:server": "node --env-file-if-exists=.env.local --watch src/server.js",
+    "build": "vite build",
+    "test:milestone": "node --test test/milestone.test.js"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.0",
+    "@legendapp/list": "3.3.5",
+    "@modelcontextprotocol/client": "2.3.1",
+    "@shadcn/react": "^0.3.1",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.5.0",
+    "lucide": "1.59.0",
+    "lucide-react": "^1.59.0",
+    "morphicons": "1.7.1",
+    "radix-ui": "^1.8.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "shadcn": "^4.22.0",
+    "shiki": "^4.5.0",
+    "tw-animate-css": "^1.4.0"
+  }
+}

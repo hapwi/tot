@@ -1,0 +1,33 @@
+{
+  "tool": "built-in imagegen",
+  "transparentBackground": true,
+  "description": "Premium sculptural Tot companions with integrated eyes. Originals retained; these new filenames replace the no-eye variants in the redesigned UI.",
+  "assets": [
+    {
+      "file": "public/assets/tot-knot-eyes.png",
+      "prompt": "Use case: stylized-concept / app identity. Generate one production-quality high-resolution Tot companion mark on a genuinely transparent alpha background, square canvas, centered with 12 percent clear margin, no tile. Tot is a premium personal AI developer companion. Rich cobalt-blue satin ceramic / liquid-sculpture surface, smooth topology, beautifully controlled periwinkle specular highlights and dark blue gradients, exquisite antialiasing, a tactile 3D object that is readable at 32 pixels and detailed at 256 pixels. Frontal three-quarter view but both eyes clearly visible and balanced. Give the form TWO SMALL subtle obsidian-navy vertical capsule eye insets with tiny delicate reflected highlights, integrated on one solid forward-facing surface. The eye marks are simple and restrained; no white eyeballs, pupils, eyelashes, eyebrows, mouth, human face, facial wrinkles, googly eyes or cartoon expressions. The eyes should make the object quietly attentive and personable without making it an emoji, a human, or a generic robot. Do not imitate OpenAI Dot or another AI company logo. No stars, orbit ring, letters, text, hands, feet, antenna, clothing, accessories, pedestal, background, shadow outside the object, or watermarks. The object should feel like an intentional sculptural app character, not a cheap toy. Preserve the premium detailed render quality of a polished product visualization. Form: a compact single softly folded continuous ribbon knot with three gentle broad rounded lobes and a small center opening. The forward lower lobe is a broad smooth continuous face plane with the two very small eyes side by side. Shape is organic, balanced and asymmetric, not a three-ring copy of a company logo. The knot's silhouette stays the star; the eyes are a subtle detail."
+    },
+    {
+      "file": "public/assets/tot-pebble-eyes.png",
+      "prompt": "Use case: stylized-concept / app identity. Generate one production-quality high-resolution Tot companion mark on a genuinely transparent alpha background, square canvas, centered with 12 percent clear margin, no tile. Tot is a premium personal AI developer companion. Rich cobalt-blue satin ceramic / liquid-sculpture surface, smooth topology, beautifully controlled periwinkle specular highlights and dark blue gradients, exquisite antialiasing, a tactile 3D object that is readable at 32 pixels and detailed at 256 pixels. Frontal three-quarter view but both eyes clearly visible and balanced. Give the form TWO SMALL subtle obsidian-navy vertical capsule eye insets with tiny delicate reflected highlights, integrated on one solid forward-facing surface. The eye marks are simple and restrained; no white eyeballs, pupils, eyelashes, eyebrows, mouth, human face, facial wrinkles, googly eyes or cartoon expressions. The eyes should make the object quietly attentive and personable without making it an emoji, a human, or a generic robot. Do not imitate OpenAI Dot or another AI company logo. No stars, orbit ring, letters, text, hands, feet, antenna, clothing, accessories, pedestal, background, shadow outside the object, or watermarks. The object should feel like an intentional sculptural app character, not a cheap toy. Preserve the premium detailed render quality of a polished product visualization. Form: a beautifully asymmetrical rounded pebble/cushion, softly pinched and folded at one upper corner, with a broad smooth front plane. Two tiny attentive eye insets are centered in the upper middle of that face plane. Soft compact silhouette, no hole, no separate head or body. A refined sculptural little presence, not a blob with a huge face."
+    },
+    {
+      "file": "public/assets/tot-loop-eyes.png",
+      "prompt": "Use case: stylized-concept / app identity. Generate one production-quality high-resolution Tot companion mark on a genuinely transparent alpha background, square canvas, centered with 12 percent clear margin, no tile. Tot is a premium personal AI developer companion. Rich cobalt-blue satin ceramic / liquid-sculpture surface, smooth topology, beautifully controlled periwinkle specular highlights and dark blue gradients, exquisite antialiasing, a tactile 3D object that is readable at 32 pixels and detailed at 256 pixels. Frontal three-quarter view but both eyes clearly visible and balanced. Give the form TWO SMALL subtle obsidian-navy vertical capsule eye insets with tiny delicate reflected highlights, integrated on one solid forward-facing surface. The eye marks are simple and restrained; no white eyeballs, pupils, eyelashes, eyebrows, mouth, human face, facial wrinkles, googly eyes or cartoon expressions. The eyes should make the object quietly attentive and personable without making it an emoji, a human, or a generic robot. Do not imitate OpenAI Dot or another AI company logo. No stars, orbit ring, letters, text, hands, feet, antenna, clothing, accessories, pedestal, background, shadow outside the object, or watermarks. The object should feel like an intentional sculptural app character, not a cheap toy. Preserve the premium detailed render quality of a polished product visualization. Form: a thick compact gently twisted continuous inflated loop with a rounded triangular outer silhouette and one central opening high in the shape. The lower front bridge is broad and solid and carries two very small eye insets side by side, giving a quietly curious presence. The front bridge is not a mouth, and the central opening is not an eye. No separate head/body."
+    }
+  ],
+  "currentFaceAssets": [
+    {
+      "file": "public/assets/tot-knot-face.png",
+      "notes": "Built-in imagegen revision with integrated eyes and a restrained line mouth; original exact edit prompt was not recovered in this handoff."
+    },
+    {
+      "file": "public/assets/tot-pebble-face.png",
+      "notes": "Built-in imagegen revision with integrated eyes and a restrained line mouth; original exact edit prompt was not recovered in this handoff."
+    },
+    {
+      "file": "public/assets/tot-loop-face.png",
+      "notes": "Built-in imagegen revision with integrated eyes and a restrained line mouth; original exact edit prompt was not recovered in this handoff."
+    }
+  ]
+}

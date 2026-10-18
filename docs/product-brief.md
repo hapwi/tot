@@ -12,6 +12,10 @@ The main screen is one ongoing conversation with Tot across sessions and connect
 
 The interface must be simple, clean, modern, and carefully designed. Show relevant work in progress without turning the primary experience into a dashboard. Use compact activity indicators and expandable details. Put project management and customization behind secondary icon controls with accessible labels.
 
+Use the actual upstream T3 chat domain, composer, turn projection, attachments and published-visual behavior as the implementation baseline. Tot's durable memory, request ownership and orchestration sit above that baseline; this does not authorize importing T3's private database or replacing its provider runtime. Independent implementation outcomes belong in separate correctly bound ordinary project threads; related corrections continue with their existing owner rather than a permanent per-project catch-all. Keep each outcome and its completion evidence distinct.
+
+For Tot-specific UI work, use Claude for implementation polish with exclusive file ownership and affected-surface verification. This preference is scoped to Tot, not the user's other projects. Keep chat primary, use the actual upstream T3 interactions as the baseline, and preserve the user's explicit simplifications.
+
 Example request:
 
 > Get the approved onboarding changes ready for review. Keep me informed and handle routine implementation problems.
@@ -23,7 +27,7 @@ Tot gathers the relevant project context, coordinates implementation and review 
 - Detect the user's T3 installation/connection and available Codex, Claude, Grok, and Cursor integrations through supported discovery. Prefer T3's configured provider catalog; use non-destructive local installation detection where needed.
 - Distinguish installed, configured, authenticated/ready, unavailable, and unknown states. Finding an executable does not establish a usable account or model.
 - Ask which available provider and model should act as Tot's main orchestrator. Show choices from actual discovery rather than a hardcoded model list. Retain the choice and allow changing it later.
-- Let the user select which T3 projects Tot should know and work on.
+- Connect Tot to every project authorized by the T3 connection. Do not force the user to choose a single project in onboarding; infer relevant project context from the ongoing conversation.
 - Reuse supported existing login flows. Do not ask users to paste credentials into chat or silently install providers.
 - End in the persistent Tot conversation, with clear connection status and a useful first assignment prompt.
 
@@ -69,3 +73,24 @@ Use this complete loop to guide framework and storage choices. No application st
 - Begin with reliable coordination rather than a large hierarchy of simulated employee roles.
 - Keep the existing approval requirements for deployment, external messages, destructive operations, and other restricted actions.
 - Cross-project expansion follows a working single-project experience.
+
+## First local implementation additions
+
+- Tot ships with the MIT Hapstack 0.4.4 workflow bundle, pinned to its source revision. It is a workflow library, not another agent runtime. Users and workers do not need a separate installation or special skill commands. Tot reads only relevant guidance and translates it into compact outcome/scope/constraint/method/evidence briefs. Reuse compatible existing provider discovery; otherwise use explicit app-managed file context. Native plugin discovery is provider-dependent. No global installations, personal-settings rewrites, upgrades or dormant automation activation.
+- Hapstack is on by default and can be disabled in secondary settings for future requests. Preserve project-over-global configuration, existing role/model preferences, repository policy and action-specific gates. Shipping playbooks do not authorize shipping, and delegation remains subject to user/repository permissions.
+- Stable app-owned coordinator instructions establish Tot's role, T3 tool use, authority, knowledge scope, recovery and choice between direct work and permitted worker delegation. The current external launch API has no independent system-message field; these instructions bootstrap a compatible coordinator conversation, alongside T3's own provider-session instructions. Ordinary follow-ups send new requests and changed context; changing role/preferences refreshes the brief without creating another thread.
+- An overview can be opened manually and appears after 15 minutes without typing, clicking, scrolling or touching the chat. It reads T3 projects/thread state and local Git status without starting a model. Linked PR counts are identified as T3-recorded links, not a complete remote PR inventory. Project-root Git status does not imply worktree cleanliness elsewhere.
+- A small animated Tot companion replaces the letter icon. Knot, Pebble and Loop appearances, four colors, a nickname and a motion toggle personalize it. Reduced-motion preferences are respected. The static app icon is a still of the default Knot; the browser favicon reflects the selected appearance.
+
+The first implementation retains individual assignments as goals with status, results and work references. Hierarchical goals, autonomous reprioritization across projects and full PR management are later work; the overview does not pretend to implement them.
+
+## Workspace-wide chat correction
+
+The user rejected the first prototype’s mandatory project selection and landing-page styling. Tot manages the whole authorized T3 workspace. Onboarding chooses only the main provider/model, then opens the ongoing conversation. The coordinator runs in its own neutral T3 scratch workspace, not in a user-selected repository. Every request supplies the authorized project inventory; local actions must resolve and obey the actual target repository’s instructions. Workspace goals/preferences and project-labelled knowledge are persisted separately. Older project-specific work references are preserved.
+
+The replacement frontend must use actual shadcn/ui components in a React/Vite/Tailwind chat application. Conversation, messages, composer, compact real work and secondary controls are the primary experience, with no marketing landing-page shell. Companion color/style/name/motion choices preview immediately and persist on save. New high-resolution sculptural variants have subtle integrated eyes and visible restrained motion; reduced-motion preferences must be explicit and respected.
+
+
+## Current interface refinements
+
+Overview is informational: project activity, waiting work, local changes and known PR links, with no Tot goals list. Personal preferences remain optional and small: detailed replies, progress updates and additional guidance; Tot's role stays built in. Chat supports actual photos and published visual artifacts. Running-agent inspection is a separate read-only view using T3's compact thread/work-log patterns, with a clear return to the ongoing conversation. Tot speaks as a warm, confident project lead, acts on authorized requests, and checks current sources before competitor comparisons.

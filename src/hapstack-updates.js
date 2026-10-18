@@ -1,0 +1,154 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const execute = promisify(execFile);
+export const HAPSTACK_REPOSITORY = 'https://github.com/hapwi/hapstack';
+export const HAPSTACK_CHECK_MS = 6 * 60 * 60 * 1000;
+const fallbackRoot = fileURLToPath(new URL('../vendor/hapstack/', import.meta.url));
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const gitOptions = { timeout: 20000, maxBuffer: 24 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } };
+const required = ['skills/hap-mode/SKILL.md', 'skills/hap-mode/references/runtime.md', 'skills/hap-mode/playbooks/bug-fix.md', 'skills/setup-hapstack/references/configuration.md', 'LICENSE'];
+const included = name => /^(?:skills\/|assets\/|docs\/|\.claude-plugin\/|\.agents\/plugins\/)/.test(name) || /^(?:package\.json|plugin\.json|README\.md|LICENSE|CREDITS\.md|UPSTREAM|CATALOG\.md|CHANGELOG\.md)$/.test(name);
+
+export function safeBundlePath(name) {
+  return typeof name === 'string' && name.length > 0 && !name.includes('\\') && !name.includes('\0') && !name.startsWith('/') && name.split('/').every(part => part && part !== '..' && part !== '.' && part !== '.git');
+}
+export function nativeHapstackCompatible(bundle, native) { return native?.version === bundle.version && native?.commit === bundle.commit; }
+
+export function validateHapstackFiles(files) {
+  for (const name of files.keys()) if (!safeBundlePath(name)) throw new Error('Unsafe Hapstack bundle path.');
+  for (const name of required) if (!files.has(name)) throw new Error(`Incompatible Hapstack bundle: missing ${name}.`);
+  const manifest = JSON.parse(files.get('plugin.json'));
+  const pkg = JSON.parse(files.get('package.json'));
+  const claude = JSON.parse(files.get('.claude-plugin/plugin.json'));
+  if (manifest.name !== 'hapstack' || pkg.name !== 'hapstack' || claude.name !== 'hapstack' || !/^\d+\.\d+\.\d+$/.test(manifest.version) || pkg.version !== manifest.version || claude.version !== manifest.version || manifest.repository !== HAPSTACK_REPOSITORY) throw new Error('Incompatible Hapstack package/provider manifests.');
+  if (!/^0\./.test(manifest.version)) throw new Error('This Hapstack major version needs a Tot compatibility update.');
+  const runtime = files.get('skills/hap-mode/references/runtime.md').toString();
+  if (!runtime.includes('.agent-workflow/hapstack.md') || !runtime.includes('hapstack/config.md')) throw new Error('Hapstack configuration contract changed; keeping the previous bundle.');
+  for (const [name, bytes] of files) {
+    if (!name.startsWith('skills/') || !name.endsWith('.md')) continue;
+    for (const match of bytes.toString().matchAll(/\]\(([^\s)]+\.md)(?:#[^)]*)?\)/g)) {
+      const href = match[1];
+      if (/^(?:https?:|mailto:|#)/.test(href)) continue;
+      const absolute = resolve('/bundle', dirname(name), decodeURIComponent(href));
+      if (!absolute.startsWith('/bundle/')) throw new Error(`Incompatible Hapstack reference outside its bundle: ${name}.`);
+      const target = absolute.slice('/bundle/'.length);
+      if (!safeBundlePath(target) || !files.has(target)) throw new Error(`Incompatible Hapstack reference in ${name}: ${href}.`);
+    }
+  }
+  return manifest;
+}
+
+async function downloadBundle(root, commit) {
+  const repo = join(root, 'upstream.git');
+  if (!existsSync(repo)) await execute('git', ['init', '--bare', repo], gitOptions);
+  if (lstatSync(repo).isSymbolicLink()) throw new Error('Hapstack cache must not be a symlink.');
+  await execute('git', ['-C', repo, 'fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', `${HAPSTACK_REPOSITORY}.git`, commit], gitOptions);
+  const fetched = (await execute('git', ['-C', repo, 'rev-parse', 'FETCH_HEAD'], gitOptions)).stdout.trim();
+  if (fetched !== commit) throw new Error('Hapstack fetched a different commit.');
+  const tree = (await execute('git', ['-C', repo, 'ls-tree', '-r', '-z', '--long', commit], gitOptions)).stdout;
+  const entries = []; let total = 0;
+  for (const line of tree.split('\0').filter(Boolean)) {
+    const match = /^(\d+) (\w+) ([a-f0-9]{40})\s+(\d+|-)\t([\s\S]+)$/.exec(line);
+    if (!match || !safeBundlePath(match[5]) || !['100644', '100755'].includes(match[1]) || match[2] !== 'blob') throw new Error('Hapstack contains an unsupported path, symlink or submodule.');
+    if (!included(match[5])) continue;
+    const size = Number(match[4]); total += size;
+    if (size > 2 * 1024 * 1024 || total > 20 * 1024 * 1024 || entries.length > 5000) throw new Error('Hapstack exceeds the bounded bundle size.');
+    entries.push({ mode: match[1], object: match[3], size, name: match[5] });
+  }
+  const output = await new Promise((resolveOutput, reject) => {
+    const child = execFile('git', ['-C', repo, 'cat-file', '--batch'], { ...gitOptions, encoding: 'buffer' }, (error, stdout) => error ? reject(error) : resolveOutput(stdout));
+    child.stdin.end(entries.map(entry => entry.object).join('\n') + '\n');
+  });
+  let offset = 0; const files = new Map();
+  for (const entry of entries) {
+    const end = output.indexOf(10, offset);
+    if (output.subarray(offset, end).toString() !== `${entry.object} blob ${entry.size}`) throw new Error('Invalid Hapstack Git object stream.');
+    const bytes = output.subarray(end + 1, end + 1 + entry.size);
+    const object = createHash('sha1').update(`blob ${entry.size}\0`).update(bytes).digest('hex');
+    if (object !== entry.object) throw new Error('Hapstack object integrity check failed.');
+    files.set(entry.name, bytes); offset = end + entry.size + 2;
+  }
+  files.modes = new Map(entries.map(entry => [entry.name, entry.mode]));
+  return files;
+}
+
+export class HapstackUpdates {
+  constructor(store, dataDir, notify = () => {}, transport = {}) {
+    this.store = store; this.root = join(dataDir, 'hapstack'); this.notify = notify; this.transport = transport; this.busy = null;
+    mkdirSync(this.root, { recursive: true, mode: 0o700 });
+    if (lstatSync(this.root).isSymbolicLink()) throw new Error('Tot Hapstack storage must not be a symlink.');
+    this.fallback = { ...JSON.parse(readFileSync(join(fallbackRoot, 'SOURCE.json'))), root: fallbackRoot, source: 'bundled' };
+    this.active = this.fallback;
+    for (const candidate of [store.get('hapstack-active'), store.get('hapstack-previous')]) {
+      if (!candidate) continue;
+      try { this.verify(candidate); this.active = candidate; break; }
+      catch { this.store.set('hapstack-update', { ...store.get('hapstack-update'), status: 'check_failed', error: 'An installed bundle failed integrity validation; using the last known good bundle.' }); }
+    }
+  }
+  verify(candidate) {
+    if (!/^[a-f0-9]{40}$/.test(candidate.commit) || resolve(candidate.root) !== resolve(this.root, 'versions', candidate.commit) || lstatSync(candidate.root).isSymbolicLink()) throw new Error('Invalid Hapstack activation.');
+    const integrity = JSON.parse(readFileSync(join(candidate.root, 'INTEGRITY.json')));
+    const files = new Map();
+    for (const [name, expected] of Object.entries(integrity)) {
+      if (!safeBundlePath(name)) throw new Error('Invalid integrity path.');
+      const path = join(candidate.root, name);
+      if (lstatSync(path).isSymbolicLink()) throw new Error('Invalid integrity link.');
+      const bytes = readFileSync(path);
+      if (hash(bytes) !== expected) throw new Error('Hapstack integrity mismatch.');
+      if (name !== 'SOURCE.json') files.set(name, bytes);
+    }
+    const manifest = validateHapstackFiles(files);
+    const source = JSON.parse(readFileSync(join(candidate.root, 'SOURCE.json')));
+    if (source.commit !== candidate.commit || source.version !== candidate.version || manifest.version !== candidate.version) throw new Error('Hapstack activation metadata mismatch.');
+  }
+  current() { return { ...this.active, entryPath: join(this.active.root, 'skills/hap-mode/SKILL.md') }; }
+  view() { const { root, ...active } = this.active; return { ...active, update: { automatic: true, status: 'unchecked', ...this.store.get('hapstack-update', {}), checkIntervalMs: HAPSTACK_CHECK_MS } }; }
+  check() {
+    if (this.busy) return this.busy;
+    this.busy = this.perform().finally(() => { this.busy = null; });
+    return this.busy;
+  }
+  async perform() {
+    const previous = this.store.get('hapstack-update', {});
+    this.store.set('hapstack-update', { ...previous, status: 'checking', error: null }); this.notify();
+    let staging;
+    try {
+      const commit = this.transport.resolve ? await this.transport.resolve() : (await execute('git', ['ls-remote', `${HAPSTACK_REPOSITORY}.git`, 'refs/heads/main'], gitOptions)).stdout.split(/\s/)[0];
+      if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Official Hapstack main could not be resolved to an exact commit.');
+      if (this.active.commit === commit && this.active.source === 'app-managed') {
+        this.verify(this.active);
+        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), availableVersion: this.active.version, availableCommit: commit, error: null });
+        return this.view();
+      }
+      const files = this.transport.download ? await this.transport.download(commit) : await downloadBundle(this.root, commit);
+      const manifest = validateHapstackFiles(files);
+      const versionParts = value => value.split('.').map(Number);
+      const before = versionParts(this.active.version), after = versionParts(manifest.version);
+      const changed = after.findIndex((part, index) => part !== before[index]);
+      if (changed >= 0 && after[changed] < before[changed]) throw new Error('Incompatible Hapstack downgrade; keeping the last known good bundle.');
+      const candidate = { name: 'hapstack', version: manifest.version, commit, repository: HAPSTACK_REPOSITORY, license: 'MIT', source: 'app-managed', root: join(this.root, 'versions', commit) };
+      mkdirSync(join(this.root, 'versions'), { recursive: true, mode: 0o700 });
+      if (lstatSync(join(this.root, 'versions')).isSymbolicLink()) throw new Error('Hapstack version storage must not be a symlink.');
+      staging = join(this.root, `stage-${randomUUID()}`); mkdirSync(staging, { mode: 0o700 });
+      const all = new Map(files); all.set('SOURCE.json', Buffer.from(JSON.stringify(candidate, null, 2)));
+      const integrity = {};
+      for (const [name, bytes] of all) { const path = join(staging, name); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes, { mode: files.modes?.get(name) === '100755' ? 0o700 : 0o600 }); integrity[name] = hash(bytes); }
+      writeFileSync(join(staging, 'INTEGRITY.json'), JSON.stringify(integrity), { mode: 0o600 });
+      if (!existsSync(candidate.root)) { renameSync(staging, candidate.root); staging = null; }
+      this.verify(candidate);
+      this.store.transaction(() => {
+        this.store.set('hapstack-previous', this.active.source === 'app-managed' ? this.active : null);
+        this.store.set('hapstack-active', candidate);
+        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), availableVersion: candidate.version, availableCommit: commit, error: null });
+      });
+      this.active = candidate;
+    } catch (error) { this.store.set('hapstack-update', { ...previous, status: /[Ii]ncompatible|compatibility|contract changed/.test(error.message) ? 'incompatible' : 'check_failed', lastChecked: new Date().toISOString(), error: error.message }); }
+    finally { if (staging) rmSync(staging, { recursive: true }); this.notify(); }
+    return this.view();
+  }
+}

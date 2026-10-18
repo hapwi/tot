@@ -1,0 +1,63 @@
+import { cpSync, createReadStream, existsSync, statSync } from 'node:fs'
+import { extname, normalize } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
+import { defineConfig, type Plugin } from 'vite'
+
+const root = fileURLToPath(new URL('.', import.meta.url))
+const backend = `http://127.0.0.1:${process.env.TOT_PORT ?? 4317}`
+
+// Dev only: present proxied requests as same-origin to the local Tot service,
+// which accepts only its own host and origin.
+const toBackend = {
+  target: backend,
+  changeOrigin: true,
+  configure: (proxy: { on: (event: 'proxyReq', handler: (req: { setHeader: (name: string, value: string) => void; getHeader: (name: string) => unknown }) => void) => void }) => {
+    proxy.on('proxyReq', (req) => {
+      if (req.getHeader('origin')) req.setHeader('origin', backend)
+    })
+  },
+}
+
+// Companion artwork stays in public/assets (shared with the backend) and is
+// copied verbatim into dist/assets so /assets/... URLs work in both setups.
+function companionAssets(): Plugin {
+  let building = false
+  return {
+    name: 'tot-companion-assets',
+    config(_, { command }) {
+      building = command === 'build'
+    },
+    configureServer(server) {
+      server.middlewares.use('/assets', (req, res, next) => {
+        const file = normalize(`${root}public/assets/${decodeURIComponent((req.url ?? '').split('?')[0])}`)
+        if (!file.startsWith(`${root}public/assets/`) || !existsSync(file) || !statSync(file).isFile()) return next()
+        res.setHeader('content-type', extname(file) === '.png' ? 'image/png' : 'application/octet-stream')
+        createReadStream(file).pipe(res)
+      })
+    },
+    closeBundle() {
+      if (!building) return
+      cpSync(`${root}web/manifest.webmanifest`, `${root}dist/manifest.webmanifest`)
+      const source = `${root}public/assets`
+      if (existsSync(source)) cpSync(source, `${root}dist/assets`, { recursive: true })
+    },
+  }
+}
+
+export default defineConfig({
+  root: 'web',
+  publicDir: false,
+  plugins: [react(), tailwindcss(), companionAssets()],
+  resolve: { alias: { '@': `${root}web/src` } },
+  build: { outDir: '../dist', emptyOutDir: true, assetsDir: 'static', chunkSizeWarningLimit: 1000 },
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': toBackend,
+      '/auth': toBackend,
+      '/theme-init.js': toBackend,
+    },
+  },
+})

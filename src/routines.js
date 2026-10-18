@@ -1,0 +1,14 @@
+// Read-only projection of T3's scheduler. Tot never schedules or executes a second copy.
+export async function routines(t3, store) {
+  const projects = store.get('discovery')?.projects ?? [];
+  const groups = [], errors = [];
+  for (let index = 0; index < projects.length; index += 4) {
+    await Promise.all(projects.slice(index, index + 4).map(async project => {
+      try {
+        const response = await t3.call('list_scheduled_tasks', { projectId: project.id });
+        groups.push({ projectId: project.id, projectTitle: project.title, tasks: response.tasks ?? [] });
+      } catch (error) { errors.push({ projectId: project.id, projectTitle: project.title, message: error.message }); }
+    }));
+  }
+  return { checkedAt: new Date().toISOString(), projects: projects.map(project => groups.find(group => group.projectId === project.id)).filter(Boolean), errors, timezone: null };
+}

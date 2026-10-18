@@ -1,0 +1,435 @@
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from 'lucide-react'
+
+import { post, type ReplyScope, type Agent, type Photo, type TotState, type Work } from '@/lib/api'
+import { cn } from '@/lib/utils'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
+import { Spinner } from '@/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { ComposerSettings } from '@/components/composer-settings'
+import { ModelPicker } from '@/components/model-picker'
+import { ComposerFile, ComposerImage, type DraftPhoto } from '@/components/composer-attachments'
+import { clipboardImages, distinctImages } from '@/lib/clipboard-images'
+import { normalizeImage, prepareImage } from '@/lib/image-preparation'
+import { uploadAttachment } from '@/lib/attachment-upload'
+import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from '../../../src/photo-limits.ts'
+import { matchesOutgoingMessage, outgoingFingerprint, type OutgoingDraft, type OutgoingMessage } from '@/hooks/use-outgoing-messages'
+import { confirmedStop, preserveEditorFocus } from '@/lib/confirmed-stop'
+
+const DRAFT_KEY = 'tot:draft'
+const REQUEST_KEY = 'tot:requestId'
+const REQUEST_REPLY_KEY = 'tot:requestReplyTo'
+const PHOTOS_KEY = 'tot:draftPhotos'
+const REQUEST_SNAPSHOT_KEY = 'tot:requestSnapshot'
+
+const controlButton = 'size-8 rounded-full text-muted-foreground hover:text-foreground'
+const isDraftImage = (item: DraftPhoto) => item.photo ? item.photo.type !== 'file' : (item.file?.type ?? '').startsWith('image/')
+
+type ComposerProps = {
+  state: TotState
+  name: string
+  activeWork: Work | undefined
+  runningAgent?: Agent
+  /** Why sending is unavailable (setup incomplete), or null when ready. */
+  blocked: string | null
+  onError: (message: string) => void
+  onSent: () => void
+  sendMessage: (draft: OutgoingDraft, onStaged: (entry: OutgoingMessage) => void) => Promise<void>
+  /** Called as soon as the user's own message is staged locally. */
+  onSubmitted?: () => void
+  /** The assistant update or whole response this draft replies to; persisted separately from text and files. */
+  replyTo?: ReplyTarget | null
+  onClearReply?: () => void
+}
+
+export type ReplyTarget = { id: string; text: string; kind?: 'message' | 'group'; workId?: string }
+
+function readRequestSnapshot(): OutgoingMessage | null {
+  try { return JSON.parse(localStorage.getItem(REQUEST_SNAPSHOT_KEY) ?? 'null') } catch { return null }
+}
+
+function replyScopeFor(replyTo?: ReplyTarget | null): ReplyScope | null {
+  if (!replyTo) return null
+  if (replyTo.kind === 'group' && replyTo.workId) return { kind: 'group', messageId: replyTo.id, workId: replyTo.workId }
+  return { kind: 'message', messageId: replyTo.id }
+}
+
+function composerGates(draft: string, photos: DraftPhoto[], readingFiles: number, blocked: string | null, sending: boolean, activeWork: Work | undefined, runningAgent?: Agent) {
+  const uploading = readingFiles > 0 || photos.some(item => item.uploading)
+  const totalPhotoBytes = photos.reduce((total, item) => total + (item.photo?.type === 'file' ? 0 : item.photo?.sizeBytes ?? 0), 0)
+  const overBudget = totalPhotoBytes > MAX_TOTAL_PHOTO_BYTES
+  const canSend = !overBudget && !blocked && !sending && !readingFiles && photos.every(item => item.photo) && (draft.trim().length > 0 || photos.length > 0)
+  const stopAction = !sending && !draft.length && !photos.length && !readingFiles && Boolean(activeWork?.run_id || runningAgent?.runId)
+  return { uploading, overBudget, canSend, stopAction }
+}
+
+function composerCompact(focused: boolean, draft: string, photos: DraftPhoto[], replyTo?: ReplyTarget | null) {
+  return !focused && !draft.length && !photos.length && !replyTo
+}
+
+function composerPlaceholder(blocked: string | null, name: string) {
+  return blocked ?? `Message ${name}…`
+}
+
+function composerLock(activeWork: Work | undefined) {
+  return activeWork ? 'Finish or reconcile the current work before changing the model.' : null
+}
+
+function composerNotice(overBudget: boolean) {
+  return overBudget ? 'T3 accepts up to 80 MiB of images per message. Remove some images or send them separately.' : null
+}
+
+function ComposerReply({ replyTo, name, sending, onClear }: { replyTo?: ReplyTarget | null; name: string; sending: boolean; onClear: () => void }) {
+  if (!replyTo) return null
+  const whole = replyTo.kind === 'group'
+  return (
+    <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-2.5 pb-0">
+      <div className="flex w-full min-w-0 items-center gap-2 rounded-lg bg-muted/60 py-1 pr-1 pl-2.5 text-xs font-normal">
+        <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="shrink-0 text-muted-foreground">Replying to {whole ? `${name}’s whole response` : `${name}’s update`}</span>
+        <span className="min-w-0 flex-1 truncate text-foreground/80" title={replyTo.text}>{replyTo.text}</span>
+        <InputGroupButton size="icon-xs" className="shrink-0 rounded-md text-muted-foreground" aria-label="Cancel reply" disabled={sending} onClick={onClear}>
+          <XIcon />
+        </InputGroupButton>
+      </div>
+    </InputGroupAddon>
+  )
+}
+
+function ComposerAttachments({ photos, sending, onRemove, onRetry }: { photos: DraftPhoto[]; sending: boolean; onRemove: (id: string) => void; onRetry: (id: string) => void }) {
+  if (!photos.length) return null
+  return (
+    <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-3 pb-0">
+      <ul
+        aria-label="Attachments"
+        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-wrap items-start gap-2 overflow-x-hidden overflow-y-auto overscroll-contain p-0"
+      >
+        {photos.map(item => (
+          <li key={item.id} className="contents">
+            {isDraftImage(item)
+              ? <ComposerImage item={item} removeDisabled={sending} onRemove={() => onRemove(item.id)} onRetry={() => onRetry(item.id)} />
+              : <ComposerFile item={item} removeDisabled={sending} onRemove={() => onRemove(item.id)} onRetry={() => onRetry(item.id)} />}
+          </li>
+        ))}
+      </ul>
+    </InputGroupAddon>
+  )
+}
+
+function ComposerNotice({ notice, overBudget }: { notice: string | null; overBudget: boolean }) {
+  if (!notice) return null
+  const alert = overBudget ? 'alert' : 'status'
+  return <p id="composer-notice" role={alert} className={cn('w-full px-4 pt-1 text-xs', overBudget ? 'text-destructive' : 'text-muted-foreground')}>{notice}</p>
+}
+
+function ComposerSendButton({ stopAction, stopping, sending, canSend, onStop, label }: { stopAction: boolean; stopping: boolean; sending: boolean; canSend: boolean; onStop: () => void; label: string }) {
+  const pending = sending || stopping
+  const tone = stopAction ? 'bg-foreground text-background hover:bg-foreground/85' : 'disabled:bg-muted disabled:text-muted-foreground/70'
+  return (
+    <InputGroupButton
+      type={stopAction ? 'button' : 'submit'}
+      variant="default"
+      size="icon-sm"
+      data-action={stopAction ? 'stop' : 'send'}
+      className={cn('size-8 rounded-full transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4', tone)}
+      disabled={stopAction ? stopping : !canSend}
+      onClick={stopAction ? onStop : undefined}
+      onPointerDown={preserveEditorFocus}
+      aria-label={stopping ? 'Stopping current work' : label}
+      aria-busy={pending}
+      title={label}
+    >
+      {pending ? <Spinner /> : stopAction ? <SquareIcon className="size-3! fill-current" /> : <ArrowUpIcon strokeWidth={2.25} />}
+    </InputGroupButton>
+  )
+}
+
+function ComposerToolbar({ state, locked, activeWork, onError, onSent, uploading, blocked, sending, onAttach, stopAction, stopping, canSend, onStop, label, editorRef }: {
+  state: TotState
+  locked: string | null
+  activeWork: Work | undefined
+  onError: (message: string) => void
+  onSent: () => void
+  uploading: boolean
+  blocked: string | null
+  sending: boolean
+  onAttach: () => void
+  stopAction: boolean
+  stopping: boolean
+  canSend: boolean
+  onStop: () => void
+  label: string
+  editorRef: RefObject<HTMLTextAreaElement | null>
+}) {
+  const reconcile = Boolean(activeWork) || state.work.some((work) => work.error && !work.result)
+  return (
+    <InputGroupAddon
+      align="block-end"
+      className="tot-composer-toolbar cursor-text gap-2 px-3 pt-1 pb-3 sm:px-4"
+      onClick={event => { if (!(event.target as HTMLElement).closest('button, [role=dialog]')) editorRef.current?.focus() }}
+    >
+      <div data-slot="composer-model-strip" className="tot-composer-models flex min-w-0 flex-1 items-center gap-1">
+        {state.selection && (
+          <ModelPicker state={state} onError={onError} onChanged={onSent} locked={locked}
+            className="h-7 max-w-[11rem] rounded-md border-transparent bg-transparent px-1.5 text-xs font-normal text-muted-foreground shadow-none hover:bg-muted hover:text-foreground sm:max-w-56 [&>svg:last-child]:size-3" />
+        )}
+        <ComposerSettings state={state} locked={locked} canReconcile={reconcile} onError={onError} onChanged={onSent} />
+      </div>
+      <div className="tot-composer-actions ml-auto flex shrink-0 items-center gap-2">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <InputGroupButton size="icon-sm" className={controlButton} aria-label={uploading ? 'Uploading attachments' : 'Attach photos or files'} disabled={Boolean(blocked) || sending} onClick={onAttach}>
+              {uploading ? <Spinner /> : <PaperclipIcon />}
+            </InputGroupButton>
+          </TooltipTrigger>
+          <TooltipContent>Attach photos or files</TooltipContent>
+        </Tooltip>
+        <ComposerSendButton stopAction={stopAction} stopping={stopping} sending={sending} canSend={canSend} onStop={onStop} label={label} />
+      </div>
+    </InputGroupAddon>
+  )
+}
+
+export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
+  { state, name, activeWork, runningAgent, blocked, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply },
+  forwardedRef,
+) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useImperativeHandle(forwardedRef, () => ref.current!, [])
+  const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '')
+  const [focused, setFocused] = useState(false)
+  const [sending, setSending] = useState(false)
+  const submitting = useRef(false)
+  const stopPending = useRef(false)
+  const [submission] = useState(() => ({ current: readRequestSnapshot() }))
+  const [stopping, setStopping] = useState(false)
+  const [photos, setPhotos] = useState<DraftPhoto[]>(() => { try { return JSON.parse(localStorage.getItem(PHOTOS_KEY) ?? '[]').map((photo: Photo) => ({ ...photo, photo })) } catch { return [] } })
+  const photoRef = useRef(photos)
+  const processing = useRef(false)
+  const transfers = useRef(new Map<string, () => void>())
+  const [readingFiles, setReadingFiles] = useState(0)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const { uploading, overBudget, canSend, stopAction } = composerGates(draft, photos, readingFiles, blocked, sending, activeWork, runningAgent)
+  function setAttachments(next: DraftPhoto[]) {
+    photoRef.current = next
+    // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
+    setPhotos(next)
+    localStorage.setItem(PHOTOS_KEY, JSON.stringify(next.flatMap(item => item.photo ? [item.photo] : [])))
+  }
+  function removePhoto(id: string) {
+    const item = photoRef.current.find(item => item.id === id)
+    transfers.current.get(id)?.()
+    if (item?.url.startsWith('blob:')) URL.revokeObjectURL(item.url)
+    if (item?.photo) void post('/api/photo/discard', { id: item.photo.id }).catch(error => onError(error instanceof Error ? error.message : 'The unused upload could not be released.'))
+    setAttachments(photoRef.current.filter(item => item.id !== id))
+  }
+  useEffect(() => () => { for (const abort of transfers.current.values()) abort(); for (const item of photoRef.current) if (item.url.startsWith('blob:')) URL.revokeObjectURL(item.url) }, [])
+
+  // Staging is independent of the current run: pasted images never disappear while work runs.
+  // Upload one at a time through the existing signed T3 photo path, retaining failures for retry.
+  async function uploadPending() {
+    if (processing.current) return
+    processing.current = true
+    try {
+      let item: DraftPhoto | undefined
+      while ((item = photoRef.current.find(item => item.file && !item.photo && !item.error && !item.uploading))) {
+        const current = item
+        setAttachments(photoRef.current.map(item => item.id === current.id ? { ...item, uploading: true, phase: 'Preparing image…', progress: undefined } : item))
+        try {
+          let prepared = current.prepared ?? current.file!
+          if (!current.prepared && current.file!.type.startsWith('image/')) {
+            // eslint-disable-next-line react-doctor/async-await-in-loop -- photos share one attachment list and each image is prepared before the next upload starts
+            prepared = await prepareImage(current.file!, state.selection?.modelId)
+          }
+          if (!photoRef.current.some(item => item.id === current.id)) continue
+          setAttachments(photoRef.current.map(item => item.id === current.id ? { ...item, prepared, phase: 'Uploading…', progress: 0 } : item))
+          const transfer = uploadAttachment(prepared, progress => setAttachments(photoRef.current.map(item => item.id === current.id ? { ...item, progress, phase: progress >= 1 ? 'Finishing upload…' : `Uploading ${Math.floor(progress * 100)}%` } : item)))
+          transfers.current.set(current.id, transfer.abort)
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- the shared attachment list records this upload before the next file starts
+          const photo = await transfer.done
+          if (photoRef.current.some(item => item.id === current.id)) {
+            setAttachments(photoRef.current.map(item => item.id === current.id ? { id: current.id, name: photo.name, url: photo.url, photo, file: current.file, prepared } : item))
+          } else {
+            void post('/api/photo/discard', { id: photo.id }).catch(() => {})
+          }
+          if (current.url.startsWith('blob:')) URL.revokeObjectURL(current.url)
+        } catch (error) {
+          if (!photoRef.current.some(item => item.id === current.id)) continue
+          const message = error instanceof Error ? error.message : 'Photo upload failed.'
+          setAttachments(photoRef.current.map(item => item.id === current.id ? { ...item, uploading: false, error: message } : item))
+          onError(message)
+        } finally { transfers.current.delete(current.id) }
+      }
+    } finally { processing.current = false }
+  }
+  async function attach(files: FileList | File[] | null) {
+    if (!files?.length) return
+    if (sending) { onError('Wait for this message to send, then attach your photo.'); return }
+    const batch = Array.from(files)
+    setReadingFiles(count => count + 1)
+    try {
+      const valid = batch.map(normalizeImage).filter(file => {
+        if (file.size && file.size <= 50 * 1024 * 1024) return true
+        onError('T3 accepts files up to 50 MiB. Choose a nonempty file within that limit.')
+        return false
+      })
+      for (const file of await distinctImages(valid)) {
+        if (photoRef.current.length >= MAX_PHOTO_COUNT) { onError(`T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message.`); break }
+        setAttachments([...photoRef.current, { id: crypto.randomUUID(), name: file.name || 'Screenshot.png', url: URL.createObjectURL(file), file }])
+      }
+      void uploadPending()
+    } catch (error) { onError(error instanceof Error ? error.message : 'The pasted photo could not be read.') }
+    finally { setReadingFiles(count => count - 1); if (fileInput.current) fileInput.current.value = '' }
+  }
+
+  function update(value: string) {
+    // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the text draft clears only after the sent message is confirmed in the transcript
+    setDraft(value)
+    if (value) localStorage.setItem(DRAFT_KEY, value)
+    else localStorage.removeItem(DRAFT_KEY)
+  }
+
+  const clearReplyRef = useRef(onClearReply)
+  useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
+  useEffect(() => {
+    const entry = submission.current
+    if (!entry || !state.messages.some(message => message.localDelivery !== 'sending' && message.localDelivery !== 'unconfirmed' && matchesOutgoingMessage(entry, message))) return
+    submission.current = null
+    if (localStorage.getItem(REQUEST_KEY) === entry.id) {
+      localStorage.removeItem(REQUEST_KEY)
+      localStorage.removeItem(REQUEST_REPLY_KEY)
+      localStorage.removeItem(REQUEST_SNAPSHOT_KEY)
+    }
+    const scope = replyScopeFor(replyTo)
+    if (photos.every(item => item.photo) && outgoingFingerprint({ text: draft, photos: photos.map(item => item.photo!), replyTo: scope }) === outgoingFingerprint(entry)) {
+      clearReplyRef.current?.()
+      update('')
+      setAttachments([])
+    }
+  }, [state.messages, draft, photos, replyTo, submission])
+
+  async function submit(event?: FormEvent) {
+    event?.preventDefault()
+    if (!canSend || submitting.current) return
+    submitting.current = true
+    setSending(true)
+    try {
+      await sendMessage({ text: draft, photos: photos.map(item => item.photo!), replyTo: replyScopeFor(replyTo) }, entry => {
+        submission.current = entry
+        localStorage.setItem(REQUEST_KEY, entry.id)
+        localStorage.setItem(REQUEST_REPLY_KEY, JSON.stringify(entry.replyTo))
+        localStorage.setItem(REQUEST_SNAPSHOT_KEY, JSON.stringify(entry))
+        update('')
+        setAttachments([])
+        onClearReply?.()
+        onSubmitted?.()
+      })
+      onSent()
+    } catch (e) {
+      onError(e instanceof Error ? e.message : 'The message was not sent.')
+    } finally {
+      setSending(false)
+      submitting.current = false
+    }
+  }
+
+  async function stop() {
+    if ((!activeWork?.run_id && !runningAgent?.runId) || stopPending.current) return
+    stopPending.current = true
+    setStopping(true)
+    try {
+      if (activeWork?.run_id) await confirmedStop('/api/interrupt', { workId: activeWork.id, runId: activeWork.run_id })
+      else await confirmedStop('/api/agent/stop', { threadId: runningAgent!.threadId, runId: runningAgent!.runId! })
+      onSent()
+    } catch (e) {
+      onError(e instanceof Error ? e.message : 'The work was not stopped.')
+    } finally {
+      setStopping(false)
+      stopPending.current = false
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+      event.preventDefault()
+      void submit()
+    }
+  }
+
+  const locked = composerLock(activeWork)
+  const placeholder = composerPlaceholder(blocked, name)
+  const notice = composerNotice(overBudget)
+  const retry = (id: string) => { setAttachments(photoRef.current.map(item => item.id === id ? { ...item, error: undefined } : item)); void uploadPending() }
+  const primaryLabel = stopAction ? 'Stop the current work' : 'Send message'
+  const clearReply = () => { onClearReply?.(); ref.current?.focus() }
+  // Preserve T3's editor/toolbar hierarchy with a stable footprint, per Pete's preference.
+
+  return (
+    <form
+      data-chat-composer-form
+      data-compact={composerCompact(focused, draft, photos, replyTo)}
+      className="tot-composer-form pointer-events-auto"
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={event => {
+        const form = event.currentTarget
+        requestAnimationFrame(() => {
+          const target = document.activeElement
+          if (!form.contains(target) && !(target instanceof Element && target.closest('[role=dialog], [role=menu], [role=listbox]'))) setFocused(false)
+        })
+      }}
+      onSubmit={submit}
+      onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) setDragging(true) }}
+      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
+      onDrop={event => { setDragging(false); if (event.dataTransfer.files.length) { event.preventDefault(); void attach(event.dataTransfer.files) } }}
+    >
+      <input ref={fileInput} type="file" multiple className="sr-only" tabIndex={-1} aria-label="Upload photos or files" onChange={event => void attach(event.target.files)} />
+      <InputGroup
+        data-chat-composer-main-surface
+        style={{ backgroundColor: 'var(--tot-composer-surface)' }}
+        data-dragging={dragging || undefined}
+        className={cn(
+          'tot-composer-main rounded-3xl border-border bg-card transition-colors',
+          'has-[[data-slot=input-group-control]:focus-visible]:border-border has-[[data-slot=input-group-control]:focus-visible]:ring-0',
+          // InputGroup tints itself whenever any inner control is disabled (an empty draft's Send, the
+          // locked model picker). The composer keeps one quiet surface in every state instead.
+          'has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card data-dragging:border-primary/60! data-dragging:bg-accent/40',
+        )}
+      >
+        <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+        <ComposerAttachments photos={photos} sending={sending} onRemove={removePhoto} onRetry={retry} />
+        <label htmlFor="composer" className="sr-only">
+          {`Message ${name}`}
+        </label>
+        <InputGroupTextarea
+          id="composer"
+          ref={ref}
+          value={draft}
+          aria-describedby={notice ? 'composer-notice' : undefined}
+          onChange={(e) => update(e.target.value)}
+          onKeyDown={onKeyDown}
+          onPaste={event => {
+            const files = clipboardImages(event.clipboardData)
+            if (!files.length) return // Ordinary text paste keeps native caret/undo behavior.
+            event.preventDefault()
+            const input = event.currentTarget
+            const text = event.clipboardData.getData('text/plain')
+            if (text && !sending) {
+              const start = input.selectionStart, end = input.selectionEnd
+              update((draft.slice(0, start) + text + draft.slice(end)).slice(0, 30000))
+              requestAnimationFrame(() => input.setSelectionRange(start + text.length, start + text.length))
+            }
+            void attach(files)
+          }}
+          placeholder={placeholder}
+          maxLength={30000}
+          rows={1}
+          className="tot-composer-editor max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-[min(4.875rem,calc(var(--tot-viewport-height,100dvh)*0.16))] px-4 pt-4 pb-2 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
+        />
+        <ComposerNotice notice={notice} overBudget={overBudget} />
+        <ComposerToolbar state={state} locked={locked} activeWork={activeWork} onError={onError} onSent={onSent} uploading={uploading} blocked={blocked} sending={sending} onAttach={() => fileInput.current?.click()} stopAction={stopAction} stopping={stopping} canSend={canSend} onStop={() => void stop()} label={primaryLabel} editorRef={ref} />
+      </InputGroup>
+    </form>
+  )
+})

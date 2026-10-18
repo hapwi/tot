@@ -1,0 +1,199 @@
+import { randomBytes, createHash } from 'node:crypto';
+import { accessSync, constants } from 'node:fs';
+import { delimiter, join } from 'node:path';
+
+export const nonce = () => randomBytes(32).toString('base64url');
+export function localExecutables(env = process.env) {
+  return [ ['T3 Code', ['t3', 't3code']], ['Codex', ['codex']], ['Claude', ['claude']],
+    ['Grok', ['grok']], ['Cursor', ['cursor-agent', 'cursor']] ].map(([name, commands]) => {
+    const installed = commands.some(command => (env.PATH ?? '').split(delimiter).some(path => {
+      try { accessSync(join(path, command), constants.X_OK); return true; } catch { return false; }
+    }));
+    return { name, installed, configured: 'unknown', authenticated: 'unknown' };
+  });
+}
+
+export function validateEndpoint(input, allowedPublicEndpoint = process.env.TOT_T3_PUBLIC_ENDPOINT) {
+  const url = new URL(input);
+  if (allowedPublicEndpoint && url.origin === allowedPublicEndpoint && url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/') return url.origin;
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+    throw new Error('This local version connects to a loopback HTTP T3 server, for example http://127.0.0.1:3773.');
+  }
+  return url.origin;
+}
+
+export class T3 {
+  constructor(store, { fetchImpl = fetch } = {}) {
+    this.store = store; this.fetch = fetchImpl; this.serial = 0;
+    this.initializing = null; this.sessionId = null; this.credentialId = null; this.verifiedAt = 0;
+  }
+  connection() { return this.store.get('connection'); }
+  async http(endpoint, path, options = {}) {
+    let response;
+    try { response = await this.fetch(new URL(path, endpoint), { ...options, redirect: 'error', signal: AbortSignal.timeout(options.timeout ?? 15000) }); }
+    catch { throw new Error('T3 did not answer. Check that T3 Code is running and the local server address is correct.'); }
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) throw new Error('T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.');
+      throw new Error(`T3 refused the request (${response.status}): ${data?.error_description ?? data?.message ?? data?.error ?? 'unsupported response'}`);
+    }
+    if (!data) throw new Error('This address did not return a T3 API response.');
+    return data;
+  }
+  async descriptor(endpoint) {
+    const d = await this.http(endpoint, '/.well-known/t3/environment');
+    if (!d.environmentId || d.orchestrationProtocolVersion !== 2) throw new Error('Tot requires a T3 environment with Orchestrator V2.');
+    return d;
+  }
+  async beginAuth(input, redirectUri) {
+    const endpoint = validateEndpoint(input);
+    const [descriptor, metadata] = await Promise.all([
+      this.descriptor(endpoint),
+      this.http(endpoint, '/.well-known/oauth-authorization-server'),
+    ]);
+    // Do not follow an environment's discovery to a different service.
+    for (const key of ['issuer', 'registration_endpoint', 'authorization_endpoint', 'token_endpoint']) {
+      if (new URL(metadata[key]).origin !== endpoint) throw new Error('T3 OAuth metadata points outside the selected local environment.');
+    }
+    const registration = await this.http(endpoint, new URL(metadata.registration_endpoint).pathname, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_name: 'Tot local companion', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' }),
+    });
+    const verifier = nonce();
+    const pending = { endpoint, descriptor, metadata, clientId: registration.client_id, redirectUri,
+      verifier, state: nonce(), createdAt: Date.now() };
+    this.store.set('pendingAuth', pending);
+    const url = new URL(metadata.authorization_endpoint);
+    url.search = new URLSearchParams({ client_id: pending.clientId, response_type: 'code', redirect_uri: redirectUri,
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+      state: pending.state, resource: `${endpoint}/mcp` }).toString();
+    return { url: url.href };
+  }
+  async finishAuth(query) {
+    const p = this.store.get('pendingAuth');
+    if (!p || query.get('state') !== p.state || Date.now() - p.createdAt > 600000) throw new Error('This connection request expired. Start again in Tot.');
+    if (query.get('iss') !== p.metadata.issuer) throw new Error('T3 authorization issuer did not match.');
+    if (query.get('error')) throw new Error('T3 connection was declined. You can connect again from Tot.');
+    const code = query.get('code');
+    if (!code) throw new Error('T3 did not return an authorization code.');
+    const [token, descriptor] = await Promise.all([
+      this.http(p.endpoint, new URL(p.metadata.token_endpoint).pathname, {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code, client_id: p.clientId,
+          redirect_uri: p.redirectUri, code_verifier: p.verifier, resource: `${p.endpoint}/mcp` }).toString(),
+      }),
+      this.descriptor(p.endpoint),
+    ]);
+    if (descriptor.environmentId !== p.descriptor.environmentId) throw new Error('The T3 environment changed during connection.');
+    const old = this.connection();
+    if (old && old.environmentId !== descriptor.environmentId) throw new Error('This Tot store is bound to another T3 environment. Use a separate TOT_DATA_DIR.');
+    this.store.set('connection', { endpoint: p.endpoint, token: token.access_token, expiresAt: Date.now() + token.expires_in * 1000,
+      scope: token.scope, credentialId: nonce(), environmentId: descriptor.environmentId, version: descriptor.serverVersion, label: descriptor.label });
+    this.store.set('pendingAuth', null);
+  }
+  async rpc(method, params = {}, timeout = 20000) {
+    const c = this.connection();
+    if (!c) throw new Error('Connect T3 Code to continue.');
+    if (c.expiresAt <= Date.now()) throw new Error('T3 authorization expired. Reconnect in settings; your conversation and work references are saved.');
+    if (this.credentialId !== c.credentialId) {
+      this.initializing = null; this.sessionId = null; this.verifiedAt = 0; this.credentialId = c.credentialId;
+    }
+    if (Date.now() - this.verifiedAt > 60000) {
+      const d = await this.descriptor(c.endpoint);
+      if (d.environmentId !== c.environmentId) throw new Error('This address now belongs to a different T3 environment. Connection stopped.');
+      this.verifiedAt = Date.now();
+    }
+    if (method !== 'initialize') await this.ensureSession();
+    return this.request(method, params, timeout);
+  }
+  ensureSession() {
+    this.initializing ??= this.openSession().catch(error => { this.initializing = null; throw error; });
+    return this.initializing;
+  }
+  async openSession() {
+    // A T3 restart drops the in-memory MCP session. The OAuth credential is still valid.
+    this.sessionId = null;
+    const result = await this.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tot', version: '0.1.0' } }, 15000);
+    await this.notify('notifications/initialized');
+    return result;
+  }
+  recoverSession() {
+    if (this.recovering) return this.recovering;
+    this.sessionId = null;
+    this.initializing = null;
+    this.recovering = this.ensureSession().finally(() => { this.recovering = null; });
+    return this.recovering;
+  }
+  async notify(method, params = {}) {
+    const c = this.connection();
+    if (!c) return;
+    const response = await this.fetch(`${c.endpoint}/mcp`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { authorization: `Bearer ${c.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18', ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', method, params }),
+    }).catch(() => null);
+    await response?.body?.cancel?.().catch(() => {});
+  }
+  async request(method, params, timeout, attempt = 0) {
+    const c = this.connection();
+    const sentSession = this.sessionId;
+    const response = await this.fetch(`${c.endpoint}/mcp`, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+      headers: { authorization: `Bearer ${c.token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18', ...(sentSession ? { 'mcp-session-id': sentSession } : {}) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++this.serial, method, params }),
+    }).catch(() => { throw new Error('T3 connection was interrupted. Saved work will be reconciled before retrying.'); });
+    // T3 answers 404 when the presented MCP session died with the process. Start a new one with the same credential.
+    if (response.status === 404 && sentSession && method !== 'initialize' && attempt === 0) {
+      await response.body?.cancel?.().catch(() => {});
+      await this.recoverSession();
+      return this.request(method, params, timeout, 1);
+    }
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      if (response.status === 401 || response.status === 403) throw new Error('T3 authorization expired, was revoked, or does not allow this action. Reconnect in settings.');
+      throw new Error(`T3 connection returned ${response.status}. Saved work will be reconciled before retrying.`);
+    }
+    if (response.headers.get('mcp-session-id')) this.sessionId = response.headers.get('mcp-session-id');
+    let data;
+    if (response.headers.get('content-type')?.includes('text/event-stream')) {
+      const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+      try {
+        while (!data) {
+          const { value, done } = await reader.read(); if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/); buffer = frames.pop();
+          for (const frame of frames) {
+            const payload = frame.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+            if (payload) { const parsed = JSON.parse(payload); if (parsed.id) data = parsed; }
+          }
+        }
+      } finally { await reader.cancel(); }
+    } else data = await response.json();
+    if (!data || data.error) throw new Error(data?.error?.message ?? 'T3 returned no MCP response.');
+    return data.result;
+  }
+  async call(name, args = {}, timeout) {
+    const result = await this.rpc('tools/call', { name, arguments: args }, timeout);
+    const structured = result.structuredContent ?? result.content?.filter(c => c.type === 'text').map(c => {
+      try { return JSON.parse(c.text); } catch { return { message: c.text }; }
+    })[0];
+    if (result.isError) throw new Error(structured?.message ?? structured?.error?.message ?? `T3 refused ${name}.`);
+    return structured;
+  }
+  async discover() {
+    const listProjects = async () => {
+      const projects = []; let cursor = 0;
+      do {
+        const page = await this.call('t3_project_list', { limit: 100, cursor });
+        projects.push(...page.projects); cursor = page.nextCursor;
+      } while (cursor != null);
+      return projects;
+    };
+    const [catalog, projects] = await Promise.all([
+      this.call('orchestrator_capabilities'), listProjects(),
+    ]);
+    this.store.set('discovery', { ...catalog, projects, projectsNextCursor: null,
+      checkedAt: new Date().toISOString(), environmentId: this.connection().environmentId });
+    return this.store.get('discovery');
+  }
+}

@@ -1,0 +1,285 @@
+export type ModelOptionChoice = { id: string; label: string; isDefault?: boolean; description?: string }
+export type ModelOption =
+  | {
+      id: string
+      label: string
+      type: 'select'
+      options: ModelOptionChoice[]
+      currentValue?: string | null
+      description?: string
+      promptInjectedValues?: string[]
+    }
+  | { id: string; label: string; type: 'boolean'; currentValue?: boolean | null; description?: string }
+export type ModelOptionValues = Record<string, string | boolean>
+export type Model = { id: string; label?: string | null; options?: ModelOption[] }
+export type Provider = {
+  providerInstanceId: string
+  driverKind: string
+  displayName?: string | null
+  models: Model[]
+  canRunChildTask: boolean
+  /** T3 runtime modes this provider supports, when reported. */
+  runtimeModes?: string[]
+  constraints?: string[]
+}
+export type Project = { id: string; title: string; workspaceRoot?: string; faviconPath?: string | null }
+export type Discovery = {
+  providers: Provider[]
+  projects: Project[]
+  checkedAt?: string
+  projectsNextCursor?: unknown
+  /** The most permissive runtime mode the T3 connection authorized. */
+  runtimeMode?: string
+}
+export type Selection = {
+  providerId: string
+  providerTitle: string
+  modelId: string
+  modelTitle: string
+  options?: ModelOptionValues
+  /** Resolved runtime mode for new requests; inherits the connection's ceiling unless chosen. */
+  runtimeMode?: string
+  scope?: 'workspace'
+}
+export type Appearance = 'orbit' | 'pebble' | 'bloom'
+export type CompanionColor = 'blue' | 'violet' | 'green' | 'rose'
+export type Theme = 'system' | 'light' | 'dark'
+export type Preferences = {
+  hapstack: boolean
+  appearance: Appearance
+  color: CompanionColor
+  nickname: string
+  motion: boolean
+  theme: Theme
+  /** Standing guidance from the user that supplements Tot's built-in role. */
+  customInstructions: string
+  detailedReplies: boolean
+  progressUpdates: boolean
+  favoriteModels: { providerId: string; modelId: string }[]
+}
+export type VisualArtifact = { id: string; itemId?: string; attachmentId?: string; runId?: string; position?: number; title: string; height: number; heights?: [number, number][] }
+export type ReplyScope = { kind: 'message'; messageId: string } | { kind: 'group'; messageId: string; workId: string }
+export type ChatMessage = {
+  localDelivery?: 'sending' | 'unconfirmed' | 'accepted'
+  localError?: string
+  localRequestId?: string
+  run_id?: string | null
+  artifacts?: VisualArtifact[]
+  id: string
+  project_id?: string | null
+  role: 'user' | 'assistant'
+  text: string
+  work_id?: string | null
+  created_at: string
+  streaming?: boolean
+  photos?: Photo[]
+  /** Set once, when this message became its work's actual terminal response. */
+  response_event_at?: string | null
+  /** The exact message the user replied to, when they used Reply. */
+  reply_to_message_id?: string | null
+  reply_to?: ReplyScope | null
+}
+export type Photo = { id: string; type?: 'image' | 'file'; name: string; mimeType: string; sizeBytes: number; url: string }
+export type Worker = { threadId: string; title: string; status: string; providerInstanceId?: string; driverKind?: string; model?: string; projectId?: string; projectTitle?: string; startedAt?: string | null; completedAt?: string | null; runId?: string | null }
+export type Agent = {
+  resumable?: boolean
+  /** T3's thread role (for example 'research'), only when T3 reports one. */
+  role?: string | null
+  threadId: string
+  title: string
+  projectId: string | null
+  projectTitle: string | null
+  providerInstanceId: string | null
+  driverKind: string | null
+  model: string | null
+  status: string
+  updatedAt: string | null
+  /** When the current run actually started in T3; null when T3 has not reported it. */
+  startedAt: string | null
+  requestedAt: string | null
+  runId: string | null
+  parentThreadId: string | null
+  ownedByTot: boolean
+}
+export type ThreadItem = {
+  itemId?: string
+  position?: number
+  type?: string
+  title?: string | null
+  text?: string | null
+  status?: string | null
+  createdBy?: string | null
+  creationSource?: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+  runId?: string | null
+  /** Present when the text was cut at the backend limit; fetch the rest from this offset. */
+  nextTextOffset?: number | null
+}
+export type AgentThreadResponse = {
+  historyBefore?: number | null
+  artifacts?: VisualArtifact[]
+  thread: { id?: string; title?: string; status?: string; [key: string]: unknown }
+  items: ThreadItem[]
+  nextPosition: number | null
+  hasMore: boolean
+  recentRuns?: { runId?: string; status?: string; startedAt?: string | null; completedAt?: string | null }[]
+}
+export type RoutineSchedule = { type: 'interval'; everyMs: number } | { type: 'fixed_time'; timeOfDay: string; weekdays?: number[] } | { type: 'webhook' }
+/** One T3-native scheduled task, read-only in Tot. */
+export type Routine = {
+  scheduledTaskId: string
+  title: string
+  projectId: string
+  enabled: boolean
+  schedule: RoutineSchedule
+  nextRunAt?: string | null
+  lastRunStatus: 'never' | 'running' | 'succeeded' | 'failed'
+  boundThreadId?: string | null
+}
+export type RoutinesResponse = {
+  checkedAt: string
+  projects: { projectId: string; projectTitle: string; tasks: Routine[] }[]
+  errors: { projectId: string; projectTitle: string; message: string }[]
+  /** T3 does not expose its scheduler's zone; null means fixed times are T3-environment local. */
+  timezone: string | null
+}
+/** The Hapstack bundle Tot pins for new requests, and its automatic update check. */
+export type HapstackInfo = {
+  name?: string
+  version?: string
+  commit?: string
+  repository?: string
+  license?: string
+  source?: 'bundled' | 'app-managed'
+  update?: {
+    automatic: boolean
+    status: 'unchecked' | 'checking' | 'up_to_date' | 'check_failed' | 'incompatible'
+    lastChecked?: string
+    availableVersion?: string
+    availableCommit?: string
+    error?: string | null
+    checkIntervalMs: number
+  }
+}
+export type AgentsResponse = { checkedAt: string; agents: Agent[]; paused?: Agent[]; errors: { projectId: string; message: string }[] }
+export type Activity = { type?: string; status?: string; title: string; text?: string; itemId?: string }
+export type Work = {
+  id: string
+  project_id?: string | null
+  request: string
+  status: string
+  thread_id?: string | null
+  run_id?: string | null
+  result?: string | null
+  error?: string | null
+  activity: Activity[]
+  /** Worker threads T3 reports for this work; never the coordinator thread. */
+  workers?: Worker[]
+  outcome?: { status: string; completion?: string; evidence?: string } | null
+  usage?: { availability: 'unavailable'; reason: string }
+  created_at: string
+  updated_at: string
+}
+export type Knowledge = { project_id: string; text: string; updated_at: string }
+export type Connection = {
+  endpoint: string
+  environmentId?: string
+  label?: string
+  version?: string
+  expiresAt: number
+  scope?: string
+} | null
+export type LocalExecutable = { name: string; installed: boolean }
+export type TotState = {
+  pendingInputs?: PendingInput[]
+  pullRequests?: PullRequest[]
+  connection: Connection
+  discovery: Discovery | null
+  selection: Selection | null
+  preferences: Partial<Preferences>
+  messages: ChatMessage[]
+  work: Work[]
+  knowledge: Knowledge[]
+  local?: LocalExecutable[]
+  hapstack?: HapstackInfo
+  t3PublicEndpoint: string | null
+  connectionError: string | null
+  dataDir?: string
+}
+export type InputQuestion = { id: string; header: string; question: string; options: { label: string; description?: string; value?: string }[]; multiSelect?: boolean; allowCustomAnswer?: boolean; initialAnswer?: string; required?: boolean }
+export type PendingInput = { key: string; environmentId: string; threadId: string; requestId: string | null; title: string; projectTitle?: string; questions: InputQuestion[]; schemaHash?: string; status: 'pending' | 'unverified'; error?: string | null; firstSeenAt: string }
+export type PullRequest = { id: string; workId: string; host: string; repository: string; number: number; url: string; title?: string | null; state?: string | null; isDraft?: boolean | null; headBranch?: string | null; baseBranch?: string | null; checkedAt: string; source: 'github_live' | 't3_snapshot'; checks?: { total: number; passed: number; failed: number; pending: number } | null; review?: string | null; mergeState?: string | null; error?: string }
+export type OverviewProject = {
+  id: string
+  title: string
+  workspaceRoot: string
+  changes: number | null
+  gitError: string | null
+  error: string | null
+  threads: { id: string; title: string; status: string; settled?: boolean; parentThreadId?: string | null; driverKind?: string | null }[]
+  prs: { url: string; number?: number; title?: string; state?: string }[]
+  running: number
+  waiting: number
+}
+export type Overview = {
+  checkedAt: string
+  projects: OverviewProject[]
+  running: number
+  waiting: number
+  goals: { id: string; projectId?: string | null; request: string; status: string; threadId?: string | null; error?: string | null }[]
+  limits: string
+}
+
+export const terminalStatuses = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back'])
+
+export const defaultPreferences: Preferences = { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [] }
+
+export async function getJson<T>(path: string): Promise<T> {
+  const response = await fetch(path, { headers: { accept: 'application/json' } })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data.error ?? 'The request failed.')
+  }
+  const data = await response.json().catch(() => ({}))
+  return data as T
+}
+
+export async function post<T = { ok: true }>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-tot-request': '1' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data.error ?? 'The request failed.')
+  }
+  const data = await response.json().catch(() => ({}))
+  return data as T
+}
+
+export function safeHref(url: string | undefined | null) {
+  if (!url) return undefined
+  return /^(https?:\/\/|t3-thread:\/\/v1\/)/i.test(url) ? url : undefined
+}
+
+export function providerName(provider: Provider) {
+  return provider.displayName || provider.driverKind
+}
+
+export function isConnected(state: TotState) {
+  return Boolean(state.connection && state.connection.expiresAt > Date.now())
+}
+
+export function relativeTime(value: string, now = Date.now()) {
+  const seconds = Math.max(0, (now - Date.parse(value)) / 1000)
+  if (seconds < 60) return 'just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`
+  const date = new Date(value)
+  const sameDay = new Date(now).toDateString() === date.toDateString()
+  return sameDay
+    ? date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : date.toLocaleDateString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}

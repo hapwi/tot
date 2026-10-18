@@ -1,0 +1,116 @@
+import { useState } from 'react'
+import { ArrowUpRightIcon, RefreshCwIcon } from 'lucide-react'
+
+import { post, type TotState } from '@/lib/api'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Item, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle, ItemActions } from '@/components/ui/item'
+import { Spinner } from '@/components/ui/spinner'
+
+const integrations = [
+  { label: 'Codex', driver: 'codex' },
+  { label: 'Claude', driver: 'claudeAgent' },
+  { label: 'Grok', driver: 'grok' },
+  { label: 'Cursor', driver: 'cursor' },
+]
+
+// Readiness comes from T3's catalog; a local executable alone is not "ready".
+export function IntegrationList({ state }: { state: TotState }) {
+  return (
+    <ItemGroup className="gap-1">
+      {integrations.map(({ label, driver }) => {
+        const provider = state.discovery?.providers.find((p) => p.driverKind === driver)
+        const local = state.local?.find((l) => l.name === label)
+        const ready = provider?.canRunChildTask
+        const detail = [local?.installed || ready ? 'Installed' : local ? 'Executable not found' : 'Installation unknown', provider ? 'configured in T3' : 'not reported by T3']
+        return (
+          <Item key={driver} size="sm" variant="outline">
+            <ItemMedia variant="icon">
+              <span className="text-xs font-semibold">{label[0]}</span>
+            </ItemMedia>
+            <ItemContent>
+              <ItemTitle>{label}</ItemTitle>
+              <ItemDescription>
+                {detail.join(', ')}
+                {provider?.constraints?.length ? `. ${provider.constraints.join(' ')}` : ''}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Badge variant={ready ? 'default' : 'outline'}>{ready ? `${provider!.models.length} models` : provider ? 'Unavailable' : 'Unknown'}</Badge>
+            </ItemActions>
+          </Item>
+        )
+      })}
+    </ItemGroup>
+  )
+}
+
+function defaultEndpoint(state: TotState) {
+  const remote = !['127.0.0.1', 'localhost'].includes(location.hostname)
+  return (remote ? state.t3PublicEndpoint : null) ?? state.connection?.endpoint ?? 'http://127.0.0.1:3773'
+}
+
+export function ConnectForm({ state, onError }: { state: TotState; onError: (message: string) => void }) {
+  const [endpoint, setEndpoint] = useState(() => defaultEndpoint(state))
+  const [busy, setBusy] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+
+  async function connect(event: React.FormEvent) {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      const { url } = await post<{ url: string }>('/api/connect', { endpoint })
+      setLeaving(true)
+      location.assign(url)
+    } catch (e) {
+      onError(e instanceof Error ? e.message : 'Could not reach T3 Code.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={connect}>
+      <FieldGroup className="gap-4">
+        <Field>
+          <FieldLabel htmlFor="t3-endpoint">T3 Code server</FieldLabel>
+          <Input id="t3-endpoint" type="url" required value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
+          <FieldDescription>You will authorize Tot on T3’s own connection screen. Choose approval-required access to allow local work. No credentials go into chat.</FieldDescription>
+        </Field>
+        <Button type="submit" disabled={busy || leaving} className="self-start">
+          {(busy || leaving) && <Spinner data-icon="inline-start" />}
+          {state.connection ? 'Reconnect with T3 Code' : 'Connect with T3 Code'}
+          {!busy && !leaving && <ArrowUpRightIcon data-icon="inline-end" />}
+        </Button>
+      </FieldGroup>
+    </form>
+  )
+}
+
+export function RefreshDiscoveryButton({ onError, onDone, label = 'Refresh from T3', variant = 'outline' }: { onError: (m: string) => void; onDone: () => void; label?: string; variant?: 'outline' | 'ghost' | 'default' }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      size="sm"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          await post('/api/discover', {})
+          onDone()
+        } catch (e) {
+          onError(e instanceof Error ? e.message : 'T3 discovery failed.')
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      {busy ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
+      {label}
+    </Button>
+  )
+}

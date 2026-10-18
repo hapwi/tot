@@ -1,0 +1,109 @@
+import { orderAgents } from './agent-order.ts';
+const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
+
+export async function agents(t3, store) {
+  const projects = []; let cursor = 0;
+  do {
+    const page = await t3.call('t3_project_list', { limit: 100, cursor });
+    projects.push(...page.projects); cursor = page.nextCursor;
+  } while (cursor != null);
+  const coordinators = new Set(store.all('coordinators').map(c => c.thread_id).filter(Boolean));
+  const rows = []; const errors = [];
+  const providers = store.get('discovery')?.providers ?? [];
+  for (let index = 0; index < projects.length; index += 4) {
+    await Promise.all(projects.slice(index, index + 4).map(async project => {
+      try {
+        let next = 0;
+        do {
+          const page = await t3.call('t3_thread_list', { projectId: project.id, includeSubagents: true, limit: 100, cursor: next });
+          rows.push(...page.threads.map(thread => ({ ...thread, projectId: project.id, projectTitle: project.title })));
+          next = page.nextCursor;
+        } while (next != null);
+      } catch (error) { errors.push({ projectId: project.id, message: error.message }); }
+    }));
+  }
+  const owned = new Set(coordinators);
+  for (const work of store.all('work')) for (const worker of store.get(`workers:${work.id}`, [])) owned.add(worker.threadId);
+  for (let i = 0; i < rows.length; i++) {
+    let changed = false;
+    for (const row of rows) if (owned.has(row.parentThreadId) && !owned.has(row.threadId)) { owned.add(row.threadId); changed = true; }
+    if (!changed) break;
+  }
+  const activeRows = rows.filter(row => !coordinators.has(row.threadId) && running.has(row.status));
+  // Thread timestamps change with every event. Read the run identity for an honest elapsed timer.
+  for (let index = 0; index < activeRows.length; index += 4) {
+    await Promise.all(activeRows.slice(index, index + 4).map(async row => {
+      try {
+        const data = await t3.call('t3_thread_read', { threadId: row.threadId, runLimit: 50, limit: 1, maxCharsPerItem: 1 });
+        const run = data.recentRuns?.find(run => run.runId === (data.thread.activeRunId ?? row.latestRunId));
+        row.startedAt = run?.startedAt ?? null; row.requestedAt = run?.requestedAt ?? null; row.runId = run?.runId ?? null;
+        row.status = run?.status ?? data.thread.status;
+      } catch { row.startedAt = null; row.requestedAt = null; row.runId = row.latestRunId ?? null; }
+    }));
+  }
+  const paused = [];
+  const scope = store.get('connection')?.environmentId ?? store.get('connection')?.endpoint ?? '';
+  const starts = store.get('agent-run-starts', []);
+  for (const row of activeRows) {
+    if (!row.runId) continue;
+    const key = JSON.stringify([scope, row.threadId, row.runId]);
+    const known = starts.find(entry => entry.key === key);
+    row.startedAt = known?.startedAt ?? row.startedAt;
+    row.requestedAt = known?.requestedAt ?? row.requestedAt;
+    if (row.startedAt || row.requestedAt) {
+      if (known) { known.startedAt = row.startedAt; known.requestedAt = row.requestedAt; }
+      else starts.push({ key, startedAt: row.startedAt, requestedAt: row.requestedAt });
+    }
+  }
+  store.set('agent-run-starts', starts.slice(-256));
+  const savedAgents = store.get('paused-agents', []);
+  for (let index = 0; index < savedAgents.length; index += 4) {
+    const batch = await Promise.all(savedAgents.slice(index, index + 4).map(async saved => {
+      try {
+        const data = await t3.call('t3_thread_read', { threadId: saved.threadId, runLimit: 1, limit: 1, maxCharsPerItem: 1 });
+        if (data.thread.latestRunId === saved.runId && ['interrupted', 'cancelled'].includes(data.thread.status)) return { ...saved, ownedByTot: true };
+      } catch { /* Do not offer an unverified old run as resumable. */ }
+      return null;
+    }));
+    for (const saved of batch) if (saved) paused.push(saved);
+  }
+  return { checkedAt: new Date().toISOString(), errors, paused,
+    agents: orderAgents(activeRows.filter(row => running.has(row.status)).map(row => ({
+      threadId: row.threadId, title: row.title, projectId: row.projectId, projectTitle: row.projectTitle,
+      providerInstanceId: row.providerInstanceId, driverKind: providers.find(p => p.providerInstanceId === row.providerInstanceId)?.driverKind,
+      model: row.model, status: row.status, updatedAt: row.updatedAt, parentThreadId: row.parentThreadId,
+      role: typeof row.role === 'string' ? row.role : null,
+      startedAt: row.startedAt, requestedAt: row.requestedAt, runId: row.runId,
+      ownedByTot: owned.has(row.threadId),
+    }))) };
+}
+
+// Only server-produced tool results can establish a worker reference; user prose cannot.
+export function workerReferences(items) {
+  return [...new Set(workerAssignments(items).map(worker => worker.threadId))];
+}
+export function workerAssignments(items) {
+  const ids = new Set();
+  const assignments = new Map();
+  function output(value, depth = 0) {
+    if (depth > 8 || value == null) return;
+    if (typeof value === 'string') { try { output(JSON.parse(value), depth + 1); } catch {} return; }
+    if (Array.isArray(value)) { for (const item of value) output(item, depth + 1); return; }
+    if (typeof value !== 'object') return;
+    const threadId = value.childThreadId ?? value.threadId;
+    if (typeof threadId === 'string') { ids.add(threadId); assignments.set(threadId, { threadId, ...(typeof (value.childRunId ?? value.runId) === 'string' ? { runId: value.childRunId ?? value.runId } : {}), ...(typeof value.taskId === 'string' ? { taskId: value.taskId } : {}) }); }
+    for (const key of ['content', 'text', 'structuredContent', 'result']) if (value[key]) output(value[key], depth + 1);
+  }
+  for (const item of items) {
+    if (item.type === 'thread_created') {
+      const match = item.text?.match(/^Created thread (\S+) with /);
+      if (match) ids.add(match[1]);
+    }
+    if (item.type !== 'dynamic_tool') continue;
+    try {
+      const tool = JSON.parse(item.text);
+      if (/(?:^|__|\.)(delegate_task|t3_thread_launch|create_threads|t3_thread_send)$/.test(tool.toolName)) output(tool.output);
+    } catch {}
+  }
+  return [...ids].map(threadId => assignments.get(threadId) ?? { threadId });
+}

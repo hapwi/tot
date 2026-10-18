@@ -1,0 +1,5 @@
+interface:
+  display_name: Setup Hapstack
+  short_description: Configure portable workflow and model preferences
+  default_prompt: Use the attached Hapstack setup ($hapstack:setup-hapstack for native
+    plugins, $setup-hapstack for standalone skills) to configure models and preferences.

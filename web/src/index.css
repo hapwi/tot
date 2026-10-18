@@ -1,0 +1,295 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+/* T3 ComposerSurface/ChatComposer proportions (MIT, vendor/t3/LICENSE).
+   Opaque surfaces intentionally replace native glass: images/text outside the rounded
+   silhouette must never be covered by a rectangular blur or fade. */
+.tot-composer-shell { --tot-composer-surface: var(--card); }
+.tot-composer-form { position: relative; }
+.tot-composer-main[data-slot="input-group"] {
+  background: var(--tot-composer-surface);
+  border-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  box-shadow: 0 12px 28px -18px rgb(0 0 0 / 40%);
+  opacity: 1;
+}
+.dark .tot-composer-main[data-slot="input-group"] { border-color: rgb(255 255 255 / 7%); box-shadow: none; }
+.tot-composer-models [aria-label="Composer settings"] { height: 1.75rem; width: 1.75rem; }
+.tot-composer-editor { transition: min-height 140ms ease; }
+.tot-composer-form[data-compact="true"] .tot-composer-editor { min-height: 2.5rem; padding-top: 0.75rem; padding-bottom: 0.25rem; }
+@media (prefers-reduced-motion: reduce) { .tot-composer-editor { transition: none; } }
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Tot: cool paper, slate ink. The accent follows the companion color. */
+:root {
+    --tot-accent: #315fdc;
+    --background: #f7f9fc;
+    --foreground: #1d2840;
+    --card: #ffffff;
+    --card-foreground: #1d2840;
+    --popover: #ffffff;
+    --popover-foreground: #1d2840;
+    --primary: var(--tot-accent);
+    --primary-foreground: #ffffff;
+    --secondary: #edf1f7;
+    --secondary-foreground: #24324b;
+    --muted: #eef2f7;
+    --muted-foreground: #66738a;
+    --accent: #eaeff7;
+    --accent-foreground: #1d2840;
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: #e2e7f0;
+    --input: #d9e0ea;
+    --ring: color-mix(in oklab, var(--tot-accent) 55%, white);
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --radius: 0.75rem;
+    --sidebar: #f1f4f9;
+    --sidebar-foreground: #24324b;
+    --sidebar-primary: var(--tot-accent);
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #e6ebf3;
+    --sidebar-accent-foreground: #1d2840;
+    --sidebar-border: #e2e7f0;
+    --sidebar-ring: color-mix(in oklab, var(--tot-accent) 55%, white);
+}
+
+:root[data-tot-color="violet"] { --tot-accent: #8057c9; }
+:root[data-tot-color="green"] { --tot-accent: #27836e; }
+:root[data-tot-color="rose"] { --tot-accent: #c24e7b; }
+
+/* Dark: neutral charcoal with blue accents. Surfaces step up in lightness; no navy tint. */
+.dark {
+    --background: #18191c;
+    --foreground: #ecedef;
+    --card: #202126;
+    --card-foreground: #ecedef;
+    --popover: #24262b;
+    --popover-foreground: #ecedef;
+    --primary: color-mix(in oklab, var(--tot-accent) 82%, white);
+    --primary-foreground: #ffffff;
+    --secondary: #282a30;
+    --secondary-foreground: #dcdde1;
+    --muted: #25272c;
+    --muted-foreground: #9a9ca5;
+    --accent: #2d2f36;
+    --accent-foreground: #f2f3f5;
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: #2f3137;
+    --input: #383a41;
+    --ring: color-mix(in oklab, var(--tot-accent) 70%, white);
+    --sidebar: #131416;
+    --sidebar-foreground: #dcdde1;
+    --sidebar-primary: color-mix(in oklab, var(--tot-accent) 82%, white);
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #24262b;
+    --sidebar-accent-foreground: #f2f3f5;
+    --sidebar-border: #26282d;
+    --sidebar-ring: color-mix(in oklab, var(--tot-accent) 70%, white);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  button:not(:disabled), [role="button"]:not(:disabled) {
+    cursor: pointer;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+@layer base {
+  html, body, #root { height: 100%; }
+  /* The app scrolls inside its own panes; the document itself never moves, so iOS cannot jump it. */
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  /* The home-indicator inset is covered by the on-screen keyboard, so it is dropped while that is open. */
+  :root {
+    --tot-safe-top: max(0px, calc(env(safe-area-inset-top, 0px) - var(--tot-viewport-top, 0px)));
+    --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  :root[data-keyboard] { --tot-safe-bottom: 0px; }
+}
+
+/* Pinned to the visual viewport (see useVisualViewport) so the composer stays above the iOS keyboard. */
+@layer components {
+  .tot-viewport {
+    position: fixed;
+    inset-inline: 0;
+    top: var(--tot-viewport-top, 0px);
+    height: var(--tot-viewport-height, 100dvh);
+    padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+  }
+  .tot-conversation-start { height: calc(7rem + var(--tot-safe-top)); }
+  .tot-response-action { opacity: 1; }
+  @media (hover: hover) and (pointer: fine) {
+    .tot-response-action { opacity: 0; }
+    .tot-response:hover .tot-response-action,
+    .tot-response:focus-within .tot-response-action { opacity: 1; }
+    .tot-update-action { opacity: 0; }
+    .tot-response-update:hover .tot-update-action,
+    .tot-response-update:focus-within .tot-update-action { opacity: 1; }
+  }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  html, body { touch-action: pan-x pan-y; }
+  /* iOS focus zoom applies to all editable controls, including search and settings. */
+  input, textarea, select, [contenteditable="true"] { font-size: 16px !important; }
+}
+
+/* Companion presence. Motion is opt-in per element via data-motion.
+   Idle: mostly still, with an occasional hop and glance on incommensurate cycles.
+   Working: the body gathers into a few glossy dots of the same material, then reforms. */
+@layer components {
+  .tot-companion { position: relative; display: inline-grid; place-items: center; flex-shrink: 0; }
+  .tot-companion > * { grid-area: 1 / 1; }
+  .tot-companion img { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+  .tot-companion[data-color="violet"] :is(img, .tot-companion-dot) { filter: hue-rotate(33deg) saturate(.78); }
+  .tot-companion[data-color="green"] :is(img, .tot-companion-dot) { filter: hue-rotate(270deg) saturate(.6); }
+  .tot-companion[data-color="rose"] :is(img, .tot-companion-dot) { filter: hue-rotate(100deg) saturate(.68); }
+  .tot-companion-shadow { align-self: end; width: 56%; height: 7%; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in oklab, var(--tot-accent) 22%, transparent), transparent); transform: translateY(40%); transition: opacity .4s ease; }
+
+  .tot-companion[data-motion="on"] .tot-companion-pose { animation: tot-look 23s ease-in-out var(--tot-phase, 0s) infinite; transform-origin: 50% 85%; }
+  .tot-companion[data-motion="on"] .tot-companion-body { transform-origin: 50% 55%; transition: transform .5s cubic-bezier(.5, 0, .2, 1) .12s, opacity .35s ease .18s; }
+  .tot-companion[data-motion="on"] .tot-companion-body img { animation: tot-hop 11s ease-in-out var(--tot-phase, 0s) infinite; transform-origin: 50% 92%; }
+  .tot-companion[data-motion="on"] .tot-companion-shadow { animation: tot-hop-shadow 11s ease-in-out var(--tot-phase, 0s) infinite; }
+
+  .tot-companion-dots {
+    position: relative; width: 100%; height: 100%; pointer-events: none;
+    opacity: 0; scale: .3;
+    transition: scale .5s cubic-bezier(.4, 0, .6, 1), opacity .3s ease;
+    animation: tot-working-sway 8.4s ease-in-out var(--tot-phase, 0s) infinite paused;
+  }
+  .tot-companion-dot {
+    --s: 35%;
+    position: absolute; left: 50%; top: 50%; width: var(--s); aspect-ratio: 1;
+    margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2);
+    border-radius: 46% 54% 51% 49% / 48% 45% 55% 52%;
+    background: radial-gradient(ellipse at 31% 23%, #ecf3ff 0%, #a4bdff 5%, #6186ff 13%, #315ee5 31%, #163cb9 64%, #0c227e 88%, #091955 100%);
+    box-shadow: inset -1px -2px 3px rgb(6 14 70 / .32), inset 1px 1px 2px rgb(197 214 255 / .2), 0 3px 5px -3px rgb(16 32 110 / .32);
+    animation: tot-liquid-a 5.4s cubic-bezier(.45, 0, .25, 1) var(--tot-phase, 0s) infinite paused;
+  }
+  .tot-companion-dot::after {
+    content: ''; position: absolute; inset: 13% 22% 62% 17%;
+    border-radius: 50%; rotate: -28deg;
+    background: linear-gradient(160deg, rgb(243 248 255 / .62), rgb(177 204 255 / .04));
+  }
+  .tot-companion-dot:nth-child(2) { --s: 28%; animation-name: tot-liquid-b; }
+  .tot-companion-dot:nth-child(3) { --s: 23%; animation-name: tot-liquid-c; }
+
+  /* A shared beat keeps the droplets connected instead of wandering independently. */
+  .tot-companion[data-motion="on"][data-mood="working"] :is(.tot-companion-pose, .tot-companion-body img, .tot-companion-shadow) { animation-play-state: paused; }
+  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-body { transform: translateY(2%) scale(.28); opacity: 0; transition: transform .5s cubic-bezier(.5, 0, .6, .3), opacity .3s ease .1s; }
+  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-shadow { opacity: .35; }
+  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-dots { opacity: 1; scale: 1; animation-play-state: running; transition: scale .75s cubic-bezier(.22, 1.18, .36, 1) .15s, opacity .3s ease .15s; }
+  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-dot { animation-play-state: running; }
+
+}
+
+@keyframes tot-hop {
+  0%, 14%, 56%, 69.5%, 100% { transform: none; }
+  2.5% { transform: scale(1.05, .94); }
+  6% { transform: translateY(-9%) scale(.97, 1.04); animation-timing-function: cubic-bezier(.5, 0, .8, .45); }
+  9% { transform: scale(1.06, .93); animation-timing-function: ease-out; }
+  11.5% { transform: scale(.985, 1.015); }
+  58% { transform: scale(1.03, .96); }
+  60.5% { transform: translateY(-4.5%) scale(.985, 1.02); animation-timing-function: cubic-bezier(.5, 0, .8, .45); }
+  63% { transform: scale(1.035, .965); }
+  65% { transform: translateY(-2.5%) scale(.99, 1.01); animation-timing-function: cubic-bezier(.5, 0, .8, .45); }
+  67% { transform: scale(1.02, .98); }
+}
+@keyframes tot-hop-shadow {
+  0%, 2.5%, 9%, 14%, 56%, 58%, 63%, 67%, 69.5%, 100% { transform: translateY(40%) scaleX(1); }
+  6% { transform: translateY(40%) scaleX(.78); }
+  60.5% { transform: translateY(40%) scaleX(.88); }
+  65% { transform: translateY(40%) scaleX(.93); }
+}
+@keyframes tot-look {
+  0%, 20%, 43%, 64%, 85%, 100% { transform: none; }
+  24%, 38% { transform: rotate(-4deg) translateX(-1.5%); }
+  68%, 80% { transform: rotate(3.5deg) translateX(1.5%); }
+}
+/* One continuous liquid phrase: gather, reach, trade places, settle. No hard orbit or spin. */
+@keyframes tot-working-sway {
+  0%, 100% { transform: translateY(1%) rotate(-5deg); }
+  30% { transform: translate(2%, -3%) rotate(5deg); }
+  65% { transform: translate(-2%, 2%) rotate(-2deg); }
+}
+@keyframes tot-liquid-a {
+  0%, 100% { transform: translate(-52%, 12%) rotate(-9deg) scale(1.04, .97); border-radius: 46% 54% 51% 49% / 48% 45% 55% 52%; }
+  20% { transform: translate(-92%, -18%) rotate(-18deg) scale(.92, 1.1); }
+  42% { transform: translate(40%, -48%) rotate(12deg) scale(1.06, .94); border-radius: 53% 47% 43% 57% / 44% 56% 44% 56%; }
+  62% { transform: translate(20%, 32%) rotate(3deg) scale(1.1, .91); }
+  78% { transform: translate(-32%, -18%) rotate(-12deg) scale(.94, 1.06); }
+}
+@keyframes tot-liquid-b {
+  0%, 100% { transform: translate(72%, 30%) rotate(12deg) scale(.98, 1.02); border-radius: 51% 49% 54% 46% / 44% 56% 44% 56%; }
+  20% { transform: translate(72%, 74%) rotate(-8deg) scale(1.07, .94); }
+  42% { transform: translate(-90%, 38%) rotate(-15deg) scale(.93, 1.08); }
+  62% { transform: translate(-65%, -40%) rotate(12deg) scale(1.04, .96); border-radius: 45% 55% 48% 52% / 53% 43% 57% 47%; }
+  78% { transform: translate(85%, -55%) rotate(22deg) scale(.94, 1.07); }
+}
+@keyframes tot-liquid-c {
+  0%, 100% { transform: translate(20%, -94%) rotate(-12deg) scale(.97, 1.04); border-radius: 47% 53% 44% 56% / 52% 45% 55% 48%; }
+  20% { transform: translate(8%, -125%) rotate(6deg) scale(1.04, .97); }
+  42% { transform: translate(-110%, -62%) rotate(18deg) scale(.92, 1.1); }
+  62% { transform: translate(75%, -64%) rotate(-10deg) scale(1.06, .95); border-radius: 54% 46% 52% 48% / 44% 54% 46% 56%; }
+  78% { transform: translate(38%, 109%) rotate(-18deg) scale(1.08, .93); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tot-companion * { animation: none !important; transition: none !important; }
+}
