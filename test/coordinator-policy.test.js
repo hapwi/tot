@@ -36,10 +36,12 @@ function assertBoundaries(prompt) {
   assert.match(prompt, /worker's terminal turn or handoff is not delivery/);
   assert.match(prompt, /smallest necessary checks/);
   assert.match(prompt, /Shipments require a server-verified release receipt/);
-  assert.doesNotMatch(prompt, /standing authorization to create|outcome.*authority for.*thread|Hapstack.*override.*routing section/);
+  assert.match(prompt, /standing request for fresh threads for new independent project implementation/);
+  assert.match(prompt, /Settled or delivered assignments are historical read-only context/);
+  assert.match(prompt, /do not bypass it with raw T3 sends, launches or unsettles/);
 }
 function assertReceipts(prompt) {
-  for (const endpoint of ['/api/work/reference', '/api/releases/receipt']) assert.equal(prompt.split(endpoint).length - 1, 1);
+  for (const endpoint of ['/api/work/reference', '/api/releases/receipt', '/api/work/route']) assert.equal(prompt.split(endpoint).length - 1, 1);
   for (const field of ['workId', 'coordinatorRunId', 'itemId', 'threadId', 'runId', 'projectId', 'repository', 'commit', 'version', 'summary', 'changes:string[]', 'checks:string[]']) assert.ok(prompt.includes(field), field);
   assert.match(prompt, /Origin: http:\/\/127\.0\.0\.1:4317, x-tot-request: 1/);
   assert.match(prompt, /stage: 'release'/);

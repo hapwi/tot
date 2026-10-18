@@ -8,6 +8,7 @@ import { workExecution } from './work-execution.ts';
 import { Store } from './store.js';
 import { Pairing } from './pairing.js';
 import { registerWorkerReference } from './work-references.js';
+import { ProjectRouter } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
 import { T3, localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
@@ -37,6 +38,7 @@ const store = new Store(dataDir);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
 await pairing.control(dataDir);
 const t3 = new T3(store);
+const projectRouter = new ProjectRouter(store, t3);
 const clients = new Set();
 const notify = () => { for (const response of clients) response.write('event: change\ndata: {}\n\n'); };
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
@@ -142,6 +144,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/message') return json(res, 202, await engine.submit(input.text, input.id, input.photos ?? [], input.replyTo ?? input.replyToMessageId ?? null));
       if (url.pathname === '/api/steer') { await engine.steer(input.workId, input.text, input.id); return json(res, 202, { ok: true }); }
       if (url.pathname === '/api/work/reference') { const worker = await registerWorkerReference(store, t3, input); engine.recover(); notify(); return json(res, 200, worker); }
+      if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
       if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); notify(); return json(res, 200, release); }
       if (url.pathname === '/api/reconcile') { engine.recover(); return json(res, 202, { ok: true }); }
       if (url.pathname === '/api/interrupt') {
@@ -155,6 +158,7 @@ const server = createServer(async (req, res) => {
       throw new Error('Unknown action.');
     }
     if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed.' });
+    if (url.pathname === '/api/work/route') return json(res, 200, store.get(`project-route:${url.searchParams.get('workId')}:${url.searchParams.get('routeId')}`));
     if (url.pathname === '/api/state') return json(res, 200, state());
     if (url.pathname === '/api/workbench/capabilities') {
       const discovery = store.get('discovery'), environmentId = t3.connection()?.environmentId ?? null;
