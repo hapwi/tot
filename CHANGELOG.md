@@ -3,6 +3,7 @@
 ## 0.4.0 - Unreleased, local review candidate
 
 - Used T3's supported 50-run history limit during coordinator handoff, retaining exact-run lookups and all source/worker quiescence guards.
+- Retained terminal legacy assignments with terminal, unbound worker references as historical handoff records without inventing environments or routing them as live workers. Active or conflicting references still block cutover.
 - Accepted T3's supported 12-character pairing codes for the separately authorized worker event connection.
 - Matched T3's implicit-default Codex instance and existing mise launcher, pinning the already-installed Codex 0.163.0 without installing or updating a provider. Preserved exact model/options and exposed bounded worker-stream disconnect reasons during supported setup.
 - Limited live worker subscriptions to unfinished accepted runs and completion wakes to changed run states on active work, preserving terminal/stopped history and pending records without waking historical backlog.

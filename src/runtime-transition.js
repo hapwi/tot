@@ -22,7 +22,7 @@ export function validateSelection(client, input) {
 export class RuntimeTransition {
   constructor(store, roles) { this.store = store; this.roles = roles; }
   async quiescent(record) {
-    const cursors = [], sources = [], workers = new Map();
+    const cursors = [], sources = [], workers = new Map(), retainedWorkers = [];
     for (const source of record.from) {
       const client = this.roles.forEnvironment(source.environmentId);
       const data = await client.call('t3_thread_read', { threadId: source.threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
@@ -43,6 +43,10 @@ export class RuntimeTransition {
         cursors.push({ workId: work.id, environmentId: source.environmentId, coordinatorId: source.coordinatorId, threadId: work.thread_id, runId: work.run_id, messageId: work.message_id,
           runStatus, position: this.store.get(`work-position:${work.id}`, 0), threadPosition: this.store.get(`thread-position:${work.thread_id}`, 0), send: this.store.get(`send-intent:${work.id}`), stopped: Boolean(this.store.get(`stop:${work.id}`)) });
         for (const worker of unfinished ? this.store.get(`workers:${work.id}`, []) : []) {
+          if (!worker.environmentId && !workerEnvironment(this.store, work.id) && terminal.has(work.status) && terminal.has(worker.status)) {
+            retainedWorkers.push({ ...worker, workId: work.id, disposition: 'historical-terminal-unbound' });
+            continue;
+          }
           if (worker.environmentId !== workerEnvironment(this.store, work.id)) throw new Error('An accepted worker has an unverifiable environment.');
           workers.set(JSON.stringify([worker.environmentId, worker.threadId, worker.runId]), { ...worker, workId: work.id });
         }
@@ -82,6 +86,6 @@ export class RuntimeTransition {
       for (let i = 0; i < rows.length; i++) for (const row of rows) if (descendants.has(row.parentThreadId)) descendants.add(row.threadId);
       if (rows.some(row => row.threadId !== worker.threadId && descendants.has(row.threadId) && (row.activeRunId || row.pendingRequestCount || !terminal.has(row.status)))) throw new Error('An accepted worker still owns active or waiting children.');
     }
-    return { sources, cursors, workers: [...workers.values()], queue: this.store.get('queue', []), observedAt: now() };
+    return { sources, cursors, workers: [...workers.values()], retainedWorkers, queue: this.store.get('queue', []), observedAt: now() };
   }
 }
