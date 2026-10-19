@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.0-alpha.4 - 2026-10-19
+
+Delivered through [PR #4](https://github.com/hapwi/tot/pull/4) at `cc3d4c5feabc386e3f6e02e304b8e4c85d998a5a`. Verified the remote default branch and package version after merge. README redesign, isolated development setup, installers and the separate Hapstack update are excluded. Physical iPhone push/icon behavior remains unverified. Existing-installation activation is tracked separately from source shipment.
+
 - Keep Tot's composer compact with a one-line editor that grows with longer drafts, smaller touch controls and less bottom spacing. The collapsed action can stop a running response, send a draft or resume the conversation using the existing action guards. Show current mode and access in desktop composer settings and mark nondefault settings on phones.
 - Make worker questions readable on phones with wrapping choices, fixed actions and independent question scrolling. Accept typed answers, choices or choices with an explanation when custom text is allowed. Preserve draft answers after errors and keep question forms separate from the main draft. Remove the redundant success notice while retaining sending, error and resolved-elsewhere status.
 - Keep interleaved project requests independently owned. Persist task order, deferred scope, finish requirements and continuation gates. Verify prerequisites against accepted worker results and shipment receipts before continuing authorized work or asking once whether to proceed. Preserve explicit stops and approval gates.
