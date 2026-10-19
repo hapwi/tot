@@ -1,0 +1,162 @@
+import { createECDH, createHash, randomBytes } from 'node:crypto';
+import webpush from 'web-push';
+import { workerEnvironment } from './connections.js';
+
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back']);
+const copy = {
+  completed: 'Project work finished. Open Tot to review the result.',
+  failed: 'Project work stopped with an error. Open Tot to review it.',
+  question: 'Project work needs your input. Open Tot to respond.',
+};
+const pushHosts = new Set(['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'web.push.apple.com']);
+
+export function checkedSubscription(input) {
+  const url = new URL(input?.endpoint);
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.hash || url.href.length > 4096 || !pushHosts.has(url.hostname)) throw new Error('Use a supported browser push subscription.');
+  for (const [key, size] of [['p256dh', 65], ['auth', 16]]) {
+    const value = input.keys?.[key];
+    if (typeof value !== 'string' || !/^[\w-]+$/.test(value) || Buffer.from(value, 'base64url').length !== size) throw new Error('Invalid push subscription keys.');
+  }
+  if (Buffer.from(input.keys.p256dh, 'base64url')[0] !== 4) throw new Error('Invalid push public key.');
+  if (input.expirationTime != null && (!Number.isSafeInteger(input.expirationTime) || input.expirationTime <= Date.now())) throw new Error('This push subscription expired. Enable notifications again.');
+  return { endpoint: url.href, keys: { p256dh: input.keys.p256dh, auth: input.keys.auth }, expirationTime: input.expirationTime ?? null };
+}
+
+export class PushNotifications {
+  constructor(store, worker, pendingInputs, pairing, { env = process.env, send = webpush.sendNotification.bind(webpush), now = Date.now } = {}) {
+    Object.assign(this, { store, worker, pendingInputs, pairing, send, now });
+    this.vapid = { subject: env.TOT_PUSH_SUBJECT, publicKey: env.TOT_PUSH_PUBLIC_KEY, privateKey: env.TOT_PUSH_PRIVATE_KEY };
+    this.enabled = false;
+    if (env.TOT_PUSH_ENABLED === '1') {
+      try {
+        webpush.getVapidHeaders('https://web.push.apple.com', this.vapid.subject, this.vapid.publicKey, this.vapid.privateKey, 'aes128gcm');
+        const curve = createECDH('prime256v1');
+        curve.setPrivateKey(Buffer.from(this.vapid.privateKey, 'base64url'));
+        this.enabled = curve.getPublicKey().toString('base64url') === this.vapid.publicKey;
+      } catch { /* Configuration is reported without exposing key material. */ }
+    }
+    store.db.exec(`CREATE TABLE IF NOT EXISTS push_subscriptions (id TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL, device_id TEXT, subscription TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS push_events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, environment_id TEXT NOT NULL, thread_id TEXT NOT NULL, observed_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS push_deliveries (event_id TEXT NOT NULL, subscription_id TEXT NOT NULL, state TEXT NOT NULL, status_code INTEGER, PRIMARY KEY(event_id,subscription_id));`);
+    store.db.prepare("UPDATE push_deliveries SET state='uncertain' WHERE state='sending'").run();
+  }
+  owner(req, res, access, requestOrigin) {
+    if (access.device) return `paired:${access.device.deviceId}`;
+    let token = req.headers.cookie?.match(/(?:^|;\s*)tot_push_device=([\w-]{43})(?:;|$)/)?.[1];
+    if (!token) {
+      token = randomBytes(32).toString('base64url');
+      res.setHeader('set-cookie', `tot_push_device=${token}; Path=/api/push; HttpOnly; SameSite=Strict; Max-Age=31536000${requestOrigin.startsWith('https:') ? '; Secure' : ''}`);
+    }
+    return `browser:${hash(token)}`;
+  }
+  status(owner, origin) {
+    const rows = this.store.db.prepare('SELECT id,subscription FROM push_subscriptions WHERE owner=? AND origin=?').all(owner, origin);
+    return { configured: this.enabled, publicKey: this.enabled ? this.vapid.publicKey : null, subscriptions: rows.map(row => ({ id: row.id, endpoint: JSON.parse(row.subscription).endpoint })) };
+  }
+  subscribe(owner, origin, access, input) {
+    if (!this.enabled) throw new Error('Push is not configured on this Tot host.');
+    const subscription = checkedSubscription(input.subscription), id = hash(subscription.endpoint);
+    const existing = this.store.db.prepare('SELECT owner,origin FROM push_subscriptions WHERE id=?').get(id);
+    if (existing && (existing.owner !== owner || existing.origin !== origin)) throw new Error('This subscription belongs to another device. Disable it there first.');
+    if (!existing && this.store.db.prepare('SELECT count(*) AS n FROM push_subscriptions WHERE owner=?').get(owner).n >= 8) throw new Error('Disable an older browser subscription first.');
+    if (!existing && this.store.db.prepare('SELECT count(*) AS n FROM push_subscriptions').get().n >= 128) throw new Error('This host has reached its push subscription limit.');
+    this.store.db.prepare('INSERT INTO push_subscriptions VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET subscription=excluded.subscription').run(id, owner, origin, access.device?.deviceId ?? null, JSON.stringify(subscription), this.now());
+    // First opt-in establishes a baseline, so historical terminal runs do not alert.
+    for (const target of this.targets()) {
+      const key = `push-run:${hash([target.environmentId, target.threadId, target.runId])}`;
+      if (!this.store.get(key)) this.store.set(key, { status: target.status, done: terminal.has(target.status) });
+    }
+    return { id };
+  }
+  unsubscribe(owner, origin, input) {
+    if (typeof input.endpoint !== 'string') throw new Error('Choose this browser subscription.');
+    this.store.db.prepare('DELETE FROM push_subscriptions WHERE id=? AND owner=? AND origin=?').run(hash(input.endpoint), owner, origin);
+    return { ok: true };
+  }
+  subscriptions() {
+    return this.store.db.prepare('SELECT * FROM push_subscriptions').all().filter(row => {
+      const subscription = JSON.parse(row.subscription);
+      const device = row.device_id && this.pairing.devices().find(device => device.deviceId === row.device_id);
+      if (subscription.expirationTime && subscription.expirationTime <= this.now() || row.device_id && !this.pairing.active(device)) {
+        this.store.db.prepare('DELETE FROM push_subscriptions WHERE id=?').run(row.id); return false;
+      }
+      return true;
+    });
+  }
+  targets() {
+    const environmentId = this.worker.connection()?.environmentId;
+    if (!environmentId) return [];
+    const discovery = this.store.get('discovery');
+    const projects = new Set(discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : []);
+    const targets = new Map();
+    for (const work of this.store.all('work')) {
+      if (workerEnvironment(this.store, work.id) !== environmentId || this.store.get(`stop:${work.id}`) || ['cancelled', 'interrupted', 'rolled_back'].includes(work.status)) continue;
+      for (const worker of this.store.get(`workers:${work.id}`, [])) {
+        if (worker.environmentId !== environmentId || !worker.threadId || !worker.runId || !projects.has(worker.projectId) || this.store.get(`stopped-run:${worker.runId}`)) continue;
+        targets.set(hash([environmentId, worker.threadId, worker.runId]), { ...worker, workId: work.id });
+      }
+    }
+    return [...targets.values()];
+  }
+  poll() { return this.polling ??= this.observe().finally(() => { this.polling = null; }); }
+  async observe() {
+    if (!this.enabled || !this.subscriptions().length || this.closed) return;
+    const targets = this.targets(), floor = Math.min(...this.subscriptions().map(row => row.created_at));
+    const observations = targets.map(target => {
+      const key = `push-run:${hash([target.environmentId, target.threadId, target.runId])}`;
+      return { target, key, previous: this.store.get(key) };
+    }).sort((a, b) => (a.previous?.checkedAt ?? 0) - (b.previous?.checkedAt ?? 0));
+    let checked = 0;
+    for (const { target, key, previous } of observations) {
+      if (this.closed) return;
+      if (previous?.done) continue;
+      if (!previous && terminal.has(target.status) && !(Date.parse(target.completedAt) >= floor)) {
+        this.store.set(key, { status: target.status, done: true }); continue;
+      }
+      if (this.now() - (previous?.checkedAt ?? 0) < 15000) continue;
+      if (++checked > 16) break;
+      this.store.set(key, { ...previous, status: target.status, checkedAt: this.now() });
+      try {
+        const page = await this.worker.call('t3_thread_read', { threadId: target.threadId, view: 'activity', limit: 1, maxCharsPerItem: 1, runLimit: 50 });
+        if (!this.targets().some(current => current.environmentId === target.environmentId && current.threadId === target.threadId && current.runId === target.runId) || page.thread?.threadId !== target.threadId || page.thread?.projectId !== target.projectId) continue;
+        const run = page.recentRuns?.find(run => run.runId === target.runId);
+        if (!run) continue;
+        if (!terminal.has(run.status)) { this.store.set(key, { status: run.status, verified: true, checkedAt: this.now() }); continue; }
+        if (Date.parse(run.completedAt) < floor || !run.completedAt && !previous?.verified) { this.store.set(key, { status: run.status, done: true }); continue; }
+        if (run.status === 'completed' && page.thread.pendingRequestCount) continue;
+        if (copy[run.status]) await this.event({ id: hash([target.environmentId, target.threadId, target.runId, 'terminal']), kind: run.status, ...target });
+        this.store.set(key, { status: run.status, done: true });
+      } catch { /* No terminal evidence means no notification. Retry observation later. */ }
+    }
+    for (const request of this.pendingInputs.view()) {
+      const target = targets.find(target => target.environmentId === request.environmentId && target.threadId === request.threadId);
+      if (request.status !== 'pending' || !target || !(Date.parse(request.firstSeenAt) >= floor)) continue;
+      await this.event({ ...target, id: hash([request.environmentId, request.threadId, request.requestId, 'question']), kind: 'question' });
+    }
+  }
+  async event(event) {
+    if (!this.enabled || this.closed || !copy[event.kind]) return;
+    const at = this.now();
+    this.store.db.prepare('INSERT OR IGNORE INTO push_events VALUES (?,?,?,?,?)').run(event.id, event.kind, event.environmentId, event.threadId, at);
+    const saved = this.store.db.prepare('SELECT * FROM push_events WHERE id=?').get(event.id);
+    for (const row of this.subscriptions()) {
+      if (this.closed || row.created_at > saved.observed_at) continue;
+      if (!this.targets().some(target => target.environmentId === event.environmentId && target.threadId === event.threadId && target.runId === event.runId)) continue;
+      if (!this.subscriptions().some(current => current.id === row.id)) continue;
+      const claim = this.store.db.prepare("INSERT OR IGNORE INTO push_deliveries VALUES (?,?,'sending',NULL)").run(event.id, row.id);
+      if (!claim.changes) continue;
+      const payload = JSON.stringify({ title: 'Tot', body: copy[event.kind], tag: `tot-${event.id}`, url: `/?${new URLSearchParams({ pushThread: event.threadId, pushEnvironment: event.environmentId, pushInstance: this.pairing.instanceId })}` });
+      try {
+        await this.send(JSON.parse(row.subscription), payload, { vapidDetails: this.vapid, TTL: 3600, urgency: 'normal', timeout: 10000 });
+        this.finish(event.id, row.id, 'accepted', 201);
+      } catch (error) {
+        const code = Number.isInteger(error.statusCode) ? error.statusCode : null;
+        this.finish(event.id, row.id, code === 404 || code === 410 ? 'expired' : code ? 'failed' : 'uncertain', code);
+        if (code === 404 || code === 410) this.store.db.prepare('DELETE FROM push_subscriptions WHERE id=?').run(row.id);
+      }
+    }
+  }
+  finish(eventId, subscriptionId, state, code) { this.store.db.prepare('UPDATE push_deliveries SET state=?,status_code=? WHERE event_id=? AND subscription_id=?').run(state, code, eventId, subscriptionId); }
+  close() { this.closed = true; }
+}

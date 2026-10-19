@@ -6,6 +6,7 @@ import { Coordinators } from './chat/coordinators.js';
 import { TotChatRuntime } from './chat/runtime.js';
 import { TotChatHandoff } from './chat/handoff.js';
 import { validBotName, botName } from './bot-name.js';
+import { PushNotifications } from './push.js';
 import { Connections } from './connections.js';
 import { validateSelection, holdsDispatch } from './runtime-transition.js';
 import { sourceIdentity } from './source-identity.js';
@@ -70,6 +71,7 @@ const notify = topics => {
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
 const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
 const pendingInputs = new PendingInputConnections(store, connections, notify);
+const push = new PushNotifications(store, t3, pendingInputs, pairing);
 const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
@@ -143,6 +145,10 @@ const server = createServer(async (req, res) => {
     const access = url.pathname.startsWith('/api/') || url.pathname.startsWith('/pairing/') ? await pairing.guard(req, res, url) : { device: null };
     if (!access) return;
     const hostControls = !access.device && [new URL(origin).host, `localhost:${port}`].includes(req.headers.host) && (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    if (req.method === 'GET' && url.pathname === '/api/push') {
+      const clientOrigin = access.device?.origin ?? requestOrigin;
+      return json(res, 200, push.status(push.owner(req, res, access, requestOrigin), clientOrigin));
+    }
     if (req.method === 'GET' && url.pathname === '/api/machines') return json(res, 200, { ...pairing.list(), host: { name: hostname(), platform: process.platform, endpoint: publicOrigin, execution: 'host', canManageDevices: hostControls }, chatEnvironmentId: store.get('chat-t3-runtime')?.environmentId ?? null, workerEnvironmentId: t3.connection()?.environmentId ?? null });
     if (req.method === 'POST') {
       if ((!access.device && !allowedOrigins.has(req.headers.origin)) || req.headers['x-tot-request'] !== '1') return json(res, 403, { error: 'Open Tot at its configured address to perform this action.' });
@@ -153,6 +159,10 @@ const server = createServer(async (req, res) => {
         return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers), provider.active() ? provider.session()?.id : null));
       }
       const input = await body(req);
+      if (['/api/push/subscribe', '/api/push/unsubscribe'].includes(url.pathname)) {
+        const owner = push.owner(req, res, access, requestOrigin), clientOrigin = access.device?.origin ?? requestOrigin;
+        return json(res, 200, url.pathname.endsWith('/unsubscribe') ? push.unsubscribe(owner, clientOrigin, input) : push.subscribe(owner, clientOrigin, access, input));
+      }
       if (url.pathname === '/api/chat/bootstrap') {
         if (!chatProvider.active() || !chatProvider.session() || !store.get('chat-native-client-ready')) return json(res, 200, { native: false });
         const browser = await nativeWeb.bootstrap(req, res, access), session = chatProvider.session();
@@ -360,6 +370,11 @@ const server = createServer(async (req, res) => {
       res.setHeader('content-type', 'text/javascript; charset=utf-8');
       return res.end(readFileSync(new URL('./theme-init.js', import.meta.url)));
     }
+    if (url.pathname === '/push-worker.js') {
+      res.setHeader('content-type', 'text/javascript; charset=utf-8');
+      res.setHeader('service-worker-allowed', '/');
+      return res.end(readFileSync(new URL('../public/push-worker.js', import.meta.url)));
+    }
     if (url.pathname === '/api/project-icon') {
       const icon = projectIcon(store, url.searchParams.get('projectId'));
       if (!icon) return json(res, 404, { error: 'No project icon available.' });
@@ -401,6 +416,13 @@ const server = createServer(async (req, res) => {
       const client = url.pathname === '/auth/managed/callback' ? connections.managed : t3;
       await client.finishAuth(url.searchParams); await client.discover(); store.set('connectionError', null); engine.recover(); notify();
       res.writeHead(303, { location: '/?connected=1' }); res.end(); return;
+    }
+    if (['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/tot-icon.png', '/code/apple-touch-icon.png', '/code/apple-touch-icon-precomposed.png', '/code/tot-icon.png'].includes(url.pathname)) {
+      res.setHeader('content-type', 'image/png');
+      return sendResponse(req, res, 200, readFileSync(new URL('../public/assets/pwa/tot-v2-180.png', import.meta.url)));
+    }
+    if (url.pathname === '/code/manifest.webmanifest') {
+      res.writeHead(307, { location: '/manifest.webmanifest' }); res.end(); return;
     }
     if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
       const directory = resolve(nativeWebDir);
@@ -444,7 +466,7 @@ server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`
 const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) if (!nativeClients.has(response)) response.write(text); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void shipmentSettlement.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
+const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void push.poll().catch(() => {}); void shipmentSettlement.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;
@@ -462,5 +484,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

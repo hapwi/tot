@@ -1,4 +1,5 @@
 import { NativeWorkAreaContext } from '@/components/workbench/native-work-area'
+import { usePushNavigation } from '@/hooks/use-push-navigation'
 import { ProjectChangesMenu } from '@/components/workbench/project-changes-menu'
 import { NativeConversation, canEmbedNativeChat } from '@/components/native-conversation'
 import { machineStorageKey } from '@/lib/machines'
@@ -259,6 +260,10 @@ function Shell() {
     activity: (workId: string) => open(surfaces.coordinator(workId)),
     refine: (workId: string, title: string) => { const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId }; setReplyTo(next); localStorage.setItem(REPLY_KEY, JSON.stringify(next)); returnConversation() },
   }), [open, returnConversation, showNotice, REPLY_KEY])
+  const pushReady = useStoreSelector(state => state.loaded && state.connected)
+  const pushEnvironment = useStoreSelector(state => state.meta?.connection?.environmentId)
+  const pushInstance = useStoreSelector(state => state.meta?.instanceId)
+  usePushNavigation(pushReady, pushEnvironment, pushInstance, navigation.thread, showNotice)
   useOpenedPreviews(dispatch)
 
   const surfaceBody = (surface: Surface) => {

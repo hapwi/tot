@@ -55,7 +55,7 @@ export function machineRequest(path: string, machine = selected): { url: string;
 }
 export async function apiFetch(path: string, options: RequestInit = {}) {
   const target = machineRequest(path)
-  const response = await fetch(target.url, { ...options, credentials: 'omit', redirect: 'error', cache: 'no-store',
+  const response = await fetch(target.url, { ...options, credentials: path.startsWith('/api/push') && !target.machine ? 'same-origin' : 'omit', redirect: 'error', cache: 'no-store',
     signal: options.signal ? AbortSignal.any([target.signal, options.signal]) : target.signal,
     headers: { ...Object.fromEntries(new Headers(options.headers)), ...target.headers } })
   if (target.machine && response.status === 401) {

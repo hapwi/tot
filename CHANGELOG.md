@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Planned for `0.4.0-alpha.3`. Delivery will be recorded after remote verification.
+
+- Add opt-in per-device PWA notifications for project workers finishing, errors and verified requests for input. Add authenticated subscription controls, private notification text, durable event deduplication, expired-subscription cleanup and exact worker navigation. Host VAPID setup and a device opt-in are required.
+- Use the existing Tot logo for Apple touch-icon fallback URLs and share the branded PWA manifest with the embedded client. Preserve dark and light launch metadata. Existing iPhone installations may retain their cached icon until added to the Home Screen again.
+
 ## 0.4.0-alpha.2 - 2026-10-19
 
 Delivered through [PR #2](https://github.com/hapwi/tot/pull/2) at `63bdd600695769aa16bea9d2d35644903b3c2d76`. Verified the remote default branch and package version after merge. README work and demo assets are excluded. This source shipment does not publish installers or update running services.
