@@ -266,6 +266,7 @@ export type TotState = {
 }
 export type CoordinatorStatus = {
   backend: 'legacy-t3' | 'tot-provider' | 'tot-t3' | 'paused'
+  providerAccess?: { instanceId: string; name: string; enabled: boolean; installed: boolean; version: string | null; status: string; auth: string }[]
   composerCatalog?: Discovery | null
   runtime?: { environmentId: string; endpoint: string; authorized: boolean; streaming: boolean } | null
   error?: string | null

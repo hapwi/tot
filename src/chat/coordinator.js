@@ -62,7 +62,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!catalog) return null;
     return { environmentId: catalog.environmentId, checkedAt: catalog.checkedAt, runtimeMode: this.store.get('chat-access-ceiling', 'full-access'), projects: [], providers: catalog.providers.map(provider => ({
       providerInstanceId: provider.instanceId, driverKind: provider.driver, displayName: provider.displayName ?? provider.instanceId,
-      canRunChildTask: Boolean(provider.enabled), runtimeModes: provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'full-access'],
+      canRunChildTask: Boolean(provider.enabled && provider.installed), runtimeModes: provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'full-access'],
       models: provider.models.map(model => ({ id: model.slug, label: model.name ?? model.label ?? model.slug, options: (model.capabilities?.optionDescriptors ?? []).map(option => ({ ...option, currentValue: option.currentValue, options: option.options?.map(choice => ({ ...choice, isDefault: choice.id === option.currentValue })) })) }))
     })) };
   }
@@ -362,7 +362,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   view() {
     const session = this.session();
-    return { backend: 'tot-t3', composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
+    return { backend: 'tot-t3', providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
   }
   close() { this.closed = true; this.rpc.close(); }
 }

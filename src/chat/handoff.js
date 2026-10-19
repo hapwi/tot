@@ -133,7 +133,7 @@ export class TotChatHandoff {
     this.notify(['connection']); return { epoch, acknowledged: true, next: 'The source finishes this genuine turn and accepted children; app activation then revalidates its exact terminal boundary.' };
   }
   assertNoUncertainty() {
-    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'stop:%' OR key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%' OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'pending-input-attempt:%'").all();
+    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'stop:%' OR key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%' OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'worker-wake:%' OR key LIKE 'pending-input-attempt:%'").all();
     for (const row of rows) {
       const value = JSON.parse(row.value);
       if (row.key.startsWith('stop:') ? value && !value.completed : ['dispatching', 'uncertain', 'unconfirmed', 'pending', 'sending'].includes(value?.phase)) throw new Error('Preserve and reconcile pending stops, questions, permissions and uncertain deliveries before migration.');
