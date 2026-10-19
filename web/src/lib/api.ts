@@ -172,7 +172,7 @@ export type HapstackInfo = {
 }
 export type RecentProjectActivity = { environmentId: string | null; latestByProject: Record<string, string> }
 export type AgentsResponse = { checkedAt: string; projectActivity?: RecentProjectActivity; agents: Agent[]; paused?: Agent[]; errors: { projectId: string; message: string }[] }
-export type Activity = { type?: string; status?: string; title: string; text?: string; itemId?: string }
+export type Activity = { type?: string; status?: string | null; title: string; text?: string; itemId?: string; createdAt?: string }
 export type GoalProgress = {
   workId: string; projectId: string; title: string; summary: string; stage: string; version: number; currentWorkId: string; canRefine: boolean
   parts?: { id: string; label: string; state: string; ownerWorkId: string; next?: string; blocker?: string }[]
@@ -192,6 +192,7 @@ export type Work = {
   result?: string | null
   error?: string | null
   activity: Activity[]
+  threadActivity?: Activity[]
   /** Worker threads T3 reports for this work; never the coordinator thread. */
   workers?: Worker[]
   outcome?: { status: string; completion?: string; evidence?: string; dependsOn?: string[]; blockKind?: string } | null

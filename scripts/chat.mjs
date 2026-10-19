@@ -12,7 +12,7 @@ import { TotChatHandoff } from '../src/chat/handoff.js';
 
 // Offline app-owned setup. Never edit provider/T3 databases or manufacture a model turn.
 const [command, json = '{}'] = process.argv.slice(2);
-if (!['setup', 'status', 'prepare', 'acknowledge-idle', 'activate', 'cancel'].includes(command)) throw new Error('Usage: node --env-file-if-exists=.env.local scripts/chat.mjs setup|status|prepare|acknowledge-idle JSON|activate JSON|cancel JSON. Tot must be stopped.');
+if (!['setup', 'update', 'status', 'prepare', 'acknowledge-idle', 'activate', 'cancel'].includes(command)) throw new Error('Usage: node --env-file-if-exists=.env.local scripts/chat.mjs setup|update|status|prepare|acknowledge-idle JSON|activate JSON|cancel JSON. Tot must be stopped.');
 const exec = promisify(execFile);
 const state = await exec('systemctl', ['--user', 'show', 'tot-local.service', '-p', 'ActiveState', '--value']);
 if (state.stdout.trim() !== 'inactive') throw new Error('Stop the Tot service at a safe boundary before offline setup.');
@@ -25,7 +25,7 @@ const runtime = new TotChatRuntime(store, directory, resolve(import.meta.dirname
 const handoff = new TotChatHandoff(store, roles, native, chat, runtime, () => {});
 try {
   const input = JSON.parse(json);
-  const result = command === 'status' ? handoff.view() : command === 'setup' ? await handoff.setup() : command === 'prepare' ? await handoff.prepare() : command === 'acknowledge-idle' ? await handoff.acknowledgeIdle(input) : command === 'activate' ? await handoff.activate({ ...input, resume: false }) : handoff.cancel(input);
+  const result = command === 'update' ? await runtime.install({ update: true }) : command === 'status' ? handoff.view() : command === 'setup' ? await handoff.setup() : command === 'prepare' ? await handoff.prepare() : command === 'acknowledge-idle' ? await handoff.acknowledgeIdle(input) : command === 'activate' ? await handoff.activate({ ...input, resume: false }) : handoff.cancel(input);
   // Only public, bounded setup/identity fields. Credentials stay inside app-owned storage.
   console.log(JSON.stringify(result, null, 2));
 } finally { native.close(); chat.close(); store.db.close(); }

@@ -50,3 +50,9 @@ Cancellation preserves the original conversation before activation. A post-activ
 Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
 
 Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. Private feature-branch development artifacts remain version 0.4.0; no versioned release is authorized.
+
+## Updating an installed Tot Chat backend
+
+After building an exact clean development commit, stop Tot intake at an idle boundary and run `npm run chat -- update`. This updates only the owned Tot Chat service. It verifies the existing environment and thread, terminal runs and native children, confirmed stops, blocking decisions and uncertain sends before changing the unit. T3's non-blocking message questions remain saved; the update does not answer them. Restart Tot and its native client after installing the matching frontend/desktop build. The normal T3 Code service and provider login are not changed.
+
+Tot's Codex coordinator uses read-only local execution with shell and native children disabled. Project work is routed through MCP to the regular T3 Code workers under their existing access grants. The model/profile selection and worker access ceiling are not silently remapped. Native acceptance of the next genuine turn remains separate from build and installation checks.

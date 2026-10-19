@@ -3,9 +3,9 @@ import { ResourceLink } from '@/hooks/use-resource-url'
 import { probe } from '@/lib/profile-probe'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
-import { ArrowDownIcon, CornerLeftUpIcon, FlagIcon, PaperclipIcon, ReplyIcon } from 'lucide-react'
+import { ArrowDownIcon, BrainIcon, CornerLeftUpIcon, FlagIcon, PaperclipIcon, ReplyIcon, TerminalIcon, WrenchIcon } from 'lucide-react'
 
-import { relativeTime, terminalStatuses, type ChatMessage, type PullRequest, type ReleaseEvent } from '@/lib/api'
+import { relativeTime, terminalStatuses, type Activity, type ChatMessage, type PullRequest, type ReleaseEvent, type Work } from '@/lib/api'
 import { useMessage, useMessages, useRequestMessage, useStoreSelector, useWork } from '@/state/selectors'
 import { RETAINED_MESSAGES, useTotStore, type TotClientState } from '@/state/tot-store'
 import { Spinner } from '@/components/ui/spinner'
@@ -23,7 +23,8 @@ import { usePreferences } from '@/components/preferences'
 import { PullRequestCard } from '@/components/pull-request-card'
 import { isShippedRelease, ReleaseCard } from '@/components/release-card'
 import { excerpt } from '@/lib/excerpt'
-import { messageHasContent, responseSegments } from '@/lib/thread-presentation'
+import { activityFailed, activityRunning, messageHasContent, responseSegments, responseTimeline } from '@/lib/thread-presentation'
+import { WorkLogList, WorkLogRow } from '@/components/work-log'
 import { Attachment, AttachmentMedia, AttachmentTrigger } from '@/components/ui/attachment'
 
 function dayLabel(value: string) {
@@ -43,8 +44,9 @@ type Row =
   | { kind: 'release'; key: string; release: ReleaseEvent }
   | { kind: 'goal'; key: string; workId: string }
   | { kind: 'activity'; key: string }
+  | { kind: 'work-log'; key: string; workId: string }
 
-type Entry = { key: string; order: number; messages: ChatMessage[]; release?: ReleaseEvent; goalWorkId?: string; goalAt?: number }
+type Entry = { key: string; order: number; messages: ChatMessage[]; release?: ReleaseEvent; goalWorkId?: string; goalAt?: number; activityWorkId?: string; activityAt?: number }
 const time = (value?: string | null) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : undefined }
 
 // One response group per durable request (work_id), across worker returns and coordinator runs.
@@ -53,7 +55,7 @@ const time = (value?: string | null) => { const parsed = Date.parse(value ?? '')
 // LegendList keeps measured sizes, and day markers follow the presented order.
 // A verified release receipt is its own row at its shipped time, keyed by its durable ID,
 // so a reload or reconnect that repeats it never adds a second card.
-function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: ReleaseEvent[], goals: { workId: string; revisions: { workId: string }[] }[]): Row[] {
+function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: ReleaseEvent[], goals: { workId: string; revisions: { workId: string }[] }[], works: Work[]): Row[] {
   const entries: Entry[] = []
   const groups = new Map<string, Entry>()
   messages.filter(messageHasContent).forEach((message, order) => {
@@ -67,6 +69,10 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
     const anchor = messages.find(message => message.role === 'user' && goal.revisions.some(r => r.workId === message.id))
     if (anchor) entries.push({ key: `goal:${goal.workId}`, order: messages.indexOf(anchor) + 0.5, messages: [], goalWorkId: goal.workId, goalAt: time(anchor.created_at) ?? 0 })
   }
+  const visibleRequests = new Set(messages.map(message => message.work_id ?? message.id))
+  for (const work of works) if (visibleRequests.has(work.id) && work.threadActivity?.length && !groups.has(`response:${work.id}`)) {
+    entries.push({ key: `response:${work.id}`, order: messages.length + entries.length, messages: [], activityWorkId: work.id, activityAt: time(work.threadActivity[0].createdAt) })
+  }
   const shipped = new Map<string, ReleaseEvent>()
   for (const release of releases ?? []) if (isShippedRelease(release) && !shipped.has(release.id)) shipped.set(release.id, release)
   for (const release of shipped.values()) entries.push({ key: `release:${release.id}`, order: messages.length + entries.length, messages: [], release })
@@ -74,6 +80,7 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
   const messageAt = (entry: Entry) => { const final = position(entry); return Number.isFinite(final) ? final : time(entry.messages[0].created_at) ?? 0 }
   // A receipt sits at its shipped time, but never above the response that reported its work.
   const at = (entry: Entry) => {
+    if (entry.activityWorkId) return entry.activityAt ?? 0
     if (entry.goalWorkId) return entry.goalAt ?? 0
     if (!entry.release) return messageAt(entry)
     const owner = groups.get(`response:${entry.release.workId}`)
@@ -92,6 +99,7 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
     previous = entry
     if (entry.goalWorkId) { rows.push({ kind: 'goal', key: entry.key, workId: entry.goalWorkId }); continue }
     if (entry.release) { rows.push({ kind: 'release', key: entry.key, release: entry.release }); continue }
+    if (entry.activityWorkId) { rows.push({ kind: 'work-log', key: entry.key, workId: entry.activityWorkId }); continue }
     const [message] = entry.messages
     const grouped = message.role === 'assistant' && Boolean(message.work_id)
     // The request is referenced only when it is not the row directly above the response.
@@ -117,6 +125,7 @@ function rowUnchanged(a: Row, b: Row) {
     case 'release': return a.release === (b as typeof a).release
     case 'goal': return a.workId === (b as typeof a).workId
     case 'activity': return true
+    case 'work-log': return a.workId === (b as typeof a).workId
   }
 }
 
@@ -132,7 +141,7 @@ function useTimelineRows() {
   const select = useMemo(() => {
     let previous: Row[] = []
     return (state: TotClientState) => {
-      const built = buildRows(state.echoes.length ? [...state.messages, ...state.echoes] : state.messages, state.pullRequests, state.releases, state.work.flatMap(work => work.goal ? [work.goal] : []))
+      const built = buildRows(state.echoes.length ? [...state.messages, ...state.echoes] : state.messages, state.pullRequests, state.releases, state.work.flatMap(work => work.goal ? [work.goal] : []), state.work)
       previous = computeStableRows(previous, built)
       return previous
     }
@@ -183,6 +192,8 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
         <ReleaseCard release={item.release} />
       ) : item.kind === 'activity' ? (
         <WorkingLine name={name} />
+      ) : item.kind === 'work-log' ? (
+        <ChatWorkLog workId={item.workId} />
       ) : (
         <PullRequestCard pr={item.pr} />
       )}
@@ -355,6 +366,24 @@ function WorkingLine({ name }: { name: string }) {
   return <p role="status" data-motion={animate ? 'on' : 'off'} className="tot-working-text w-fit text-sm font-medium">{name} is working</p>
 }
 
+function InlineActivity({ items, settled }: { items: Activity[]; settled: boolean }) {
+  return <WorkLogList>{items.map(item => {
+    const running = !settled && activityRunning(item)
+    const failed = activityFailed(item)
+    const Icon = item.type === 'reasoning' ? BrainIcon : item.type === 'command_execution' ? TerminalIcon : WrenchIcon
+    const title = item.type === 'reasoning' && !running ? 'Thought' : item.title
+    return <WorkLogRow key={item.itemId} data-thread-activity={item.itemId}
+      icon={running ? <Spinner /> : <Icon className="size-3.5" />}
+      label={<span className={cn(failed && 'text-destructive')}>{title}</span>}
+      trailing={failed ? <span className="text-xs text-destructive">Failed</span> : running ? <span className="text-xs text-muted-foreground">Running</span> : undefined} />
+  })}</WorkLogList>
+}
+
+function ChatWorkLog({ workId }: { workId: string }) {
+  const work = useWork(workId)
+  return <InlineActivity items={work?.threadActivity ?? []} settled={!work || terminalStatuses.has(work.status)} />
+}
+
 // A jump target is marked on its own bubble, media or text as a box shadow, so nothing reflows.
 // Each mark reaches at most 6px past its element, within the row's 8px top padding.
 const JUMP_BREATHING_ROOM = 24
@@ -462,28 +491,37 @@ type ResponsePart =
   | { kind: 'progress'; key: string; updates: ChatMessage[] }
   | { kind: 'answer'; key: string; message: ChatMessage }
   | { kind: 'visual'; key: string; message: ChatMessage }
+  | { kind: 'work-log'; key: string; items: Activity[] }
 
 // Answers are the messages the backend recorded as a work's terminal response. Older saved
 // responses without that marker present their last settled prose once the work has settled.
-// Everything else is progress: kept in full, in order, but quieter than the answer.
-function responseParts(children: ChatMessage[], settled: boolean): ResponsePart[] {
+// Commentary and public activity retain their order within the native response.
+function responseParts(children: ChatMessage[], settled: boolean, activity: Activity[]): ResponsePart[] {
   const finals = children.filter(child => child.response_event_at && !child.streaming)
   const fallback = settled ? [...children].reverse().find(child => !child.streaming && (child.text.trim() || child.photos?.length)) : undefined
   const answers = new Set(finals.length ? finals.map(child => child.id) : fallback ? [fallback.id] : [])
   const parts: ResponsePart[] = []
-  for (const segment of responseSegments(children)) {
-    if (segment.kind === 'visual') { parts.push(segment); continue }
-    for (const update of segment.updates) {
+  for (const entry of responseTimeline(children, activity)) {
+    if (entry.kind === 'activity') {
       const last = parts.at(-1)
-      if (answers.has(update.id)) parts.push({ kind: 'answer', key: `answer:${update.id}`, message: update })
-      else if (last?.kind === 'progress') last.updates.push(update)
-      else parts.push({ kind: 'progress', key: `progress:${update.id}`, updates: [update] })
+      if (last?.kind === 'work-log') last.items.push(entry.activity)
+      else parts.push({ kind: 'work-log', key: `work-log:${entry.activity.itemId}`, items: [entry.activity] })
+      continue
+    }
+    for (const segment of responseSegments([entry.message])) {
+      if (segment.kind === 'visual') { parts.push(segment); continue }
+      for (const update of segment.updates) {
+        const last = parts.at(-1)
+        if (answers.has(update.id)) parts.push({ kind: 'answer', key: `answer:${update.id}`, message: update })
+        else if (last?.kind === 'progress') last.updates.push(update)
+        else parts.push({ kind: 'progress', key: `progress:${update.id}`, updates: [update] })
+      }
     }
   }
   return parts
 }
 
-const proseWidth = 'w-fit max-w-[min(100%,38rem)] self-start'
+const proseWidth = 'w-fit max-w-[min(100%,42rem)] self-start'
 const answerWidth = 'w-fit max-w-[min(100%,42rem)] self-start'
 
 function AssistantChatRow({ message, updates, showRequest, highlighted, name, onJumpToMessage, onReply, onOpenWork }: ChatRowProps & { message: ChatMessage; updates?: ChatMessage[] }) {
@@ -493,7 +531,8 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, name, on
   const original = request && messageHasContent(request) ? request : undefined
   const { children, aliases } = responseChildren(message, updates)
   const latest = [...children].reverse().find(child => !child.streaming)
-  const parts = responseParts(children, !work || terminalStatuses.has(work.status))
+  const settled = !work || terminalStatuses.has(work.status)
+  const parts = responseParts(children, settled, work?.threadActivity ?? [])
   // Work responses offer an exact reply on every settled update; a plain message's Reply is already exact.
   const exact = Boolean(message.work_id)
   const source = (update: ChatMessage) => ({ 'data-message-id': update.id, 'data-message-aliases': aliases.get(update.id)?.join(' '), tabIndex: -1 })
@@ -507,18 +546,20 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, name, on
     <Message>
       <MessageContent className="tot-response gap-2.5">
         {original && <ReferenceChip target={original} label="Jump to your request" onJump={onJumpToMessage} className="-mb-1 max-w-[min(100%,38rem)] self-start text-ui-2xs" />}
-        {parts.map(part => part.kind === 'visual' ? (
+        {parts.map(part => part.kind === 'work-log' ? (
+          <InlineActivity key={part.key} items={part.items} settled={settled} />
+        ) : part.kind === 'visual' ? (
           <div key={part.key} {...source(part.message)} data-slot="chat-visual" className={cn('tot-response-update flex w-full min-w-0 flex-col outline-none', highlighted === part.message.id && highlightRing)}>
             {part.message.artifacts?.map(artifact => <ArtifactFrame key={artifact.id} artifact={artifact} />)}
             {updateReply(part.message, 'Reply to this visual update', false)}
           </div>
         ) : part.kind === 'progress' ? (
-          <div key={part.key} className={cn(proseWidth, 'flex min-w-0 flex-col items-start gap-4 border-l-2 border-border py-0.5 pr-4 pl-3.5')}>
+          <div key={part.key} className={cn(proseWidth, 'flex min-w-0 flex-col items-start gap-4')}>
             {part.updates.map(update => (
               <div key={update.id} {...source(update)}
                 className={cn('tot-response-update relative flex w-fit max-w-full min-w-0 flex-col rounded-sm outline-none', highlighted === update.id && highlightWash)}>
                 <MessageAttachments message={update} />
-                <Markdown text={update.text} messageId={update.id} streaming={update.streaming} className="text-muted-foreground" />
+                <Markdown text={update.text} messageId={update.id} streaming={update.streaming} className="text-[0.9375rem] text-foreground" />
                 {updateReply(update, 'Reply to this update')}
               </div>
             ))}

@@ -34,6 +34,7 @@ export function TotChatSettings({ onError, refresh }: { onError: (message: strin
     <p className="text-sm">{meta.coordinator?.backend === 'tot-t3' ? 'Tot Chat owns this conversation.' : migration ? `Conversation migration: ${migration.phase}` : 'Existing conversation retained until the new backend is ready.'}</p>
     {status?.chat.runtime && <p className="text-xs text-muted-foreground">Chat environment: {status.chat.runtime.environmentId}</p>}
     <FieldDescription>Provider access comes from this backend's T3 provider implementation and the configured CLI login. Models and execution modes use its actual catalog; no provider credentials are copied from T3 Code.</FieldDescription>
+    <FieldDescription>Tot coordinates projects through the connected T3 Code instance. Its own Codex session has shell and native workers disabled and read-only file access. Project workers retain their separately authorized access mode.</FieldDescription>
     {status?.chat.providerAccess?.filter(provider => provider.enabled).map(provider => <p key={provider.instanceId} className="text-xs text-muted-foreground">{provider.name} · {provider.version ?? (provider.installed ? 'Installed' : 'Not installed')} · {provider.auth}</p>)}
     <div className="flex flex-wrap gap-2">
       {!status?.chat.runtime && <Button variant="outline" size="sm" disabled={busy} onClick={() => void action('setup')}>Set up Tot Chat</Button>}

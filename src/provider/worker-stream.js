@@ -148,7 +148,7 @@ export class WorkerStream {
   }
   async wake() {
     const session = this.coordinator.session();
-    if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().length) return;
+    if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().some(request => request.blocking !== false)) return;
     const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND json_extract(settings.value,'$.phase')='pending' AND work.status IN ('running','waiting','waiting_for_workers','recovering') ORDER BY settings.key LIMIT 8").all();
     for (const row of rows) {
       const saved = JSON.parse(row.value);

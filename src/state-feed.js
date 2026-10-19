@@ -68,6 +68,7 @@ export class StateProjector {
     const controlId = store.get(`provider-current-control:${row.id}`), control = controlId && store.all('work', 'id=?', controlId)[0];
     return { ...work, source: store.get(`work-source:${row.id}`), environmentId: store.get(`work-environment:${row.id}`), workerEnvironmentId: workerEnvironment(store, row.id), retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)), goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
       detailAvailable: true, activity: full ? activity : activity.slice(-8).map(item => ({ ...item, text: item.text?.slice(0, 600) })),
+      threadActivity: store.get(`work-source:${row.id}`)?.backend === 'tot-t3' ? activity : [],
       execution: workExecution({ ...row, ...(control?.run_id ? { run_id: control.run_id } : {}), workers }, store.get(`run-state:${control?.id ?? row.id}`)),
       outcome: store.get('queue', []).find(item => item.workId === row.id) ?? null,
       usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, workers };

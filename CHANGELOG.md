@@ -2,6 +2,12 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Sent normal follow-up messages directly into the active Tot Chat turn with native steering, including attachments and durable acceptance identities. Kept late completed-turn handling in T3 and retained stopped or uncertain deliveries without silently replaying them.
+- Matched T3's non-blocking message-question semantics, so an optional question does not block chat or project-routing tools. Preserved actual blocking permission and question gates.
+- Made Tot a project coordinator: implementation uses validated MCP routes to regular T3 Code workers. Disabled shell and native child agents in Tot's own Codex session and applied read-only local execution; worker access and the selected model remain separate.
+- Added an idle, app-validated update path for the existing Tot Chat service that preserves its environment, native conversation, questions, history and stream cursor.
+- Rendered Tot Chat's public tool activity and thinking status inline with assistant replies, using the T3 work-log rows. Removed quote styling from assistant commentary while retaining the existing user-message layout.
+- Restored the no-em-dash writing preference in the instructions generated for Tot Chat and native provider sessions.
 - Added Connections host/device controls showing the Linux execution host and its private HTTPS address. Kept remote clients on the same Linux conversation; host-only invitations and revocation reuse existing scoped device pairing without exposing backend listeners.
 
 - Retained old worker notifications as history across cutover, without waking historical backlog. New Tot Chat routes keep their direct worker completion notifications.
