@@ -11,7 +11,7 @@ export class WorkerStream {
       state: this.store.get('worker-stream-state', { phase: 'awaiting-pairing', reason: 'Create a normal T3 pairing link with orchestration:read only, then connect it here. Existing MCP auth cannot read WebSocket events.' }), subscriptions: this.sockets.size };
   }
   async authorize({ credential }) {
-    if (typeof credential !== 'string' || credential.length < 16 || credential.length > 4096) throw new Error('Supply the supported T3 pairing credential privately in settings.');
+    if (typeof credential !== 'string' || credential.length !== 12 || !/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]+$/.test(credential)) throw new Error('Supply the supported 12-character T3 pairing code privately in settings.');
     const connection = this.worker.connection();
     if (!connection) throw new Error('Connect normal T3 project workers first.');
     const descriptor = await this.worker.descriptor(connection.endpoint);

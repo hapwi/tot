@@ -105,6 +105,10 @@
       {
         "path": "apps/server/src/provider/Drivers/CodexHomeLayout.ts",
         "sha256": "198e3d3524d38a4611a91690a96e12f5836ff1efbfd8f0faf5e9e98963553e0d"
+      },
+      {
+        "path": "apps/server/src/auth/PairingGrantStore.ts",
+        "sha256": "c9489e7dbcbd5ed4f71522d124582ee6b1784935d0d1f32ec06328115a7427b6"
       }
     ],
     "note": "session.test.ts was read only for the public unary Exit/Success frame; no tests were run."
