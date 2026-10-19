@@ -52,10 +52,11 @@ export class WorkerStream {
           const value = frame.exit.value;
           if (value.environment?.environmentId !== auth.environmentId) throw new Error('Public provider settings belong to another environment.');
           const provider = value.providers?.find(p => p.instanceId === providerInstanceId);
-          const instance = value.settings?.providerInstances?.[providerInstanceId];
-          if (!provider || provider.driver !== 'codex' || !instance || instance.driver !== 'codex' || instance.enabled === false) throw new Error('The exact selected T3 provider instance is not a configured Codex instance.');
+          const configured = value.settings?.providerInstances?.[providerInstanceId];
+          const instance = configured ?? (providerInstanceId === 'codex' ? { driver: 'codex', config: {} } : null);
+          if (!provider || provider.driver !== 'codex' || !provider.enabled || !instance || instance.driver !== 'codex' || instance.enabled === false) throw new Error('The exact selected T3 provider instance is not an enabled Codex instance.');
           const config = instance.config ?? {};
-          finish(null, { environmentId: auth.environmentId, providerInstanceId, binaryPath: config.binaryPath || 'codex', homePath: config.homePath || '', launchArgs: config.launchArgs || '', customModels: config.customModels ?? [], shadowHome: Boolean(config.shadowHomePath?.trim() || provider.runtimePaths?.shadowHomePath), environmentOverrides: Boolean(instance.environment?.length) });
+          finish(null, { environmentId: auth.environmentId, providerInstanceId, settingsMode: configured ? 'configured' : 'implicit-default', providerVersion: provider.version, models: provider.models, binaryPath: config.binaryPath || 'codex', homePath: config.homePath || provider.runtimePaths?.homePath || '', launchArgs: config.launchArgs || '', customModels: config.customModels ?? [], shadowHome: Boolean(config.shadowHomePath?.trim() || provider.runtimePaths?.shadowHomePath), environmentOverrides: Boolean(instance.environment?.length) });
         } catch (error) { finish(error); }
       });
       socket.addEventListener('error', () => finish(new Error('The public provider settings connection failed.')));
@@ -78,23 +79,26 @@ export class WorkerStream {
     try {
       const auth = this.store.get('worker-stream-auth');
       if (!auth || !this.view().authenticated) return;
-      for (const target of this.targets().values()) if (!this.sockets.has(target.key)) await this.subscribe(target, auth);
+      for (const target of this.targets().values()) if (!this.closed && !this.sockets.has(target.key)) await this.subscribe(target, auth);
       for (const [key, socket] of this.sockets) if (!this.targets().has(key)) { socket.close(); this.sockets.delete(key); }
     } catch { this.store.set('worker-stream-state', { phase: 'unverified', reason: 'The authenticated worker event stream disconnected. Cursors and accepted work remain saved.', observedAt: now() }); }
     finally { this.recovering = false; }
   }
   async subscribe(target, auth) {
+    if (this.closed) return;
     const descriptor = await this.worker.descriptor(auth.endpoint);
     if (descriptor.environmentId !== target.environmentId) throw new Error('The worker environment changed.');
     const response = await fetch(`${auth.endpoint}/api/auth/websocket-ticket`, { method: 'POST', headers: { Authorization: `Bearer ${auth.accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error('Worker stream ticket was rejected.');
     const ticket = await response.json();
+    if (this.closed) return;
     const url = new URL('/ws', auth.endpoint); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('wsTicket', ticket.ticket); url.searchParams.set('orchestrationProtocol', '2');
     const socket = new WebSocket(url); this.sockets.set(target.key, socket);
+    let disconnectReason = 'The worker stream connection closed.';
     socket.addEventListener('open', () => {
       const cursor = this.store.get(`worker-stream-cursor:${target.key}`, 0);
-      socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag: 'orchestration.subscribeThread', payload: { threadId: target.threadId, afterSequence: cursor, requestCompletionMarker: true, acceptBoundedSnapshot: true }, headers: [] }));
+      socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag: 'orchestration.subscribeThread', payload: { threadId: target.threadId, afterSequence: cursor, requestCompletionMarker: true, acceptBoundedSnapshot: true, acceptCompactTurnItems: true }, headers: [] }));
     });
     socket.addEventListener('message', event => {
       try {
@@ -104,12 +108,15 @@ export class WorkerStream {
         if (frame._tag === 'Chunk' && frame.requestId === '1' && Array.isArray(frame.values)) {
           for (const item of frame.values) this.receive(target, item);
           socket.send(JSON.stringify({ _tag: 'Ack', requestId: '1' }));
-        } else if (frame._tag === 'Exit') socket.close();
-      } catch { socket.close(); }
+        } else if (frame._tag === 'Exit') {
+          disconnectReason = `Worker subscription ended: ${String(frame.exit?._tag ?? 'unknown').slice(0, 80)} (${String(frame.exit?.cause?.[0]?.error?._tag ?? 'no public error tag').slice(0, 80)}).`;
+          socket.close();
+        }
+      } catch (error) { disconnectReason = ['Worker frame exceeds bound.', 'Worker snapshot identity mismatch.', 'Untracked worker event.'].includes(error.message) ? error.message : 'Worker frame could not be reconciled with the exact accepted references.'; socket.close(); }
     });
     const disconnect = () => {
       if (this.sockets.get(target.key) === socket) this.sockets.delete(target.key);
-      this.store.set('worker-stream-state', { phase: 'disconnected', observedAt: now() }); this.notify(['connection']);
+      this.store.set('worker-stream-state', { phase: 'disconnected', reason: disconnectReason, threadId: target.threadId, observedAt: now() }); this.notify(['connection']);
     };
     socket.addEventListener('close', disconnect); socket.addEventListener('error', () => socket.close());
   }

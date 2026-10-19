@@ -67,7 +67,8 @@ export class ProviderCoordinator {
       const profile = await this.stream.providerProfile(this.store.get('selection')?.providerId);
       if (profile.shadowHome || profile.environmentOverrides) throw new Error('This T3 instance uses an auth overlay or environment overrides. Keep it intact; configure a legitimate user CLI profile explicitly. No login or model substitution is implied.');
       executable = profile.binaryPath; home = profile.homePath; launchArgs = profile.launchArgs; customModels = profile.customModels;
-      source = { kind: 't3-public-settings', environmentId: profile.environmentId, providerInstanceId: profile.providerInstanceId, settingsHash: hash(profile) };
+      const requested = profile.models?.find(model => model.slug === this.store.get('selection')?.modelId);
+      source = { kind: 't3-public-settings', environmentId: profile.environmentId, providerInstanceId: profile.providerInstanceId, settingsMode: profile.settingsMode, providerVersion: profile.providerVersion, configuredModelCount: profile.customModels.length, requestedModel: requested ? { slug: requested.slug, isCustom: requested.isCustom, capabilities: requested.capabilities } : null, settingsHash: hash(profile) };
     }
     if (this.session()?.nativeThreadId || this.discovery || this.clients.has('catalog')) throw new Error('The coordinator setup changed while reading public settings. Reconcile before changing its execution profile.');
     executable = executable?.trim() || 'codex';

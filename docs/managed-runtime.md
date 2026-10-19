@@ -6,7 +6,7 @@ This development implementation stays under 0.4.0 Unreleased. Source availabilit
 
 ## Configure an existing provider
 
-The current local adapter supports the pinned Linux x64 Codex CLI 0.154.0 executable recorded in `src/provider/codex-pin.json`. Tot verifies its digest before execution and never installs or updates provider CLIs. An incompatible executable or unsupported provider remains unavailable. The Mac application is a remote client of the existing Linux Tot HTTPS service and does not run this adapter locally.
+The current local adapter supports the pinned existing Linux x64 Codex CLI 0.163.0 executable recorded in `src/provider/codex-pin.json`. Tot verifies its digest before execution and never installs or updates provider CLIs. It resolves an existing mise Codex shim through `mise which codex`, then saves the concrete versioned executable path. An incompatible executable or unsupported provider remains unavailable. The Mac application is a remote client of the existing Linux Tot HTTPS service and does not run this adapter locally.
 
 After the complete development batch is installed, open Settings, Connection and choose **Use installed Codex CLI**. This resolves the installed native executable and the normal user CLI profile. An alternative legitimate user profile can be configured on Linux through the supported Tot API command:
 
