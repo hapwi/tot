@@ -153,6 +153,8 @@ function useTimelineRows() {
 }
 
 const ACTIVITY_ROWS: Row[] = [{ kind: 'activity', key: 'activity' }]
+/** How far below the header an anchored new turn settles, as T3's CHAT_TIMELINE_ANCHOR_OFFSET. */
+const ANCHOR_OFFSET = 24
 const rowType = (row: Row) => row.kind === 'message' ? `message:${row.user ? 'user' : 'assistant'}:${row.bucket}` : row.kind
 const rowKey = (row: Row) => row.key
 
@@ -172,12 +174,12 @@ type ConversationProps = {
 
 type RowHandlers = Pick<ChatRowProps, 'onJumpToMessage' | 'onReply' | 'onRetryMessage' | 'onOpenWork'>
 /** Everything a row needs beyond its own data. It changes only with the highlight, the working line or the name. */
-type ListExtra = { handlers: RowHandlers; highlighted: string | null; activity: ChatActivityPhase | null; lastKey: string | undefined; name: string }
+type ListExtra = { handlers: RowHandlers; highlighted: string | null; activity: ChatActivityPhase | null; name: string; since: string | null }
 
 const ownsMessage = (row: Extract<Row, { kind: 'message' }>, id: string | null) => id !== null && (row.messageId === id || Boolean(row.updateIds?.includes(id)))
 
 function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
-  const { handlers, highlighted, activity, lastKey, name } = extraData
+  const { handlers, highlighted, activity, name, since } = extraData
   const user = item.kind === 'message' && item.user
   return (
     // LegendList paints each row inside a `contain: paint` box. The top padding keeps a jump
@@ -194,14 +196,11 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
       ) : item.kind === 'release' ? (
         <ReleaseCard release={item.release} />
       ) : item.kind === 'activity' ? (
-        <WorkingLine name={name} phase={activity!} />
+        <WorkingLine phase={activity!} since={since} />
       ) : item.kind === 'work-log' ? (
         <ChatWorkLog workId={item.workId} />
       ) : (
         <PullRequestCard pr={item.pr} />
-      )}
-      {activity && item.kind !== 'activity' && item.key === lastKey && (
-        <div className="mt-2.5"><WorkingLine name={name} phase={activity!} /></div>
       )}
     </div>
   )
@@ -211,8 +210,32 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } = useTimelineFollow('tot-conversation')
   const built = useTimelineRows()
   const activity = useStoreSelector(state => chatActivityPhase(working, state.echoes, state.work))
-  const rows = activity && !built.length ? ACTIVITY_ROWS : built
-  scrollToEndRef.current = scrollToEnd
+  // The working line is its own row after the turn, as in T3, so it never resizes a message row.
+  const rows = useMemo(() => activity ? [...built, ...ACTIVITY_ROWS] : built, [activity, built])
+  // T3's new-turn anchor: when a run starts for the reader's message, that message settles under the
+  // header and the list reserves the space below it. The reply streams into that space, and rows that
+  // come and go beneath it (the working line, activity) change the reserved space, not the scroll position.
+  const conversationRef = useRef<HTMLElement | null>(null)
+  const liveRun = useStoreSelector(state => state.thread.runs.at(-1))
+  const [anchor, setAnchor] = useState<{ messageId: string; offset: number } | null>(null)
+  const observedRun = useRef<string | null>(null)
+  useEffect(() => {
+    if (!liveRun || liveRun.status === 'queued' || liveRun.id === observedRun.current) return
+    observedRun.current = liveRun.id
+    if (!following || !liveRun.userMessageId || liveRun.restored) return
+    const header = conversationRef.current?.querySelector<HTMLElement>('.tot-conversation-start')?.offsetHeight ?? 0
+    setAnchor({ messageId: liveRun.userMessageId, offset: Math.max(ANCHOR_OFFSET, header - ANCHOR_OFFSET) })
+  }, [liveRun, following])
+  const anchorIndex = anchor ? rows.findIndex(row => row.kind === 'message' && row.user && row.messageId === anchor.messageId) : -1
+  const positionedAnchor = useRef<string | null>(null)
+  const positionAnchor = useStableCallback(({ anchorIndex: index }: { anchorIndex: number | undefined }) => {
+    if (!anchor || !following || index === undefined || positionedAnchor.current === anchor.messageId) return
+    positionedAnchor.current = anchor.messageId
+    void listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: anchor.offset })
+  })
+  const anchoredEndSpace = useMemo(() => anchor && anchorIndex >= 0 ? { anchorIndex, anchorOffset: anchor.offset, onReady: positionAnchor } : undefined, [anchor, anchorIndex, positionAnchor])
+  const followEnd = useStableCallback((animated?: boolean) => { setAnchor(null); scrollToEnd(animated) })
+  scrollToEndRef.current = followEnd
   // Older pages the reader loaded are dropped from the top only once they are back at the end.
   const store = useTotStore()
   const retained = useStoreSelector(state => state.messages.length)
@@ -227,7 +250,6 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
     previousInset.current = composerInset
   }, [composerInset, following, listRef])
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null)
-  const conversationRef = useRef<HTMLElement | null>(null)
   const jumpSequence = useRef(0)
   const rowsRef = useRef(rows)
   useEffect(() => { rowsRef.current = rows }, [rows])
@@ -298,8 +320,8 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
   })
 
   const handlers = useMemo<RowHandlers>(() => ({ onJumpToMessage: jumpToMessage, onReply, onRetryMessage, onOpenWork }), [jumpToMessage, onReply, onRetryMessage, onOpenWork])
-  const lastKey = rows.at(-1)?.key
-  const extraData = useMemo<ListExtra>(() => ({ handlers, highlighted: highlightedMessage, activity, lastKey, name }), [handlers, highlightedMessage, activity, lastKey, name])
+  const since = useStoreSelector(state => { const run = state.thread.runs.at(-1); return (run?.workId && state.workById.get(run.workId)?.created_at) || state.echoes.at(-1)?.created_at || null })
+  const extraData = useMemo<ListExtra>(() => ({ handlers, highlighted: highlightedMessage, activity, name, since }), [handlers, highlightedMessage, activity, name, since])
 
   return (
     <section ref={conversationRef} onBlur={keepJumpFocus} aria-label={`Conversation with ${name}`} className="relative flex min-h-0 flex-1 flex-col">
@@ -314,7 +336,8 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
         estimatedItemSize={90}
         initialScrollOffset={initialScrollOffset}
         initialScrollAtEnd={initialScrollOffset === undefined}
-        maintainScrollAtEnd={following ? MAINTAIN_SCROLL_AT_END : false}
+        maintainScrollAtEnd={following && !anchoredEndSpace ? MAINTAIN_SCROLL_AT_END : false}
+        {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
         maintainScrollAtEndThreshold={1}
         maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
         onScroll={onScroll}
@@ -326,7 +349,7 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
         style={{ bottom: composerInset + 12 }}
         variant="secondary"
         size="sm"
-        onClick={() => scrollToEnd(true)}
+        onClick={() => followEnd(true)}
         onPointerDown={event => { if (event.button === 0 && document.activeElement?.id === 'composer') event.preventDefault() }}
         tabIndex={showJump ? 0 : -1}
         aria-hidden={!showJump}
@@ -365,8 +388,25 @@ function ConversationStart() {
 }
 const CONVERSATION_START = <ConversationStart />
 
-function WorkingLine({ name, phase }: { name: string; phase: ChatActivityPhase }) {
-  return <p role="status" className="w-fit text-sm font-medium text-muted-foreground">{phase === 'queued' ? 'Waiting to start…' : `${name} is working`}</p>
+function WorkingLine({ phase, since }: { phase: ChatActivityPhase; since: string | null }) {
+  if (phase === 'queued') return <p role="status" className="w-fit text-sm font-medium text-muted-foreground">Waiting to start…</p>
+  return <p role="status" className="w-fit text-sm font-medium text-muted-foreground tabular-nums">{since ? <>Working for <WorkingTimer since={since} /></> : 'Working…'}</p>
+}
+
+/** T3's working timer: whole seconds since the turn started, updated in place once a second. */
+function WorkingTimer({ since }: { since: string }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const update = () => { if (ref.current) ref.current.textContent = elapsedLabel(since) }
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [since])
+  return <span ref={ref}>{elapsedLabel(since)}</span>
+}
+function elapsedLabel(since: string) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 1000))
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
 function InlineActivity({ items, settled }: { items: Activity[]; settled: boolean }) {

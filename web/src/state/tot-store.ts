@@ -119,6 +119,8 @@ export class TotStore {
   private evictedBoundary: { hasOlder: boolean; cursor: string | null } | null = null
   private outgoingSource: OutgoingMessage[] | null = null
   private thread: LiveThread = EMPTY_LIVE_THREAD
+  /** The service's work list before live activity is merged in. */
+  private durableWork: Work[] = []
   private replyMessages = new WeakMap<object, { durable: ChatMessage | undefined; message: ChatMessage }>()
 
   /** One stable message object per reply update: live text over its durable row, or a live row of its own. */
@@ -273,7 +275,8 @@ export class TotStore {
       if ((LIST_KEYS as readonly string[]).includes(key)) (lists as Record<string, unknown>)[key] = value
       else meta = { ...meta, [key]: value }
     }
-    let work = current.work
+    // Deltas apply to the service's own list, not the view with live activity merged in.
+    let work = this.durableWork
     if (delta.work) {
       const byId = new Map(work.map(item => [item.id, item]))
       const added: Work[] = []
@@ -368,6 +371,7 @@ export class TotStore {
     const meta = share(prev.meta, input.meta)
     const nextMessages = share(prev.messages, this.older.length ? [...this.older, ...this.window] : this.window) as ChatMessage[]
     const nextWork = share(prev.work, input.work) as Work[]
+    this.durableWork = input.work
     this.durableById = nextMessages === prev.messages && !input.fresh ? this.durableById : new Map(nextMessages.map(message => [message.id, message]))
     const workChanged = nextWork !== prev.work
     const signature = workChanged ? nextWork.map(item => `${item.id}:${item.status}`).join('|') : prev.workSignature
@@ -408,7 +412,11 @@ export class TotStore {
 
   /** Overlays the in-flight turn: live reply text over its durable row (or as a new row) and live activity on its work. */
   private withThread(base: TotClientState, previous: TotClientState): TotClientState {
-    const thread = this.thread = retireLiveThread(this.thread, this.durableById, base.workById)
+    const thread = this.thread = retireLiveThread(this.thread, this.durableById, this.durableWork)
+    // Rebuild from service data even for thread-only events: `base.work` may still hold
+    // the previous live overlay, including entries that just moved or retired.
+    const work = share(previous.work, thread.activity.length ? withLiveActivity(this.durableWork, thread.activity) : this.durableWork) as Work[]
+    base = { ...base, work, workById: work === base.work ? base.workById : new Map(work.map(item => [item.id, item])) }
     if (!thread.replies.length && !thread.activity.length) return { ...base, thread, liveReplies: EMPTY }
     const liveReplies = share(previous.liveReplies, thread.replies.filter(reply => !this.durableById.has(reply.id)).map(reply => this.replyMessage(reply)))
     const messageIds = liveReplies.length ? [...base.messageIds, ...liveReplies.map(reply => reply.id)] : base.messageIds
@@ -416,9 +424,7 @@ export class TotStore {
     for (const reply of thread.replies) {
       messageById.set(reply.id, this.replyMessage(reply))
     }
-    const work = thread.activity.length ? share(previous.work, withLiveActivity(base.work, thread.activity)) : base.work
-    const workById = work === base.work ? base.workById : new Map(work.map(item => [item.id, item]))
-    return { ...base, thread, liveReplies, messageIds: arrayElementsEqual(previous.messageIds, messageIds) ? previous.messageIds : messageIds, messageById, work, workById }
+    return { ...base, thread, liveReplies, messageIds: arrayElementsEqual(previous.messageIds, messageIds) ? previous.messageIds : messageIds, messageById }
   }
 
   private outgoingTable(): EntityTable<OutgoingMessage> {
@@ -458,7 +464,7 @@ export class TotStore {
       this.evictedBoundary = null
       this.pages.unshift({ before: history.cursor, ids: fresh.map(message => message.id), hasOlder: Boolean(page.hasOlder), cursor: page.cursor ?? null })
       this.set({ history: { ...this.state.history, loading: false } })
-      this.integrate({ fresh: false, rev: this.state.rev, meta: this.state.meta!, work: this.state.work, lists: this.state })
+      this.integrate({ fresh: false, rev: this.state.rev, meta: this.state.meta!, work: this.durableWork, lists: this.state })
     } catch (e) {
       this.set({ history: { ...this.state.history, loading: false, error: e instanceof Error ? e.message : 'Earlier messages could not be loaded.' } })
     }
@@ -484,7 +490,7 @@ export class TotStore {
     // With every page gone the service's own cursor applies again, so read it fresh.
     if (!this.pages.length) this.needFull = true
     this.older = share(this.older, this.older.filter(message => !dropped.has(message.id))) as ChatMessage[]
-    this.integrate({ fresh: false, rev: this.state.rev, meta: this.state.meta!, work: this.state.work, lists: this.state })
+    this.integrate({ fresh: false, rev: this.state.rev, meta: this.state.meta!, work: this.durableWork, lists: this.state })
   }
 
   // ---- outgoing ------------------------------------------------------------------------------
@@ -545,14 +551,15 @@ export function useTotStore() {
   return store
 }
 
-/** Adds live activity to the work it belongs to; live entries replace their durable copies. */
+/** Adds live activity to the work it belongs to. A live entry replaces its durable copy wherever that is filed. */
 function withLiveActivity(work: Work[], activity: LiveActivity[]) {
   const byWork = new Map<string, LiveActivity[]>()
   for (const entry of activity) if (entry.workId) byWork.set(entry.workId, [...byWork.get(entry.workId) ?? [], entry])
+  const ids = new Set(activity.map(entry => entry.itemId))
   return work.map(item => {
-    const live = byWork.get(item.id)
-    if (!live) return item
-    const ids = new Set(live.map(entry => entry.itemId))
-    return { ...item, threadActivity: [...(item.threadActivity ?? []).filter(entry => !entry.itemId || !ids.has(entry.itemId)), ...live.map(({ runId: _runId, workId: _workId, ...entry }) => entry)] }
+    const live = byWork.get(item.id) ?? []
+    const durable = item.threadActivity ?? []
+    if (!live.length && !durable.some(entry => entry.itemId && ids.has(entry.itemId))) return item
+    return { ...item, threadActivity: [...durable.filter(entry => !entry.itemId || !ids.has(entry.itemId)), ...live.map(({ runId: _runId, workId: _workId, ...entry }) => entry)] }
   })
 }

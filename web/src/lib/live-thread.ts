@@ -1,7 +1,7 @@
 import type { Activity, ChatMessage, Work } from '@/lib/api'
 
 /** A run of Tot's own thread that has not finished. */
-export type LiveRun = { id: string; userMessageId: string | null; workId: string | null; status: string }
+export type LiveRun = { id: string; userMessageId: string | null; workId: string | null; status: string; activityWorkId?: string; restored?: boolean }
 export type LiveReply = { id: string; runId: string; workId: string | null; text: string; streaming: boolean; createdAt: string }
 export type LiveActivity = Activity & { itemId: string; runId: string; workId: string | null }
 
@@ -28,11 +28,13 @@ const ack = (acks: string[], id: string | null) => !id || acks.includes(id) ? ac
 export function applyThreadFrame(state: LiveThread, frame: ThreadFrame): LiveThread {
   switch (frame.type) {
     case 'snapshot':
-      return { runs: frame.runs, replies: frame.replies, activity: frame.activity, acks: frame.runs.reduce((acks, run) => ack(acks, run.userMessageId), [] as string[]) }
+      // Runs already under way when this view connected: shown, but never treated as a turn starting now.
+      return { runs: frame.runs.map(run => ({ ...run, restored: true })), replies: frame.replies, activity: frame.activity, acks: frame.runs.reduce((acks, run) => ack(acks, run.userMessageId), [] as string[]) }
     case 'run': {
       const acks = ack(state.acks, frame.run.userMessageId)
       // A finished run's reply and activity stay until their durable copies arrive.
-      const runs = terminal.has(frame.run.status) ? state.runs.filter(run => run.id !== frame.run.id) : upsert(state.runs, frame.run, run => run.id === frame.run.id)
+      const known = state.runs.find(run => run.id === frame.run.id)
+      const runs = terminal.has(frame.run.status) ? state.runs.filter(run => run.id !== frame.run.id) : upsert(state.runs, known?.restored ? { ...frame.run, restored: true } : frame.run, run => run.id === frame.run.id)
       return { ...state, runs, acks }
     }
     case 'user':
@@ -49,11 +51,12 @@ export function applyThreadFrame(state: LiveThread, frame: ThreadFrame): LiveThr
   }
 }
 
-/** Drops live entries the durable transcript now holds, once their run has finished. */
-export function retireLiveThread(state: LiveThread, durable: ReadonlyMap<string, ChatMessage>, workById: ReadonlyMap<string, Work>): LiveThread {
+/** Drops live entries the durable state now holds, once their run has finished. `durableWork` must be unmerged service data. */
+export function retireLiveThread(state: LiveThread, durable: ReadonlyMap<string, ChatMessage>, durableWork: readonly Work[]): LiveThread {
   const active = new Set(state.runs.map(run => run.id))
   const replies = state.replies.filter(reply => active.has(reply.runId) || !durable.has(reply.id))
-  const activity = state.activity.filter(entry => active.has(entry.runId) || !workById.get(entry.workId ?? '')?.threadActivity?.some(item => item.itemId === entry.itemId))
+  const saved = state.activity.some(entry => !active.has(entry.runId)) ? new Set(durableWork.flatMap(work => work.threadActivity?.map(item => item.itemId) ?? [])) : null
+  const activity = saved ? state.activity.filter(entry => active.has(entry.runId) || !saved.has(entry.itemId)) : state.activity
   return replies.length === state.replies.length && activity.length === state.activity.length ? state : { ...state, replies, activity }
 }
 

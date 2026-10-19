@@ -36,7 +36,7 @@ export class LiveThread {
   }
   run(run, workFor, emit = true) {
     if (run?.threadId !== this.threadId || typeof run.id !== 'string') return;
-    const next = { id: run.id, userMessageId: run.userMessageId ?? null, workId: workFor(run.userMessageId) ?? null, status: run.status };
+    const known = this.runs.get(run.id), next = { id: run.id, userMessageId: run.userMessageId ?? null, workId: workFor(run.userMessageId) ?? null, status: run.status, ...(known?.activityWorkId ? { activityWorkId: known.activityWorkId } : {}) };
     if (terminal.has(run.status)) {
       this.runs.delete(run.id);
       for (const [id, reply] of this.replies) if (reply.runId === run.id) this.replies.delete(id);
@@ -47,8 +47,12 @@ export class LiveThread {
   message(message, session, workFor, emit = true) {
     if (message?.threadId !== this.threadId || typeof message.text !== 'string' || !this.runs.has(message.runId)) return;
     if (message.role === 'user') {
-      // A steering message joins the active run. Its run acknowledgement retires the composer's send state.
-      if (emit && workFor(message.id)) this.emit({ type: 'user', id: message.id, runId: message.runId });
+      // A steering message joins the active run. Its run acknowledgement retires the composer's send state,
+      // and later activity belongs to it, as Tot records it durably.
+      const workId = workFor(message.id), run = this.runs.get(message.runId);
+      if (!workId) return;
+      run.activityWorkId = workId;
+      if (emit) this.emit({ type: 'user', id: message.id, runId: message.runId });
       return;
     }
     if (message.role !== 'assistant' || message.text.length > 500000) return;
@@ -68,7 +72,7 @@ export class LiveThread {
     }
     const previous = this.activity.get(item.id), entry = publicChatActivity(item, previous, new Date().toISOString());
     if (!entry) return;
-    const next = { ...entry, runId: item.runId, workId: this.runs.get(item.runId).workId };
+    const run = this.runs.get(item.runId), next = { ...entry, runId: item.runId, workId: run.activityWorkId ?? run.workId };
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     this.activity.set(item.id, next);
     if (emit) this.emit({ type: 'activity', activity: next });
