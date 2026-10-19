@@ -30,6 +30,7 @@ import { registerWorkerReference } from './work-references.js';
 import { ProjectRouter, projectOwner } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
 import { ShipmentSettlement } from './shipment-settlement.js';
+import { ShipmentCleanup } from './shipment-cleanup.js';
 import { localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
@@ -74,18 +75,23 @@ const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackMan
 const pendingInputs = new PendingInputConnections(store, connections, notify);
 const push = new PushNotifications(store, t3, pendingInputs, pairing);
 const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
+const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
+shipmentSettlement.readControls = threadId => workerStream.threadControls(threadId);
+shipmentSettlement.start();
 workerStream.followthrough = new OrderedFollowThrough(store, t3, provider);
 workerStream.pendingInputs = pendingInputs;
 nativeProvider.pendingInputs = pendingInputs;
 chatProvider.pendingInputs = pendingInputs;
 nativeProvider.shipmentSettlement = shipmentSettlement;
 chatProvider.shipmentSettlement = shipmentSettlement;
+nativeProvider.shipmentCleanup = shipmentCleanup;
+chatProvider.shipmentCleanup = shipmentCleanup;
 const providerHandoff = new ProviderHandoff(store, connections, nativeProvider, workerStream, notify);
 const chatRuntime = new TotChatRuntime(store, dataDir, fileURLToPath(new URL('../', import.meta.url)));
 const chatHandoff = new TotChatHandoff(store, connections, nativeProvider, chatProvider, chatRuntime, notify);
@@ -258,7 +264,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/work/owner/reconcile') { const { owner, thread } = await projectOwner(store, t3, input.workId, input.threadId); notify(['work']); return json(res, 200, { workId: input.workId, owner, threadId: thread.threadId, runId: owner.runId, status: thread.status }); }
       if (url.pathname === '/api/work/route/reconcile') return json(res, 200, await projectRouter.reconcileRejection(input));
       if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
-      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); const settlement = await shipmentSettlement.reconcile(release.id); notify(); return json(res, 200, { ...release, settlement }); }
+      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); const settlement = await shipmentSettlement.reconcile(release.id); const cleanup = await shipmentCleanup.reconcile(release.id); notify(); return json(res, 200, { ...release, settlement, cleanup }); }
       if (url.pathname === '/api/reconcile') {
         if (chatProvider.active() && chatProvider.session()) await chatProvider.reconcile(chatProvider.session().id);
         engine.recover(); return json(res, 202, { ok: true });
@@ -471,7 +477,7 @@ server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`
 const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) if (!nativeClients.has(response)) response.write(text); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void push.poll().catch(() => {}); void shipmentSettlement.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
+const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void push.poll().catch(() => {}); void shipmentCleanup.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;
@@ -489,5 +495,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { shipmentSettlement.close(); push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

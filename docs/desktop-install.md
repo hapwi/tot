@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-Tot 0.4.0-alpha.5 is delivered to the repository default branch under the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
+Tot 0.4.0-alpha.6 is the upcoming source candidate under the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
 ## Install a private GitHub development snapshot
 
@@ -14,13 +14,13 @@ run=SUCCESSFUL_WORKFLOW_RUN_ID
 gh api -H 'Accept: application/vnd.github.raw+json' \
   "repos/hapwi/tot/contents/scripts/install.sh?ref=$commit" \
   > "$HOME/Downloads/tot-development-install.sh" &&
-sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0-alpha.5 \
+sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0-alpha.6 \
   --development-run "$run" --commit "$commit"
 ```
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.5`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.6`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It runs no app tests, frontend builds, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
@@ -82,15 +82,15 @@ If macOS blocks the app, retain the exact message. Follow [Apple's app opening g
 
 ## Download from a private GitHub release after publication
 
-These commands become usable only after separately authorized release asset publication. They do not select development artifacts. The 0.4.0-alpha.5 source shipment does not supply these release assets. No release is created by the installer.
+These commands become usable only after separately authorized release asset publication. They do not select development artifacts. The 0.4.0-alpha.6 source shipment does not supply these release assets. No release is created by the installer.
 
 Use GitHub CLI's existing login for an account with access to the private `hapwi/tot` repository. If login is missing, use its supported `gh auth login` flow. The installer never embeds tokens or requests credentials in chat. See [GitHub CLI login](https://cli.github.com/manual/gh_auth_login) and [release downloads](https://cli.github.com/manual/gh_release_download).
 
 The future release must contain the installer as `install.sh` alongside each target's assets. For a published version, download that installer first and run it:
 
 ```sh
-gh release download v0.4.0-alpha.5 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.4.0-alpha.5
+gh release download v0.4.0-alpha.6 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.4.0-alpha.6
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.

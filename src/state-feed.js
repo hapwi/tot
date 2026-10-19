@@ -157,7 +157,7 @@ export function changeTopics(table, key = '') {
   if (key === 'discovery') return ['discovery', 'connection', 'agents'];
   if (key === 'preferences') return ['preferences', 'connection'];
   if (/^pending-input/.test(key)) return ['pendingInputs', 'agents'];
-  if (/^release-/.test(key)) return ['releases'];
+  if (/^release-|^shipment-cleanup:|^shipment-settlement:/.test(key)) return ['releases'];
   if (key === 'pull-request-cards') return ['pullRequests'];
   if (/hapstack/.test(key)) return ['hapstack'];
   if (/^(message-|media-message:|photo:|artifacts:|artifact:|live-response:)/.test(key)) return ['messages'];

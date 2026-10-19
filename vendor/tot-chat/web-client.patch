@@ -1089,10 +1089,10 @@
 +[data-tot-agent-dock] > [data-slot="composer-banner"]::after { flex-shrink: 0; }
 +[data-tot-agent-slot] { overflow-y: auto; overscroll-behavior: contain; }
 +[data-tot-agent-slot] > [data-slot="agents-dock"] { flex-shrink: 0; }
-+.tot-composer-bottom-gap { height: calc(env(safe-area-inset-bottom, 0px) + 0.75rem); }
++.tot-composer-bottom-gap { height: calc(var(--tot-shell-safe-bottom, env(safe-area-inset-bottom, 0px)) + 0.75rem); }
 +:root[data-tot-keyboard] .tot-composer-bottom-gap { height: 0.75rem; }
 +@media (min-width: 640px) {
-+  .tot-composer-bottom-gap { height: calc(env(safe-area-inset-bottom, 0px) + 1rem); }
++  .tot-composer-bottom-gap { height: calc(var(--tot-shell-safe-bottom, env(safe-area-inset-bottom, 0px)) + 1rem); }
 +  :root[data-tot-keyboard] .tot-composer-bottom-gap { height: 1rem; }
 +}
 +[data-tot-composer-stack="true"]:has([data-question-card]) [data-testid="composer-editor"] {

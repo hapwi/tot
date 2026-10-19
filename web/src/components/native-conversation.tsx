@@ -59,7 +59,7 @@ export function NativeConversation() {
   const publish = () => {
     const styles = getComputedStyle(window.document.documentElement)
     const palette = Object.fromEntries(nativeColorTokens.map(token => [token, styles.getPropertyValue(`--${token}`).trim()]))
-    frame.current?.contentWindow?.postMessage({ type: 'tot-shell-state', theme: window.document.documentElement.classList.contains('dark') ? 'dark' : 'light', palette, keyboard: window.document.documentElement.hasAttribute('data-keyboard'), hapstack: prefs.hapstack, hapstackPending, hapstackError, agentActivity: agents.count > 0 || pendingInputs.length > 0 }, location.origin)
+    frame.current?.contentWindow?.postMessage({ type: 'tot-shell-state', theme: window.document.documentElement.classList.contains('dark') ? 'dark' : 'light', palette, safeBottom: styles.getPropertyValue('--tot-safe-bottom').trim(), keyboard: window.document.documentElement.hasAttribute('data-keyboard'), hapstack: prefs.hapstack, hapstackPending, hapstackError, agentActivity: agents.count > 0 || pendingInputs.length > 0 }, location.origin)
   }
   useEffect(() => {
     if (!nativeDocument) return

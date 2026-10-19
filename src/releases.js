@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { localWorkerConnection } from './provider/host-source.js';
+import { cleanupReceipt } from './shipment-cleanup.js';
 const execute = promisify(execFile);
 const shortText = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit;
 
@@ -41,6 +42,7 @@ export async function recordRelease(store, t3, input, { readRepository = async p
     const events = store.get('release-events', []);
     if (!events.some(previous => previous.id === id)) store.set('release-events', [...events, event]);
     if (!store.get(`release-source:${id}`)) store.set(`release-source:${id}`, { environmentId, threadId: worker.threadId, runId: worker.runId, itemId: item.itemId, verifiedAt: new Date().toISOString(), verification: 'github_default_branch_and_package_version' });
+    if (!store.get(`shipment-cleanup:${id}`)) store.set(`shipment-cleanup:${id}`, cleanupReceipt(store, event));
   });
   return store.get('release-events').find(event => event.id === id);
 }
@@ -49,6 +51,6 @@ export function releaseEvents(store, environmentId) {
   const projects = new Set(store.get('discovery')?.projects.map(project => project.id));
   return store.get('release-events', []).flatMap(event => {
     const source = store.get(`release-source:${event.id}`);
-    return source?.environmentId === environmentId && projects.has(event.projectId) ? [{ ...event, verifiedAt: source.verifiedAt, verification: source.verification }] : [];
+    return source?.environmentId === environmentId && projects.has(event.projectId) ? [{ ...event, verifiedAt: source.verifiedAt, verification: source.verification, settlement: store.get(`shipment-settlement:${event.id}`), cleanup: cleanupReceipt(store, event) }] : [];
   });
 }

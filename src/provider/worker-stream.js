@@ -31,34 +31,40 @@ export class WorkerStream {
     this.store.set('worker-stream-state', { phase: 'authorized', observedAt: now() }); this.notify(['connection']); void this.recover(); return this.view();
   }
   async providerConfig() {
+    return this.publicRead('server.getConfig', {}, value => value.environment?.environmentId === this.worker.connection()?.environmentId);
+  }
+  async threadControls(threadId) {
+    return this.publicRead('orchestration.getThreadProjection', { threadId }, value => value.thread?.id === threadId);
+  }
+  async publicRead(tag, payload, valid) {
     const auth = this.store.get('worker-stream-auth'), connection = this.worker.connection();
-    if (!this.view().authenticated || auth.endpoint !== connection?.endpoint) throw new Error('Comparing public T3 provider settings needs the separate orchestration:read pairing. Existing CLI authentication is unchanged.');
+    if (!this.view().authenticated || auth.endpoint !== connection?.endpoint) throw new Error('Reading public T3 state needs the separate orchestration:read pairing. Existing CLI authentication is unchanged.');
     const descriptor = await this.worker.descriptor(auth.endpoint);
     if (descriptor.environmentId !== auth.environmentId) throw new Error('The worker environment changed.');
     const response = await fetch(`${auth.endpoint}/api/auth/websocket-ticket`, { method: 'POST', headers: { Authorization: `Bearer ${auth.accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error('The worker read grant did not authorize a settings ticket. No provider login is implied.');
+    if (!response.ok) throw new Error('The worker read grant did not authorize a T3 connection ticket.');
     const ticket = await response.json(), url = new URL('/ws', auth.endpoint);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('wsTicket', ticket.ticket); url.searchParams.set('orchestrationProtocol', '2');
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
       const finish = (error, value) => { clearTimeout(timer); socket.close(); error ? reject(error) : resolve(value); };
-      const timer = setTimeout(() => finish(new Error('Public T3 provider settings were not confirmed.')), 15000);
-      socket.addEventListener('open', () => socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag: 'server.getConfig', payload: {}, headers: [] })));
+      const timer = setTimeout(() => finish(new Error('Public T3 state was not confirmed.')), 15000);
+      socket.addEventListener('open', () => socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] })));
       socket.addEventListener('message', event => {
         try {
-          if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > 4 * 1024 * 1024) throw new Error('Provider settings exceed the frame bound.');
+          if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > 4 * 1024 * 1024) throw new Error('Public T3 state exceeds the frame bound.');
           const frame = JSON.parse(event.data);
           if (frame._tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
           if (frame._tag !== 'Exit' || frame.requestId !== '1') return;
-          if (frame.exit?._tag !== 'Success') throw new Error('The read grant could not read public provider settings.');
+          if (frame.exit?._tag !== 'Success') throw new Error('The read grant could not read public T3 state.');
           const value = frame.exit.value;
-          if (value.environment?.environmentId !== auth.environmentId) throw new Error('Public provider settings belong to another environment.');
+          if (this.worker.connection()?.environmentId !== auth.environmentId || !valid(value)) throw new Error('The public T3 read returned a different identity.');
           finish(null, value);
         } catch (error) { finish(error); }
       });
-      socket.addEventListener('error', () => finish(new Error('The public provider settings connection failed.')));
-      socket.addEventListener('close', () => { clearTimeout(timer); reject(new Error('The public provider settings connection closed before confirmation.')); });
+      socket.addEventListener('error', () => finish(new Error('The public T3 read connection failed.')));
+      socket.addEventListener('close', () => { clearTimeout(timer); reject(new Error('The public T3 read connection closed before confirmation.')); });
     });
   }
   async providerProfile(providerInstanceId) {

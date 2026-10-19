@@ -1,10 +1,9 @@
 import { useEffect } from 'react'
+import { visualViewportBounds } from '@/lib/visual-viewport'
 
 // iOS Safari keeps the layout viewport full height when the keyboard opens and pans a smaller
 // visual viewport over it instead. Sizing the app to the visual viewport keeps the composer
 // above the keyboard without scrolling the document or the conversation.
-const KEYBOARD_MIN_PX = 120
-
 export function useVisualViewport() {
   useEffect(() => {
     const viewport = window.visualViewport
@@ -20,9 +19,12 @@ export function useVisualViewport() {
       if (viewport.scale > 1.01) {
         return
       }
-      root.style.setProperty('--tot-viewport-height', `${viewport.height}px`)
-      root.style.setProperty('--tot-viewport-top', `${viewport.offsetTop}px`)
-      root.toggleAttribute('data-keyboard', window.innerHeight - viewport.height > KEYBOARD_MIN_PX)
+      // A restored height and retained pan offset must share one viewport
+      // bound, including when standalone mode restores the keyboard.
+      const bounds = visualViewportBounds(window.innerHeight, viewport.height, viewport.offsetTop)
+      root.style.setProperty('--tot-viewport-height', `${bounds.height}px`)
+      root.style.setProperty('--tot-viewport-top', `${bounds.top}px`)
+      root.toggleAttribute('data-keyboard', bounds.keyboard)
     }
     const schedule = () => {
       cancelAnimationFrame(frame)
@@ -31,12 +33,16 @@ export function useVisualViewport() {
     apply()
     viewport.addEventListener('resize', schedule)
     viewport.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    window.addEventListener('pageshow', schedule)
     document.addEventListener('gesturestart', preventPageZoom, { passive: false })
     document.addEventListener('gesturechange', preventPageZoom, { passive: false })
     return () => {
       cancelAnimationFrame(frame)
       viewport.removeEventListener('resize', schedule)
       viewport.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      window.removeEventListener('pageshow', schedule)
       document.removeEventListener('gesturestart', preventPageZoom)
       document.removeEventListener('gesturechange', preventPageZoom)
       root.style.removeProperty('--tot-viewport-height')
