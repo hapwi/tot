@@ -17,7 +17,11 @@ npm run runtime -- catalog
 
 Do not point Tot at T3 auth overlays or copy provider credentials. Discovery uses the provider's own account and model APIs. If the profile is not authenticated, **Sign in with Codex** starts its supported device-code flow. Complete the sign-in privately, then refresh coordinator models. No secrets belong in chat or command-line arguments.
 
-Choose an exact profile, advertised model, reasoning effort, service tier and access mode. The normal worker grant remains a ceiling and the provider must apply the requested model and permission policy exactly. The existing T3 provider instance ID and model choice are retained as historical selection, not silently converted into a CLI profile. A missing model or option requires an explicit supported choice or profile. There is no model-name fallback.
+Use **Use T3's configured Codex profile** after pairing the normal worker read connection to read the selected instance's public executable, user home, launch arguments and custom-model settings. Tot resolves the executable to the pinned native binary and uses that legitimate CLI home directly. It never reads T3's private database or borrows a shadow-home login. An auth overlay or environment override needs explicit profile reconciliation; its presence does not establish a login failure. Public settings do not prove that T3 has no process-level launch overrides.
+
+The catalog follows T3: built-in suggestions plus configured custom slugs and names, explicit custom capabilities or the first built-in's fallback capabilities. It does not expand custom aliases. Standard/`default` is independent of additional paid speed tiers. Capabilities record their source; they do not prove entitlement or native acceptance. Use **Keep saved exact model and options** to retain the existing exact choice in the selected CLI profile. No choice changes automatically.
+
+The normal worker grant remains the access ceiling. Tot sends the exact model, effort and tier and checks the native session acknowledgement before user input. Provider rejection remains an error, without a model fallback or automatic retry. A raw discovery omission alone calls for checking configured inventory, not a new login or a substitute model.
 
 ## Keep instructions and messages separate
 

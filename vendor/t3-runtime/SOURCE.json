@@ -45,5 +45,68 @@
       "sha256": "277eccd4f2576f11aa2b5e698e99774a44d33074a1c578aa049b2703db20ac3c"
     }
   ],
-  "note": "OutputProtocol.test.ts was read as a primary wire-format reference; no tests were run."
+  "note": "OutputProtocol.test.ts was read as a primary wire-format reference; no tests were run.",
+  "compatibilityCorrection": {
+    "upstreamCommit": "ab6be13d438abeace7617e8d789d59cf2e880f42",
+    "scope": "Focused custom inventory, capability fallback, Standard tier and public execution settings adaptations; no provider credentials or T3 private state.",
+    "files": [
+      {
+        "path": "apps/server/src/provider/CodexProvider.ts",
+        "sha256": "b32934d430f56048c474564683761d6556aca2ee422d1c39666d9262610646db"
+      },
+      {
+        "path": "apps/server/src/provider/codexLaunchArgs.ts",
+        "sha256": "21782cccf76b0102f6f36a41114422b83970cc09060f54e90e4c1ba43b138f08"
+      },
+      {
+        "path": "packages/provider-core/src/server/snapshotProbe.ts",
+        "sha256": "af9514bf7e4abb0192e8245277b067530dc933308606b302c1eb9268b108a318"
+      },
+      {
+        "path": "packages/shared/src/model.ts",
+        "sha256": "8ba13bd68b30eff477e866b3c20371ef1805e9422416ff67771bbcdc1db79940"
+      },
+      {
+        "path": "packages/shared/src/cliArgs.ts",
+        "sha256": "1c6996e3eef3ba5e7d1adad447434d7971fed9e83e651b44ea497bcb769275a0"
+      },
+      {
+        "path": "packages/contracts/src/model.ts",
+        "sha256": "3c74149e452ac27eddd9a6e0375f0a91a218e580aad9323aaae093a0f9fac3e3"
+      },
+      {
+        "path": "packages/contracts/src/settings.ts",
+        "sha256": "27fb51413f30b69d42dd2ccc320a40703cd76724cec9513123bb1cb16c4c42fb"
+      },
+      {
+        "path": "packages/contracts/src/providerInstance.ts",
+        "sha256": "9d9423cf5570c5b41f1afb23a454c39b606638e6e734230b0dadfde65a4f222c"
+      },
+      {
+        "path": "apps/server/src/auth/RpcAuthorization.ts",
+        "sha256": "d228ca4bd7928549a3451ee9d4894f6970bb17d5b5ec711e580e6d331860c1bf"
+      },
+      {
+        "path": "packages/client-runtime/src/rpc/session.test.ts",
+        "sha256": "30c79adbf0e36ac093347272aa7aee62b23474a51f0f34f9bab4eadb5c54fc2a"
+      },
+      {
+        "path": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+        "sha256": "45b86e5beede24c93ea672d89f0c5c0fcc5270c91ca23a2ccce1f46424284c3b"
+      },
+      {
+        "path": "packages/contracts/src/rpc.ts",
+        "sha256": "b543ee539cd40a0332fd0ceb2342ec45ef3671ad17f17cb1148d6cc88f3703d7"
+      },
+      {
+        "path": "packages/contracts/src/server.ts",
+        "sha256": "ba8fd56107971af6e5916b2e2bce80609e0ff5b565f3a4483c516e89aab912dd"
+      },
+      {
+        "path": "apps/server/src/provider/Drivers/CodexHomeLayout.ts",
+        "sha256": "198e3d3524d38a4611a91690a96e12f5836ff1efbfd8f0faf5e9e98963553e0d"
+      }
+    ],
+    "note": "session.test.ts was read only for the public unary Exit/Success frame; no tests were run."
+  }
 }

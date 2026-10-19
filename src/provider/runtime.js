@@ -1,9 +1,9 @@
 import { accessSync, constants, realpathSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, dirname, delimiter } from 'node:path';
-export function installedCodex() {
-  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
-    const path = join(directory, 'codex');
+export function installedCodex(command = 'codex') {
+  const paths = command.includes('/') ? [command] : (process.env.PATH ?? '').split(delimiter).map(directory => join(directory, command));
+  for (const path of paths) {
     try {
       accessSync(path, constants.X_OK);
       const executable = realpathSync(path);

@@ -1,6 +1,8 @@
 import { rememberStoppedAgent } from '../job-control.js';
 import { stopRun } from '../run-stop.js';
 import { installedCodex } from './runtime.js';
+import { tokenizeCliArgs } from './launch-args.js';
+import { coordinatorModels, selectionEvidence, selectionOptions } from './catalog.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
@@ -57,13 +59,33 @@ export class ProviderCoordinator {
   session(id = this.store.get('provider-current-session')) { return id && this.store.get(`provider-session:${id}`); }
   saveSession(session) { this.store.set(`provider-session:${session.id}`, { ...session, updatedAt: now() }); }
   configuration() { return this.store.get('provider-config'); }
-  configure({ executable = installedCodex(), home = join(homedir(), '.codex') } = {}) {
-    if (this.session()?.nativeThreadId) throw new Error('Keep the current profile immutable. Prepare a guarded session handoff before changing it.');
+  async configure(input = {}) {
+    if (this.session()?.nativeThreadId || this.discovery || this.clients.has('catalog')) throw new Error('Finish coordinator setup or the current catalog request before changing its execution profile. Existing sessions require a guarded handoff.');
+    let { executable, home, launchArgs = '', customModels = [] } = input;
+    let source = { kind: 'tot-explicit-settings' };
+    if (input.fromWorker === true) {
+      const profile = await this.stream.providerProfile(this.store.get('selection')?.providerId);
+      if (profile.shadowHome || profile.environmentOverrides) throw new Error('This T3 instance uses an auth overlay or environment overrides. Keep it intact; configure a legitimate user CLI profile explicitly. No login or model substitution is implied.');
+      executable = profile.binaryPath; home = profile.homePath; launchArgs = profile.launchArgs; customModels = profile.customModels;
+      source = { kind: 't3-public-settings', environmentId: profile.environmentId, providerInstanceId: profile.providerInstanceId, settingsHash: hash(profile) };
+    }
+    if (this.session()?.nativeThreadId || this.discovery || this.clients.has('catalog')) throw new Error('The coordinator setup changed while reading public settings. Reconcile before changing its execution profile.');
+    executable = executable?.trim() || 'codex';
+    if (executable.startsWith('~/')) executable = join(homedir(), executable.slice(2));
+    executable = installedCodex(executable);
+    home = home?.trim() || process.env.CODEX_HOME || join(homedir(), '.codex');
+    if (home === '~' || home.startsWith('~/')) home = join(homedir(), home.slice(2));
+    if (typeof launchArgs !== 'string' || launchArgs.length > 8192 || /[\u0000\r\n]/.test(launchArgs) || !Array.isArray(customModels) || Buffer.byteLength(JSON.stringify(customModels)) > 65536) throw new Error('Use bounded supported provider settings.');
+    const launchArgv = tokenizeCliArgs(launchArgs);
+    if (launchArgv.some(arg => arg === '--listen' || arg.startsWith('--listen='))) throw new Error('Tot owns its stdio transport; a configured listener requires explicit resolution.');
     if (!isAbsolute(executable ?? '') || !isAbsolute(home) || home.includes('/.t3/') || home.includes('/.t3code/')) throw new Error('Choose an absolute supported user CLI executable and user CLI profile, not a T3 auth overlay.');
+    home = realpathSync(home);
+    if (/(?:^|\/)(?:\.t3|\.t3code|\.codex-t3)(?:\/|$)/.test(home)) throw new Error('Use the legitimate user CLI home, not a private T3 or shadow auth overlay.');
     executable = realpathSync(executable);
     if (process.platform + '-' + process.arch !== pin.platform || hash(readFileSync(executable)) !== pin.executableSha256) throw new Error('This executable does not match the pinned provider runtime. No upgrade or model substitution occurred.');
-    const config = { executable, executableSha256: pin.executableSha256, version: pin.version, home, profileId: `codex-cli:${hash(home).slice(0, 24)}`, protocol: pin.protocol };
-    this.store.set('provider-config', config); return { ...config };
+    const profileId = `codex-cli:${hash({ executableSha256: pin.executableSha256, home, launchArgv }).slice(0, 24)}`;
+    const config = { executable, executableSha256: pin.executableSha256, version: pin.version, home, launchArgv, customModels, source, profileId, protocol: pin.protocol };
+    this.store.set('provider-config', config); this.store.set('provider-catalog', null); return { version: config.version, profileId: config.profileId, source: config.source };
   }
   async transport(session = null) {
     const config = this.configuration();
@@ -103,10 +125,11 @@ export class ProviderCoordinator {
       do {
         const page = await client.request('model/list', { includeHidden: true, limit: 100, ...(cursor ? { cursor } : {}) });
         if (!Array.isArray(page.data) || models.length > 1000) throw new Error('The provider catalog is incomplete.');
-        models.push(...page.data.map(m => ({ id: m.id, model: m.model, label: m.displayName, hidden: m.hidden, supportedReasoningEfforts: m.supportedReasoningEfforts, serviceTiers: m.serviceTiers, inputModalities: m.inputModalities })));
+        models.push(...page.data);
         cursor = page.nextCursor;
       } while (cursor);
-      const catalog = { accountFingerprint: hash(account.account), profileId: this.configuration().profileId, authenticated: Boolean(account.account), accountType: account.account?.type ?? null, models, checkedAt: now() };
+      const config = this.configuration();
+      const catalog = { accountFingerprint: hash(account.account), profileId: config.profileId, authenticated: Boolean(account.account), accountType: account.account?.type ?? null, models: coordinatorModels(models, config.customModels, config.source), rawModelCount: models.length, acceptance: 'unverified', checkedAt: now() };
       catalog.models.sort((a, b) => a.id.localeCompare(b.id));
       catalog.hash = hash({ profileId: catalog.profileId, accountFingerprint: catalog.accountFingerprint, models: catalog.models });
       this.store.set('provider-catalog', catalog); this.notify(['connection']); return catalog;
@@ -123,17 +146,19 @@ export class ProviderCoordinator {
     if (this.session()?.nativeThreadId) throw new Error('Change selection only through a new quiescent session handoff.');
     const catalog = this.store.get('provider-catalog');
     if (!catalog?.authenticated || Date.now() - Date.parse(catalog.checkedAt) > 60000 || input.profileId !== catalog.profileId) throw new Error('Refresh this exact coordinator profile catalog before selecting.');
-    const model = catalog.models.find(model => model.id === input.modelId && model.model === input.modelId);
-    if (!model || !model.supportedReasoningEfforts?.some(e => e.reasoningEffort === input.effort) || !model.serviceTiers?.some(t => (t.id ?? t.serviceTier) === input.serviceTier)) throw new Error('The exact model, effort or service tier is absent from this coordinator catalog. Choose explicitly; no fallback is allowed.');
+    const evidence = selectionEvidence(catalog, input);
     const ceiling = this.worker.catalog()?.runtimeMode;
     const rank = value => ['approval-required', 'auto-accept-edits', 'auto', 'full-access'].indexOf(value);
     if (!modes.includes(input.runtimeMode) || rank(ceiling) < rank(input.runtimeMode)) throw new Error('The requested access exceeds the normal worker authorization ceiling.');
-    const selected = { profileId: input.profileId, modelId: input.modelId, effort: input.effort, serviceTier: input.serviceTier, runtimeMode: input.runtimeMode, catalogHash: catalog.hash };
+    const selected = { profileId: input.profileId, modelId: input.modelId, effort: input.effort, serviceTier: input.serviceTier, runtimeMode: input.runtimeMode, catalogHash: catalog.hash, selectionHash: hash(evidence), evidence };
     this.store.set('provider-selection', selected); this.notify(['connection']); return selected;
   }
   async readiness() {
     const catalog = await this.discover(), selected = this.store.get('provider-selection');
-    if (!selected || selected.profileId !== catalog.profileId || selected.catalogHash !== catalog.hash) throw new Error('Select an exact model/options/profile from the current coordinator catalog. The legacy T3 choice has not been remapped.');
+    if (!catalog.authenticated) throw new Error('This exact CLI profile is not authenticated. Model suggestions do not determine authentication.');
+    if (!selected || selected.profileId !== catalog.profileId || selected.selectionHash !== hash(selectionEvidence(catalog, selected))) throw new Error('The saved exact profile or configured options need confirmation. Discovery omissions do not establish an access failure; no model has been substituted.');
+    const config = this.configuration();
+    if (config.source?.kind === 't3-public-settings' && config.source.settingsHash !== hash(await this.stream.providerProfile(config.source.providerInstanceId))) throw new Error('The public T3 execution settings changed. Reconcile the exact profile before preparing a session.');
     const rank = value => ['approval-required', 'auto-accept-edits', 'auto', 'full-access'].indexOf(value);
     if (rank(this.worker.catalog()?.runtimeMode) < rank(selected.runtimeMode)) throw new Error('The worker authorization no longer permits the saved coordinator access.');
     return { profileId: catalog.profileId, catalogHash: catalog.hash, authenticated: catalog.authenticated, selection: selected, executableSha256: pin.executableSha256, protocol: pin.protocol, instructionHash: providerInstructions(this.store).hash };
@@ -153,7 +178,7 @@ export class ProviderCoordinator {
   async ensureSession(session) {
     const client = await this.transport(session), policy = providerInstructions(this.store);
     const token = randomBytes(32).toString('base64url'); this.tokens.set(session.id, hash(token));
-    const params = { cwd: this.workspace, model: session.selection.modelId, developerInstructions: policy.text, ...this.policy(session.selection), config: { mcp_servers: { tot: { url: `${this.origin}/provider/mcp`, http_headers: { Authorization: `Bearer ${token}` } } } } };
+    const params = { cwd: this.workspace, model: session.selection.modelId, serviceTier: session.selection.serviceTier, developerInstructions: policy.text, ...this.policy(session.selection), config: { model_reasoning_effort: session.selection.effort, mcp_servers: { tot: { url: `${this.origin}/provider/mcp`, http_headers: { Authorization: `Bearer ${token}` } } } } };
     if (session.state === 'creating') throw new Error('Provider session creation acceptance is uncertain. Reconcile before creating another.');
     let response;
     if (session.nativeThreadId) {
@@ -167,8 +192,8 @@ export class ProviderCoordinator {
     }
     this.saveSession({ ...session, state: 'unverified', instructionHash: policy.hash });
     const expectedSandbox = { 'full-access': 'dangerFullAccess', 'auto-accept-edits': 'workspaceWrite', 'approval-required': 'readOnly' }[session.selection.runtimeMode];
-    if (response.model !== session.selection.modelId || response.sandbox?.type !== expectedSandbox || response.approvalPolicy !== params.approvalPolicy) throw new Error('The provider applied a different model or permission policy. No user input was sent; resolve the exact profile and selection.');
-    this.saveSession({ ...session, state: 'idle', instructionHash: policy.hash, effectivePolicy: { model: response.model, modelProvider: response.modelProvider, approvalPolicy: response.approvalPolicy, sandbox: response.sandbox.type } }); return client;
+    if (response.model !== session.selection.modelId || (session.selection.effort !== undefined && response.reasoningEffort !== session.selection.effort) || response.serviceTier !== session.selection.serviceTier || response.sandbox?.type !== expectedSandbox || response.approvalPolicy !== params.approvalPolicy) throw new Error('The provider did not acknowledge the exact model, effort, tier or permission policy. No user input was sent; resolve the exact profile and selection.');
+    this.saveSession({ ...session, state: 'idle', instructionHash: policy.hash, effectivePolicy: { model: response.model, effort: response.reasoningEffort, serviceTier: response.serviceTier, modelProvider: response.modelProvider, approvalPolicy: response.approvalPolicy, sandbox: response.sandbox.type } }); return client;
   }
   work(id) { return this.store.all('work', 'id=?', id)[0]; }
   update(id, fields) { const work = this.work(id); if (work) this.store.put('work', { ...work, ...fields, updated_at: now() }); }
@@ -251,9 +276,9 @@ export class ProviderCoordinator {
       this.accept(session.id, result.turn.id, inputId);
     } catch (error) {
       const current = this.store.get(key);
-      if (!current.nativeTurnId) this.store.set(key, { ...current, phase: error.nonAccepted ? 'rejected' : 'uncertain' });
+      if (!current.nativeTurnId) this.store.set(key, { ...current, phase: error.nonAccepted ? 'rejected' : 'uncertain', ...(error.nonAccepted ? { providerError: { code: error.rpcCode ?? null, message: error.message } } : {}) });
       this.saveSession({ ...this.session(session.id), state: 'unverified' });
-      this.update(work.id, { status: 'recovering', error: 'Provider input acceptance must be reconciled before another send.' });
+      this.update(work.id, { status: 'recovering', error: error.nonAccepted ? error.message : 'Provider input acceptance must be reconciled before another send.' });
       throw error;
     } finally { this.notify(); }
   }
@@ -467,7 +492,7 @@ export class ProviderCoordinator {
   }
   view() {
     const session = this.session();
-    return { backend: this.store.get('coordinator-backend', 'legacy-t3'), config: this.configuration(), requestedLegacySelection: this.store.get('selection'), catalog: this.store.get('provider-catalog'), selection: this.store.get('provider-selection'), session: session ? { id: session.id, epoch: session.epoch, state: session.state, nativeThreadId: session.nativeThreadId, instructionHash: session.instructionHash, activeTurnId: session.activeTurnId } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('provider-handoff') };
+    return { backend: this.store.get('coordinator-backend', 'legacy-t3'), config: this.configuration() ? { version: this.configuration().version, profileId: this.configuration().profileId, source: this.configuration().source } : null, requestedLegacySelection: this.store.get('selection'), requestedOptions: selectionOptions(this.store.get('selection')), catalog: this.store.get('provider-catalog'), selection: this.store.get('provider-selection'), session: session ? { id: session.id, epoch: session.epoch, state: session.state, nativeThreadId: session.nativeThreadId, instructionHash: session.instructionHash, activeTurnId: session.activeTurnId } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('provider-handoff') };
   }
   activity(workId, options = {}) {
     const work = this.work(workId), binding = this.store.get(`work-source:${workId}`) ?? { sessionId: this.store.get(`work-activity-provider-session:${workId}`) };

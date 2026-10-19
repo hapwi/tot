@@ -17,6 +17,8 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
   if (!status) return null
   const model = status.catalog?.models.find(model => model.id === modelId)
   const handoff = status.handoff
+  const retained = status.requestedLegacySelection
+  const retainedModel = status.catalog?.models.find(model => model.id === retained?.modelId)
   async function action(path: string, input = {}) {
     setBusy(true)
     try {
@@ -31,31 +33,34 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
     <FieldDescription>Tot owns the assistant session. Normal T3 stays connected for project workers. Existing work keeps its exact owner until an acknowledged handoff.</FieldDescription>
     <p className="text-sm">{status.backend === 'tot-provider' ? 'Tot-owned provider session' : status.backend === 'paused' ? 'Coordinator intake paused' : 'Existing coordinator retained'}</p>
     <div className="flex flex-wrap gap-2">
-      {!status.config && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('configure')}>Use installed Codex CLI</Button>}
+      {status.workerStream.authenticated && !status.session?.nativeThreadId && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('configure', { fromWorker: true })}>Use T3's configured Codex profile</Button>}
+      {!status.config && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('configure')}>Use logged-in user Codex CLI</Button>}
       {status.config && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('discover')}>Refresh coordinator models</Button>}
       {status.config && status.catalog && !status.catalog.authenticated && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('login')}>Sign in with Codex</Button>}
     </div>
     {login && <p className="text-sm">Open <a className="underline" href={login.verificationUrl} target="_blank" rel="noreferrer">Codex sign-in</a> and enter {login.userCode}. Refresh coordinator models after sign-in finishes.</p>}
-    {status.requestedLegacySelection && <p className="text-xs text-muted-foreground">Existing choice {status.requestedLegacySelection.modelId} is retained. Its T3 provider identity and options are not transferred into this CLI profile.</p>}
+    {status.requestedLegacySelection && <p className="text-xs text-muted-foreground">Existing choice {status.requestedLegacySelection.modelId} is retained. Its provider instance remains distinct. Import public execution and custom-model settings with the separate worker read connection; no credentials are copied. A missing suggestion does not require signing in or choosing another model.</p>}
     {status.catalog && !status.selection && <>
+      {retained?.providerId === 'codex' && retainedModel && status.requestedOptions?.effort && status.requestedOptions?.serviceTier && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('selection', { profileId: status.catalog?.profileId, modelId: retained.modelId, ...status.requestedOptions, runtimeMode: retained.runtimeMode })}>Keep saved exact model and options</Button>}
+      <FieldDescription>Account authentication, discovered suggestions, configured custom models and provider acceptance are separate. Configured capabilities may use T3's first built-in fallback; the provider's actual acknowledgement or error is authoritative.</FieldDescription>
       <Field>
         <FieldLabel htmlFor="provider-model">Coordinator model</FieldLabel>
         <select id="provider-model" className="h-9 rounded-md border bg-background px-2 text-sm" value={modelId} onChange={event => { setModelId(event.target.value); setEffort(''); setTier('') }}>
-          <option value="">Choose an exact model in this CLI profile</option>
-          {status.catalog.models.map(model => <option key={model.id} value={model.id}>{model.label ?? model.id}</option>)}
+          <option value="">Choose an exact discovered or configured model</option>
+          {status.catalog.models.map(model => <option key={model.id} value={model.id}>{model.label ?? model.id}{model.isCustom ? ' (configured custom)' : ''}</option>)}
         </select>
       </Field>
       <Field>
         <FieldLabel htmlFor="provider-effort">Reasoning effort</FieldLabel>
         <select id="provider-effort" className="h-9 rounded-md border bg-background px-2 text-sm" value={effort} onChange={event => setEffort(event.target.value)}>
-          <option value="">Choose an advertised effort</option>
+          <option value="">Choose a configured effort</option>
           {model?.supportedReasoningEfforts?.map(option => <option key={option.reasoningEffort} value={option.reasoningEffort}>{option.reasoningEffort}</option>)}
         </select>
       </Field>
       <Field>
         <FieldLabel htmlFor="provider-tier">Service tier</FieldLabel>
         <select id="provider-tier" className="h-9 rounded-md border bg-background px-2 text-sm" value={tier} onChange={event => setTier(event.target.value)}>
-          <option value="">Choose an advertised service tier</option>
+          <option value="">Choose a service tier</option>
           {model?.serviceTiers?.map(option => <option key={option.id} value={option.id}>{option.name ?? option.id}</option>)}
         </select>
       </Field>
@@ -66,8 +71,8 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
           <option value="approval-required">Ask for approval</option><option value="auto-accept-edits">Allow workspace edits</option><option value="full-access">Full access</option>
         </select>
       </Field>
-      <Button size="sm" variant="outline" disabled={busy || !modelId || !effort || !tier || !access} onClick={() => void action('selection', { profileId: status.catalog?.profileId, modelId, effort, serviceTier: tier, runtimeMode: access })}>Save coordinator choice</Button>
-      <FieldDescription>The saved T3 selection is preserved. Models and options are never matched by name or silently substituted.</FieldDescription>
+      <Button size="sm" variant="outline" disabled={busy || !modelId || Boolean(model?.supportedReasoningEfforts?.length && !effort) || !tier || !access} onClick={() => void action('selection', { profileId: status.catalog?.profileId, modelId, effort: effort || undefined, serviceTier: tier, runtimeMode: access })}>Save coordinator choice</Button>
+      <FieldDescription>The saved T3 choice is preserved. Exact IDs pass through without aliases. Saving a choice does not confirm native provider acceptance.</FieldDescription>
     </>}
     {status.selection && <p className="text-xs text-muted-foreground">Saved {status.selection.modelId} · {status.selection.effort} · {status.selection.serviceTier} · {status.selection.runtimeMode}.</p>}
     <Field>

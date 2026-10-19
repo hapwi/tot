@@ -3,12 +3,12 @@ import { EventEmitter } from 'node:events';
 
 // Adapted from the MIT T3 stdio/protocol client. See vendor/t3-runtime/SOURCE.json.
 export class CodexTransport extends EventEmitter {
-  constructor({ executable, home, cwd }) {
+  constructor({ executable, home, cwd, launchArgv = [] }) {
     super();
     const env = { ...process.env, CODEX_HOME: home };
     for (const key of Object.keys(env)) if (/^(T3_|T3CODE_)/.test(key)) delete env[key];
     this.pending = new Map(); this.counter = 0; this.buffer = ''; this.closed = false;
-    this.child = spawn(executable, ['app-server', '--listen', 'stdio://'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+    this.child = spawn(executable, ['app-server', ...launchArgv, '--listen', 'stdio://'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.read(chunk));
     this.child.on('error', () => this.fail('The pinned provider process could not start.'));
@@ -28,7 +28,7 @@ export class CodexTransport extends EventEmitter {
         const pending = this.pending.get(message.id);
         if (!pending) continue;
         this.pending.delete(message.id); clearTimeout(pending.timer);
-        if (message.error) pending.reject(Object.assign(new Error('The provider rejected this operation.'), { rpcCode: message.error.code, nonAccepted: true }));
+        if (message.error) pending.reject(Object.assign(new Error(publicProviderError(message.error)), { rpcCode: message.error.code, nonAccepted: true }));
         else pending.resolve(message.result);
       }
     }
@@ -56,4 +56,10 @@ export class CodexTransport extends EventEmitter {
     this.pending.clear(); this.emit('closed');
   }
   close() { this.fail('Provider transport closed. Accepted input must be reconciled.'); this.child.kill('SIGTERM'); }
+}
+
+// Keep bounded public RPC diagnostics, never raw error.data, stderr or frames.
+function publicProviderError(error) {
+  const message = typeof error.message === 'string' ? error.message.split(/\r?\n/)[0] : 'The provider rejected this operation.';
+  return message.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, '[redacted]').slice(0, 600);
 }

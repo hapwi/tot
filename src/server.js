@@ -152,7 +152,7 @@ const server = createServer(async (req, res) => {
         notify(['connection', 'discovery']); return json(res, 200, { ok: true });
       }
       if (['/api/runtime/install', '/api/runtime/authorize', '/api/runtime/discover', '/api/runtime/selection', '/api/runtime/prepare', '/api/runtime/continue', '/api/runtime/cancel'].includes(url.pathname)) throw new Error('The ordinary T3 coordinator-thread setup is superseded. Configure the Tot-owned coordinator in settings.');
-      if (url.pathname === '/api/coordinator/configure') { const result = provider.configure(input); notify(['connection']); return json(res, 200, result); }
+      if (url.pathname === '/api/coordinator/configure') { const result = await provider.configure(input); notify(['connection']); return json(res, 200, result); }
       if (url.pathname === '/api/coordinator/discover') return json(res, 200, await provider.discover());
       if (url.pathname === '/api/coordinator/login') return json(res, 200, await provider.beginLogin());
       if (url.pathname === '/api/coordinator/selection') return json(res, 200, provider.select(input));

@@ -268,9 +268,10 @@ export type CoordinatorStatus = {
   backend: 'legacy-t3' | 'tot-provider' | 'paused'
   requestedLegacySelection?: Selection | null
   config: { version: string; profileId: string } | null
-  catalog: { profileId: string; authenticated: boolean; models: { id: string; model: string; label?: string; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers: { id: string; name?: string }[] }[] } | null
+  requestedOptions?: { effort?: string; serviceTier?: string }
+  catalog: { profileId: string; authenticated: boolean; models: { id: string; model: string; label?: string; isCustom?: boolean; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers: { id: string; name?: string }[] }[] } | null
   selection: { profileId: string; modelId: string; effort: string; serviceTier: string; runtimeMode: string } | null
-  session: { id: string; epoch: string; state: string; instructionHash: string } | null
+  session: { id: string; epoch: string; state: string; instructionHash: string; nativeThreadId: string | null } | null
   workerStream: { authenticated: boolean; state: { phase: string; reason?: string } }
   handoff: { epoch: string; phase: string; rollbackEpoch?: string } | null
   pending: { key: string; kind: 'permission' | 'question'; status: 'pending' | 'responding'; live: boolean; summary?: string; questions?: { id: string; question: string }[] }[]

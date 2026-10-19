@@ -2,6 +2,7 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Matched T3 custom Codex model names, explicit and fallback capabilities, and Standard/default tier handling. Kept exact configured choices separate from native suggestions, authentication and actual provider acceptance; added public execution-settings comparison through the separate worker read connection.
 - Redesigned the pre-connection welcome as a compact Tot Bot introduction: the companion sits beside its greeting, one Connect with T3 Code action leads, and the T3 server address stays secondary with a Change control. Other devices see a plain note when the address is loopback. The disabled composer, sidebar trigger, work-area button and integrations list are hidden until T3 connects; Settings stays available.
 - Ordered sidebar projects and work-area project choices by the latest available T3 thread activity, keeping Workspace last and catalog order for ties or missing dates. Reused existing thread summaries without new history requests.
 - Made Add > Changelog offer a project picker even with a current project. Different project/workspace changelogs retain distinct tabs; choosing the same project preserves its workspace and another project uses its checkout.
