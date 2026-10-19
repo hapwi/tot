@@ -105,6 +105,21 @@ test('real release receipts require terminal exact-run and remote branch/version
   assert.equal(releaseEvents(f.store, 'env')[0].verification, 'github_default_branch_and_package_version');
 });
 
+test('alpha receipts require the exact remote version and preserve historical stable receipts', async t => {
+  const f = fixture(t); await registerWorkerReference(f.store, f.t3, reference); f.done();
+  const options = { readGithub: github, readRepository: async () => 'https://github.com/hapwi/tot.git' };
+  const stable = await recordRelease(f.store, f.t3, receipt, options);
+  const alpha = { ...receipt, commit: '7'.repeat(40), version: '0.4.0-alpha.1' };
+  await assert.rejects(recordRelease(f.store, f.t3, alpha, { ...options, readGithub: async path => path.includes('/compare/') ? { status: 'identical', merge_base_commit: { sha: alpha.commit } } : github(path) }), /version does not match/);
+  const alphaOptions = { ...options, readGithub: async path => path.includes('/compare/') ? { status: 'identical', merge_base_commit: { sha: alpha.commit } } : path.includes('/contents/') ? { content: Buffer.from('{"version":"0.4.0-alpha.1"}').toString('base64') } : github(path) };
+  await recordRelease(f.store, f.t3, alpha, alphaOptions);
+  f.reopen(); await recordRelease(f.store, f.t3, alpha, alphaOptions);
+  const events = releaseEvents(f.store, 'env');
+  assert.equal(events.length, 2);
+  assert.equal(events.find(event => event.id === stable.id).version, '0.1.0');
+  assert.deepEqual(events.map(event => event.version), ['0.1.0', '0.4.0-alpha.1']);
+});
+
 test('a shared completion run leaves the ship work unfinished while independently completing UI', async t => {
   const f = fixture(t);
   f.store.put('work', { ...f.work, id: 'ui-request', result: null, status: 'running', run_id: 'delivery' });

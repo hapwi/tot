@@ -1,4 +1,5 @@
 import { requestWorkflow } from '../hapstack-context.js';
+import { version } from '../version.js';
 import { writeSessionInstructions } from './session-instructions.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, writeFile } from 'node:fs/promises';
@@ -620,7 +621,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       if (!session || !this.active() || claims.environmentId !== session.environmentId || claims.threadId !== session.threadId) return reply(403, { error: 'This tool connection belongs to another Tot Chat environment or thread.' });
       if (body.id == null) return reply(202);
       let result;
-      if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot-chat', version: '0.4.0' } };
+      if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot-chat', version } };
       else if (body.method === 'ping') result = {};
       else if (body.method === 'tools/list') result = { tools: [...(await this.workerMcp.tools()).filter(tool => !isNativeUiTool(tool.name)), ...await this.nativeMcp.tools(claims), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
       else if (body.method === 'tools/call') {

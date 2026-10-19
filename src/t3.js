@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto';
+import { version } from './version.js';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
@@ -125,7 +126,7 @@ export class T3 {
   async openSession() {
     // A T3 restart drops the in-memory MCP session. The OAuth credential is still valid.
     this.sessionId = null;
-    const result = await this.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tot', version: '0.1.0' } }, 15000);
+    const result = await this.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tot', version } }, 15000);
     await this.notify('notifications/initialized');
     return result;
   }

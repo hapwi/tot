@@ -71,7 +71,7 @@ The workbench's Files and Changes are read-only views of an authorized project c
 
 `npm run desktop:build:mac` packages a native arm64 `Tot.app` ZIP using the installed Electron runtime. On macOS 13 or newer, the app asks for your existing private Linux Tot HTTPS address and connects to that same conversation and runtime over Tailscale. Node and T3 are not required on the Mac. Linux packaging and installation remain separate.
 
-See [desktop installation](docs/desktop-install.md) for private GitHub development snapshots, private review downloads, and signing and preview limitations. Development pushes keep the candidate version at 0.4.0 and identify the exact commit and successful Actions run. They do not create a release. The Mac bundle has no Tot Developer ID signature or notarization, and Mac launch and Gatekeeper acceptance remain unverified.
+See [desktop installation](docs/desktop-install.md) for private GitHub development snapshots, private review downloads, and signing and preview limitations. Development pushes keep the current candidate version, now 0.4.0-alpha.1, and identify the exact commit and successful Actions run. They do not create a release. The Mac bundle has no Tot Developer ID signature or notarization, and Mac launch and Gatekeeper acceptance remain unverified.
 
 ## Implementation and verification
 
@@ -96,7 +96,7 @@ Claude rebuilt the frontend with React, Vite, Tailwind and actual shadcn/ui conv
 
 Chat now supports photo uploads, expandable assistant images, video playback and sandboxed published HTML visuals. Settings → Preferences has reply-detail and progress-update toggles; Settings → Companion contains appearance, color and Light/Dark/System theme. Vite+ can run this existing project via `vp run build` and `vp run dev`; the project is still configured with Vite, so the Vite+ migration warning is expected.
 
-Release history is recorded in [CHANGELOG.md](CHANGELOG.md). Version 0.4.0 remains an Unreleased review candidate. Private development branch pushes and CI snapshots are permitted; an official release requires the user's instruction to ship.
+Release history is recorded in [CHANGELOG.md](CHANGELOG.md). Version 0.4.0-alpha.1 remains an Unreleased review candidate. All future releases default to alpha until the user changes [the release policy](docs/release-policy.md). Private development branch pushes and CI snapshots are permitted; an official release requires the user's instruction to ship.
 
 ## Local review work-area additions
 

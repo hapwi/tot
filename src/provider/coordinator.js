@@ -1,4 +1,5 @@
 import { requestWorkflow } from '../hapstack-context.js';
+import { version } from '../version.js';
 import { prepareDeveloperBrief } from '../chat/developer-brief.js';
 import { showResultCards } from '../chat/result-cards.js';
 import { showResultPreview } from '../chat/result-previews.js';
@@ -123,7 +124,7 @@ export class ProviderCoordinator {
     });
     client.on('request', message => { if (session) this.providerRequest(session.id, client, message); else client.reject(message.id); });
     try {
-      await client.request('initialize', { clientInfo: { name: 'tot_companion', title: 'Tot', version: '0.4.0' } });
+      await client.request('initialize', { clientInfo: { name: 'tot_companion', title: 'Tot', version } });
       client.notify('initialized'); return client;
     } catch (error) { client.close(); throw error; }
   }
@@ -656,7 +657,7 @@ export class ProviderCoordinator {
     if (body.id == null) return reply(202);
     try {
       let result;
-      if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot', version: '0.4.0' } };
+      if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot', version } };
       else if (body.method === 'tools/list') result = { tools };
       else if (body.method === 'ping') result = {};
       else if (body.method === 'tools/call') {

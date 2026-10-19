@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.4.0 - Unreleased, local review candidate
+## 0.4.0-alpha.1 - Unreleased, local review candidate
+
+- Default future Tot releases to `BASE-alpha.N` until the user changes the policy. Keep package metadata, generated runtime identities and development artifact names aligned, without relabelling historical deliveries or marking this candidate shipped.
+
+- Send no longer gets stuck disabled with a spinner after a delivered message when Tot starts a background worker-update turn.
+- Work-area tabs in Tot's conversation panel close properly and are no longer reopened. Closing a tab removes only that view; it never stops the worker or touches project files.
+- Worker threads in the side panel no longer reload and lose their scroll position when new replies or the agent dock appear in the main conversation.
+- The floating corner buttons now match the size of T3's native panel controls.
+- The Tot companion stays centered over the conversation column as the right panel opens, closes or resizes.
+- Side-panel worker threads show just the title at the top, with provider, model and project in the bottom bar. The placeholder "?" icon and "Workspace" label are gone.
 
 - Let messages scroll behind the floating Tot header without a full-width cutoff; omit empty assistant rows produced by internal worker notifications while retaining their activity evidence.
 
@@ -100,7 +109,7 @@
 
 - Added a checksum-pinned Tot-managed headless T3 coordinator service, separate coordinator and normal-worker authorization/catalogs, environment-bound execution routing, and a durable acknowledged cutover/rollback flow. Linux installation provisions the dedicated loopback runtime while preserving normal T3, the conversation, profiles, and old work references. Managed authorization and migration completion remain explicit setup gates.
 
-- Added private GitHub development branch snapshots and an exact-run Mac arm64 artifact installer. Builds retain version 0.4.0, carry the full source commit and workflow identity, and expire after 14 days. Development pushes do not create tags or releases or mark this candidate shipped.
+- Added private GitHub development branch snapshots and an exact-run Mac arm64 artifact installer. New builds retain the candidate version from `package.json`, carry the full source commit and workflow identity, and expire after 14 days. Existing 0.4.0 snapshots keep their original identities. Development pushes do not create tags or releases or mark this candidate shipped.
 
 - Added Apple Silicon macOS arm64 client packaging, Finder connection settings for the existing private Linux HTTPS service, remote preview locality, and isolated platform artifacts with SHA-256 manifests. Prepared a platform-aware private GitHub or private HTTPS installer without publishing a release. Mac signing, launch, and Gatekeeper acceptance remain unverified.
 

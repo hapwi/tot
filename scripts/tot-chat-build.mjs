@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 
 const exec = promisify(execFile);
 const root = resolve(import.meta.dirname, '..');
+const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const vendor = join(root, 'vendor/tot-chat');
 const pin = JSON.parse(await readFile(join(vendor, 'SOURCE.json'), 'utf8'));
 const archive = join(vendor, pin.archive);
@@ -46,7 +47,7 @@ try { await lstat(distribution); throw new Error('The exact runtime package alre
 catch (error) { if (error.code !== 'ENOENT') throw error; }
 const dependencies = await packageRuntime(directory, server, distribution);
 await writeFile(join(distribution, 'runtime-dependencies.json'), JSON.stringify(dependencies, null, 2) + '\n');
-await writeFile(join(distribution, 'package.json'), JSON.stringify({ name: 'tot-chat-runtime', version: '0.4.0', private: true, type: 'module' }) + '\n');
+await writeFile(join(distribution, 'package.json'), JSON.stringify({ name: 'tot-chat-runtime', version, private: true, type: 'module' }) + '\n');
 await writeFile(join(distribution, 'LICENSE.upstream'), await readFile(join(vendor, 'LICENSE.upstream')));
 const files = {}, links = {};
 for (const name of (await readdir(distribution, { recursive: true })).sort()) {
@@ -55,6 +56,6 @@ for (const name of (await readdir(distribution, { recursive: true })).sort()) {
   else if (info.isSymbolicLink()) links[name] = await readlink(path);
 }
 const entry = join(distribution, 'dist/bin.mjs');
-const artifact = { product: 'Tot Chat', version: '0.4.0', distribution, files, links, distributionSha256: hash(Buffer.from(JSON.stringify({ files, links }))), entryRelative: 'dist/bin.mjs', entry, node: process.execPath, upstreamCommit: pin.commit, archiveSha256: pin.sha256, patchSha256: patchHash, entrySha256: hash(await readFile(entry)), lockSha256: hash(await readFile(join(directory, 'pnpm-lock.yaml'))), sourceCommit, sourceDirty, sourceDirectory: directory, platform: process.platform, arch: process.arch };
+const artifact = { product: 'Tot Chat', version, distribution, files, links, distributionSha256: hash(Buffer.from(JSON.stringify({ files, links }))), entryRelative: 'dist/bin.mjs', entry, node: process.execPath, upstreamCommit: pin.commit, archiveSha256: pin.sha256, patchSha256: patchHash, entrySha256: hash(await readFile(entry)), lockSha256: hash(await readFile(join(directory, 'pnpm-lock.yaml'))), sourceCommit, sourceDirty, sourceDirectory: directory, platform: process.platform, arch: process.arch };
 await writeFile(join(root, 'out/tot-chat-artifact.json'), JSON.stringify(artifact, null, 2) + '\n');
 console.log(JSON.stringify({ ...artifact, files: undefined, links: undefined, fileCount: Object.keys(files).length, linkCount: Object.keys(links).length }, null, 2));
