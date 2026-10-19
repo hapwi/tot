@@ -1,4 +1,9 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { installedCodex } from '../provider/runtime.js';
+import { tokenizeCliArgs } from '../provider/launch-args.js';
 import { RuntimeTransition } from '../runtime-transition.js';
 import { providerInstructions } from '../provider/instructions.js';
 
@@ -12,11 +17,17 @@ export class TotChatHandoff {
     await this.chat.rpc.provisionAuthorization();
     const config = this.native.configuration(), selected = this.store.get('provider-selection');
     if (config && selected) {
-      if (this.store.get('chat-config')) return { installed, catalog: await this.chat.discover() };
+      if (this.store.get('chat-config') && this.store.get('chat-selection')) return { installed, catalog: await this.chat.discover() };
+      if (this.native.stream?.view().authenticated) {
+        const profile = await this.native.stream.providerProfile(this.store.get('selection')?.providerId);
+        const home = profile.homePath || join(homedir(), '.codex');
+        if (profile.shadowHome || profile.environmentOverrides || installedCodex(profile.binaryPath) !== config.executable || realpathSync(home) !== config.home || hash(tokenizeCliArgs(profile.launchArgs)) !== hash(config.launchArgv) || hash(profile.customModels) !== hash(config.customModels)) throw new Error('The public worker CLI profile differs from the explicitly saved Tot execution profile. Preserve the exact selection and reconcile these settings before migration.');
+        this.store.set('chat-profile-source', { environmentId: profile.environmentId, providerInstanceId: profile.providerInstanceId, version: profile.providerVersion, executableSha256: config.executableSha256, home: config.home, launchArgv: config.launchArgv, customModels: profile.customModels, observedAt: now(), source: 'normal-T3-public-settings' });
+      }
       const launchArgs = config.launchArgv.map(arg => `'${arg.replaceAll("'", "'\\''")}'`).join(' ');
       const providerId = this.store.get('selection')?.providerId;
       if (!providerId || this.store.get('selection')?.providerId !== 'codex') throw new Error('Choose the exact coordinator provider in Tot Chat settings. No provider instance was substituted.');
-      await this.chat.rpc.request('server.updateSettings', { patch: { enableProviderUpdateChecks: false, continueThreadsAfterServerUpdate: false }, providerInstanceMutation: { operation: 'upsert', instanceId: providerId, instance: { driver: 'codex', enabled: true, config: { setupMode: 'existing', binaryPath: config.executable, homePath: config.home, shadowHomePath: '', launchArgs, customModels: config.customModels } } } }, { mutation: true });
+      if (!this.store.get('chat-config')) await this.chat.rpc.request('server.updateSettings', { patch: { enableProviderUpdateChecks: false, continueThreadsAfterServerUpdate: false }, providerInstanceMutation: { operation: 'upsert', instanceId: providerId, instance: { driver: 'codex', enabled: true, config: { setupMode: 'existing', binaryPath: config.executable, homePath: config.home, shadowHomePath: '', launchArgs, customModels: config.customModels } } } }, { mutation: true });
       this.store.set('chat-config', { providerId, source: 'existing-Tot-authorized-CLI-profile', executableSha256: config.executableSha256, home: config.home, upstreamCommit: installed.upstreamCommit });
       this.store.set('chat-access-ceiling', selected.runtimeMode);
       await this.chat.select({ providerId, modelId: selected.modelId, options: { ...(selected.effort === undefined ? {} : { reasoningEffort: selected.effort }), serviceTier: selected.serviceTier }, runtimeMode: selected.runtimeMode });

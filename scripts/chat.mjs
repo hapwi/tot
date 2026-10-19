@@ -7,6 +7,7 @@ import { Connections } from '../src/connections.js';
 import { ProviderCoordinator } from '../src/provider/coordinator.js';
 import { T3ChatCoordinator } from '../src/chat/coordinator.js';
 import { TotChatRuntime } from '../src/chat/runtime.js';
+import { WorkerStream } from '../src/provider/worker-stream.js';
 import { TotChatHandoff } from '../src/chat/handoff.js';
 
 // Offline app-owned setup. Never edit provider/T3 databases or manufacture a model turn.
@@ -18,6 +19,7 @@ if (state.stdout.trim() !== 'inactive') throw new Error('Stop the Tot service at
 const directory = process.env.TOT_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'tot');
 const store = new Store(directory), roles = new Connections(store);
 const native = new ProviderCoordinator(store, roles.worker, directory, 'http://127.0.0.1:4317', () => {});
+native.stream = new WorkerStream(store, roles.worker, native, () => {});
 const chat = new T3ChatCoordinator(store, roles.worker, directory, 'http://127.0.0.1:4317', () => {});
 const runtime = new TotChatRuntime(store, directory, resolve(import.meta.dirname, '..'));
 const handoff = new TotChatHandoff(store, roles, native, chat, runtime, () => {});

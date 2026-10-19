@@ -54,7 +54,13 @@ export class TotChatRuntime {
     let previous;
     try { previous = await readFile(unitPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll('%', '%%')}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote('TOT_CHAT_GATEWAY_URL=http://127.0.0.1:4317/chat/mcp')}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\nExecStart=${[executable, 'serve', '--base-dir', baseDir, '--host', '127.0.0.1', '--port', '4319', '--auto-bootstrap-project-from-cwd'].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
-    if (previous && previous !== text) throw new Error('The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.');
+    if (previous && previous !== text) {
+      if (!saved || sha(Buffer.from(previous)) !== saved.unitSha256 || this.store.get('coordinator-backend') === 'tot-t3' || this.store.get('chat-handoff')) throw new Error('The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.');
+      await exec('systemctl', ['--user', 'stop', unit]);
+      await writeFile(`${unitPath}.backup-${Date.now()}`, previous, { mode: 0o600, flag: 'wx' });
+      await writeFile(unitPath, text, { mode: 0o600 });
+      await exec('systemctl', ['--user', 'daemon-reload']);
+    }
     if (!previous) { await writeFile(unitPath, text, { mode: 0o600, flag: 'wx' }); await exec('systemctl', ['--user', 'daemon-reload']); }
     this.store.set('chat-t3-runtime', { ...saved, ...artifact, endpoint, unit, unitPath, unitSha256: sha(Buffer.from(text)), executable, executableSha256: sha(Buffer.from(launcher)), baseDir, workspace, instructionsFile, secretFile, instructionHash: policy.hash, instructionVersion: policy.version, phase: 'installed' });
     await exec('systemctl', ['--user', 'start', unit]);

@@ -48,7 +48,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!['approval-required', 'auto-accept-edits', 'full-access'].includes(runtimeMode)) throw new Error('Choose the intended Tot Chat access policy explicitly.');
     const rank = value => ['approval-required', 'auto-accept-edits', 'full-access'].indexOf(value);
     const ceiling = this.store.get('chat-access-ceiling', 'approval-required');
-    if (!(provider.supportedRuntimeModes ?? ['approval-required']).includes(runtimeMode) || rank(runtimeMode) > rank(ceiling)) throw new Error('This access exceeds the explicitly authorized Tot Chat ceiling.');
+    if (!(provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'full-access']).includes(runtimeMode) || rank(runtimeMode) > rank(ceiling)) throw new Error('This access exceeds the explicitly authorized Tot Chat ceiling.');
     const selection = { providerId: provider.instanceId, modelId: model.slug, modelTitle: model.name ?? model.label ?? model.slug, options: Object.fromEntries(options.map(option => [option.id, option.value])), runtimeMode, environmentId: catalog.environmentId };
     if (session?.threadId) {
       await this.command({ type: 'thread.model-selection.set', commandId: randomUUID(), threadId: session.threadId, modelSelection: this.modelSelection(selection) });
@@ -62,7 +62,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!catalog) return null;
     return { environmentId: catalog.environmentId, checkedAt: catalog.checkedAt, runtimeMode: this.store.get('chat-access-ceiling', 'full-access'), projects: [], providers: catalog.providers.map(provider => ({
       providerInstanceId: provider.instanceId, driverKind: provider.driver, displayName: provider.displayName ?? provider.instanceId,
-      canRunChildTask: Boolean(provider.enabled), runtimeModes: provider.supportedRuntimeModes ?? ['approval-required'],
+      canRunChildTask: Boolean(provider.enabled), runtimeModes: provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'full-access'],
       models: provider.models.map(model => ({ id: model.slug, label: model.name ?? model.label ?? model.slug, options: (model.capabilities?.optionDescriptors ?? []).map(option => ({ ...option, currentValue: option.currentValue, options: option.options?.map(choice => ({ ...choice, isDefault: choice.id === option.currentValue })) })) }))
     })) };
   }
