@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### 0.4.0-alpha.5
+
+- Keep the agent dock visible above the composer on desktop and phone layouts, with full-width native connection banners.
+- Keep image thumbnails and removal controls inside the composer, preserve image proportions, and fit attachments and longer drafts within the phone viewport.
+- Share keyboard state with the conversation so the composer adjusts its bottom safe-area spacing.
+- Restore automatic Hapstack startup and six-hour update checks while keeping active tasks on their recorded workflow bundle.
+- Keep conversation startup available with large saved task summaries while preserving task details and approval gates.
+- Remove custom assignment, result, PR, shipment and preview cards. Retain native messages, attachments, inline visualizations, the agent bar and pending input.
+
 ## 0.4.0-alpha.4 - 2026-10-19
 
 Delivered through [PR #4](https://github.com/hapwi/tot/pull/4) at `cc3d4c5feabc386e3f6e02e304b8e4c85d998a5a`. The startup recovery correction was delivered through [PR #5](https://github.com/hapwi/tot/pull/5) at `ddf75d40f50cab621effc8882c6ecc573fcfa6bc`. Verified the remote default branch and package version after merge. README redesign, isolated development setup, installers and the separate Hapstack update are excluded. Physical iPhone push/icon behavior remains unverified. Existing-installation activation is tracked separately from source shipment.

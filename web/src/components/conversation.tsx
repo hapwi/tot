@@ -1,11 +1,10 @@
-import { GoalCard } from '@/components/goal-card'
 import { ResourceLink } from '@/hooks/use-resource-url'
 import { probe } from '@/lib/profile-probe'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { AlertCircleIcon, CheckIcon, ChevronRightIcon, ArrowDownIcon, BrainIcon, CopyIcon, PaperclipIcon, TerminalIcon, WrenchIcon } from 'lucide-react'
 
-import { relativeTime, terminalStatuses, type Activity, type ChatMessage, type PullRequest, type ReleaseEvent, type Work } from '@/lib/api'
+import { relativeTime, terminalStatuses, type Activity, type ChatMessage, type Work } from '@/lib/api'
 import { useMessage, useMessages, useStoreSelector, useWork } from '@/state/selectors'
 import { RETAINED_MESSAGES, useTotStore, type TotClientState } from '@/state/tot-store'
 import { Spinner } from '@/components/ui/spinner'
@@ -17,8 +16,6 @@ import { Button } from '@/components/ui/button'
 import { Marker, MarkerContent } from '@/components/ui/marker'
 import { Markdown } from '@/components/markdown'
 import { ArtifactFrame, ChatImage } from '@/components/chat-media'
-import { PullRequestCard } from '@/components/pull-request-card'
-import { isShippedRelease, ReleaseCard } from '@/components/release-card'
 import { activityFailed, activityRunning, messageHasContent, responseSegments, responseTimeline } from '@/lib/thread-presentation'
 import { chatActivityLabel, chatActivityPhase, type ChatActivityPhase } from '@/lib/chat-activity'
 import { WorkLogList, WorkLogRow } from '@/components/work-log'
@@ -37,22 +34,17 @@ type Row =
   | { kind: 'day'; key: string; label: string }
   /** `messageId` is the group's first message; `updateIds` lists every message of a grouped response. Content is read by id. */
   | { kind: 'message'; key: string; messageId: string; updateIds?: readonly string[]; showRequest: boolean; user: boolean; bucket: number }
-  | { kind: 'pr'; key: string; pr: PullRequest }
-  | { kind: 'release'; key: string; release: ReleaseEvent }
-  | { kind: 'goal'; key: string; workId: string }
   | { kind: 'activity'; key: string }
   | { kind: 'work-log'; key: string; workId: string }
 
-type Entry = { key: string; order: number; messages: ChatMessage[]; release?: ReleaseEvent; goalWorkId?: string; goalAt?: number; activityWorkId?: string; activityAt?: number }
+type Entry = { key: string; order: number; messages: ChatMessage[]; activityWorkId?: string; activityAt?: number }
 const time = (value?: string | null) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : undefined }
 
 // One response group per durable request (work_id), across worker returns and coordinator runs.
 // Its children keep storage order; the group sits at its final response event once T3 work actually
 // finished, otherwise at its first reply. Polls and streaming never move it. Keys are stable so
 // LegendList keeps measured sizes, and day markers follow the presented order.
-// A verified release receipt is its own row at its shipped time, keyed by its durable ID,
-// so a reload or reconnect that repeats it never adds a second card.
-function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: ReleaseEvent[], goals: { workId: string; revisions: { workId: string }[] }[], works: Work[]): Row[] {
+function buildRows(messages: ChatMessage[], works: Work[]): Row[] {
   const entries: Entry[] = []
   const groups = new Map<string, Entry>()
   messages.filter(messageHasContent).forEach((message, order) => {
@@ -62,27 +54,13 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
     if (!group) { group = { key, order, messages: [] }; groups.set(key, group); entries.push(group) }
     group.messages.push(message)
   })
-  for (const goal of goals) {
-    const anchor = messages.find(message => message.role === 'user' && goal.revisions.some(r => r.workId === message.id))
-    if (anchor) entries.push({ key: `goal:${goal.workId}`, order: messages.indexOf(anchor) + 0.5, messages: [], goalWorkId: goal.workId, goalAt: time(anchor.created_at) ?? 0 })
-  }
   const visibleRequests = new Set(messages.map(message => message.work_id ?? message.id))
   for (const work of works) if (visibleRequests.has(work.id) && (work.threadActivity?.length || work.error) && !groups.has(`response:${work.id}`)) {
     entries.push({ key: `response:${work.id}`, order: messages.length + entries.length, messages: [], activityWorkId: work.id, activityAt: time(work.threadActivity?.[0]?.createdAt ?? work.updated_at) })
   }
-  const shipped = new Map<string, ReleaseEvent>()
-  for (const release of releases ?? []) if (isShippedRelease(release) && !shipped.has(release.id)) shipped.set(release.id, release)
-  for (const release of shipped.values()) entries.push({ key: `release:${release.id}`, order: messages.length + entries.length, messages: [], release })
   const position = (entry: Entry) => Math.max(-Infinity, ...entry.messages.map(message => time(message.response_event_at) ?? -Infinity)) as number
   const messageAt = (entry: Entry) => { const final = position(entry); return Number.isFinite(final) ? final : time(entry.messages[0].created_at) ?? 0 }
-  // A receipt sits at its shipped time, but never above the response that reported its work.
-  const at = (entry: Entry) => {
-    if (entry.activityWorkId) return entry.activityAt ?? 0
-    if (entry.goalWorkId) return entry.goalAt ?? 0
-    if (!entry.release) return messageAt(entry)
-    const owner = groups.get(`response:${entry.release.workId}`)
-    return Math.max(time(entry.release.shippedAt) ?? 0, owner ? messageAt(owner) : -Infinity)
-  }
+  const at = (entry: Entry) => entry.activityWorkId ? entry.activityAt ?? 0 : messageAt(entry)
   entries.sort((a, b) => at(a) - at(b) || a.order - b.order)
 
   const rows: Row[] = []
@@ -94,8 +72,6 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
     previousDay = day
     const before = previous
     previous = entry
-    if (entry.goalWorkId) { rows.push({ kind: 'goal', key: entry.key, workId: entry.goalWorkId }); continue }
-    if (entry.release) { rows.push({ kind: 'release', key: entry.key, release: entry.release }); continue }
     if (entry.activityWorkId) { rows.push({ kind: 'work-log', key: entry.key, workId: entry.activityWorkId }); continue }
     const [message] = entry.messages
     const grouped = message.role === 'assistant' && Boolean(message.work_id)
@@ -104,7 +80,6 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
     // LegendList averages unmeasured sizes per type: doubling-length buckets keep one long or streaming reply from skewing the rest.
     const length = entry.messages.reduce((total, item) => total + item.text.length, 0)
     rows.push({ kind: 'message', key: entry.key, messageId: message.id, updateIds: grouped ? entry.messages.map(item => item.id) : undefined, showRequest, user: message.role === 'user', bucket: Math.max(0, Math.floor(Math.log2(length / 1000))) })
-    if (message.role === 'assistant' && message.work_id) for (const pr of prs ?? []) if (pr.workId === message.work_id) rows.push({ kind: 'pr', key: `pr:${pr.id}`, pr })
   }
   return rows
 }
@@ -118,9 +93,6 @@ function rowUnchanged(a: Row, b: Row) {
       return a.messageId === next.messageId && a.showRequest === next.showRequest && a.bucket === next.bucket && a.user === next.user
         && (a.updateIds === next.updateIds || (Boolean(a.updateIds && next.updateIds) && arrayElementsEqual(a.updateIds!, next.updateIds!)))
     }
-    case 'pr': return a.pr === (b as typeof a).pr
-    case 'release': return a.release === (b as typeof a).release
-    case 'goal': return a.workId === (b as typeof a).workId
     case 'activity': return true
     case 'work-log': return a.workId === (b as typeof a).workId
   }
@@ -140,7 +112,7 @@ function useTimelineRows() {
     return (state: TotClientState) => {
       // Durable rows a live reply is still streaming into read its live text.
       const durable = state.thread.replies.length ? state.messages.map(message => state.messageById.get(message.id) ?? message) : state.messages
-      const built = buildRows(state.echoes.length || state.liveReplies.length ? [...durable, ...state.echoes, ...state.liveReplies] : durable, state.pullRequests, state.releases, state.work.flatMap(work => work.goal ? [work.goal] : []), state.work)
+      const built = buildRows(state.echoes.length || state.liveReplies.length ? [...durable, ...state.echoes, ...state.liveReplies] : durable, state.work)
       previous = computeStableRows(previous, built)
       return previous
     }
@@ -185,17 +157,12 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
         </Marker>
       ) : item.kind === 'message' ? (
         <ChatRow messageId={item.messageId} updateIds={item.updateIds} showRequest={item.showRequest} highlighted={ownsMessage(item, highlighted) ? highlighted : null} name={name} {...handlers} />
-      ) : item.kind === 'goal' ? (
-        <GoalCard workId={item.workId} onOpen={handlers.onOpenWork} />
-      ) : item.kind === 'release' ? (
-        <ReleaseCard release={item.release} />
+
       ) : item.kind === 'activity' ? (
         <WorkingLine phase={activity!} since={since} />
       ) : item.kind === 'work-log' ? (
         <ChatWorkLog workId={item.workId} />
-      ) : (
-        <PullRequestCard pr={item.pr} />
-      )}
+      ) : null}
     </div>
   )
 }

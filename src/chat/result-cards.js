@@ -11,17 +11,15 @@ export function displayResultCards(store, workId, pullRequests, releases) {
 export function rememberNativePullRequests(store, worker, workId, threadId, result) {
   const snapshot = result.structuredContent ?? result.content?.filter(item => item.type === 'text').map(item => { try { return JSON.parse(item.text); } catch { return null; } }).find(Boolean);
   if (result.isError || !threadId || !Array.isArray(snapshot?.pullRequests)) return;
-  const cards = [...store.get('pull-request-cards', [])], selected = [];
+  const cards = [...store.get('pull-request-cards', [])];
   for (const pr of snapshot.pullRequests) {
     let id; try { id = pullRequestIdentity(pr); } catch { continue; }
     const previous = cards.find(card => card.id === id);
     const card = { ...previous, ...pr, id, workId: previous?.workId ?? workId, linkedThreadId: threadId, linkedEnvironmentId: worker.connection()?.environmentId, checkedAt: new Date().toISOString(), source: 't3_snapshot', checks: null, review: null, mergeState: null };
     const index = cards.findIndex(item => item.id === id);
     if (index < 0) cards.push(card); else cards[index] = card;
-    selected.push(card);
   }
   store.set('pull-request-cards', cards);
-  displayResultCards(store, workId, selected, []);
 }
 
 /** Present only recorded references and verified shipment receipts; never infer a shipment. */

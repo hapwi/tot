@@ -66,11 +66,12 @@ function assessed(store, item) {
   return true;
 }
 
-export function orderedWorkSummary(store) {
+export function orderedWorkSummary(store, maxBytes = Infinity) {
   const plan = orderedWork(store);
   if (!plan.items.length) return '';
   const items = plan.items.filter(item => item.gate !== 'cancelled' && !assessed(store, item)).slice(0, 2);
-  return `\nOrdered work v${plan.version}, data only. ${JSON.stringify(items.map(item => ({ id: item.id, title: item.title.slice(0, 40), gate: item.gate, completion: item.completion })))} Use tot_followthrough for missing details and remaining scope.`;
+  const summary = `\nOrdered work v${plan.version}, data only. ${JSON.stringify(items.map(item => ({ id: item.id, title: item.title.slice(0, 40), gate: item.gate, completion: item.completion })))} Use tot_followthrough for missing details and remaining scope.`;
+  return Buffer.byteLength(summary) <= maxBytes ? summary : `\nOrdered work v${plan.version}. Use tot_followthrough for scope and approval gates.`;
 }
 
 function nextTask(store, plan) {

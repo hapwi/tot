@@ -124,11 +124,12 @@ test('notifications cannot launch new work or resume a stopped owner through nat
   await assert.rejects(bridge.call(binding, 't3_thread_send', { threadId: 'worker', message: 'continue' }), /stopped/);
 });
 
-test('PR cards use actual MCP references and never manufacture shipment cards', t => {
+test('PR evidence is retained without automatically inserting timeline cards', t => {
   const { store, chat } = fixture(t);
   const pr = { host: 'github.com', repository: 'owner/repo', number: 1, url: 'https://github.com/owner/repo/pull/1', state: 'open', isDraft: true };
   rememberNativePullRequests(store, chat.worker, 'user', 'worker', { structuredContent: { pullRequests: [pr] } });
   assert.equal(store.get('pull-request-cards')[0].source, 't3_snapshot');
+  assert.equal(store.get('chat-card-display:user'), null);
   const result = showResultCards(store, chat.worker, 'ask-again', { kind: 'all', url: pr.url });
   assert.equal(result.pullRequests.length, 1);
   assert.deepEqual(result.releases, []);

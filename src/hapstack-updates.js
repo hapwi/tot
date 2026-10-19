@@ -111,7 +111,7 @@ export class HapstackUpdates {
   view() {
     const { root, ...active } = this.active, update = this.store.get('hapstack-update', {});
     const lastSuccessfulAt = update.lastSuccessfulAt ?? (update.status === 'up_to_date' ? update.lastChecked : null);
-    return { ...active, update: { status: 'unchecked', ...update, automatic: !this.store.get('hapstack-pin'), pinned: Boolean(this.store.get('hapstack-pin')), lastSuccessfulAt,
+    return { ...active, update: { status: 'unchecked', ...update, automatic: true, lastSuccessfulAt,
       stale: update.status !== 'up_to_date' || !lastSuccessfulAt || Date.now() - Date.parse(lastSuccessfulAt) >= HAPSTACK_CHECK_MS, checkIntervalMs: HAPSTACK_CHECK_MS } };
   }
   check() {
@@ -124,13 +124,6 @@ export class HapstackUpdates {
     this.store.set('hapstack-update', { ...previous, status: 'checking', error: null }); this.notify();
     let staging;
     try {
-      const pinned = this.store.get('hapstack-pin');
-      if (pinned) {
-        if (pinned !== this.active.commit) throw new Error('The pinned Hapstack bundle differs from the active bundle. Keep the installed bundle until the host resolves its pin.');
-        if (this.active.source === 'app-managed') this.verify(this.active);
-        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), lastSuccessfulAt: new Date().toISOString(), availableVersion: this.active.version, availableCommit: pinned, error: null });
-        return this.view();
-      }
       const commit = this.transport.resolve ? await this.transport.resolve() : (await execute('git', ['ls-remote', `${HAPSTACK_REPOSITORY}.git`, 'refs/heads/main'], gitOptions)).stdout.split(/\s/)[0];
       if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Official Hapstack main could not be resolved to an exact commit.');
       if (this.active.commit === commit && this.active.source === 'app-managed') {
