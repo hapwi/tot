@@ -4,6 +4,8 @@
 
 - Default future Tot releases to `BASE-alpha.N` until the user changes the policy. Keep package metadata, generated runtime identities and development artifact names aligned, without relabelling historical deliveries or marking this candidate shipped.
 
+- Focus the mobile composer's existing text input during the tap that expands it, allowing immediate typing without a second tap. Preserve draft text, attachments and Send guards.
+
 - Send no longer gets stuck disabled with a spinner after a delivered message when Tot starts a background worker-update turn.
 - Work-area tabs in Tot's conversation panel close properly and are no longer reopened. Closing a tab removes only that view; it never stops the worker or touches project files.
 - Worker threads in the side panel no longer reload and lose their scroll position when new replies or the agent dock appear in the main conversation.

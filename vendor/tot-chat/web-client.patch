@@ -485,7 +485,27 @@
          canSteer: !isCompacting,
        }),
      );
-@@ -4180,7 +4183,7 @@
+@@ -4059,10 +4062,17 @@
+       window.cancelAnimationFrame(mobileComposerExpandReleaseFrameRef.current);
+     }
+     mobileComposerExpandInFlightRef.current = true;
+-    setIsComposerFocused(true);
++    if (import.meta.env.VITE_TOT_CHAT === "1") {
++      flushSync(() => setIsComposerFocused(true));
++      composerEditorRef.current?.focusAtEnd();
++    } else {
++      setIsComposerFocused(true);
++    }
+     mobileComposerExpandFrameRef.current = window.requestAnimationFrame(() => {
+       mobileComposerExpandFrameRef.current = null;
+-      composerEditorRef.current?.focusAtEnd();
++      if (import.meta.env.VITE_TOT_CHAT !== "1") {
++        composerEditorRef.current?.focusAtEnd();
++      }
+       mobileComposerExpandReleaseFrameRef.current = window.requestAnimationFrame(() => {
+         mobileComposerExpandReleaseFrameRef.current = null;
+         mobileComposerExpandInFlightRef.current = false;
+@@ -4180,7 +4190,7 @@
          resolveComposerDispatchMode({
            running: phase === "running",
            alternateModifier: submissionIntent === "alternate",
@@ -494,7 +514,7 @@
            canSteer: !isCompacting,
          }),
          submissionIntent,
-@@ -4801,10 +4804,11 @@
+@@ -4801,10 +4811,11 @@
      ? standaloneComposerImages.filter((image) => pendingSnapShotIdSet.has(image.id))
      : standaloneComposerImages;
    const composerControlsCollapsed = isComposerResting || isComposerCollapsedMobile;
@@ -509,7 +529,7 @@
    if (composerControlsHidden && isComposerModelPickerOpen) {
      setIsComposerModelPickerOpen(false);
    }
-@@ -5014,7 +5018,7 @@
+@@ -5014,7 +5025,7 @@
      setIsComposerScrollCollapsed,
    ]);
  
@@ -518,7 +538,7 @@
      ? restingControlsHiddenBlockCount
      : expandedControlsHiddenBlockCount;
    const iconOnlyBlockCount = composerControlsCollapsed
-@@ -6298,8 +6302,14 @@
+@@ -6298,8 +6309,14 @@
          setIsComposerScrollCollapsed(false);
          if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
            event.preventDefault();
@@ -535,7 +555,7 @@
          }
        }}
        onFocusCapture={(event) => {
-@@ -6354,7 +6364,7 @@
+@@ -6354,7 +6371,7 @@
        data-chat-composer-form="true"
        {...threadContextDropTargetProps()}
      >
@@ -544,7 +564,7 @@
          ? createPortal(
              <div
                ref={attachRestingComposerControls}
-@@ -6377,7 +6387,7 @@
+@@ -6377,7 +6394,7 @@
              key={activeThreadId}
              className="relative z-0"
              items={bannerStackItems}
@@ -553,7 +573,7 @@
            />
            {!activityStackItem && (shownSyncPhase || inlineTasksBadge) ? (
              <ComposerBanner.Attachment>
-@@ -6599,7 +6609,7 @@
+@@ -6599,7 +6616,7 @@
                      : prompt.trim() ||
                        (showProviderUnavailable
                          ? "Enable a provider in Settings"
@@ -562,7 +582,7 @@
                  </button>
                  {collapsedComposerImagePreviews}
                  <button
-@@ -7158,7 +7168,7 @@
+@@ -7158,7 +7175,7 @@
                                  ? "Enable a provider in Settings to send a message"
                                  : phase === "disconnected"
                                    ? DISCONNECTED_COMPOSER_PLACEHOLDER
@@ -571,7 +591,7 @@
                      }
                      disabled={
                        isConnecting ||
-@@ -7291,7 +7301,7 @@
+@@ -7291,7 +7308,7 @@
                      pendingAction={pendingPrimaryAction}
                      isRunning={phase === "running"}
                      canInterrupt={canInterrupt}
