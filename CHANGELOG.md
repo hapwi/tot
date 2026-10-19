@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-### 0.4.0-alpha.2
+## 0.4.0-alpha.2 - 2026-10-19
+
+Delivered through [PR #2](https://github.com/hapwi/tot/pull/2) at `63bdd600695769aa16bea9d2d35644903b3c2d76`. Verified the remote default branch and package version after merge. README work and demo assets are excluded. This source shipment does not publish installers or update running services.
 
 - Remove personal host defaults and onboarding examples. Keep provider execution settings on a verified host, explain one-time Tot host provisioning, and derive the chat gateway from the configured Tot port. Authorized clients reuse the host's conversation and T3 connection.
 - Paint the saved or system theme before the app loads and use matching dark or light PWA launch metadata. Installed PWAs may need to refresh their cached OS launch metadata.
