@@ -415,7 +415,7 @@ function ShellStage({ nativeChat, covered, name, working, scrollToEndRef, reply,
   return (
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div className={cn('relative flex min-h-0 flex-1 overflow-hidden', covered && 'invisible')} aria-hidden={covered || undefined} inert={covered}>
-      {nativeChat ? <NativeConversation onOpenWork={onOpenWork} /> : showWelcome ? (
+      {nativeChat ? <NativeConversation /> : showWelcome ? (
         // Reserve the dock's measured footprint so the centered welcome never sits under it.
         <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
           <Welcome name={name} onError={showNotice} onChanged={() => void store.refresh()} onSuggest={suggest} />

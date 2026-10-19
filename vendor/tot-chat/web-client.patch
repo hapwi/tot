@@ -268,7 +268,7 @@
                      <div
                        aria-hidden
 -                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
-+                      className={totMainWorkArea ? "h-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:h-[calc(env(safe-area-inset-bottom)+1rem)]" : "h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"}
++                      className={totMainWorkArea ? "tot-composer-bottom-gap" : "h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"}
                      />
                    </div>
                  </div>
@@ -764,14 +764,13 @@
    );
 --- a/apps/web/src/components/chat/MessagesTimeline.tsx
 +++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -1,3 +1,6 @@
+@@ -1,3 +1,5 @@
 +import { ReplyIcon } from "lucide-react";
 +import { captureAssistantTextSelection, createAssistantTextSelector } from "../../lib/assistantTextSelection";
-+import { TotResultCards } from "../../tot/TotResultCards";
  import { ThreadFindTimelineContext } from "./ThreadFindProvider";
  import { shallow } from "zustand/vanilla/shallow";
  import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
-@@ -848,7 +851,27 @@
+@@ -848,7 +850,27 @@
      supportsConversationRollback,
      worktreeSetup,
    });
@@ -800,7 +799,7 @@
    // Run status/timestamps churn on every stream event; the shared row context
    // must not change with them or every timeline row re-renders per event.
    const runs = useStableHandoffRuns(runsProp);
-@@ -1262,7 +1285,9 @@
+@@ -1262,7 +1284,9 @@
      latestRunId: latestRun?.runId ?? null,
    };
    const listHeaderLeadingContent =
@@ -811,7 +810,7 @@
        topFadeEnabled ? (
          TIMELINE_LIST_FADE_HEADER
        ) : (
-@@ -1471,7 +1496,7 @@
+@@ -1471,7 +1495,7 @@
                ListHeaderComponent={listHeader}
                ListFooterComponent={timelineListFooter}
              />
@@ -820,7 +819,7 @@
                items={minimapItems}
                hasPersistentGutter={minimapHasPersistentGutter}
                hitStripWidth={minimapHitStripWidth}
-@@ -1486,7 +1511,7 @@
+@@ -1486,7 +1510,7 @@
                    viewOffset: 24,
                  });
                }}
@@ -829,7 +828,7 @@
            </TooltipScrollDismissArea>
          </TimelineRowActivityCtx>
        </TimelineRowCtx>
-@@ -2232,7 +2257,7 @@
+@@ -2232,7 +2256,7 @@
            )}
          </p>
        ) : null}
@@ -838,7 +837,7 @@
          <UserMessageIntentMarker intent={row.message.inputIntent} />
        ) : null}
        <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-message-foreground">
-@@ -2383,7 +2408,7 @@
+@@ -2383,7 +2407,7 @@
                  variant="ghost"
                />
              )}
@@ -847,7 +846,7 @@
                <MessageCopyButton
                  text={promptLink}
                  label="Copy prompt link"
-@@ -2531,7 +2556,7 @@
+@@ -2531,7 +2555,7 @@
    const ctx = use(TimelineRowCtx);
  
    return (
@@ -856,7 +855,7 @@
        <button
          type="button"
          aria-expanded={row.expanded}
-@@ -2580,7 +2605,7 @@
+@@ -2580,7 +2604,7 @@
    return (
      <>
        <div className="relative min-w-0 px-1 py-0.5">
@@ -865,15 +864,7 @@
          <div data-thread-find-text="true">
            <AssistantCitationSource
              messageId={row.message.id}
-@@ -2603,6 +2628,7 @@
-             />
-           </AssistantCitationSource>
-         </div>
-+        {import.meta.env.VITE_TOT_CHAT === "1" ? <><TotResultCards messageId={row.message.id} /><div data-tot-message-id={row.message.id} /></> : null}
-         <AssistantChangedFilesSection
-           turnSummary={row.assistantTurnDiffSummary}
-           routeThreadKey={ctx.routeThreadKey}
-@@ -2640,7 +2666,7 @@
+@@ -2640,7 +2664,7 @@
      capabilities: support.providerSession?.capabilities,
    });
  
@@ -882,7 +873,7 @@
    const runId = projectedItem.item.runId;
  
    return (
-@@ -2725,6 +2751,20 @@
+@@ -2725,6 +2749,20 @@
          showCopyButton={showCopyButton}
          streaming={copyStreaming}
        />
@@ -903,7 +894,7 @@
        {projectedItem?.item.type === "assistant_message" ? (
          <AssistantForkButton projectedItem={projectedItem} />
        ) : null}
-@@ -3518,7 +3558,7 @@
+@@ -3518,7 +3556,7 @@
      "Working..."
    );
    return (
@@ -1048,7 +1039,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,32 @@
+@@ -2367,3 +2367,58 @@
      }
    }
  }
@@ -1056,7 +1047,7 @@
 +/* Tot keeps the native editor, attachment UI and action guards. */
 +[data-tot-main-composer] [data-testid="composer-editor"] {
 +  min-height: 1.5rem;
-+  max-height: min(24rem, 40dvh);
++  max-height: min(12rem, 24dvh);
 +  overflow-y: auto;
 +}
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-height: 2.5rem; }
@@ -1068,16 +1059,95 @@
 +[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.5rem; }
 +[data-tot-main-composer] [data-chat-composer-footer] { padding-bottom: 0.5rem; }
 +[data-tot-main-composer] [data-chat-composer-footer] .h-12 { height: 2.5rem; }
++[data-tot-main-composer] [data-chat-composer-body] > div:has(> [data-chat-composer-expanded-image]) {
++  max-height: min(9.5rem, 25dvh);
++  overflow-y: auto;
++  overscroll-behavior: contain;
++}
++[data-tot-main-composer] [data-chat-composer-expanded-image] img { object-fit: contain; }
++[data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] {
++  width: 2rem;
++  height: 2rem;
++}
++@media (pointer: coarse) {
++  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] {
++    width: 2.75rem;
++    height: 2.75rem;
++  }
++}
 +
 +[data-tot-composer-stack="true"] { max-height: calc(100dvh - 5rem); }
 +[data-tot-composer-stack="true"] > form { flex-shrink: 0; }
 +[data-tot-composer-stack="true"] > :first-child:not(form),
-+[data-tot-composer-stack="true"] :is([data-slot="composer-banner-attachment"], [data-slot="composer-banner"], [data-tot-agent-slot]) {
++[data-tot-composer-stack="true"] [data-tot-agent-dock],
++[data-tot-composer-stack="true"] [data-tot-agent-dock] > [data-slot="composer-banner"],
++[data-tot-agent-slot] {
 +  display: flex;
 +  flex-direction: column;
 +  min-height: 0;
 +}
++[data-tot-agent-dock] > [data-slot="composer-banner"]::after { flex-shrink: 0; }
++[data-tot-agent-slot] { overflow-y: auto; overscroll-behavior: contain; }
 +[data-tot-agent-slot] > [data-slot="agents-dock"] { flex-shrink: 0; }
++.tot-composer-bottom-gap { height: calc(env(safe-area-inset-bottom, 0px) + 0.75rem); }
++:root[data-tot-keyboard] .tot-composer-bottom-gap { height: 0.75rem; }
++@media (min-width: 640px) {
++  .tot-composer-bottom-gap { height: calc(env(safe-area-inset-bottom, 0px) + 1rem); }
++  :root[data-tot-keyboard] .tot-composer-bottom-gap { height: 1rem; }
++}
 +[data-tot-composer-stack="true"]:has([data-question-card]) [data-testid="composer-editor"] {
 +  max-height: 20dvh;
 +}
+--- a/apps/web/src/lib/imageCompression.ts
++++ b/apps/web/src/lib/imageCompression.ts
+@@ -214,22 +214,13 @@
+     let bitmap: ImageBitmap | undefined;
+     try {
+       bitmap = await createImageBitmap(file);
+-      const side = Math.min(bitmap.width, bitmap.height);
+-      if (side <= 0) return null;
+-      const dimension = Math.min(256, side);
+-      const surface = createCanvas(dimension, dimension);
++      if (bitmap.width <= 0 || bitmap.height <= 0) return null;
++      const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
++      const width = Math.max(1, Math.round(bitmap.width * scale));
++      const height = Math.max(1, Math.round(bitmap.height * scale));
++      const surface = createCanvas(width, height);
+       if (!surface) return null;
+-      surface.context.drawImage(
+-        bitmap,
+-        (bitmap.width - side) / 2,
+-        (bitmap.height - side) / 2,
+-        side,
+-        side,
+-        0,
+-        0,
+-        dimension,
+-        dimension,
+-      );
++      surface.context.drawImage(bitmap, 0, 0, width, height);
+       const blob = await encodeCanvas(surface.canvas, 1, "image/png");
+       return blob ? await readFileAsDataUrl(blob) : null;
+     } catch {
+--- a/apps/web/src/lib/imageCompression.test.ts
++++ b/apps/web/src/lib/imageCompression.test.ts
+@@ -142,7 +142,7 @@
+ });
+ 
+ describe("composer image thumbnails", () => {
+-  it("decodes a tall original once and caches a bounded center crop", async () => {
++  it("decodes a tall original once and caches a bounded thumbnail with its original proportions", async () => {
+     const close = vi.fn();
+     const bitmap = { width: 2304, height: 32766, close };
+     const decode = vi.fn(async () => bitmap);
+@@ -172,8 +172,8 @@
+     expect(second).toBe(first);
+     expect(await createComposerImageThumbnail(original)).toBe(first);
+     expect(decode).toHaveBeenCalledExactlyOnceWith(original);
+-    expect(dimensions).toEqual([[256, 256]]);
+-    expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 15231, 2304, 2304, 0, 0, 256, 256);
++    expect(dimensions).toEqual([[18, 256]]);
++    expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 18, 256);
+     expect(close).toHaveBeenCalledOnce();
+     expect(await original.text()).toBe("original bytes");
+   });

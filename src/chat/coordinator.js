@@ -16,8 +16,6 @@ import { T3ChatClient } from './t3-client.js';
 import { stopRun } from '../run-stop.js';
 import { publicChatActivity } from './activity.js';
 import { LiveThread } from './live.js';
-import { resultCardDisplays } from './result-cards.js';
-import { resultPreviews } from './result-previews.js';
 import { WorkerMcp } from './worker-mcp.js';
 import { NativeMcp, isNativeUiTool } from './native-mcp.js';
 import { stopOrderedWork } from '../ordered-work.js';
@@ -693,7 +691,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   view() {
     const session = this.session();
-    return { backend: 'tot-t3', nativeClient: this.store.get('chat-native-client-ready', false), resultPreviews: resultPreviews(this.store, this.worker.connection()?.environmentId), resultCardDisplays: resultCardDisplays(this.store), providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion, workflow: session.workflow } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
+    return { backend: 'tot-t3', nativeClient: this.store.get('chat-native-client-ready', false), providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion, workflow: session.workflow } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
   }
   close() { this.instructionUnsubscribe?.(); this.closed = true; this.rpc.close(); }
 }

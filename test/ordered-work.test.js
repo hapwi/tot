@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.js';
-import { OrderedFollowThrough, orderedWork, readOrderedWork, updateOrderedWork, assertOrderedContinuation, stopOrderedWork } from '../src/ordered-work.js';
+import { OrderedFollowThrough, orderedWork, orderedWorkSummary, readOrderedWork, updateOrderedWork, assertOrderedContinuation, stopOrderedWork } from '../src/ordered-work.js';
 import { T3ChatCoordinator } from '../src/chat/coordinator.js';
 import { WorkerMcp } from '../src/chat/worker-mcp.js';
 import { WorkerStream } from '../src/provider/worker-stream.js';
@@ -238,4 +238,22 @@ test('authoritative policy and generated compatibility files retain bounded orde
   await writeSessionInstructions({ workspace: f.directory, instructionsFile }, policy);
   assert.equal(readFileSync(instructionsFile, 'utf8'), policy.text);
   assert.equal(readFileSync(join(f.directory, 'AGENTS.md'), 'utf8'), readFileSync(join(f.directory, 'CLAUDE.md'), 'utf8'));
+});
+
+test('managed workflow startup fits task context without dropping saved approval gates', async t => {
+  const f = fixture(t);
+  const commit = 'a'.repeat(40);
+  f.store.set('coordinator-backend', 'tot-t3');
+  f.store.set('hapstack-effective', { source: 'app-managed', version: '0.5.3', commit, entryPath: `/managed/hapstack/versions/${commit}/skills/hap-mode/SKILL.md` });
+  f.update([
+    { ...task('mobile-fixes-local-testing'), title: 'Finish mobile fixes and load for user testing' },
+    { ...task('next-release-after-user-testing', 'check'), title: 'Ship next version after user testing', completion: 'shipment' },
+  ]);
+  const saved = orderedWork(f.store);
+  const policy = providerInstructions(f.store);
+  assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
+  assert.match(orderedWorkSummary(f.store, 80), /Use tot_followthrough for scope and approval gates/);
+  await writeSessionInstructions({ workspace: f.directory, instructionsFile: join(f.directory, 'instructions') }, policy);
+  assert.deepEqual(orderedWork(f.store), saved);
+  assert.equal(orderedWork(f.store).items[1].gate, 'check');
 });

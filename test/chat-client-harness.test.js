@@ -77,9 +77,10 @@ test('all provider compatibility artifacts are generated from one backend policy
     ['just the prompt', /output only that fenced block/],
     ['prompt revision', /preserve its established format and provide the complete revised deliverable/],
     ['ordinary conversation', /concise prose for ordinary conversation/],
-    ['result card', /do not substitute a plain link for an available requested card/],
+    ['native results', /return verified evidence and links using native thread presentation/],
   ];
   for (const [request, expected] of representatives) assert.match(policy.text, expected, request);
+  assert.doesNotMatch(policy.text, /tot_show_results|tot_show_preview/);
   assert.match(policy.text, /Hapstack is OFF/);
   assert.match(policy.text, /native html_preview/);
   assert.match(policy.text, /html_render to publish it inline/);
