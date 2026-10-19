@@ -4,15 +4,15 @@ import { prepareDeveloperBrief } from '../src/chat/developer-brief.js';
 import { NativeMcp } from '../src/chat/native-mcp.js';
 import { NativeWebClient } from '../src/chat/web-client.js';
 
-test('brief compiler combines accepted feedback, rejects omitted or unrelated sources, and keeps concrete criteria', () => {
+test('brief compiler combines accepted feedback, selects independent subsets and rejects unrelated sources, and keeps concrete criteria', () => {
   const feedback = [{ id: 'first', thread_id: 'tot', run_id: 'run', created_at: '1' }, { id: 'second', thread_id: 'tot', run_id: 'run', created_at: '2' }];
   const settings = new Map(feedback.map(work => [`provider-input:${work.id}`, { nativeClient: true }]));
-  const store = { all: () => feedback, get: key => settings.get(key), set: (key, value) => settings.set(key, value) };
+  const store = { all: () => feedback, get: (key, fallback) => settings.get(key) ?? fallback, set: (key, value) => settings.set(key, value) };
   const input = { intendedBehavior: 'Keep completed work durations.', context: 'Simple greetings must not move the timeline.', acceptanceCriteria: ['A greeting reserves no timer row.', 'Real completed work retains its duration.'] };
-  const brief = prepareDeveloperBrief(store, feedback[1], input);
+  const brief = prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ['first', 'second'] });
   assert.deepEqual(brief.feedbackIds, ['first', 'second']);
   assert.match(brief.message, /Acceptance criteria\n- A greeting/);
-  assert.throws(() => prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ['second'] }), /Missing request IDs: first/);
+  assert.equal(prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ['first'] }).assignmentWorkId, 'first');
   assert.throws(() => prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ['other', 'second'] }), /exact accepted Tot turn/);
 });
 
@@ -64,7 +64,7 @@ test('all provider compatibility artifacts are generated from one backend policy
   const runtime = { workspace: join(directory, 'internal'), instructionsFile: join(directory, 'instructions.txt') };
   await mkdir(runtime.workspace);
   const settings = new Map([['coordinator-backend', 'tot-t3'], ['preferences', { nickname: 'Tot', hapstack: false, customInstructions: 'Keep my project constraints.' }], ['connection', { token: 'DO_NOT_INCLUDE_THIS_CREDENTIAL' }]]);
-  const policy = providerInstructions({ get: key => settings.get(key) });
+  const policy = providerInstructions({ get: (key, fallback) => settings.get(key) ?? fallback });
   await writeSessionInstructions(runtime, policy);
   assert.equal(await readFile(runtime.instructionsFile, 'utf8'), policy.text);
   for (const file of ['AGENTS.md', 'CLAUDE.md']) {
@@ -86,5 +86,5 @@ test('all provider compatibility artifacts are generated from one backend policy
   assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   settings.set('preferences', { hapstack: true });
-  assert.notEqual(providerInstructions({ get: key => settings.get(key) }).hash, policy.hash);
+  assert.notEqual(providerInstructions({ get: (key, fallback) => settings.get(key) ?? fallback }).hash, policy.hash);
 });

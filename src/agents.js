@@ -1,3 +1,4 @@
+import { taskTarget, versionedTitle } from './task-target.js';
 import { orderAgents } from './agent-order.ts';
 const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 
@@ -27,12 +28,26 @@ export async function agents(t3, store, pendingInputs = []) {
       } catch (error) { errors.push({ projectId: project.id, message: error.message }); }
     }));
   }
-  const owned = new Set(coordinators);
-  for (const work of store.all('work')) for (const worker of store.get(`workers:${work.id}`, [])) owned.add(worker.threadId);
+  const owned = new Set(coordinators), targets = new Map();
+  for (const work of store.all('work')) for (const worker of store.get(`workers:${work.id}`, [])) {
+    owned.add(worker.threadId);
+    if (worker.environmentId === environmentId) {
+      const target = taskTarget(store, worker.assignmentWorkId ?? work.id, worker.projectId);
+      if (target) targets.set(worker.threadId, target);
+    }
+  }
   for (let i = 0; i < rows.length; i++) {
     let changed = false;
-    for (const row of rows) if (owned.has(row.parentThreadId) && !owned.has(row.threadId)) { owned.add(row.threadId); changed = true; }
+    for (const row of rows) {
+      if (owned.has(row.parentThreadId) && !owned.has(row.threadId)) { owned.add(row.threadId); changed = true; }
+      const parentTarget = targets.get(row.parentThreadId);
+      if (!targets.has(row.threadId) && parentTarget?.projectId === row.projectId) { targets.set(row.threadId, parentTarget); changed = true; }
+    }
     if (!changed) break;
+  }
+  for (const row of rows) {
+    const target = targets.get(row.threadId);
+    if (target?.projectId === row.projectId) { row.targetVersion = target.version; row.title = versionedTitle(row.title, target.version); }
   }
   const latestByProject = new Map();
   for (const row of rows) {
@@ -75,7 +90,10 @@ export async function agents(t3, store, pendingInputs = []) {
     const batch = await Promise.all(savedAgents.slice(index, index + 4).map(async saved => {
       try {
         const data = await t3.call('t3_thread_read', { threadId: saved.threadId, runLimit: 1, limit: 1, maxCharsPerItem: 1 });
-        if (data.thread.latestRunId === saved.runId && ['interrupted', 'cancelled'].includes(data.thread.status)) return { ...saved, ownedByTot: true };
+        if (data.thread.latestRunId === saved.runId && ['interrupted', 'cancelled'].includes(data.thread.status)) {
+          const target = targets.get(saved.threadId);
+          return { ...saved, title: versionedTitle(saved.title, target?.projectId === saved.projectId ? target.version : null), targetVersion: target?.projectId === saved.projectId ? target.version : null, ownedByTot: true };
+        }
       } catch { /* Do not offer an unverified old run as resumable. */ }
       return null;
     }));
@@ -83,7 +101,7 @@ export async function agents(t3, store, pendingInputs = []) {
   }
   return { checkedAt: new Date().toISOString(), errors, paused, projectActivity,
     agents: orderAgents(activeRows.filter(row => running.has(row.status)).map(row => ({
-      threadId: row.threadId, title: row.title, projectId: row.projectId, projectTitle: row.projectTitle,
+      threadId: row.threadId, title: row.title, targetVersion: row.targetVersion ?? null, projectId: row.projectId, projectTitle: row.projectTitle,
       providerInstanceId: row.providerInstanceId, driverKind: providers.find(p => p.providerInstanceId === row.providerInstanceId)?.driverKind,
       model: row.model, status: row.status, updatedAt: row.updatedAt, parentThreadId: row.parentThreadId,
       role: typeof row.role === 'string' ? row.role : null,

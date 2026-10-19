@@ -1,5 +1,6 @@
 import { ProviderCoordinator } from './provider/coordinator.js';
 import { WorkerStream } from './provider/worker-stream.js';
+import { OrderedFollowThrough } from './ordered-work.js';
 import { ProviderHandoff } from './provider/handoff.js';
 import { T3ChatCoordinator } from './chat/coordinator.js';
 import { Coordinators } from './chat/coordinators.js';
@@ -79,6 +80,7 @@ const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigi
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
+workerStream.followthrough = new OrderedFollowThrough(store, t3, provider);
 workerStream.pendingInputs = pendingInputs;
 nativeProvider.pendingInputs = pendingInputs;
 chatProvider.pendingInputs = pendingInputs;

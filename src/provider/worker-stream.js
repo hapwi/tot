@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { localProviderDirectory } from './host-source.js';
+import { retainUnassessedAssignment } from '../coordinator-source.js';
+import { reconcileTaskReports } from '../task-reports.js';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
 
@@ -71,7 +73,7 @@ export class WorkerStream {
   }
   targets() {
     const targets = new Map(), environmentId = this.worker.connection()?.environmentId;
-    for (const work of this.store.all('work').filter(work => !this.store.get(`stop:${work.id}`) && !['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(work.status))) for (const accepted of this.store.get(`workers:${work.id}`, [])) {
+    for (const work of this.store.all('work').map(work => retainUnassessedAssignment(this.store, work)).filter(work => !this.store.get(`stop:${work.id}`) && !['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(work.status))) for (const accepted of this.store.get(`workers:${work.id}`, [])) {
       if (['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'].includes(accepted.status)) continue;
       if (accepted.environmentId !== environmentId || !accepted.threadId || !accepted.runId || this.store.get(`work-worker-environment:${work.id}`) !== environmentId) continue;
       const key = hash([environmentId, accepted.threadId]);
@@ -183,12 +185,15 @@ export class WorkerStream {
     return result && { kind: 'progress', state: hash([result.itemId, result.text]), itemId: result.itemId };
   }
   async flush() {
+    reconcileTaskReports(this.store);
     const session = this.coordinator.session();
-    if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().some(request => request.blocking !== false)) return;
+    if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().some(request => request.blocking !== false)) {
+      await this.followthrough?.pump(); return;
+    }
     // Message-mode questions can outlive a terminal provider turn. The native
     // pending-request poll remains authoritative even after its stream closes.
     for (const request of this.pendingInputs?.view() ?? []) if (request.status === 'pending' && request.environmentId === this.worker.connection()?.environmentId) {
-      for (const owner of this.store.all('work').filter(work => ['running', 'waiting', 'waiting_for_workers', 'recovering'].includes(work.status) && !this.store.get(`stop:${work.id}`))) {
+      for (const owner of this.store.all('work').filter(work => !['cancelled', 'interrupted', 'rolled_back'].includes(work.status) && !this.store.get(`work-kind:${work.id}`)?.endsWith('control') && !this.store.get(`stop:${work.id}`))) {
         const accepted = this.store.get(`workers:${owner.id}`, []).find(worker => worker.environmentId === request.environmentId && worker.threadId === request.threadId);
         if (!accepted?.runId) continue;
         const key = `worker-wake:${hash(['question', request.environmentId, request.threadId, accepted.runId, request.requestId, request.schemaHash])}`;
@@ -202,7 +207,17 @@ export class WorkerStream {
       if (['accepted', 'terminal'].includes(input?.phase)) this.store.set(row.key, { ...wake, phase: 'accepted' });
       else if (!input && wake.phase === 'dispatching') this.store.set(row.key, { ...wake, phase: 'pending' });
     }
-    const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND json_extract(settings.value,'$.phase')='pending' AND work.status IN ('running','waiting','waiting_for_workers','recovering') ORDER BY settings.rowid LIMIT 32").all();
+    for (const row of this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%' AND json_extract(value,'$.phase')='accepted'").all()) {
+      const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`), report = wake.event?.reportKey && this.store.get(wake.event.reportKey);
+      if (!report || ['delivered', 'dismissed'].includes(report.phase) || input?.phase !== 'terminal' || ['cancelled', 'interrupted'].includes(input.status) || this.store.get(`stop:${input.workId}`)) continue;
+      try { if (!await this.coordinator.canRetryReport(input)) continue; }
+      catch (error) { this.store.set(row.key, { ...wake, error: error.message }); continue; }
+      if (this.store.get(wake.event.reportKey)?.phase === 'delivered') continue;
+      const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
+      const event = { ...wake.event, key: `${row.key}:report-${attempt}`, deliveryAttempt: attempt, reportOnly: this.coordinator.work(wake.workId)?.status === 'completed', reportText: report.text };
+      this.store.set(row.key, { ...wake, event, phase: 'pending' });
+    }
+    const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND settings.key NOT LIKE 'worker-wake:ordered-%' AND json_extract(settings.value,'$.phase')='pending' AND work.status NOT IN ('cancelled','interrupted','rolled_back') ORDER BY CASE WHEN json_extract(settings.value,'$.event.update.kind')='question' OR json_extract(settings.value,'$.status')='waiting' THEN 0 WHEN json_extract(settings.value,'$.status') IN ('completed','failed') THEN 1 ELSE 2 END, settings.rowid LIMIT 32").all();
     for (const row of rows) {
       const saved = JSON.parse(row.value);
       const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
@@ -217,22 +232,26 @@ export class WorkerStream {
           const earlier = this.store.get(reportKey);
           if (earlier && earlier.key !== key) { this.store.set(row.key, { ...saved, phase: 'coalesced', reportKey, coalescedInto: earlier.key }); continue; }
           event = { ...event, update, reportKey };
+          this.store.set(reportKey, { key, event, phase: 'pending', observedAt: now() });
         }
         // Every wake has a separate system control, including same-session work.
         // A monitoring turn must not overwrite the original user request/run.
+        if (this.coordinator.work(event.workId)?.status === 'completed') event.reportOnly = true;
         work = this.coordinator.retainedEventWork(event);
       } catch (error) { this.store.set(row.key, { ...saved, error: error.message }); continue; }
       const source = this.store.get(`work-source:${work.id}`);
       if (source.sessionId !== session.id || source.epoch !== session.epoch) continue;
+      if (this.coordinator.session()?.state !== 'idle' || this.coordinator.pending().some(request => request.blocking !== false)) return;
       const inputId = `worker:${hash([event])}`;
       this.store.transaction(() => {
         this.store.set(row.key, { ...event, event, inputId, phase: 'dispatching' });
-        if (event.reportKey) this.store.set(event.reportKey, { key, inputId, event, observedAt: now() });
+        if (event.reportKey) this.store.set(event.reportKey, { ...this.store.get(event.reportKey), key, inputId, event, observedAt: now() });
       });
-      try { await this.coordinator.dispatch(work, [event]); this.store.set(row.key, { ...event, event, inputId, phase: 'accepted' }); }
-      catch (error) { this.store.set(row.key, { ...event, event, inputId, phase: error.nonAccepted ? 'pending' : 'uncertain', error: error.message }); }
+      try { await this.coordinator.dispatch(work, [event]); this.store.set(row.key, { ...event, event, inputId, phase: this.store.get(event.reportKey)?.phase === 'delivered' ? 'delivered' : 'accepted' }); }
+      catch (error) { this.store.set(row.key, { ...event, event, inputId, phase: error.nonAccepted || !this.store.get(`provider-input:${inputId}`) ? 'pending' : 'uncertain', error: error.message }); }
       return;
     }
+    await this.followthrough?.pump();
   }
   close() { this.closed = true; for (const socket of this.sockets.values()) socket.close(); this.sockets.clear(); }
 }

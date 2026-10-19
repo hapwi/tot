@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Planned for 0.4.0-alpha.4. Persist ordered tasks, deferred scope, finish requirements and continuation gates in Tot's existing durable store. Verify prerequisites against accepted worker runs and shipment receipts before delivering one next-step action. Continue authorized work without extra approval; ask once for readiness while preserving explicit stops and held tasks. Reuse the authoritative instruction generator and native notification receipts across turns and restarts. Local implementation only; no release or live activation.
+- Keep interleaved requests independently owned across projects, including earlier accepted feedback in the same live turn. Retain unassessed assignments after coordinator completion and follow the exact accepted worker instead of a goal's latest revision.
+- Persist pending result/question reports until their complete visible output is saved. Reconcile saved replies before retrying terminal notifications; keep uncertain sends, historical reads, mutations, stops and shipment gates protected. Use concise project/task/kind/status updates through the existing chat, with reviews remaining recommendations and routine activity kept quiet.
+- Share an explicitly known task/project release target between generated thread titles and agent labels, including related reviews and refreshes. Preserve explicit title versions, avoid duplicate prefixes and leave unknown targets unset. Titles never change historical shipment identity. 0.4.0-alpha.4 remains local and unshipped.
+
 ## 0.4.0-alpha.3 - 2026-10-19
 
 Delivered through [PR #3](https://github.com/hapwi/tot/pull/3) at `4465219a5095601a540714dc54e452fc5f9e83c0`. Verified the remote default branch and package version after merge. Held README work, private host configuration and deferred dev-environment work are excluded. This source shipment publishes no installers, tags or GitHub Release assets.
