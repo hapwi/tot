@@ -6,7 +6,7 @@ The same Linux Tot service and data serve web, phone and desktop clients over th
 
 ## Build and provision
 
-`vendor/tot-chat/SOURCE.json` pins the upstream commit and archive checksum; patches and MIT attribution remain alongside it. `npm run chat:build` verifies the archive, applies the small fork patch and bundles the T3 server with frozen upstream dependencies, without lifecycle scripts, tests or provider upgrades. `out/tot-chat-artifact.json` identifies the exact Tot commit, upstream commit, patch and executable digests. Installation requires a clean matching source artifact.
+`vendor/tot-chat/SOURCE.json` pins the upstream commit and archive checksum; patches and MIT attribution remain alongside it. `npm run chat:build` verifies the archive, applies the small fork patch and bundles the T3 server with frozen upstream dependencies, without lifecycle scripts, tests or provider upgrades. `out/tot-chat-artifact.json` identifies the exact Tot commit, upstream commit, patch and executable digests. Installation requires a clean matching source artifact. A frozen, offline production deployment includes external native dependencies. Tot copies it into its own content-addressed runtime directory and verifies every regular file and internal dependency link before starting; future builds do not overwrite the running runtime.
 
 On the Linux host, stop Tot at a verified idle boundary before using the offline app setup command:
 

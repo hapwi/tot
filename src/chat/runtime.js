@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, writeFile, mkdir, cp, rename, readlink } from 'node:fs/promises';
+import { join, resolve, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { T3ChatClient } from './t3-client.js';
@@ -13,9 +13,14 @@ const unit = 'tot-chat.service';
 const marker = '# Tot Chat owned backend v1';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 async function verifyDistribution(artifact) {
-  if (!artifact.files || sha(Buffer.from(JSON.stringify(artifact.files))) !== artifact.distributionSha256) throw new Error('The Tot Chat bundle manifest is incomplete.');
-  for (const [name, digest] of Object.entries(artifact.files)) {
+  const manifest = artifact.files ? { files: artifact.files, links: artifact.links } : JSON.parse(await readFile(artifact.manifestPath, 'utf8'));
+  if (!manifest.files || sha(Buffer.from(JSON.stringify(manifest))) !== artifact.distributionSha256) throw new Error('The Tot Chat bundle manifest is incomplete.');
+  for (const [name, digest] of Object.entries(manifest.files)) {
     if (name.startsWith('/') || name.split('/').includes('..') || sha(await readFile(join(artifact.distribution, name))) !== digest) throw new Error('A pinned Tot Chat runtime file changed.');
+  }
+  for (const [name, target] of Object.entries(manifest.links ?? {})) {
+    const path = join(artifact.distribution, name), resolved = resolve(dirname(path), target);
+    if (!resolved.startsWith(artifact.distribution + '/') || await readlink(path) !== target) throw new Error('A Tot Chat runtime dependency link left its immutable package.');
   }
 }
 const quote = value => {
@@ -52,9 +57,22 @@ export class TotChatRuntime {
     await writeFile(instructionsFile, policy.text, { mode: 0o600 });
     await writeFile(join(workspace, 'AGENTS.md'), policy.text, { mode: 0o600 });
     await writeFile(join(workspace, 'CLAUDE.md'), policy.text, { mode: 0o600 });
+    const installedDistribution = join(owned, 'runtimes', artifact.distributionSha256);
+    const manifestPath = join(installedDistribution, 'runtime-files.json');
+    let installed = false;
+    try { await readFile(manifestPath); installed = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!installed) {
+      await mkdir(join(owned, 'runtimes'), { recursive: true, mode: 0o700 });
+      const staging = `${installedDistribution}.staging-${Date.now()}`;
+      await cp(artifact.distribution, staging, { recursive: true, dereference: false, verbatimSymlinks: true, force: false, errorOnExist: true });
+      await writeFile(join(staging, 'runtime-files.json'), JSON.stringify({ files: artifact.files, links: artifact.links }), { mode: 0o600, flag: 'wx' });
+      await rename(staging, installedDistribution);
+    }
+    const entry = join(installedDistribution, artifact.entryRelative);
+    await verifyDistribution({ ...artifact, distribution: installedDistribution });
     const executable = join(owned, `tot-chat-${artifact.sourceCommit.slice(0, 12)}-${artifact.entrySha256.slice(0, 12)}`);
     const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;
-    const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(artifact.entry)} "$@"\n`;
+    const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(entry)} "$@"\n`;
     await writeFile(executable, launcher, { mode: 0o700 });
     const directory = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd/user');
     await mkdir(directory, { recursive: true });
@@ -79,7 +97,8 @@ export class TotChatRuntime {
       await exec('systemctl', ['--user', 'daemon-reload']);
     }
     if (!previous) { await writeFile(unitPath, text, { mode: 0o600, flag: 'wx' }); await exec('systemctl', ['--user', 'daemon-reload']); }
-    this.store.set('chat-t3-runtime', { ...saved, ...artifact, endpoint, unit, unitPath, unitSha256: sha(Buffer.from(text)), executable, executableSha256: sha(Buffer.from(launcher)), baseDir, workspace, instructionsFile, secretFile, instructionHash: policy.hash, instructionVersion: policy.version, phase: 'installed' });
+    const { files, links, ...metadata } = artifact;
+    this.store.set('chat-t3-runtime', { ...saved, ...metadata, entry, distribution: installedDistribution, manifestPath, endpoint, unit, unitPath, unitSha256: sha(Buffer.from(text)), executable, executableSha256: sha(Buffer.from(launcher)), baseDir, workspace, instructionsFile, secretFile, instructionHash: policy.hash, instructionVersion: policy.version, phase: 'installed' });
     await exec('systemctl', ['--user', 'start', unit]);
     for (let attempt = 0; attempt < 30; attempt++) {
       try {

@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, lstat, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -37,12 +37,20 @@ const run = (command, args, cwd) => new Promise((resolve, reject) => {
 await run('pnpm', ['--config.manage-package-manager-versions=false', '--config.package-manager-strict=false', '--filter', 't3...', 'install', '--frozen-lockfile', '--ignore-scripts'], directory);
 const server = join(directory, 'apps/server');
 await run(join(directory, 'node_modules/.bin/vp'), ['pack'], server);
-const entry = join(server, 'dist/bin.mjs');
 const sourceCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
 const sourceDirty = Boolean((await exec('git', ['status', '--porcelain'], { cwd: root })).stdout.trim());
-const distribution = join(server, 'dist');
-const files = {};
-for (const name of (await readdir(distribution, { recursive: true })).sort()) if ((await stat(join(distribution, name))).isFile()) files[name] = hash(await readFile(join(distribution, name)));
-const artifact = { distribution, files, distributionSha256: hash(Buffer.from(JSON.stringify(files))), product: 'Tot Chat', version: '0.4.0', entry, node: process.execPath, upstreamCommit: pin.commit, archiveSha256: pin.sha256, patchSha256: patchHash, entrySha256: hash(await readFile(entry)), lockSha256: hash(await readFile(join(directory, 'pnpm-lock.yaml'))), sourceCommit, sourceDirty, sourceDirectory: directory, platform: process.platform, arch: process.arch };
+const distribution = join(root, 'out/tot-chat-package', `${sourceCommit}-${patchHash.slice(0, 16)}`);
+try { await lstat(distribution); throw new Error('The exact runtime package already exists; preserve it and use its recorded artifact.'); }
+catch (error) { if (error.code !== 'ENOENT') throw error; }
+await run('pnpm', ['--config.manage-package-manager-versions=false', '--config.package-manager-strict=false', '--filter', 't3', 'deploy', '--prod', '--legacy', '--offline', '--frozen-lockfile', '--ignore-scripts', distribution], directory);
+await writeFile(join(distribution, 'LICENSE.upstream'), await readFile(join(vendor, 'LICENSE.upstream')));
+const files = {}, links = {};
+for (const name of (await readdir(distribution, { recursive: true })).sort()) {
+  const path = join(distribution, name), info = await lstat(path);
+  if (info.isFile()) files[name] = hash(await readFile(path));
+  else if (info.isSymbolicLink()) links[name] = await readlink(path);
+}
+const entry = join(distribution, 'dist/bin.mjs');
+const artifact = { product: 'Tot Chat', version: '0.4.0', distribution, files, links, distributionSha256: hash(Buffer.from(JSON.stringify({ files, links }))), entryRelative: 'dist/bin.mjs', entry, node: process.execPath, upstreamCommit: pin.commit, archiveSha256: pin.sha256, patchSha256: patchHash, entrySha256: hash(await readFile(entry)), lockSha256: hash(await readFile(join(directory, 'pnpm-lock.yaml'))), sourceCommit, sourceDirty, sourceDirectory: directory, platform: process.platform, arch: process.arch };
 await writeFile(join(root, 'out/tot-chat-artifact.json'), JSON.stringify(artifact, null, 2) + '\n');
-console.log(JSON.stringify(artifact, null, 2));
+console.log(JSON.stringify({ ...artifact, files: undefined, links: undefined, fileCount: Object.keys(files).length, linkCount: Object.keys(links).length }, null, 2));
