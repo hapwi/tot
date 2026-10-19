@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { CheckIcon, ChevronDownIcon, StarIcon } from 'lucide-react'
 
 import { post, providerName, type Provider, type TotState } from '@/lib/api'
@@ -81,9 +81,9 @@ function savedFavorites(models: { providerId: string; modelId: string }[] | null
   return models ?? []
 }
 
-function ModelPickerButton({ id, size, className, disabled, saving, known, driverKind, label }: { id?: string; size: 'sm' | 'default'; className?: string; disabled: boolean; saving: boolean; known: boolean; driverKind?: string | null; label: string }) {
+function ModelPickerButton({ id, size, className, disabled, saving, known, driverKind, label, ...triggerProps }: ComponentProps<typeof Button> & { size: 'sm' | 'default'; saving: boolean; known: boolean; driverKind?: string | null; label: string }) {
   return (
-    <Button type="button" id={id} variant="ghost" size={size} disabled={disabled} aria-label={`Model that leads Tot: ${label}`} className={cn('min-w-0 justify-start gap-1.5', className)}>
+    <Button {...triggerProps} type="button" id={id} variant="ghost" size={size} disabled={disabled} aria-label={`Model that leads Tot: ${label}`} className={cn('min-w-0 justify-start gap-1.5', className)}>
       {saving ? <Spinner /> : known && <ProviderIcon driverKind={driverKind} className="size-3.5" />}
       <span className="truncate">{label}</span>
       <ChevronDownIcon className="ml-auto opacity-60" />
@@ -231,7 +231,8 @@ function LegacyModelPicker({ onError, onChanged, locked, size = 'sm', className,
   }
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    // A turn that starts while the list is open locks the model, so the list closes with it.
+    <Popover open={open && !locked} onOpenChange={onOpenChange}>
       <ModelPickerTrigger locked={locked} trigger={trigger} />
       <PopoverContent
         align="start"

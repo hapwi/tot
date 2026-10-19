@@ -278,7 +278,7 @@ export type CoordinatorStatus = {
   requestedOptions?: { effort?: string; serviceTier?: string }
   catalog: { profileId: string; authenticated: boolean; models: { id: string; model: string; label?: string; isCustom?: boolean; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers: { id: string; name?: string }[] }[] } | null
   selection: { profileId: string; providerId?: string; modelId: string; effort: string; serviceTier: string; options?: ModelOptionValues; runtimeMode: string } | null
-  session: { id: string; epoch: string; state: string; instructionHash: string; nativeThreadId?: string | null; threadId?: string; environmentId?: string } | null
+  session: { id: string; epoch: string; state: string; activeWorkId?: string | null; activeRunId?: string | null; instructionHash: string; nativeThreadId?: string | null; threadId?: string; environmentId?: string } | null
   workerStream: { authenticated: boolean; state: { phase: string; reason?: string } }
   handoff: { epoch: string; phase: string; rollbackEpoch?: string } | null
   pending: { key: string; kind: 'permission' | 'question'; status: 'pending' | 'responding'; live: boolean; summary?: string; questions?: { id: string; question: string }[] }[]

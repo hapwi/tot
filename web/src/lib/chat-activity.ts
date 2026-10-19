@@ -30,3 +30,10 @@ const toolLabels: Record<string, string> = {
 export function chatActivityLabel(item: Activity) {
   return toolLabels[item.title.replaceAll('_', ' ').toLowerCase()] ?? item.title
 }
+
+/** T3 retires local dispatch when this exact submission is projected, even if HTTP is still pending. */
+export function chatSubmissionAcknowledged(id: string, works: readonly Work[], echoes: readonly ChatMessage[]) {
+  const work = works.find(work => work.id === id)
+  if (work && (work.run_id || work.error || ['completed', 'failed', 'interrupted', 'cancelled', 'blocked'].includes(work.status))) return true
+  return echoes.some(message => (message.localRequestId ?? message.id) === id && message.localDelivery === 'unconfirmed')
+}

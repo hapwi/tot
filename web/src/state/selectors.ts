@@ -76,7 +76,9 @@ export const useRequestMessage = (workId: string | null | undefined) => useStore
 export const useWorkList = () => useStoreSelector(state => state.work)
 export const useAssignments = () => useStoreSelector(state => state.work.filter(work => work.kind === 'assignment' && (!work.goalWorkId || work.goalWorkId === work.id)), arrayElementsEqual)
 export const useWork = (id: string | null | undefined) => useStoreSelector(state => id ? state.workById.get(id) : undefined)
-export const useHasActiveWork = () => useStoreSelector(state => state.work.some(hasLiveExecution))
+export const useHasActiveWork = () => useStoreSelector(state => state.meta?.coordinator?.backend === 'tot-t3'
+  ? Boolean(state.meta.coordinator.session && state.meta.coordinator.session.state !== 'idle')
+  : state.work.some(hasLiveExecution))
 export const useWorkSignature = () => useStoreSelector(state => state.workSignature)
 export const usePendingInputs = () => useStoreSelector(state => state.pendingInputs)
 export const usePullRequests = () => useStoreSelector(state => state.pullRequests)
@@ -106,21 +108,27 @@ export function useShellFrame() {
 const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
 
 /** One value drives both the header companion and the chat's working line. */
-export const useTotWorking = () => useStoreSelector(state => (['tot-provider', 'tot-t3'].includes(state.meta?.coordinator?.backend ?? '') || state.connected) && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
+export const useTotWorking = () => useStoreSelector(state => state.meta?.coordinator?.backend === 'tot-t3'
+  ? state.meta.coordinator.session?.state === 'running' && Boolean(state.meta.coordinator.session.activeRunId)
+  : (state.meta?.coordinator?.backend === 'tot-provider' || state.connected) && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
 
 /** What the composer needs from the store, as primitives: nothing in a streaming reply touches it. */
 export function useComposerGate() {
   return useStoreSelector(state => {
     const frame = state.meta ? setupStage({ ...state.meta, connection: state.connected ? state.meta.connection : null }) : 'connect'
-    const activeWork = state.work.find(hasLiveExecution)
-    const agent = state.agents?.agents.find(item => item.ownedByTot && item.runId)
+    // Tot Chat gates come only from its own native session; worker runs never drive Stop or the model lock.
+    const native = state.meta?.coordinator?.backend === 'tot-t3'
+    const chat = native ? state.meta?.coordinator?.session ?? null : null
+    const activeWork = native ? chat && state.work.find(work => work.id === chat.activeWorkId || Boolean(chat.activeRunId && work.run_id === chat.activeRunId)) : state.work.find(hasLiveExecution)
+    const agent = native ? undefined : state.agents?.agents.find(item => item.ownedByTot && item.runId)
     return {
       blocked: frame === 'connect' ? 'Connect T3 to start…' : frame === 'discover' ? 'Waiting for T3 discovery…' : frame === 'model' ? 'Choose a lead model to start…' : null,
       starting: !activeWork?.run_id && Boolean(chatActivityPhase(false, state.echoes, state.work)),
-      activeWorkId: activeWork?.id ?? null,
-      activeRunId: activeWork?.run_id ?? null,
+      activeWorkId: chat?.activeWorkId ?? activeWork?.id ?? null,
+      activeRunId: native ? chat?.activeRunId ?? null : activeWork?.run_id ?? null,
       agentThreadId: agent?.threadId ?? null,
       agentRunId: agent?.runId ?? null,
+      modelLocked: native ? Boolean(chat && chat.state !== 'idle') : Boolean(activeWork),
       reconcile: Boolean(activeWork) || state.work.some(work => work.error && !work.result),
       modelId: state.meta?.coordinator?.backend === 'tot-provider' ? state.meta.coordinator.selection?.modelId : state.meta?.selection?.modelId,
     }

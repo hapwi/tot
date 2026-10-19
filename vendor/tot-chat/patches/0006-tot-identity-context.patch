@@ -1,0 +1,86 @@
+--- a/apps/server/src/totChat.ts
++++ b/apps/server/src/totChat.ts
+@@ -8,3 +8,18 @@
+   if (!text.trim() || Buffer.byteLength(text) > 12000) throw new Error("Tot Chat instructions exceed their supported bound.");
+   return text;
+ }
++
++// Application entries survive catalog-owned collaboration modes on newer Codex models.
++export function totChatAdditionalContext(text: string): Record<string, { kind: "application"; value: string }> {
++  const chunks: string[] = [];
++  let chunk = "", bytes = 0;
++  for (const character of text) {
++    const size = Buffer.byteLength(character);
++    if (bytes + size > 1500) { chunks.push(chunk); chunk = ""; bytes = 0; }
++    chunk += character; bytes += size;
++  }
++  if (chunk) chunks.push(chunk);
++  return Object.fromEntries(chunks.map((value, index) => [
++    `tot_identity_${String(index + 1).padStart(2, "0")}`, { kind: "application" as const, value },
++  ]));
++}
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -1,4 +1,4 @@
+-import { totChatDeveloperInstructions } from "../../totChat.ts";
++import { totChatAdditionalContext, totChatDeveloperInstructions } from "../../totChat.ts";
+ import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
+ import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+ import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+@@ -760,7 +760,9 @@
+       ]),
+     );
+     const t3Context =
+-      !process.env.TOT_CHAT_GATEWAY_URL && input.hasT3Mcp === true
++      process.env.TOT_CHAT_GATEWAY_URL
++        ? totChatAdditionalContext(developerInstructions)
++        : input.hasT3Mcp === true
+         ? buildCodexAdditionalContext(
+             { model: input.modelSelection.model, reasoningEffort: effort ?? "medium" },
+             {
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -1,3 +1,5 @@
++import { createHash } from "node:crypto";
++import { totChatDeveloperInstructions } from "../../totChat.ts";
+ import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+ import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
+ import {
+@@ -1110,7 +1111,7 @@
+         } as ClaudeSdkSettings);
+   const options: ClaudeAgentSdkQueryOptions = {
+     model: compiledSelection.apiModelId,
+-    tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
++    tools: process.env.TOT_CHAT_GATEWAY_URL ? ["Read", "Glob", "Grep", "WebSearch", "WebFetch"] : claudeAgentSdkQueryToolsForSdk(selectedTools),
+     permissionMode:
+       (launchArgPermissionMode as PermissionMode | null | undefined) ??
+       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+@@ -1156,7 +1157,7 @@
+     systemPrompt: {
+       type: "preset" as const,
+       preset: "claude_code" as const,
+-      append:
++      append: process.env.TOT_CHAT_GATEWAY_URL ? totChatDeveloperInstructions(undefined) :
+         buildRuntimeInstructions({ harness: "Claude Code" }) +
+         (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
+     },
+@@ -1222,6 +1223,10 @@
+   if (session === undefined) {
+     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
+   }
++  if (process.env.TOT_CHAT_GATEWAY_URL) return {
++    allowedTools: ["mcp__tot__*"],
++    mcpServers: { tot: { type: "http", url: session.endpoint, headers: { Authorization: session.authorizationHeader }, timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS } },
++  };
+   const mcpAllowedTools = input.readOnlySandbox
+     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+@@ -8045,7 +8050,7 @@
+               ? {}
+               : { allowedTools: queryPolicy.allowedTools }),
+           });
+-          const queryPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides);
++          const queryPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides) + (process.env.TOT_CHAT_GATEWAY_URL ? createHash("sha256").update(totChatDeveloperInstructions(undefined)).digest("hex") : "");
+           const compiledSelection = compileClaudeModelSelection(turnInput.modelSelection);
+           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
+           const existing = yield* Ref.get(queryContext);

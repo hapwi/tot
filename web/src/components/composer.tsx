@@ -1,10 +1,11 @@
 import { machineStorageKey } from '@/lib/machines'
+import { chatSubmissionAcknowledged } from '@/lib/chat-activity'
 import { probe } from '@/lib/profile-probe'
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from 'lucide-react'
 
 import { post, type ReplyScope, type Photo } from '@/lib/api'
-import { useComposerGate, useMeta } from '@/state/selectors'
+import { useComposerGate, useMeta, useStoreSelector } from '@/state/selectors'
 import { useTotStore } from '@/state/tot-store'
 import { useStableCallback } from '@/hooks/use-stable-callback'
 import { cn } from '@/lib/utils'
@@ -216,8 +217,9 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const PHOTOS_KEY = machineStorageKey('tot:draftPhotos')
   const REQUEST_SNAPSHOT_KEY = machineStorageKey('tot:requestSnapshot')
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '')
-  const [sending, setSending] = useState(false)
-  const submitting = useRef(false)
+  const [dispatchId, setDispatchId] = useState<string | null>(null)
+  const sending = useStoreSelector(state => dispatchId !== null && !chatSubmissionAcknowledged(dispatchId, state.work, state.echoes))
+  const submitting = useRef<string | boolean>(false)
   const stopPending = useRef(false)
   const [submission] = useState(() => ({ current: readRequestSnapshot(REQUEST_SNAPSHOT_KEY) }))
   const [stopping, setStopping] = useState(false)
@@ -381,9 +383,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const clearReplyRef = useRef(onClearReply)
   useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
   const confirmSubmission = useStableCallback(() => {
+    const { messages, echoes, work } = store.getState()
+    if (typeof submitting.current === 'string' && chatSubmissionAcknowledged(submitting.current, work, echoes)) submitting.current = false
     const entry = submission.current
     if (!entry) return
-    const { messages, echoes } = store.getState()
     const confirmed = (message: (typeof messages)[number]) => message.localDelivery !== 'sending' && message.localDelivery !== 'unconfirmed' && matchesOutgoingMessage(entry, message)
     if (!messages.some(confirmed) && !echoes.some(confirmed)) return
     submission.current = null
@@ -407,10 +410,13 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     event?.preventDefault()
     if (!canSend || submitting.current) return
     submitting.current = true
-    setSending(true)
+    let sentId: string | null = null
     try {
       await sendMessage({ text: draft, photos: photos.map(item => item.photo!), replyTo: replyScopeFor(replyTo), goalWorkId: replyTo?.goalWorkId }, entry => {
         submission.current = entry
+        sentId = entry.id
+        submitting.current = entry.id
+        setDispatchId(entry.id)
         localStorage.setItem(REQUEST_KEY, entry.id)
         localStorage.setItem(REQUEST_REPLY_KEY, JSON.stringify(entry.replyTo))
         localStorage.setItem(REQUEST_SNAPSHOT_KEY, JSON.stringify(entry))
@@ -421,10 +427,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       })
       onSent()
     } catch (e) {
+      setDispatchId(current => current === sentId ? null : current)
       onError(e instanceof Error ? e.message : 'The message was not sent.')
     } finally {
-      setSending(false)
-      submitting.current = false
+      if (submitting.current === true || submitting.current === sentId) submitting.current = false
     }
   }
 
@@ -452,7 +458,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     }
   }
 
-  const locked = composerLock(Boolean(gate.activeWorkId))
+  const locked = composerLock(gate.modelLocked || sending)
   const placeholder = composerPlaceholder(blocked, name)
   const notice = composerNotice(overBudget)
   const retry = (id: string) => { setAttachments(photoRef.current.map(item => item.id === id ? { ...item, error: undefined } : item)); void uploadPending() }

@@ -253,8 +253,13 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (finished) {
       this.event(session, input, 'terminal', { runId: run.id, status: run.status }, `${session.id}:${run.id}:terminal`);
       const workers = this.store.get(`workers:${workId}`, []);
-      if (workers.length && run.status === 'completed') this.update(workId, { status: 'waiting_for_workers' });
-      else finishQueuedWork(this.store, workId, run.status, work.result ?? '');
+      const savedOutcome = this.store.get(`provider-outcome:${workId}`);
+      const outcome = savedOutcome?.source?.runId === run.id && (savedOutcome.status !== 'completed' || workers.every(worker => terminal.has(worker.status))) ? savedOutcome : null;
+      if (workers.length && run.status === 'completed' && !outcome) this.update(workId, { status: 'waiting_for_workers' });
+      else {
+        finishQueuedWork(this.store, workId, run.status, outcome ? `<tot-outcome work-id="${workId}" status="${outcome.status}">${outcome.evidence}</tot-outcome>` : work.result ?? '');
+        if (outcome && run.status === 'completed') this.update(workId, { status: outcome.status });
+      }
       if (session.activeInputId === input.id || session.activeRunId === run.id) this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : this.blockingPending().length ? 'waiting' : 'idle', activeInputId: null, activeRunId: null });
       queueMicrotask(() => this.recover());
     } else {
@@ -509,11 +514,14 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       }
       else return reply(200, { jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Unsupported Tot Chat tool method.' } });
       return reply(200, { jsonrpc: '2.0', id: body.id, result });
-    } catch { return reply(200, { jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text: 'Tot Chat rejected this tool operation. Inspect its exact source, pending state and saved route receipt before retrying.' }] } }); }
+    } catch (error) {
+      const message = String(error.message ?? 'Tot Chat rejected this tool operation.').split(/\r?\n/)[0].replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, '[redacted]').slice(0, 1000);
+      return reply(200, { jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text: message }] } });
+    }
   }
   view() {
     const session = this.session();
-    return { backend: 'tot-t3', providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
+    return { backend: 'tot-t3', providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
   }
   close() { this.closed = true; this.rpc.close(); }
 }

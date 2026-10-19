@@ -2,6 +2,13 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Strengthen Tot's identity, model awareness, project-routing and completion instructions. Deliver bounded application context to newer Codex models, and give Claude the same Tot identity and scoped tools while keeping project execution in regular T3.
+- Preserve durable preferences from steering messages with their exact user-message evidence. Apply verified project outcome assessments when native runs finish, and return bounded, credential-redacted tool failure reasons to Tot.
+
+- Forward the model-picker popup trigger’s click handlers and ref to its real button so the model menu opens. Keep model locks tied to Tot’s own thread state and close the menu when a turn locks selection. Never fall back to project-worker controls while the Tot session is loading.
+
+- Retire the composer’s local send state when that exact message or steer receives a native run acknowledgement, independently of the HTTP response. Keep submission busy through the receipt-to-run gap, and derive working/Stop controls from Tot’s own active thread instead of unrelated worker activity.
+
 - Read worker activity with T3’s supported thread-read arguments and filter the returned items to the accepted run, instead of sending an unsupported runId argument.
 
 - Keep ordinary chat turns out of assignment links, lists and project activity. Show assignments only for recorded project goals or accepted worker work, with related corrections grouped under their existing goal.
