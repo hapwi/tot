@@ -31,6 +31,8 @@ try {
   if (service !== 'inactive') throw new Error('Tot must remain stopped until the acknowledged source releases.');
   let activated = false;
   for (let attempt = 0; attempt < 120; attempt++) {
+    if ((await exec('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim() !== commit || (await exec('git', ['status', '--porcelain'], { cwd: root })).stdout.trim()) throw new Error('The source changed while waiting; prepare a new exact-source continuation.');
+    if (store.get('chat-t3-runtime')?.sourceCommit !== commit) throw new Error('The installed Tot Chat backend is from another source commit.');
     const current = store.get('chat-handoff');
     if (current?.epoch !== plan.epoch || !['acknowledged', 'activation-blocked'].includes(current.phase)) throw new Error('The exact migration epoch or source acknowledgement changed.');
     try {

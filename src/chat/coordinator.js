@@ -116,7 +116,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
         this.store.set('chat-connection-error', 'Tot Chat disconnected. Its accepted message IDs and stream cursor are retained.'); this.notify(['connection']);
       });
     }
-    if (!this.synchronized || session.activeInputId || this.dispatches.size || session.state !== 'idle' || this.pending().length) return;
+    if (session.nativeChildGate || !this.synchronized || session.activeInputId || this.dispatches.size || session.state !== 'idle' || this.pending().length) return;
     const work = this.store.all('work', "status='queued' ORDER BY created_at,rowid").find(work => this.owns(work) && !this.store.get(`stop:${work.id}`) && this.store.get(`work-kind:${work.id}`) !== 'provider-control');
     if (work) void this.dispatch(work).catch(() => {});
   }
@@ -158,12 +158,14 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.transaction(() => {
       if (item.kind === 'snapshot') {
         if (item.projection?.thread?.id !== session.threadId) throw new Error('Tot Chat snapshot identity changed.');
+        this.receiveNativeChildren(item.projection.subagents ?? []);
         for (const run of item.projection.runs ?? []) this.receiveRun(run);
         for (const message of item.projection.messages ?? []) this.receiveMessage(message);
         for (const request of item.projection.runtimeRequests ?? []) this.receiveRequest(request);
         for (const turnItem of item.projection.turnItems ?? []) this.receiveActivity(turnItem, sequence);
       } else {
         const event = item.event;
+        if (event?.type === 'subagent.updated') this.receiveNativeChildren([event.payload]);
         if (event?.type === 'run.created' || event?.type === 'run.updated') this.receiveRun(event.payload);
         if (event?.type === 'message.updated') this.receiveMessage(event.payload);
         if (event?.type === 'runtime-request.updated') this.receiveRequest(event.payload);
@@ -172,6 +174,12 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       this.store.set(`chat-cursor:${session.id}`, sequence);
     });
     this.notify();
+  }
+  receiveNativeChildren(children) {
+    const session = this.session();
+    for (const child of children) if (child.origin === 'provider_native') this.store.set(`chat-native-child:${session.id}:${child.id}`, { id: child.id, environmentId: session.environmentId, threadId: session.threadId, runId: child.runId, status: child.status });
+    const active = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE ?").all(`chat-native-child:${session.id}:%`).map(row => JSON.parse(row.value)).filter(child => !['completed', 'failed', 'cancelled', 'interrupted'].includes(child.status));
+    if (active.length) this.saveSession({ ...this.session(), nativeChildGate: true, state: 'unverified' });
   }
   receiveRun(run) {
     const session = this.session(), workId = this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`), work = workId && this.work(workId);
@@ -190,9 +198,9 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       const workers = this.store.get(`workers:${workId}`, []);
       if (workers.length && run.status === 'completed') this.update(workId, { status: 'waiting_for_workers' });
       else finishQueuedWork(this.store, workId, run.status, work.result ?? '');
-      if (session.activeInputId === input.id) this.saveSession({ ...session, state: this.pending().length ? 'waiting' : 'idle', activeInputId: null, activeRunId: null });
+      if (session.activeInputId === input.id) this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : this.pending().length ? 'waiting' : 'idle', activeInputId: null, activeRunId: null });
       queueMicrotask(() => this.recover());
-    } else this.saveSession({ ...session, state: run.status === 'waiting' ? 'waiting' : 'running', activeInputId: input.id, activeRunId: run.id });
+    } else this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : run.status === 'waiting' ? 'waiting' : 'running', activeInputId: input.id, activeRunId: run.id });
   }
   receiveMessage(message) {
     const session = this.session();
@@ -316,7 +324,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     const source = this.work(sourceWorkId), target = this.work(workId), binding = this.store.get(`work-source:${sourceWorkId}`);
     const assertCurrent = () => {
       const current = this.store.get(`work-source:${sourceWorkId}`), session = this.session(binding?.sessionId);
-      if (!source || !target || !this.active() || binding?.backend !== 'tot-t3' || hash(current) !== hash(binding) || session?.environmentId !== binding.environmentId || session.threadId !== binding.threadId || session.activeRunId !== coordinatorRunId || binding.runId !== coordinatorRunId || session.state !== 'running' || !this.synchronized || this.store.get(`stop:${workId}`) || this.store.get(`stop:${sourceWorkId}`) || this.store.get(`stopped-run:${coordinatorRunId}`)) throw new Error('The Tot Chat source is no longer the exact active environment/thread/run.');
+      if (!source || !target || !this.active() || binding?.backend !== 'tot-t3' || hash(current) !== hash(binding) || session?.environmentId !== binding.environmentId || session.threadId !== binding.threadId || session.activeRunId !== coordinatorRunId || binding.runId !== coordinatorRunId || session.state !== 'running' || session.nativeChildGate || !this.synchronized || this.store.get(`stop:${workId}`) || this.store.get(`stop:${sourceWorkId}`) || this.store.get(`stopped-run:${coordinatorRunId}`)) throw new Error('The Tot Chat source is no longer the exact active environment/thread/run.');
       if (workId !== sourceWorkId) {
         const transfer = this.store.get(`runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`);
         if (transfer?.phase !== 'active' || transfer.to?.sessionId !== session.id || !transfer.workIds.includes(workId) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(target.status)) throw new Error('This retained outcome has no current Tot Chat ownership transfer.');
