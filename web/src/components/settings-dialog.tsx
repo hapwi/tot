@@ -1,3 +1,4 @@
+import { HostConnections } from '@/components/host-connections'
 import { TotChatSettings } from '@/components/tot-chat-settings'
 import { ProviderCoordinatorSettings } from '@/components/provider-coordinator-settings'
 import { useEffect, useRef, useState } from 'react'
@@ -96,7 +97,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, 
             <TabsTrigger value="tot">Companion</TabsTrigger>
             <TabsTrigger value="instructions">Preferences</TabsTrigger>
             <TabsTrigger value="model">Model</TabsTrigger>
-            <TabsTrigger value="connection">Connection</TabsTrigger>
+            <TabsTrigger value="connection">Connections</TabsTrigger>
           </TabsList>
           <TabsContent value="tot" className="flex min-h-0 flex-col">
             <PreferencesForm draft={draft} change={change} save={save} nameValid={nameValid} hapstack={state.hapstack} onError={onError} />
@@ -147,6 +148,8 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, 
           </TabsContent>
           <TabsContent value="connection" className="overflow-y-auto px-6 py-5">
             <FieldGroup>
+              <HostConnections onError={onError} />
+              <Separator />
               <TotChatSettings onError={onError} refresh={refresh} />
               <Separator />
               <FieldLegend variant="label">T3 Code project workers</FieldLegend>

@@ -12,7 +12,7 @@ import { sourceIdentity } from './source-identity.js';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { workbenchCapabilities, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
 import { StateProjector, StateFeed, pageLimit } from './state-feed.js';
@@ -123,6 +123,8 @@ const server = createServer(async (req, res) => {
     }
     const access = url.pathname.startsWith('/api/') || url.pathname.startsWith('/pairing/') ? await pairing.guard(req, res, url) : { device: null };
     if (!access) return;
+    const hostControls = !access.device && [new URL(origin).host, `localhost:${port}`].includes(req.headers.host) && (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    if (req.method === 'GET' && url.pathname === '/api/machines') return json(res, 200, { ...pairing.list(), host: { name: hostname(), platform: process.platform, endpoint: publicOrigin, execution: 'host', canManageDevices: hostControls }, chatEnvironmentId: store.get('chat-t3-runtime')?.environmentId ?? null, workerEnvironmentId: t3.connection()?.environmentId ?? null });
     if (req.method === 'POST') {
       if ((!access.device && !allowedOrigins.has(req.headers.origin)) || req.headers['x-tot-request'] !== '1') return json(res, 403, { error: 'Open Tot at its configured address to perform this action.' });
       if (url.pathname === '/api/photos') {
@@ -132,6 +134,10 @@ const server = createServer(async (req, res) => {
         return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers), provider.active() ? provider.session()?.id : null));
       }
       const input = await body(req);
+      if (url.pathname === '/api/machines/invite' || url.pathname === '/api/machines/revoke') {
+        if (!hostControls) return json(res, 403, { error: 'Approve or revoke other devices from Tot on the Linux host at its loopback address.' });
+        return json(res, 200, url.pathname.endsWith('/invite') ? pairing.approve(input) : pairing.revoke(input.deviceId));
+      }
       if (url.pathname === '/api/pending-input/answer') return json(res, 200, await pendingInputs.respond(input));
       if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id, provider.active() ? provider.session()?.id : null); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/connect') return json(res, 200, await t3.beginAuth(input.endpoint, `${access.device ? publicOrigin : req.headers.origin}/auth/callback`));

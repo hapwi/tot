@@ -90,7 +90,7 @@ export class StateProjector {
         const { projectId, projectTitle, ...selection } = saved ?? {};
         const discovery = source.catalog();
         const model = discovery?.providers.find(p => p.providerInstanceId === saved?.providerId)?.models.find(m => m.id === saved?.modelId);
-        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion, ...this.serviceIdentity }, coordinator: this.provider ? { ...this.provider.view(), workerStream: this.workerStream.view() } : null, coordinatorPolicy: this.engine.policy(), runtime: this.t3.roles?.view() ?? null,
+        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion, ...this.serviceIdentity }, coordinator: this.provider ? { ...this.provider.view(), workerStream: this.workerStream.view() } : null, coordinatorPolicy: this.provider?.active() ? { hash: this.provider.view().policy?.hash ?? this.provider.session()?.instructionHash, reminderHash: null } : this.engine.policy(), runtime: this.t3.roles?.view() ?? null,
           connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label, version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
           connectionError: store.get('connectionError'), selection: saved ? { ...selection, options: saved.options ?? (model ? modelOptions(model) : {}), runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null,
           local: typeof this.local === 'function' ? this.local() : this.local, t3PublicEndpoint: this.t3PublicEndpoint, dataDir: this.dataDir });

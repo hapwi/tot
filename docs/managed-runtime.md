@@ -2,7 +2,7 @@
 
 Tot 0.4.0 is Unreleased. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
-The same Linux Tot service and data serve web, phone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. The Mac client remains a remote client.
+The same Linux Tot service and data serve web, phone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. The Mac client remains a remote client. Settings → Connections shows the Linux host and private address, paired client access and host-only invitation/revocation controls. Direct private HTTPS access uses that same host; separately hosted web clients reuse the existing one-use connection-file pairing flow.
 
 ## Build and provision
 

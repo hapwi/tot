@@ -83,8 +83,10 @@ export class Connections {
     };
     const runtime = this.store.get('managed-runtime');
     const migration = this.store.get('runtime-migration');
-    return { coordinatorRole: this.current().role, worker: describe(this.worker), coordinator: describe(this.current()), managed: describe(this.managed),
-      runtime: runtime ? { version: runtime.version, environmentId: runtime.environmentId, endpoint: runtime.endpoint, unit: runtime.unit, phase: runtime.phase, error: runtime.error } : null,
+    const chat = this.store.get('coordinator-backend') === 'tot-t3' ? this.store.get('chat-t3-runtime') : null;
+    const auth = chat && this.store.get('chat-t3-auth');
+    return { coordinatorRole: chat ? 'tot-chat' : this.current().role, worker: describe(this.worker), coordinator: chat ? { environmentId: chat.environmentId, endpoint: chat.endpoint, version: chat.version, label: 'Tot Chat', expiresAt: auth?.expiresAt ?? 0, authorized: Boolean(auth?.environmentId === chat.environmentId && auth.expiresAt > Date.now()), scope: auth?.scopes.join(' ') ?? '' } : describe(this.current()), managed: describe(this.managed),
+      runtime: chat ? { version: chat.version, environmentId: chat.environmentId, endpoint: chat.endpoint, unit: chat.unit, phase: chat.phase } : runtime ? { version: runtime.version, environmentId: runtime.environmentId, endpoint: runtime.endpoint, unit: runtime.unit, phase: runtime.phase, error: runtime.error } : null,
       managedCatalog: this.managed.catalog(), managedSelection: this.store.get(this.managed.selectionKey),
       migration: migration ? { epoch: migration.epoch, phase: migration.phase, direction: migration.direction, error: migration.error, handoff: migration.handoff ? { phase: migration.handoff.phase, threadId: migration.handoff.threadId, runId: migration.handoff.runId, messageId: migration.handoff.messageId } : null, acknowledgedAt: migration.acknowledgedAt, activatedAt: migration.activatedAt } : null };
   }

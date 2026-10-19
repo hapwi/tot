@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
-function MachineControls({ onDone }: { onDone?: () => void }) {
+export function MachineControls({ onDone }: { onDone?: () => void }) {
   const [deviceLabel, setDeviceLabel] = useState('This browser')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

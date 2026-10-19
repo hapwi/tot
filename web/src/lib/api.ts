@@ -239,7 +239,7 @@ export type TotState = {
   service?: { version: string; sourceCommit?: string | null; sourceDigest?: string }
   coordinator?: CoordinatorStatus | null
   runtime?: {
-    coordinatorRole: 'worker' | 'managed'
+    coordinatorRole: 'worker' | 'managed' | 'tot-chat'
     worker: Connection
     coordinator: Connection
     managed: Connection
