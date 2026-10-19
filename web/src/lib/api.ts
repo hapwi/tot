@@ -281,7 +281,7 @@ export type CoordinatorStatus = {
   requestedLegacySelection?: Selection | null
   config: { version: string; profileId: string } | null
   requestedOptions?: { effort?: string; serviceTier?: string }
-  catalog: { profileId: string; authenticated: boolean; models: { id: string; model: string; label?: string; isCustom?: boolean; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers: { id: string; name?: string }[] }[] } | null
+  catalog: { hostSetupNotice?: string | null; profileId: string; authenticated: boolean; models: { id: string; model: string; label?: string; isCustom?: boolean; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers: { id: string; name?: string }[] }[] } | null
   selection: { profileId: string; providerId?: string; modelId: string; effort: string; serviceTier: string; options?: ModelOptionValues; runtimeMode: string } | null
   session: { id: string; epoch: string; state: string; activeWorkId?: string | null; activeRunId?: string | null; instructionHash: string; nativeThreadId?: string | null; threadId?: string; environmentId?: string } | null
   workerStream: { authenticated: boolean; state: { phase: string; reason?: string } }

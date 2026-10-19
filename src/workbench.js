@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { request } from 'node:http';
 import { createHash } from 'node:crypto';
+import { localWorkerConnection } from './provider/host-source.js';
 const exec = promisify(execFile);
 const MAX_TEXT = 1024 * 1024;
 const MAX_IMAGE = 16 * 1024 * 1024;
@@ -26,6 +27,7 @@ export function relativePath(value = '') {
 function authorizedProject(store, projectId) {
   const connection = store.get('connection'), discovery = store.get('discovery');
   if (!connection || discovery?.environmentId !== connection.environmentId) fail('Refresh the T3 connection before browsing project files.', 403);
+  if (!localWorkerConnection(connection)) fail('Project files and Git views require T3 on the Tot host. Remote T3 filesystem paths are unavailable here.', 403);
   const project = discovery.projects?.find(project => project.id === projectId);
   if (!project?.workspaceRoot || !isAbsolute(project.workspaceRoot)) fail('This project has no authorized local root.', 403);
   return project;

@@ -543,6 +543,7 @@ export class ProviderCoordinator {
     const session = this.session(sessionId), input = session?.activeInputId && this.store.get(`provider-input:${session.activeInputId}`), work = input && this.work(input.workId);
     const binding = work && { workId: input.assignmentWorkId ?? work.id, sourceWorkId: work.id, coordinatorRunId: work.run_id };
     if (!binding) throw new Error('There is no accepted live input for this tool.');
+    if ((name === 'tot_record_shipment' || name === 'tot_context' && args.kind === 'work') && (args.workId ?? binding.workId) === binding.workId) binding.completedOutcome = true;
     this.source(binding).assertCurrent();
     if (name === 'tot_chat_handoff_ack') {
       if (!this.chatHandoff || this.store.get(`work-source:${binding.sourceWorkId}`)?.backend !== 'tot-provider') throw new Error('Only the exact original Tot provider source can acknowledge its pending migration.');
@@ -550,6 +551,7 @@ export class ProviderCoordinator {
     }
     if (name === 'tot_show_results') return showResultCards(this.store, this.worker, work.id, args);
     if (name === 'tot_record_shipment') {
+      if (args.workId !== binding.workId) throw new Error('Record shipment only for this exact accepted assignment.');
       const release = await recordRelease(this.store, this.worker, args);
       this.source(binding).assertCurrent();
       const settlement = this.shipmentSettlement ? await this.shipmentSettlement.reconcile(release.id) : [];

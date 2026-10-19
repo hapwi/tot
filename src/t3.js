@@ -18,7 +18,7 @@ export function validateEndpoint(input, allowedPublicEndpoint = process.env.TOT_
   const url = new URL(input);
   if (allowedPublicEndpoint && url.origin === allowedPublicEndpoint && url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/') return url.origin;
   if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.protocol !== 'http:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
-    throw new Error('This local version connects to a loopback HTTP T3 server, for example http://127.0.0.1:3773.');
+    throw new Error('Use a loopback HTTP T3 origin on the Tot host, or ask the host owner to configure your exact HTTPS T3 origin with TOT_T3_PUBLIC_ENDPOINT.');
   }
   return url.origin;
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 0.4.0-alpha.2
+
+- Remove personal host defaults and onboarding examples. Keep provider execution settings on a verified host, explain one-time Tot host provisioning, and derive the chat gateway from the configured Tot port. Authorized clients reuse the host's conversation and T3 connection.
+- Paint the saved or system theme before the app loads and use matching dark or light PWA launch metadata. Installed PWAs may need to refresh their cached OS launch metadata.
+- Keep verified completion ownership available for shipment receipt recording and exact work inspection in the same live Tot Chat control run. Preserve mutation, stop, environment and settlement guards.
+
 ## 0.4.0-alpha.1 - 2026-10-19
 
 Delivered through [PR #1](https://github.com/hapwi/tot/pull/1) at `df98eb5a5964d701f380b37dc8479ebb8f61f6d8`. The held README redesign and demo assets are excluded.

@@ -2,14 +2,14 @@
 
 Tot's Vercel project serves static React assets. Your running Tot service owns memory, projects, messages, settings, T3 OAuth, and provider access. There is no cloud application backend or tenant database.
 
-The current frontend is `https://tot-pi.vercel.app` in Vercel project `hapwi/tot`. The current approved backend remains the private `https://haplinux.taild451ec.ts.net` route. The browser's machine must have access to that private network. No Funnel, public backend listener, domain purchase, or T3 relay credential is part of this setup.
+Choose the static frontend's HTTPS origin and configure the Tot host's private HTTPS origin with `TOT_PUBLIC_ORIGIN`. The browser's machine must have access to that private network. No Funnel, public backend listener, domain purchase, or T3 relay credential is part of this setup.
 
 ## Approve a browser
 
-Run this on the Tot host after activating the pairing-enabled service. Set `TOT_DATA_DIR` if the service uses a non-default directory. The local control socket belongs to that running Tot instance.
+Replace the example HTTPS origins with your configured host and frontend origins. Run this on the Tot host after activating the pairing-enabled service. Set `TOT_DATA_DIR` if the service uses a non-default directory. The local control socket belongs to that running Tot instance.
 
 ```sh
-node scripts/pair-machine.mjs grant --origin https://tot-pi.vercel.app --label Haplinux --access control --out /tmp/tot-browser-invitation.json
+node scripts/pair-machine.mjs grant --origin https://tot-client.example --label "My browser" --access control --out /tmp/tot-browser-invitation.json
 ```
 
 The output file is private, expires after five minutes, and works once. Select it under **Add a machine with its private invitation** on the website. Never paste the file contents into chat or logs. Delete the file after pairing. The code does not appear in a URL or console output.
@@ -27,7 +27,7 @@ node scripts/pair-machine.mjs revoke --device '<device-id>'
 
 ## Keep T3 approval on the host
 
-The existing local Tot service reuses its own authorized T3 MCP connection. The hosted browser never receives the T3 credential. New or renewed T3 authorization uses a callback at the configured Tot backend origin. Complete approval in the separate T3 browser page, then refresh the connection in Tot. Existing provider login and installation stay in T3.
+The existing local Tot service reuses its own authorized T3 MCP connection. The hosted browser never receives the T3 credential. New or renewed T3 authorization uses a callback at the configured Tot backend origin. Complete approval in the separate T3 browser page, then refresh the connection in Tot. Project-worker providers stay in regular T3. Configure and authenticate Tot Chat providers once on the Tot Linux host as described in [host provisioning](managed-runtime.md). Client devices need no provider installation or login.
 
 The current implementation uses the existing exact `TOT_PUBLIC_ORIGIN` and `TOT_T3_PUBLIC_ENDPOINT` settings. Do not add the hosted website to `TOT_ALLOWED_ORIGINS`. Hosted-origin authority comes from a local invitation and device grant, not the legacy local-interface allowlist. The listener stays on loopback behind the existing private HTTPS proxy.
 
@@ -50,7 +50,7 @@ The frontend origin is trusted with the device token and data it displays. Token
 
 ```sh
 node --test test/pairing.test.js
-node --no-warnings scripts/verify-pairing-live.mjs https://haplinux.taild451ec.ts.net
+node --no-warnings scripts/verify-pairing-live.mjs https://tot-host.example https://tot-client.example
 ```
 
 The first check starts two isolated real Tot processes and tests authorization, separate state, media, writes, and stream revocation. The second creates a disposable local read-only pairing facade and uses the existing private HTTPS Tot API for state, a fresh T3 read, and SSE. It never extracts a T3 token or sends work. It removes its separate data directory when finished.

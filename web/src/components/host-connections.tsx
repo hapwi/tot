@@ -35,10 +35,10 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   }
   return <FieldSet>
     <FieldLegend variant="label">Your Tot host</FieldLegend>
-    <FieldDescription>Tot Chat and project work run on your Linux computer. Your Mac, phone and other browsers are remote clients; they do not run a second backend or move work to that device.</FieldDescription>
+    <FieldDescription>Tot Chat runs on your configured Linux host. Project workers run in your separately connected T3 instance. Your other devices share this host's conversation, provider setup and T3 authorization.</FieldDescription>
     {data && <>
       <p className="text-sm font-medium">{data.host.name} · {data.host.platform}</p>
-      <Field><FieldLabel>Remote address</FieldLabel><Input readOnly value={data.host.endpoint} onFocus={event => event.target.select()} /><FieldDescription>With Tailscale connected, open this address on another device or enter it in the Mac app's Connection window. This uses the same Linux chat, history and work.</FieldDescription></Field>
+      <Field><FieldLabel>Remote address</FieldLabel><Input readOnly value={data.host.endpoint} onFocus={event => event.target.select()} /><FieldDescription>Open this address from an authorized device on the host's private network, or enter it in the desktop Connection window. A loopback address requires the host owner to configure private HTTPS access first.</FieldDescription></Field>
       <p className="break-all text-xs text-muted-foreground">Tot instance {data.instanceId}</p>
       {data.devices.length > 0 && <Field>
         <FieldLabel>Paired clients</FieldLabel>

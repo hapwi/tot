@@ -3,7 +3,8 @@ import { version } from '../version.js';
 import { writeSessionInstructions } from './session-instructions.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
+import { localProviderDirectory } from '../provider/host-source.js';
 import { ProviderCoordinator, coordinatorTools } from '../provider/coordinator.js';
 import { providerInstructions } from '../provider/instructions.js';
 import { pendingPhotos } from '../photos.js';
@@ -48,15 +49,19 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.discovery = (async () => {
       let config = await this.rpc.config();
       let sourceError = null;
+      let hostSetupNotice = null;
       // T3 is the provider-settings source. Reuse its public instance configuration
       // and native settings mutation, rather than asking for another Tot setup.
       // Provider logins stay in their existing CLI homes; redacted secrets cannot
       // be transferred through this public interface.
       if (this.stream?.view().authenticated) try {
         const source = await this.stream.providerConfig();
+        const directory = await localProviderDirectory(source, this.worker.connection());
+        if (!directory) hostSetupNotice = 'T3 provider execution settings belong to a separate or unverified host. Configure and authenticate Tot Chat providers once on the Tot Linux host. The remote T3 API does not provision this runtime or export provider credentials. All authorized clients share the host setup.';
         const supported = new Set(config.providers.map(provider => provider.driver));
         const unavailable = [];
         for (const [instanceId, instance] of Object.entries(source.settings?.providerInstances ?? {})) {
+          if (!directory) continue;
           if (!supported.has(instance.driver)) { if (instance.enabled !== false) unavailable.push(instanceId); continue; }
           const redacted = value => value && typeof value === 'object' && Object.entries(value).some(([key, item]) => (/redacted$/i.test(key) && item === true) || redacted(item));
           if (redacted(instance)) { if (instance.enabled !== false) unavailable.push(instanceId); continue; }
@@ -72,18 +77,17 @@ export class T3ChatCoordinator extends ProviderCoordinator {
         // A same-host T3 source can share its native persistent provider-account
         // binding. Verify the public environment identity on disk, never copy keys
         // or share the server's own OAuth/session authorization store.
-        if (source.keybindingsConfigPath && isAbsolute(source.keybindingsConfigPath)) try {
-          const directory = dirname(source.keybindingsConfigPath);
-          if ((await readFile(join(directory, 'environment-id'), 'utf8')).trim() === source.environment.environmentId) credentialsDirectory = await realpath(join(directory, 'secrets'));
+        if (directory) try {
+          credentialsDirectory = await realpath(join(directory, 'secrets'));
         } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        this.store.set('chat-provider-source', { environmentId: source.environment.environmentId, checkedAt: now(), unavailable, credentialsDirectory });
-        if (unavailable.length) sourceError = `T3 provider settings could not be reused for: ${unavailable.join(', ')}. Their driver or redacted credentials are unavailable to this runtime.`;
+        this.store.set('chat-provider-source', { environmentId: source.environment.environmentId, checkedAt: now(), local: Boolean(directory), unavailable, credentialsDirectory });
+        if (unavailable.length) hostSetupNotice = `Configure these providers once on the Tot host: ${unavailable.join(', ')}. Their driver or redacted credentials cannot be imported from T3. All authorized clients share the host setup.`;
       } catch (error) {
         // The worker connection must not disable Tot's already configured chat.
         // Return the actual native catalog and surface the source refresh failure.
         sourceError = `Could not refresh T3 provider settings: ${error.message}`;
       }
-      const catalog = { environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers: config.providers, sourceError };
+      const catalog = { environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers: config.providers, sourceError, hostSetupNotice };
       this.store.set('chat-catalog', catalog); this.notify(['connection']); return catalog;
     })().finally(() => { this.discovery = null; });
     return this.discovery;
@@ -585,18 +589,22 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.set(`stop:${work.id}`, { ...this.store.get(`stop:${work.id}`), completed: true });
     this.update(id, { status: 'interrupted' }); this.update(work.id, { status: 'interrupted' });
   }
-  source({ workId, coordinatorRunId, sourceWorkId = workId }) {
+  source({ workId, coordinatorRunId, sourceWorkId = workId, completedOutcome = false }) {
     const source = this.work(sourceWorkId), target = this.work(workId), binding = this.store.get(`work-source:${sourceWorkId}`);
     const assertCurrent = () => {
       const current = this.store.get(`work-source:${sourceWorkId}`), session = this.session(binding?.sessionId);
-      if (!source || !target || !this.active() || binding?.backend !== 'tot-t3' || hash(current) !== hash(binding) || session?.environmentId !== binding.environmentId || session.threadId !== binding.threadId || session.activeRunId !== coordinatorRunId || binding.runId !== coordinatorRunId || session.state !== 'running' || session.nativeChildGate || !this.synchronized || this.store.get(`stop:${workId}`) || this.store.get(`stop:${sourceWorkId}`) || this.store.get(`stopped-run:${coordinatorRunId}`)) throw new Error('The Tot Chat source is no longer the exact active environment/thread/run.');
+      const currentTarget = this.work(workId);
+      if (!source || !target || !currentTarget || !this.active() || binding?.backend !== 'tot-t3' || hash(current) !== hash(binding) || session?.environmentId !== binding.environmentId || session.threadId !== binding.threadId || session.activeRunId !== coordinatorRunId || binding.runId !== coordinatorRunId || session.state !== 'running' || session.nativeChildGate || !this.synchronized || this.store.get(`stop:${workId}`) || this.store.get(`stop:${sourceWorkId}`) || this.store.get(`stopped-run:${coordinatorRunId}`)) throw new Error('The Tot Chat source is no longer the exact active environment/thread/run.');
       if (workId !== sourceWorkId) {
         const transfer = this.store.get(`runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`);
         const original = this.store.get(`work-source:${workId}`), event = this.store.get(`worker-control:${sourceWorkId}`);
         const sameSessionControl = this.store.get(`work-kind:${sourceWorkId}`) === 'provider-control' && binding.assignmentWorkId === workId && original?.backend === 'tot-t3' && original.sessionId === session.id && original.epoch === session.epoch
           && event?.workId === workId && event.environmentId === this.worker.connection()?.environmentId && !this.store.get(`stopped-run:${event.runId}`)
           && this.store.get(`workers:${workId}`, []).some(worker => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
-        if (!sameSessionControl && (transfer?.phase !== 'active' || transfer.to?.sessionId !== session.id || !transfer.workIds.includes(workId)) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(target.status)) throw new Error('This retained outcome has no current Tot Chat ownership transfer.');
+        const assessment = this.store.get(`assessment-source:${workId}`), outcome = this.store.get(`provider-outcome:${workId}`);
+        const completedBySource = completedOutcome && sameSessionControl && currentTarget.status === 'completed' && assessment?.workId === sourceWorkId
+          && hash(assessment.source) === hash(binding) && outcome?.status === 'completed' && hash(outcome.source) === hash(binding);
+        if (!sameSessionControl && (transfer?.phase !== 'active' || transfer.to?.sessionId !== session.id || !transfer.workIds.includes(workId)) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(currentTarget.status) && !completedBySource) throw new Error('This retained outcome has no current Tot Chat ownership transfer.');
       }
     };
     assertCurrent();

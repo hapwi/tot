@@ -42,7 +42,7 @@ while [ "$#" -gt 0 ]; do
     *) usage >&2; fail "Unknown argument: $1" ;;
   esac
 done
-printf '%s\n' "$version" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$' || fail 'Choose an explicit version, for example --version 0.4.0-alpha.1.'
+printf '%s\n' "$version" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$' || fail 'Choose an explicit version, for example --version 0.4.0-alpha.2.'
 [ -z "$source_dir" ] || [ -z "$source_url" ] || fail 'Choose either --from-dir or --from-url.'
 if [ -n "$development_run$commit" ]; then
   printf '%s\n' "$development_run" | LC_ALL=C grep -Eq '^[1-9][0-9]*$' || fail 'Development mode requires an exact numeric --development-run.'

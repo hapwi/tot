@@ -31,7 +31,12 @@ export function PreferencesProvider({ saved: savedInput, children }: { saved: Pa
     const root = document.documentElement
     root.classList.toggle('dark', dark)
     root.style.colorScheme = dark ? 'dark' : 'light'
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#18191c' : '#f7f9fc')
+    root.style.backgroundColor = dark ? '#18191c' : '#f7f9fc'
+    document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
+      meta.removeAttribute('media')
+      meta.setAttribute('content', dark ? '#18191c' : '#f7f9fc')
+    })
+    document.querySelector('link[rel="manifest"]')?.setAttribute('href', dark ? '/manifest.webmanifest' : '/manifest-light.webmanifest')
   }, [dark])
 
   // index.html reads this before React loads, so a reload paints the saved look without a flash.

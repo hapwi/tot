@@ -2,10 +2,14 @@ import { workerEnvironment } from './connections.js';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { localWorkerConnection } from './provider/host-source.js';
 const execute = promisify(execFile);
 const shortText = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit;
 
-export async function recordRelease(store, t3, input, { readRepository = async project => (await execute('git', ['-C', project.workspaceRoot, 'remote', 'get-url', 'origin'], { timeout: 5000 })).stdout.trim(), readGithub = async path => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
+export async function recordRelease(store, t3, input, { readRepository = async project => {
+  if (!localWorkerConnection(t3.connection())) throw new Error('Repository verification requires a local Tot-host checkout. Remote T3 filesystem paths cannot be read here.');
+  return (await execute('git', ['-C', project.workspaceRoot, 'remote', 'get-url', 'origin'], { timeout: 5000 })).stdout.trim();
+}, readGithub = async path => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
   const work = store.all('work', 'id=?', input.workId)[0], environmentId = t3.connection()?.environmentId;
   if (!work || !environmentId || workerEnvironment(store, work.id) !== environmentId || store.get(`stop:${work.id}`)) throw new Error('The release assignment is unavailable or belongs to another environment.');
   const worker = store.get(`workers:${work.id}`, []).find(worker => worker.threadId === input.threadId && worker.runId === input.runId && worker.projectId === input.projectId);

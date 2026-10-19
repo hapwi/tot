@@ -1,4 +1,4 @@
-import { cpSync, createReadStream, existsSync, statSync } from 'node:fs'
+import { cpSync, createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
@@ -41,6 +41,8 @@ function companionAssets(): Plugin {
     closeBundle() {
       if (!building) return
       cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`)
+      const manifest = JSON.parse(readFileSync(`${root}web/manifest.webmanifest`, 'utf8'))
+      writeFileSync(`${output}/manifest-light.webmanifest`, JSON.stringify({ ...manifest, background_color: '#f7f9fc', theme_color: '#f7f9fc' }, null, 2) + '\n')
       cpSync(`${root}src/theme-init.js`, `${output}/theme-init.js`)
       const source = `${root}public/assets`
       if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true })

@@ -1,9 +1,15 @@
 // Classic same-origin script runs before the app stylesheet without weakening CSP.
-try {
-  const look = JSON.parse(localStorage.getItem('tot:look') || '{}');
+{
+  let look = {};
+  try { look = JSON.parse(localStorage.getItem('tot:look') || '{}') ?? {}; } catch { /* Use the system theme when storage is unavailable. */ }
   const dark = look.theme === 'dark' || (look.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.classList.toggle('dark', dark);
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  document.documentElement.style.backgroundColor = dark ? '#18191c' : '#f7f9fc';
   if (['blue', 'violet', 'green', 'rose'].includes(look.color)) document.documentElement.dataset.totColor = look.color;
-  if (dark) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#18191c');
-} catch { /* Unavailable storage uses system/default until the saved preferences load. */ }
+  document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
+    meta.removeAttribute('media');
+    meta.setAttribute('content', dark ? '#18191c' : '#f7f9fc');
+  });
+  document.querySelector('link[rel="manifest"]')?.setAttribute('href', dark ? '/manifest.webmanifest' : '/manifest-light.webmanifest');
+}

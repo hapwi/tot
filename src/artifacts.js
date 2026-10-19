@@ -2,6 +2,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
+import { localWorkerConnection } from './provider/host-source.js';
 
 const types = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.webm': 'video/webm' };
 export function localMediaPath(source) {
@@ -23,7 +24,8 @@ function mediaFile(store, source) {
   const path = localMediaPath(source);
   if (!path) throw new Error('Unsupported media reference.');
   const real = realpathSync(path);
-  const roots = [...(store.get('discovery')?.projects ?? []).map(p => p.workspaceRoot), '/tmp', `${homedir()}/.codex/generated_images`, `${homedir()}/.t3/userdata/attachments`].filter(Boolean);
+  const projects = localWorkerConnection(store.get('connection')) ? store.get('discovery')?.projects ?? [] : [];
+  const roots = [...projects.map(p => p.workspaceRoot), '/tmp', `${homedir()}/.codex/generated_images`, `${homedir()}/.t3/userdata/attachments`].filter(Boolean);
   if (!roots.some(root => real.startsWith(root.replace(/\/$/, '') + sep))) throw new Error('This media is outside the connected local workspaces.');
   const info = statSync(real);
   if (!info.isFile() || info.size > 40 * 1024 * 1024) throw new Error('Media must be a file up to 40 MB.');
@@ -34,6 +36,8 @@ export function readMedia(store, messageId, source) {
   const message = store.all('messages', "id=? AND role='assistant'", messageId)[0];
   if (message) rememberMedia(store, messageId, message.text);
   if (!localMediaPath(source) || !store.get(`media-message:${messageId}`, []).some(ref => localMediaPath(ref) === localMediaPath(source))) throw new Error('This media was not published in the selected message.');
+  const backend = message && store.get(`work-source:${message.work_id}`)?.backend;
+  if (!['tot-t3', 'tot-provider'].includes(backend) && !localWorkerConnection(store.get('connection'))) throw new Error('Remote T3 media paths are not files on the Tot host.');
   return mediaFile(store, source);
 }
 
@@ -61,6 +65,7 @@ export function captureArtifacts(store, workId, items) {
     if (refs.has(id) && refs.get(id).attachmentId) continue;
     // Match T3's self-contained-document contract for local image references.
     const html = input.html.replace(/(?:file:\/\/)?\/(?:[^\s"'<>`()[\]{};]+\/)*[^\s"'<>`()[\]{};]+\.(?:png|jpe?g|webp|gif|svg)\b/gi, source => {
+      if (!localWorkerConnection(store.get('connection'))) return source;
       try { const media = mediaFile(store, source); return `data:${media.mimeType};base64,${media.bytes.toString('base64')}`; } catch { return source; }
     });
     store.set(`artifact:${id}`, { html });
