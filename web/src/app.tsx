@@ -1,7 +1,7 @@
 import { machineStorageKey } from '@/lib/machines'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { PanelRightOpenIcon, XIcon } from 'lucide-react'
+import { PanelRightOpenIcon, Settings2Icon, XIcon } from 'lucide-react'
 
 import type { Agent, ChatMessage } from '@/lib/api'
 import { activeSurface, loadWorkbench, saveWorkbench, surfaces, workbenchReducer, type Surface, type WorkbenchState } from '@/lib/workbench'
@@ -277,7 +277,7 @@ function Shell() {
       />
       <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <ShellHeader name={name} working={working} bench={bench} onShowWorkArea={() => bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} />
+          <ShellHeader name={name} working={working} bench={bench} onShowWorkArea={() => bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
           <ShellStage covered={overlay} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} suggest={suggest} onOpenWork={openWork} />
           <ShellComposerDock composerOverlay={composerOverlay} notice={notice} onDismissNotice={() => setNotice(null)} name={name} showNotice={showNotice} onOpenAgent={openAgent} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} onSubmitted={onSubmitted} replyTo={replyTo} onClearReply={clearReply} />
           {overlay && current && (
@@ -313,16 +313,19 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
   return <div className="flex h-full min-h-0 flex-col"><AgentThreadView embedded key={`${environment}:${agent.threadId}`} environmentKey={environmentKey} agent={agent} onBack={onBack} /></div>
 }
 
-function ShellHeader({ name, working, bench, onShowWorkArea }: {
+function ShellHeader({ name, working, bench, onShowWorkArea, onSettings }: {
   name: string
   working: boolean
   bench: WorkbenchState
   onShowWorkArea: () => void
+  onSettings: () => void
 }) {
-  const { showWelcome } = useShellFrame()
+  const { showWelcome, stage } = useShellFrame()
+  // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
+  const disconnected = stage === 'connect'
   return (
     <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
-      <SidebarTrigger variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" />
+      {!disconnected && <SidebarTrigger variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" />}
       <h1 className="sr-only">Conversation with {name}</h1>
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
@@ -331,7 +334,17 @@ function ShellHeader({ name, working, bench, onShowWorkArea }: {
         <span className="-mt-0.5 text-xs font-medium tracking-tight">{name}</span>
       </div>
       <div className="ml-auto flex items-center gap-2">
-        {!bench.open && (
+        {disconnected && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" onClick={onSettings} aria-label="Settings">
+                <Settings2Icon />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Settings</TooltipContent>
+          </Tooltip>
+        )}
+        {!disconnected && !bench.open && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
@@ -364,7 +377,8 @@ function ShellStage({ covered, name, working, scrollToEndRef, reply, retryMessag
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div className={cn('relative flex min-h-0 flex-1 overflow-hidden', covered && 'invisible')} aria-hidden={covered || undefined} inert={covered}>
       {showWelcome ? (
-        <div className="flex min-h-0 flex-1 overflow-y-auto">
+        // Reserve the dock's measured footprint so the centered welcome never sits under it.
+        <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
           <Welcome name={name} onError={showNotice} onChanged={() => void store.refresh()} onSuggest={suggest} />
         </div>
       ) : (
@@ -414,8 +428,9 @@ function ShellComposerDock({ composerOverlay, notice, onDismissNotice, name, sho
           </Alert>
         )}
         {showWork && latestWork && <div className="shrink-0"><WorkNotice key={latestWork.id} work={latestWork} name={name} onError={showNotice} onOpen={() => onOpenWork(latestWork.id)} /></div>}
-        {/* The dock sits on the composer's straight top edge: a shared seam, no overlap. */}
-        <div className="flex shrink-0 flex-col">
+        {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
+            Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
+        <div className={cn('flex shrink-0 flex-col', stage === 'connect' && 'hidden')}>
           <RunningAgents projects={projects} onOpen={onOpenAgent} onChanged={onAgentsChanged} />
           <Composer
             ref={composerRef}
