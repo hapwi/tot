@@ -18,7 +18,7 @@ Read the [product brief](docs/product-brief.md) before implementation.
 
 ## Status
 
-A locally runnable Tot chat with its own persistent provider session, conversation, durable assignment tracking, bundled optional Hapstack workflows and a customizable animated Tot. Project execution connects separately through T3 Code’s Orchestrator V2 MCP API.
+A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
 
 ## First build
 
@@ -26,9 +26,7 @@ Establish a supported connection to T3 Code, then build the smallest complete ex
 
 ## Run locally
 
-Requires Node.js 24 or later and your normal T3 Code environment with external MCP OAuth support for project workers. Tot Code uses the matching pinned T3 backend and web client: T3 owns the composer, dispatch, sessions, streaming, timeline and provider controls. Tot adds its companion shell, identity, memory, ownership and result cards. The optional normal-T3 connection controls the user's separate project environment through its actual MCP tools.
-
-Once the Tot-owned coordinator is configured, normal chat, saved replies, local attachments and Tot activity work independently of T3 authorization and discovery. The native provider session retains genuine user and assistant turns. Tot retrieves older history or project context only when needed; it does not fetch the current message on every input. Unavailable T3 project tools do not disable the conversation. The web and desktop clients use this same Tot service and history over the existing private connection.
+Requires Node.js 24 or later and a running T3 Code environment with external MCP OAuth support.
 
 ```sh
 npm install
@@ -36,18 +34,18 @@ npm run build
 npm start
 ```
 
-Open **http://127.0.0.1:4317**. Connect through T3’s own approval screen, choose **Supervised** access (or an existing broader grant), then select Tot’s main provider/model. Tot sees all projects authorized by that T3 connection; no project choice is required. T3 may ask for a one-time pairing code from its Settings → Connections. Do not paste credentials into Tot chat. The normal T3 approval is for projects only. Tot Chat reuses explicitly configured, logged-in provider CLIs through its own supported provider settings; it never copies tokens or private T3 auth overlays.
+Open **http://127.0.0.1:4317**. Connect through T3’s own approval screen, choose **Supervised** access (or an existing broader grant), then select Tot’s main provider/model. Tot sees all projects authorized by that T3 connection; no project choice is required. T3 may ask for a one-time pairing code from its Settings → Connections. Do not paste credentials into Tot chat. Provider login/install remains in T3; Tot never installs providers.
 
 Start with a bounded request such as “Read the README and report the next useful step; do not edit files or launch agents.” Progress, permission blockers and results appear in chat. The agents tray opens real work in a separate read-only view. Approve actions or answer blocking questions in T3. “Reconcile saved work” resumes inspection after connection problems. Restarting Tot retains the conversation and work identities.
 
-Settings contain model selection, the Hapstack toggle, Tot appearance/color/motion, the personal Bot name, normal worker connection renewal, and Tot-owned coordinator setup. See [managed runtime setup](docs/managed-runtime.md) for its separate approval and safe handoff. Existing installations keep their current coordinator until that handoff is acknowledged.
+Settings contain the main model selection, the Hapstack toggle, Tot appearance/color/name/motion and connection renewal. The overview icon opens workspace activity; the same view appears after 15 minutes without interaction. Counts are real metadata with explicit coverage limits.
 
 Optional environment variables:
 
 - `TOT_PORT`: local port (default `4317`).
 - `TOT_DATA_DIR`: separate private state directory for an isolated instance. The default is `$XDG_DATA_HOME/tot` or `~/.local/share/tot`.
 
-The companion frontend requires its local dependencies and a production build. `npm run chat:build` builds the frozen T3 backend; `npm run chat:web:build` builds the matching web client. Both validate the pinned archives and apply reviewable local patches. After committing a clean build, `npm run chat:web:activate` activates its verified immutable client package; restart the Tot service only at an authorized idle boundary. Browser authorization uses T3's supported pairing/session exchange, with HttpOnly cookies tied to Tot device access. Read-only devices retain the existing read-only surface. Normal T3 remains the project-worker runtime and is never updated by these builds. See [the integration boundary](docs/t3-chat-baseline.md). Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
+The React/Vite/shadcn frontend requires its local dependencies and a production build. T3 remains the agent runtime; no paid provider SDK or parallel runtime is embedded. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
 
 ## Linux desktop workbench
 
@@ -59,25 +57,17 @@ npm run desktop:build
 npm run desktop:install
 ```
 
-The Linux installer preserves the single Tot service, normal T3 app and existing conversation data. Configure the existing provider CLI, exact catalog choice and separate worker event pairing in Settings → Connection, then complete the acknowledged handoff. Final installation and actual Tot restart/relaunch require the complete integrated development batch.
-
 Open **Tot** from the application launcher, or run `~/.local/bin/tot-desktop`. For development, `npm run desktop` opens the shell directly from this checkout. `TOT_DESKTOP_SERVICE` may select another exact loopback HTTP origin.
 
 The installed shell provides sandboxed native project browser tabs. Navigation and capture are manual controls. T3's agent browser automation remains in T3; its external MCP interface cannot register Tot's native guest as an automation host. Phone and web continue to use the same service and show native previews as desktop-only.
 
-The workbench's Files and Changes are read-only views of an authorized project checkout or an explicitly selected T3 thread's verified local Git worktree. Workspace paths are resolved by the service; stale, missing and remote workspaces report an error. Changes can show uncommitted work or a committed branch range against its base. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
-
-## Apple Silicon Mac client
-
-`npm run desktop:build:mac` packages a native arm64 `Tot.app` ZIP using the installed Electron runtime. On macOS 13 or newer, the app asks for your existing private Linux Tot HTTPS address and connects to that same conversation and runtime over Tailscale. Node and T3 are not required on the Mac. Linux packaging and installation remain separate.
-
-See [desktop installation](docs/desktop-install.md) for private GitHub development snapshots, private review downloads, and signing and preview limitations. Development pushes keep the current candidate version, now 0.4.0-alpha.1, and identify the exact commit and successful Actions run. They do not create a release. The Mac bundle has no Tot Developer ID signature or notarization, and Mac launch and Gatekeeper acceptance remain unverified.
+The workbench's file browser and Git changes are read-only views of authorized registered project roots on this machine. They do not imply that a remote T3 filesystem or a worker's separate worktree is available. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
 
 ## Implementation and verification
 
 See [integration findings](docs/integration-research.md) and [local architecture and limitations](docs/local-architecture.md). The targeted milestone checks run with `npm run test:milestone`; they cover persistence, recovery without duplicate launches/sends, project context scope, failure reporting, OAuth callback validation and the workflow toggle. They use an isolated test store and controlled T3 responses; they do not establish a live provider run.
 
-Legacy coordinator references keep their original T3 message-context path until acknowledged cutover. The Tot-owned adapter separates compact developer instructions from genuine user messages and receives public coordinator events directly. Worker WebSocket events require their own supported read-only pairing grant; MCP OAuth does not grant that access. Full remote PR inventory, complex goal hierarchies, OS installation and automatic global workspace event subscriptions are outside this first slice.
+The current API supplies coordinator instructions as message context; it does not expose a separate external system-prompt field. External MCP authorization is expiring and cannot subscribe to T3’s WebSocket feed. Tot uses bounded MCP waits while work is active and no model calls while idle. Full remote PR inventory, complex goal hierarchies, OS installation and automatic global workspace event subscriptions are outside this first slice.
 
 ## Private access from another device
 
@@ -89,19 +79,9 @@ High-resolution Tot marks and their built-in imagegen prompts are recorded in [v
 
 ## Workspace-wide chat redesign
 
-Tot now chooses only a main provider/model in onboarding. Its coordinator uses a neutral workspace and retrieves bounded relevant project inventory through scoped tools. Legacy T3 scratch references remain intact until acknowledged handoff. Repository selection follows the conversation rather than a compulsory setup field. Existing chat, assignments and project knowledge are retained. Project-specific facts remain explicitly labelled and are stored separately from workspace-level goals/preferences.
+Tot now chooses only a main provider/model in onboarding. Its coordinator uses a neutral T3-managed scratch workspace and receives the full authorized project inventory. Repository selection follows the conversation rather than a compulsory setup field. Existing chat, assignments and project knowledge are retained. Project-specific facts remain explicitly labelled and are stored separately from workspace-level goals/preferences.
 
 Claude rebuilt the frontend with React, Vite, Tailwind and actual shadcn/ui conversation/message/composer components. Development UI dependencies are local to this project; T3 continues to own execution, sessions, permissions and workspace operations. Generated companion variants with integrated eyes live in `public/assets/tot-*-face.png`; prompts are recorded in [the asset manifest](docs/tot-companion-prompts.json).
 
 
-Chat now supports photo uploads, expandable assistant images, video playback and sandboxed published HTML visuals. Settings → Preferences has reply-detail and progress-update toggles; Settings → Companion contains appearance, color and Light/Dark/System theme. Vite+ can run this existing project via `vp run build` and `vp run dev`; the project is still configured with Vite, so the Vite+ migration warning is expected.
-
-Release history is recorded in [CHANGELOG.md](CHANGELOG.md). Version 0.4.0-alpha.1 remains an Unreleased review candidate. All future releases default to alpha until the user changes [the release policy](docs/release-policy.md). Private development branch pushes and CI snapshots are permitted; an official release requires the user's instruction to ship.
-
-## Local review work-area additions
-
-Tot can request supported navigation inside the originating Tot app. Actions open existing worker chats, assignments, authorized Files and Changes, rendered changelogs, desktop previews, or the main conversation. The app must acknowledge its actual destination before Tot reports it open. Hidden, disconnected, unassociated, or unsupported clients report unavailable. Existing requests from before client association cannot focus another device. T3 remains execution and authentication. Tot activity is a read-only view of public event labels, with the main composer still using the durable request queue.
-
-Compact project goal cards appear inline in the conversation for accepted project work. They retain original requests, related corrections, exact owners, evidence and next steps. Refine goal attaches a correction to the unfinished goal. It does not stop or restart its worker. A worker's completed turn is not delivery, and local review is separate from a verified shipped release.
-
-The work-area add menu includes Changelog for the selected project and workspace. It renders existing conventional changelog Markdown and refreshes the selected visible file. Discovery is bounded and excludes private and build paths. Missing files produce an empty state. No target-project files are created.
+Chat now supports photo uploads, expandable assistant images, video playback and sandboxed published HTML visuals. Settings → Preferences has reply-detail and progress-update toggles; Settings → Companion contains appearance, color and Light/Dark/System theme. Overview is informational and excludes settled historical PR links. Vite+ can run this existing project via `vp run build` and `vp run dev`; the project is still configured with Vite, so the Vite+ migration warning is expected.
