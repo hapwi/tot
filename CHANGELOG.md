@@ -2,6 +2,8 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Let messages scroll behind the floating Tot header without a full-width cutoff; omit empty assistant rows produced by internal worker notifications while retaining their activity evidence.
+
 - Keep the centered Tot companion’s blur local and float the corner controls independently, without an opaque full-width chat header.
 
 - Open the persistent native conversation before loading assignments, worker history and project metadata; restore work areas in the background without changing the conversation or provider settings.

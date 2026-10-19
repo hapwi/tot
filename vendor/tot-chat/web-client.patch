@@ -230,6 +230,15 @@
            )}
          >
            {isElectron && rightPanelControlsAtRoot ? (
+@@ -8013,7 +8070,7 @@
+                 onManualNavigation={cancelTimelineLiveFollowForUserNavigationStable}
+                 cancelPositionRestoreRef={cancelPositionRestoreRef}
+                 hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+-                topFadeEnabled={!hasTimelineTopBanner}
++                topFadeEnabled={!totMainWorkArea && !hasTimelineTopBanner}
+                 {...(paintOnlyDisplayedTimeline || threadHistoryControls === undefined
+                   ? {}
+                   : { historyControls: threadHistoryControls })}
 @@ -8290,7 +8347,7 @@
                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
                            className="relative z-0"
@@ -611,7 +620,7 @@
  import { ThreadFindTimelineContext } from "./ThreadFindProvider";
  import { shallow } from "zustand/vanilla/shallow";
  import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
-@@ -848,7 +851,21 @@
+@@ -848,7 +851,27 @@
      supportsConversationRollback,
      worktreeSetup,
    });
@@ -625,6 +634,12 @@
 +  const visibleRows = import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")
 +    ? rawRows.filter(row => {
 +      if (row.kind === "working") return false;
++      if (
++        (row.kind === "message" || row.kind === "assistant-meta") &&
++        row.message.role === "assistant" && !row.message.streaming &&
++        !row.message.text.trim() && !row.message.attachments?.length &&
++        row.message.runId && internalWorkerRuns.has(row.message.runId)
++      ) return false;
 +      if ((row.kind === "turn-fold" || row.kind === "attempt-fold" || row.kind === "work-toggle") && row.runId && internalWorkerRuns.has(row.runId)) return false;
 +      if (row.kind === "work") return !row.groupedEntries.every(entry => entry.itemType === "notification" && entry.projectedItem?.item.id.startsWith("turn-item:message:tot-event%3A"));
 +      if (row.kind === "event") return !(row.projectedItem.item.type === "notification" && row.projectedItem.item.id.startsWith("turn-item:message:tot-event%3A"));
@@ -634,15 +649,18 @@
    // Run status/timestamps churn on every stream event; the shared row context
    // must not change with them or every timeline row re-renders per event.
    const runs = useStableHandoffRuns(runsProp);
-@@ -1416,6 +1433,7 @@
-           <TooltipScrollDismissArea
-             ref={setTimelineViewportElement}
-             className="relative h-full min-h-0"
-+            style={import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? { paddingTop: "6.5rem" } : undefined}
-             data-assistant-citation-viewport="true"
-           >
-             {onCiteAssistantText && citationThreadRef ? (
-@@ -1471,7 +1489,7 @@
+@@ -1262,7 +1285,9 @@
+     latestRunId: latestRun?.runId ?? null,
+   };
+   const listHeaderLeadingContent =
+-    parentThreadLink === null ? (
++    import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? (
++      <div className="h-26" />
++    ) : parentThreadLink === null ? (
+       topFadeEnabled ? (
+         TIMELINE_LIST_FADE_HEADER
+       ) : (
+@@ -1471,7 +1496,7 @@
                ListHeaderComponent={listHeader}
                ListFooterComponent={timelineListFooter}
              />
@@ -651,7 +669,7 @@
                items={minimapItems}
                hasPersistentGutter={minimapHasPersistentGutter}
                hitStripWidth={minimapHitStripWidth}
-@@ -1486,7 +1504,7 @@
+@@ -1486,7 +1511,7 @@
                    viewOffset: 24,
                  });
                }}
@@ -660,7 +678,7 @@
            </TooltipScrollDismissArea>
          </TimelineRowActivityCtx>
        </TimelineRowCtx>
-@@ -2232,7 +2250,7 @@
+@@ -2232,7 +2257,7 @@
            )}
          </p>
        ) : null}
@@ -669,7 +687,7 @@
          <UserMessageIntentMarker intent={row.message.inputIntent} />
        ) : null}
        <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-message-foreground">
-@@ -2383,7 +2401,7 @@
+@@ -2383,7 +2408,7 @@
                  variant="ghost"
                />
              )}
@@ -678,7 +696,7 @@
                <MessageCopyButton
                  text={promptLink}
                  label="Copy prompt link"
-@@ -2531,7 +2549,7 @@
+@@ -2531,7 +2556,7 @@
    const ctx = use(TimelineRowCtx);
  
    return (
@@ -687,7 +705,7 @@
        <button
          type="button"
          aria-expanded={row.expanded}
-@@ -2580,7 +2598,7 @@
+@@ -2580,7 +2605,7 @@
    return (
      <>
        <div className="relative min-w-0 px-1 py-0.5">
@@ -696,7 +714,7 @@
          <div data-thread-find-text="true">
            <AssistantCitationSource
              messageId={row.message.id}
-@@ -2603,6 +2621,7 @@
+@@ -2603,6 +2628,7 @@
              />
            </AssistantCitationSource>
          </div>
@@ -704,7 +722,7 @@
          <AssistantChangedFilesSection
            turnSummary={row.assistantTurnDiffSummary}
            routeThreadKey={ctx.routeThreadKey}
-@@ -2640,7 +2659,7 @@
+@@ -2640,7 +2666,7 @@
      capabilities: support.providerSession?.capabilities,
    });
  
@@ -713,7 +731,7 @@
    const runId = projectedItem.item.runId;
  
    return (
-@@ -2725,6 +2744,20 @@
+@@ -2725,6 +2751,20 @@
          showCopyButton={showCopyButton}
          streaming={copyStreaming}
        />
@@ -734,7 +752,7 @@
        {projectedItem?.item.type === "assistant_message" ? (
          <AssistantForkButton projectedItem={projectedItem} />
        ) : null}
-@@ -3518,7 +3551,7 @@
+@@ -3518,7 +3558,7 @@
      "Working..."
    );
    return (
