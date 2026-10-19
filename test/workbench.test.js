@@ -18,7 +18,7 @@ test('project browser reads actual files and git changes and rejects escaped/sec
     execFileSync('git', ['init', '-q', root]); execFileSync('git', ['-C', root, 'add', 'src/a.ts']);
     execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'baseline']);
     await writeFile(join(root, 'src/a.ts'), 'export const x = 2;\n');
-    const store = { get: key => key === 'connection' ? { environmentId: 'local' } : { environmentId: 'local', projects: [{ id: 'p', workspaceRoot: root }] } };
+    const store = { get: key => key === 'connection' ? { endpoint: 'http://127.0.0.1:3773', environmentId: 'local' } : { environmentId: 'local', projects: [{ id: 'p', workspaceRoot: root }] } };
     const listed = await projectFiles(store, 'p'); assert.deepEqual(listed.entries.map(x => x.name), ['src']);
     assert.equal((await projectFile(store, 'p', 'src/a.ts')).text, 'export const x = 2;\n');
     for (const path of ['../outside', '/etc/passwd', '.env.local', 'escaped.txt', 'alias.txt', 'C:\\secret']) await assert.rejects(() => projectFile(store, 'p', path));

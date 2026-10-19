@@ -10,6 +10,7 @@ import { agentRows, activityLabel, activitySummary, isTaskUpdate, messageHasCont
 
 test('published images are scoped and HTML visualizations persist without reading T3 storage', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tot-artifacts-')); const store = new Store(dir);
+  store.set('connection', { endpoint: 'http://127.0.0.1:3773', environmentId: 'local' });
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const image = join(dir, 'image.png'); const bytes = Buffer.from([137,80,78,71,13,10,26,10]); writeFileSync(image, bytes);
   rememberMedia(store, 'message', `![Screenshot](${image})`);

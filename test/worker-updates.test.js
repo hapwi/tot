@@ -73,6 +73,52 @@ test('waiting to completed and duplicate events report one terminal run, using s
   assert.equal(f.deliveries[1].events[0].update.kind, 'failed');
 });
 
+async function completedControl(t) {
+  const f = fixture(t);
+  await f.receive('completed', 1);
+  const control = f.deliveries[0].control;
+  Object.assign(f.chat.session(), { activeInputId: 'notification', activeRunId: 'monitor-run', state: 'running' });
+  f.chat.synchronized = true;
+  f.store.set('provider-input:notification', { workId: control.id, assignmentWorkId: 'owner' });
+  f.chat.update(control.id, { run_id: 'monitor-run' });
+  f.store.set(`work-source:${control.id}`, { ...f.store.get(`work-source:${control.id}`), runId: 'monitor-run' });
+  f.store.set('discovery', { projects: [{ id: 'project', title: 'Tot' }] });
+  await f.chat.tool('chat', 'tot_outcome', { status: 'completed', evidence: 'Inspected the accepted terminal shipment result.' });
+  return { ...f, control };
+}
+
+const shipment = { workId: 'owner', projectId: 'project', threadId: 'worker', runId: 'run1', itemId: 'shipment', repository: 'hapwi/tot', commit: 'a'.repeat(40), version: '0.4.0-alpha.1', summary: 'Shipped Tot alpha.', changes: ['Shipped the accepted work.'], checks: ['Verified delivery.'] };
+
+test('completion retains exact work inspection and shipment verification in the assessing control run', async t => {
+  const f = await completedControl(t);
+  assert.equal(f.chat.work('owner').status, 'completed');
+  await assert.rejects(f.chat.tool('chat', 'tot_record_shipment', shipment), /complete terminal release receipt/);
+  assert.deepEqual(f.calls.at(-1), { name: 't3_thread_read', input: { threadId: 'worker', itemId: 'shipment', runLimit: 50, maxCharsPerItem: 12000 } });
+  assert.equal((await f.chat.tool('chat', 'tot_context', { kind: 'work', workId: 'owner' })).status, 'completed');
+  assert.equal(f.store.get('release-events', []).length, 0);
+});
+
+test('completion does not grant historical reads, mutations or another control authority', async t => {
+  for (const kind of ['missing-assessment', 'other-assessor', 'other-outcome', 'changed-binding', 'stopped', 'stopped-worker', 'other-worker-environment', 'new-run', 'cancelled']) await t.test(kind, async t => {
+    const f = await completedControl(t);
+    if (kind === 'missing-assessment') f.store.set('assessment-source:owner', null);
+    if (kind === 'other-assessor') f.store.set('assessment-source:owner', { ...f.store.get('assessment-source:owner'), workId: 'another-control' });
+    if (kind === 'other-outcome') f.store.set('provider-outcome:owner', { ...f.store.get('provider-outcome:owner'), source: {} });
+    if (kind === 'changed-binding') f.store.set(`work-source:${f.control.id}`, { ...f.store.get(`work-source:${f.control.id}`), messageId: 'different' });
+    if (kind === 'stopped') f.store.set('stop:owner', true);
+    if (kind === 'stopped-worker') f.store.set('stopped-run:run1', true);
+    if (kind === 'other-worker-environment') f.store.set(`worker-control:${f.control.id}`, { ...f.store.get(`worker-control:${f.control.id}`), environmentId: 'other' });
+    if (kind === 'new-run') f.chat.session().activeRunId = 'new-run';
+    if (kind === 'cancelled') f.chat.update('owner', { status: 'cancelled' });
+    await assert.rejects(f.chat.tool('chat', 'tot_context', { kind: 'work', workId: 'owner' }), /ownership transfer|exact active/);
+    await assert.rejects(f.chat.tool('chat', 'tot_record_shipment', shipment), /ownership transfer|exact active/);
+  });
+  const f = await completedControl(t);
+  for (const [name, args] of [['tot_progress', {}], ['tot_route', {}], ['tot_outcome', { status: 'failed', evidence: 'Changed' }], ['tot_context', { kind: 'work', workId: 'unrelated' }], ['tot_record_shipment', { ...shipment, workId: 'unrelated' }]]) {
+    await assert.rejects(f.chat.tool('chat', name, args), /ownership transfer/);
+  }
+});
+
 test('pending questions carry the actual native request and schema; routine answers and direct user answers use one native response', async t => {
   const f = fixture(t); f.question();
   await f.receive('waiting', 1);

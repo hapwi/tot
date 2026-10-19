@@ -1,8 +1,11 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, sep } from 'node:path';
+import { localWorkerConnection } from './provider/host-source.js';
 
 // Only T3's exact project favicon is addressable; clients never supply a file path.
 export function projectIcon(store, projectId) {
+  const connection = store.get('connection');
+  if (!localWorkerConnection(connection) || store.get('discovery')?.environmentId !== connection.environmentId) return null;
   const project = store.get('discovery')?.projects.find(project => project.id === projectId);
   if (!project?.faviconPath || !project.workspaceRoot) return null;
   try {

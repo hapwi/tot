@@ -1,10 +1,20 @@
 # Tot Chat and normal T3 Code
 
-Tot 0.4.0-alpha.1 is Unreleased under the [alpha release policy](release-policy.md). Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
+Tot 0.4.0-alpha.2 is Unreleased under the [alpha release policy](release-policy.md). Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
 The same Linux Tot service and data serve web, phone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. The Mac client remains a remote client. Settings → Connections shows the Linux host and private address, paired client access and host-only invitation/revocation controls. Direct private HTTPS access uses that same host; separately hosted web clients reuse the existing one-use connection-file pairing flow.
 
 ## Build and provision
+
+Provision one Linux x64 Tot host with Node 24+, a systemd user manager and the provider binaries required by your chosen Tot Chat driver. The host service's `PATH`, user home and any configured provider home must resolve those installations. Use the provider's supported private authentication flow on that host. An executable or model list alone does not prove authentication or model access.
+
+The regular T3 MCP connection discovers authorized projects and worker capabilities. A separate `orchestration:read` pairing permits public settings and worker events. Neither grant installs Tot Chat or exports remote provider logins. Tot imports execution settings only from a loopback T3 connection whose public environment identity matches the host's environment file. A remote filesystem path, even one also present locally, is never an instruction to use that local path. Unverified connections preserve Tot Chat's existing host provider configuration. The same guard applies to importing an older Codex execution profile.
+
+If regular T3 runs elsewhere, configure Tot Chat's provider executable, home and custom models through its native `server.updateSettings` provider-instance API on the Tot host. Authenticate using that driver's supported flow. Remote provider execution or credential reuse through regular T3 is not supplied by the supported APIs. Settings → Connections explains this host prerequisite without prompting every client to install a provider. A verified same-host connection may reuse the native provider-account directory without copying secrets, while Tot's server authorization remains isolated. Apply a changed account-directory binding only through the guarded runtime update below.
+
+Configure `TOT_PORT` for the host service and `TOT_PUBLIC_ORIGIN` for its exact private HTTPS address. `TOT_T3_PUBLIC_ENDPOINT` permits the chosen regular T3 HTTPS origin; it does not grant access by itself. Keep the loopback listener behind the authorized private network or HTTPS proxy. Do not expose Tot's direct interface to an arbitrary audience or add arbitrary origins. Every client connects to this Tot host, reusing its T3 grant and conversation. Separately hosted clients use scoped device invitations. No client needs provider executables, CLI homes or backend credentials.
+
+Files, Git changes, project favicons, local worker media and checkout-based shipment verification require regular T3's loopback connection on the Tot host. A separately hosted T3's reported paths are unavailable locally, even if the same path exists. Worker orchestration still uses the supported remote T3 API. HTTPS connections are conservatively treated as remote for filesystem access, including an HTTPS proxy back to this host.
 
 `vendor/tot-chat/SOURCE.json` pins the upstream commit and archive checksum; patches and MIT attribution remain alongside it. `npm run chat:build` verifies the archive, applies the small fork patch and bundles the T3 server with frozen upstream dependencies, without lifecycle scripts, tests or provider upgrades. `out/tot-chat-artifact.json` identifies the exact Tot commit, upstream commit, patch and executable digests. Installation requires a clean matching source artifact. T3's declared CLI externals and their existing frozen dependency closure are copied without registry resolution or lifecycle scripts, including installed native dependencies. Tot copies it into its own content-addressed runtime directory and verifies every regular file and internal dependency link before starting; future builds do not overwrite the running runtime.
 
@@ -17,6 +27,8 @@ npm run chat -- prepare
 ```
 
 Setup installs `tot-chat.service` under the user's systemd directory, binds only `127.0.0.1:4319`, and uses Tot's own `chat/backend-data` and `chat/workspace`. It creates authorization through the owned backend's supported pairing CLI and OAuth exchange. Those grants never authenticate normal T3. It preserves normal T3, its data, providers and logins, and the superseded headless foundation service. Existing custom units block replacement.
+
+The generated Tot Chat MCP gateway uses `TOT_PORT`, default `4317`. Changing that port on an installed host requires a guarded Tot Chat service update as well as updating Tot's listener and private proxy. It does not change the dedicated Tot Chat backend's loopback port.
 
 The explicitly authorized executable, user CLI home, launch arguments and custom models are configured through Tot Chat's public provider settings. No credentials, private T3 database or shadow auth overlays are copied. T3 itself merges built-in and explicitly configured custom models, supplies capability fallbacks and normalizes Standard/default separately from optional additional tiers. Catalog suggestions are not authentication or entitlement proof. Exact native provider acknowledgements/errors remain authoritative; preparing a T3 conversation does not prove a model turn was accepted.
 
@@ -49,7 +61,7 @@ Cancellation preserves the original conversation before activation. A post-activ
 
 Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
 
-Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package candidate, 0.4.0-alpha.1; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
+Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package candidate, 0.4.0-alpha.2; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
 
 ## Updating an installed Tot Chat backend
 

@@ -160,13 +160,13 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, 
               <Separator />
               <FieldSet>
                 <FieldLegend variant="label">Integrations</FieldLegend>
-                <FieldDescription>Detected locally, verified by T3.</FieldDescription>
+                <FieldDescription>Worker availability reported by your connected T3 instance. Tot Chat uses its own host provider catalog.</FieldDescription>
                 <IntegrationList state={state} />
               </FieldSet>
               {state.dataDir && (
                 <Field>
                   <FieldTitle>Local history</FieldTitle>
-                  <FieldDescription>Conversation, project knowledge, goals and work references are stored on this device.</FieldDescription>
+                  <FieldDescription>Conversation, project knowledge, goals and work references are stored on the Tot host.</FieldDescription>
                   <code className="rounded-md bg-muted px-2 py-1.5 font-mono text-xs break-all">{state.dataDir}</code>
                 </Field>
               )}

@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-Tot 0.4.0-alpha.1 remains an Unreleased development candidate under the [alpha release policy](release-policy.md). Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
+Tot 0.4.0-alpha.2 remains an Unreleased development candidate under the [alpha release policy](release-policy.md). Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
 ## Install a private GitHub development snapshot
 
@@ -14,13 +14,13 @@ run=SUCCESSFUL_WORKFLOW_RUN_ID
 gh api -H 'Accept: application/vnd.github.raw+json' \
   "repos/hapwi/tot/contents/scripts/install.sh?ref=$commit" \
   > "$HOME/Downloads/tot-development-install.sh" &&
-sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0-alpha.1 \
+sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0-alpha.2 \
   --development-run "$run" --commit "$commit"
 ```
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.1`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.2`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It runs no app tests, frontend builds, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
@@ -66,11 +66,11 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Connect the Mac to your existing Tot
 
-Open Tot from Finder. On first launch, confirm `https://haplinux.taild451ec.ts.net` in the connection window. Keep Tailscale connected on your Mac. The Linux service retains the same conversation, history, data, coordinator, and T3 authorization. You do not install Node, T3, or another Tot service on the Mac.
+Open Tot from Finder. On first launch, enter your configured Tot host's HTTPS address from its Settings → Connections. Keep access to that host's authorized private network. The Linux service retains the same conversation, history, data, coordinator, and T3 authorization. You do not install Node, T3, or another Tot service on the Mac.
 
 Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts an exact HTTPS origin without credentials, a path, query, or fragment. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.json`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
 
-A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check Tailscale and the Linux service. The client never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
+A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. The client never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
 
 Native project previews run on the Mac. Linux `127.0.0.1` and `::1` listeners are unavailable from this client. Discovery retains the `tot-project-previews-v1` service-host identity and disables those automatic choices for remote clients. Enter an already reachable authorized private preview URL when one exists. No address rewriting, forwarding, proxy, or port exposure is provided. Files and Changes remain views of the authorized Linux checkout.
 
@@ -82,15 +82,15 @@ If macOS blocks the app, retain the exact message. Follow [Apple's app opening g
 
 ## Download from a private GitHub release after publication
 
-These commands become usable only after separately authorized release asset publication. They do not select development artifacts and do not work for the current unreleased 0.4.0-alpha.1 candidate. No release is created by the installer.
+These commands become usable only after separately authorized release asset publication. They do not select development artifacts and do not work for the current unreleased 0.4.0-alpha.2 candidate. No release is created by the installer.
 
 Use GitHub CLI's existing login for an account with access to the private `hapwi/tot` repository. If login is missing, use its supported `gh auth login` flow. The installer never embeds tokens or requests credentials in chat. See [GitHub CLI login](https://cli.github.com/manual/gh_auth_login) and [release downloads](https://cli.github.com/manual/gh_release_download).
 
 The future release must contain the installer as `install.sh` alongside each target's assets. For a published version, download that installer first and run it:
 
 ```sh
-gh release download v0.4.0-alpha.1 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.4.0-alpha.1
+gh release download v0.4.0-alpha.2 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.4.0-alpha.2
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.

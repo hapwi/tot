@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { localProviderDirectory } from './host-source.js';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
 
@@ -60,6 +61,7 @@ export class WorkerStream {
   }
   async providerProfile(providerInstanceId) {
     const value = await this.providerConfig();
+    if (!await localProviderDirectory(value, this.worker.connection())) throw new Error('T3 provider paths are not verified on this Tot host. Configure the provider executable and login once on the Tot Linux host. Remote clients need no provider setup.');
     const provider = value.providers?.find(p => p.instanceId === providerInstanceId);
     const configured = value.settings?.providerInstances?.[providerInstanceId];
     const instance = configured ?? (providerInstanceId === 'codex' ? { driver: 'codex', config: {} } : null);

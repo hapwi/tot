@@ -5,8 +5,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#eef3fc",
-  "theme_color": "#f7f9fc",
+  "background_color": "#18191c",
+  "theme_color": "#18191c",
   "icons": [
     { "src": "/assets/pwa/tot-v2-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/assets/pwa/tot-v2-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

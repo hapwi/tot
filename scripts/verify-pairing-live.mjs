@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import { Store } from '../src/store.js';
 import { Pairing, pairingOrigin } from '../src/pairing.js';
 
+if (process.argv.length !== 4) throw new Error('Usage: node scripts/verify-pairing-live.mjs TOT_HOST_HTTPS_ORIGIN CLIENT_HTTPS_ORIGIN');
 const upstream = pairingOrigin(process.argv[2]);
 if (!upstream.startsWith('https:')) throw new Error('Verification requires the approved private HTTPS origin.');
-const origin = 'https://tot-pi.vercel.app';
+const origin = pairingOrigin(process.argv[3]);
+if (!origin.startsWith('https:')) throw new Error('Verification requires the approved HTTPS client origin.');
 const directory = mkdtempSync(join(tmpdir(), 'tot-live-pairing-'));
 const store = new Store(directory);
 let pairing;

@@ -15,11 +15,11 @@
 </head>
 <body>
   <h1>Connect to your Tot</h1>
-  <p>Use your existing Linux Tot service over private Tailscale. Your conversation and work stay on that service.</p>
+  <p>Enter the HTTPS address from your Tot host's Settings → Connections. Your conversation, provider setup and T3 connection stay on that host.</p>
   <form id="connection">
     <label for="origin">Private Tot HTTPS address</label>
     <input id="origin" type="url" required spellcheck="false" autocomplete="off" aria-describedby="hint error">
-    <p id="hint">Keep Tailscale connected. This app does not install T3 or start another Tot service.</p>
+    <p id="hint">Connect to the host's authorized private network. This app does not install providers, T3 or another Tot service.</p>
     <div id="error" role="alert"></div>
     <button type="submit">Use this service</button>
   </form>

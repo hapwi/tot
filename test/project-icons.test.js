@@ -10,9 +10,13 @@ test('project favicons use exact discovered metadata with a bounded root and fal
   const root = join(dir, 'project'); mkdirSync(root);
   const favicon = join(root, 'favicon.ico'); writeFileSync(favicon, 'icon');
   const project = { id: 'p', workspaceRoot: root, faviconPath: favicon };
-  const store = { get: () => ({ projects: [project] }) };
+  let endpoint = 'http://127.0.0.1:3773';
+  const store = { get: key => key === 'connection' ? { endpoint, environmentId: 'local' } : { environmentId: 'local', projects: [project] } };
   assert.equal(projectIcon(store, 'p').type, 'image/x-icon');
   assert.equal(projectIcon(store, 'other'), null);
+  endpoint = 'https://remote.example.test';
+  assert.equal(projectIcon(store, 'p'), null);
+  endpoint = 'http://127.0.0.1:3773';
   const outside = join(dir, 'private.png'); writeFileSync(outside, 'private');
   const link = join(root, 'link.png'); symlinkSync(outside, link); project.faviconPath = link;
   assert.equal(projectIcon(store, 'p'), null);

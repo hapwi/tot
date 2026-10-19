@@ -24,9 +24,8 @@ export function IntegrationList({ state }: { state: Meta }) {
     <ItemGroup className="gap-1">
       {integrations.map(({ label, driver }) => {
         const provider = state.discovery?.providers.find((p) => p.driverKind === driver)
-        const local = state.local?.find((l) => l.name === label)
         const ready = provider?.canRunChildTask
-        const detail = [local?.installed || ready ? 'Installed' : local ? 'Executable not found' : 'Installation unknown', provider ? 'configured in T3' : 'not reported by T3']
+        const detail = [provider ? 'Reported by connected T3' : 'Not reported by connected T3']
         return (
           <Item key={driver} size="sm" variant="outline">
             <ItemMedia variant="icon">
@@ -50,7 +49,7 @@ export function IntegrationList({ state }: { state: Meta }) {
 }
 
 function defaultEndpoint(state: Meta) {
-  const remote = !['127.0.0.1', 'localhost'].includes(location.hostname)
+  const remote = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
   return (remote ? state.t3PublicEndpoint : null) ?? state.connection?.endpoint ?? 'http://127.0.0.1:3773'
 }
 
@@ -89,7 +88,7 @@ export function ConnectForm({ state, onError }: { state: Meta; onError: (message
         <Field>
           <FieldLabel htmlFor="t3-endpoint">T3 Code server</FieldLabel>
           <Input id="t3-endpoint" type="url" required value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
-          <FieldDescription>You will authorize Tot on T3’s own connection screen. Choose approval-required access to allow local work. No credentials go into chat.</FieldDescription>
+          <FieldDescription>This saves one project-worker connection on your Tot host for all authorized clients. Authorize access on T3's own screen. Tot Chat's provider setup stays on the Tot host. No credentials go into chat.</FieldDescription>
         </Field>
         <Button type="submit" disabled={pending} className="self-start">
           {pending && <Spinner data-icon="inline-start" />}
@@ -115,7 +114,7 @@ export function WelcomeConnect({ state, onError }: { state: Meta; onError: (mess
   const { endpoint, setEndpoint, pending, connect } = useT3Connect(state, onError)
   const [editing, setEditing] = useState(false)
   // A phone or another computer resolves loopback to itself, never to the machine running Tot.
-  const otherDevice = !['127.0.0.1', 'localhost'].includes(location.hostname)
+  const otherDevice = !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
   const loopback = otherDevice ? loopbackHost(endpoint) : null
   const showField = editing || Boolean(loopback)
   return (

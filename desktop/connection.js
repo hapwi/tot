@@ -5,12 +5,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { serviceOrigin } from './guards.js';
 
 const directory = fileURLToPath(new URL('.', import.meta.url));
-const defaultRemote = 'https://haplinux.taild451ec.ts.net';
 const settingsPath = () => join(app.getPath('userData'), 'connection.json');
 ipcMain.on('tot:connection-id', event => { event.returnValue = event.sender.id; });
 function connection(value) {
   const origin = serviceOrigin(value);
-  if (process.platform === 'darwin' && !origin.startsWith('https:')) throw new Error('The Mac app is a remote client. Select the existing Linux Tot HTTPS address.');
+  if (process.platform === 'darwin' && !origin.startsWith('https:')) throw new Error('The Mac app is a remote client. Select your configured Tot host HTTPS address.');
   return { mode: origin.startsWith('https:') ? 'remote' : 'local', origin };
 }
 
@@ -32,7 +31,7 @@ export function chooseConnection(parent, selected) {
     const channel = `tot:connection:${setup.webContents.id}`;
     ipcMain.handle(channel, async (event, value) => {
       if (event.sender !== setup.webContents || event.senderFrame !== setup.webContents.mainFrame || event.senderFrame.url !== page) throw new Error('Connection settings are only available in the local setup window.');
-      if (value == null) return { origin: selected?.origin ?? defaultRemote, remoteOnly: process.platform === 'darwin', environmentOverride: Boolean(process.env.TOT_DESKTOP_SERVICE) };
+      if (value == null) return { origin: selected?.origin ?? '', remoteOnly: process.platform === 'darwin', environmentOverride: Boolean(process.env.TOT_DESKTOP_SERVICE) };
       try {
         if (process.env.TOT_DESKTOP_SERVICE) throw new Error('TOT_DESKTOP_SERVICE overrides this launch. Remove that environment override before changing the saved connection.');
         const next = connection(value);
