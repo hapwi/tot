@@ -58,3 +58,25 @@ for (const invalid of ['agent', 'wrong-thread', 'later-steer', 'missing-run', 's
   assert.equal(f.store.get('workers:prior')[0].runId, 'owner-run');
   assert.equal(mutations(f).length, 0);
 });
+
+test('accepted MCP continuation followed by a user provider switch retains both links', async t => {
+  const f = fixture(t);
+  const { projectOwner } = await import('../src/project-routing.js');
+  const thread = f.threads.get('owner');
+  const old = { runId: 'owner-run', ordinal: 1, status: 'completed', providerInstanceId: 'claude', model: 'model' };
+  const middle = { ...old, runId: 'accepted', ordinal: 2 };
+  const latest = { ...old, runId: 'user-run', ordinal: 3, providerInstanceId: 'codex', requestedAt: '2026-10-19T10:00:00Z' };
+  Object.assign(thread, { latestRunId: latest.runId, providerInstanceId: 'codex', recentRuns: [latest, middle, old] });
+  const key = 'project-route:related:continue-00000000001';
+  f.store.put('work', { ...f.prior, id: 'related' });
+  f.store.set('work-environment:related', 'fixture');
+  f.store.set(key, { phase: 'accepted', intent: 'continue', assignmentWorkId: 'prior', threadId: 'owner', projectId: 'project', accepted: { threadId: 'owner', runId: 'accepted', messageId: 'mcp-message' } });
+  f.store.set('workers:related', [{ threadId: 'owner', runId: 'accepted', routingReceipt: key, environmentId: 'fixture', projectId: 'project' }]);
+  const mcp = { itemId: 'turn-item:message:mcp-message', messageId: 'mcp-message', runId: 'accepted', type: 'user_message', createdBy: 'agent', creationSource: 'mcp', sourceThreadId: 'owner', visibility: 'local' };
+  const user = { ...mcp, itemId: 'user-item', messageId: 'user-message', runId: 'user-run', createdBy: 'user', creationSource: 'web', updatedAt: latest.requestedAt };
+  f.t3.call = async (_, args) => ({ thread, recentRuns: thread.recentRuns, items: args.itemId ? [mcp] : args.view ? [user] : [], hasMore: false });
+  const result = await projectOwner(f.store, f.t3, 'prior', 'owner');
+  assert.equal(result.owner.runId, 'user-run');
+  assert.equal(result.owner.acceptedContinuations[0].from, 'owner-run');
+  assert.equal(result.owner.userContinuations[0].from, 'accepted');
+});

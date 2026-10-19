@@ -56,13 +56,13 @@ export async function continuedOwner(store, t3, work, owner, data) {
   let candidate = owner;
   for (let step = 0; candidate.runId !== thread.latestRunId && step < 8; step++) {
     const old = data.recentRuns?.find(run => run.runId === candidate.runId);
-    if (!old || store.get(`stopped-run:${old.runId}`) || old.providerInstanceId !== thread.providerInstanceId) return null;
+    if (!old || store.get(`stopped-run:${old.runId}`)) return null;
     const match = receipts.find(({ receipt }) => receipt.intent === 'continue' && receipt.projectId === owner.projectId
       && receipt.accepted?.threadId === owner.threadId && receipt.accepted?.messageId
       && data.recentRuns.some(run => run.runId === receipt.accepted.runId && run.ordinal === old.ordinal + 1));
     if (!match) {
       const restarted = await restartOwner(store, t3, work, candidate, data);
-      return restarted ?? (candidate.runId === thread.latestRunId ? candidate : null);
+      return restarted ?? await userContinuedOwner(store, t3, work, candidate, data);
     }
     const { key, receipt } = match, accepted = receipt.accepted;
     const relatedId = key.slice('project-route:'.length).split(':')[0];
@@ -100,6 +100,9 @@ export async function userContinuedOwner(store, t3, work, owner, data) {
   if (!original || !latest || latest.providerInstanceId !== thread.providerInstanceId || latest.ordinal <= original.ordinal || latest.ordinal - original.ordinal > 49) return null;
   const chain = runs.filter(run => run.ordinal >= original.ordinal && run.ordinal <= latest.ordinal).sort((a, b) => a.ordinal - b.ordinal);
   if (chain.length !== latest.ordinal - original.ordinal + 1 || chain.some(run => stopped.has(run.status) || store.get(`stopped-run:${run.runId}`))) return null;
+  const retainedLinks = [...(owner.continuations ?? []), ...(owner.acceptedContinuations ?? []), ...(owner.userContinuations ?? [])];
+  const stoppedEvidence = () => retainedLinks.some(link => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`));
+  if (stoppedEvidence()) return null;
   const needed = new Map(chain.slice(1).map(run => [run.runId, run])), evidence = [];
   let afterPosition;
   for (let page = 0; needed.size && page < 8; page++) {
@@ -116,7 +119,7 @@ export async function userContinuedOwner(store, t3, work, owner, data) {
     if (!read.hasMore || read.nextPosition == null || read.nextPosition === afterPosition) break;
     afterPosition = read.nextPosition;
   }
-  if (needed.size || store.get(`stop:${work.id}`) || chain.some(run => store.get(`stopped-run:${run.runId}`))) return null;
+  if (needed.size || store.get(`stop:${work.id}`) || stoppedEvidence() || chain.some(run => store.get(`stopped-run:${run.runId}`))) return null;
   return { ...owner, runId: latest.runId, status: thread.status, providerInstanceId: latest.providerInstanceId,
     previousRunId: owner.runId, userContinuations: [...(owner.userContinuations ?? []), ...evidence].slice(-50), userContinuationObservedAt: new Date().toISOString() };
 }
