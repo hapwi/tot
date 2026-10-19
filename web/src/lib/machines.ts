@@ -12,6 +12,7 @@ export function savedMachines(): Machine[] {
 }
 let selected: Machine | null = typeof window === 'undefined' ? null : savedMachines().find(record => record.deviceId === localStorage.getItem(SELECTED_KEY)) ?? null
 export const currentMachine = () => selected
+export const canUseNativeClient = () => !selected || selected.endpoint === location.origin && selected.scopes.includes('work:manage')
 export const machineEpoch = () => epoch
 export const subscribeMachines = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export const machineStorageKey = (key: string) => selected ? `${key}:machine:${selected.instanceId}@${selected.endpoint}` : key
@@ -89,15 +90,15 @@ function parseChange(frame: string): ChangeEvent {
   } catch { return {} }
 }
 
-export function subscribeChanges(onChange: (event: ChangeEvent) => void, onLive: (live: boolean) => void, onThread: (frame: ThreadFrame) => void = () => {}) {
+export function subscribeChanges(onChange: (event: ChangeEvent) => void, onLive: (live: boolean) => void, onThread: (frame: ThreadFrame) => void = () => {}, native = false) {
   const abort = new AbortController()
   let retry: ReturnType<typeof setTimeout>
   const run = async () => {
     try {
-      const response = await apiFetch('/api/events', { signal: abort.signal, headers: { Accept: 'text/event-stream' } })
+      const response = await apiFetch(native ? '/api/events?native=1' : '/api/events', { signal: abort.signal, headers: { Accept: 'text/event-stream' } })
       if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Event connection refused.')
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-      onLive(true); onChange({})
+      onLive(true)
       let buffer = ''
       while (!abort.signal.aborted) {
         const { value, done } = await reader.read(); if (done) break

@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 
 import { ApiError, getJson, isConnected, type Agent, type AgentsResponse, type ChatMessage, type Knowledge, type PendingInput, type PullRequest, type ReleaseEvent, type TotState, type Work } from '@/lib/api'
-import { subscribeChanges, type ChangeEvent } from '@/lib/machines'
+import { canUseNativeClient, subscribeChanges, type ChangeEvent } from '@/lib/machines'
 import { applyThreadFrame, EMPTY_LIVE_THREAD, liveReplyMessage, retireLiveThread, type LiveActivity, type LiveThread, type ThreadFrame } from '@/lib/live-thread'
 import { Outbox, outgoingEcho, type OutgoingDraft, type OutgoingMessage } from '@/hooks/use-outgoing-messages'
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from '@/state/share'
@@ -158,7 +158,7 @@ export class TotStore {
   start() {
     this.needFull = true
     void this.refresh()
-    this.stopChanges = subscribeChanges(event => this.onChange(event), live => { if (this.state.live !== live) this.set({ live }) }, frame => this.onThread(frame))
+    this.stopChanges = subscribeChanges(event => this.onChange(event), live => { if (this.state.live !== live) this.set({ live }) }, frame => this.onThread(frame), canUseNativeClient())
   }
 
   stop() {
@@ -232,7 +232,7 @@ export class TotStore {
     const since = this.state.rev
     if (!this.needFull && since !== null && !this.deltaUnsupported) {
       try {
-        const delta = await getJson<Delta>(`/api/state/delta?since=${since}&patches=1`)
+        const delta = await getJson<Delta>(`/api/state/delta?since=${since}&patches=1${canUseNativeClient() ? '&native=1' : ''}`)
         // Patches describe a change from exactly `since`; anything moved in the meantime needs a full read.
         if (this.state.rev === since && this.applyDelta(delta)) return
       } catch (e) {
@@ -245,7 +245,7 @@ export class TotStore {
       }
     }
     this.needFull = false
-    this.applySnapshot(await getJson<Snapshot>('/api/state'))
+    this.applySnapshot(await getJson<Snapshot>(canUseNativeClient() ? '/api/state?native=1' : '/api/state'))
   }
 
   // ---- reconcile ------------------------------------------------------------------------------

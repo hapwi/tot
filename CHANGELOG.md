@@ -2,6 +2,9 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Open native chat from a compact harness snapshot instead of downloading duplicate native chat/setup history. Negotiate gzip for complete JSON and client assets, and use revisioned event-stream handshakes to avoid a second startup snapshot. Preserve full work details, legacy clients and genuine loading/error states.
+- Hide the model/settings strip while Tot’s composer is compact, remove redundant Steer transcript labels, and dismiss Project changes when clicking back into the embedded conversation.
+
 - Use T3’s native work-area panel, tabs and surface chooser in the main conversation, with Changelog in place of Device. Open live previews through its native Browser surface; keep cross-instance project/worktree review bindings. Hide the internal workspace setup menu and show clean non-Git project states.
 - Link accepted native messages using T3’s actual message identifier, validate it before SQLite access, and offer a link-only recovery action on partial failure. Resolve the main conversation’s Steer default before native dispatch, preserving explicit queueing and compaction guards. Use an icon for Reply and avoid counting the native header twice above the transcript.
 - Use “Ask Tot anything” in the main composer and attach the agent tray through T3’s native banner dock only while a regular T3 worker run is executing. Keep pending questions separate and reserve no empty agent row.

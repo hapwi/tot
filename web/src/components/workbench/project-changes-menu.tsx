@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FileDiffIcon, RefreshCwIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -7,6 +7,12 @@ import { useWorkbenchJson } from './code-view'
 type Inventory = { items: { projectId: string; title: string; additions: number; deletions: number; truncated: boolean }[]; unavailable: { title: string; error: string }[]; nonGit?: { projectId: string; title: string }[]; truncated: boolean }
 export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => void }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const close = () => setOpen(false)
+    window.addEventListener('tot-conversation-interaction', close)
+    return () => window.removeEventListener('tot-conversation-interaction', close)
+  }, [open])
   const { data, error, loading, reload } = useWorkbenchJson<Inventory>(open ? '/api/workbench/changed-projects' : null)
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Button variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" aria-label="Project changes"><FileDiffIcon /></Button></PopoverTrigger>

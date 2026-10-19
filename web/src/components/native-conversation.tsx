@@ -8,7 +8,7 @@ import { RunningAgents } from '@/components/running-agents'
 import { GoalCard } from '@/components/goal-card'
 import { LocalNavigationContext } from '@/components/workbench/local-navigation'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { currentMachine, machineRequest } from '@/lib/machines'
+import { canUseNativeClient, machineRequest } from '@/lib/machines'
 import { useStoreSelector } from '@/state/selectors'
 import { usePreferences } from '@/components/preferences'
 import { Button } from '@/components/ui/button'
@@ -25,10 +25,7 @@ async function nativePost(path: string, input: object, signal?: AbortSignal) {
   return result
 }
 
-export const canEmbedNativeChat = () => {
-  const machine = currentMachine()
-  return !machine || machine.endpoint === location.origin && machine.scopes.includes('work:manage')
-}
+export const canEmbedNativeChat = canUseNativeClient
 
 /** T3's actual application owns the chat; Tot sends only its verified result-card data. */
 export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) => void }) {
@@ -82,9 +79,11 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
       setSlots(previous => previous.length === next.length && previous.every((slot, index) => slot.element === next[index].element && slot.identity === next[index].identity) ? previous : next)
     }
     const observer = new MutationObserver(() => { if (!scheduled) scheduled = requestAnimationFrame(read) })
+    const outside = () => window.dispatchEvent(new Event('tot-conversation-interaction'))
+    nativeDocument.addEventListener('pointerdown', outside, true)
     observer.observe(nativeDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tot-workarea-slot', 'data-tot-message-id'] })
     read()
-    return () => { observer.disconnect(); cancelAnimationFrame(scheduled) }
+    return () => { observer.disconnect(); cancelAnimationFrame(scheduled); nativeDocument.removeEventListener('pointerdown', outside, true) }
   }, [nativeDocument])
   useEffect(() => {
     const receive = (event: MessageEvent) => {

@@ -16,7 +16,8 @@ import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { workbenchCapabilities, changedProjects, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
 import { readResultPreview } from './chat/result-previews.js';
-import { StateProjector, StateFeed, pageLimit } from './state-feed.js';
+import { StateProjector, StateFeed, pageLimit, nativeStateView } from './state-feed.js';
+import { sendResponse } from './http-response.js';
 import { PreviewRequests } from './preview-requests.js';
 import { WorkArea } from './work-area.js';
 import { coordinatorSource } from './coordinator-source.js';
@@ -60,6 +61,7 @@ const workArea = new WorkArea(store, t3, origin);
 const previewRequests = new PreviewRequests(workArea);
 const coordinatorSourceForAction = record => coordinatorSource(store, t3, record).verify();
 const clients = new Set();
+const nativeClients = new Set();
 let stateFeed;
 const notify = topics => {
   if (topics) stateFeed?.invalidate(topics);
@@ -107,7 +109,10 @@ async function refreshAgents() {
   agentsRequest ??= agents(t3, store, pendingInputs.view()).then(data => { agentsCache = data; notify(['agents']); return data; }).finally(() => { agentsRequest = null; });
   return agentsRequest;
 }
-function json(res, status, value) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
+function json(res, status, value) { return sendResponse(res.req, res, status, JSON.stringify(value), 'application/json'); }
+function cacheClientAsset(res, path) {
+  if (/[\\/](?:assets|static)[\\/][^\\/]+-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(path)) res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+}
 async function body(req) {
   if (req.headers['content-type'] !== 'application/json') throw new Error('Expected JSON.');
   let raw = ''; for await (const part of req) { raw += part; if (raw.length > 100000) throw new Error('Request too large.'); }
@@ -124,6 +129,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(307, { location: `${publicOrigin}${req.url}` }); res.end(); return;
   }
   const url = new URL(req.url, origin);
+  const nativeView = url.searchParams.get('native') === '1' && chatProvider.active() && store.get('chat-native-client-ready');
   try {
     if (isNativeRequest(url.pathname)) { nativeWeb.http(req, res); return; }
     if (url.pathname === '/provider/mcp') {
@@ -260,8 +266,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/runtime/workers') { const catalog = await t3.discover(); return json(res, 200, { role: 'worker', ...catalog }); }
     if (url.pathname === '/api/runtime/migration') { const migration = store.get('runtime-migration'); const handoff = migration?.handoff; return json(res, 200, migration ? { ...migration, handoff: handoff ? { phase: handoff.phase, threadId: handoff.threadId, runId: handoff.runId, messageId: handoff.messageId, clientRequestId: handoff.clientRequestId } : null } : null); }
     if (url.pathname === '/api/runtime/instructions') return json(res, 200, engine.instructions());
-    if (url.pathname === '/api/state') return json(res, 200, state(pageLimit(url.searchParams.get('messages'))));
-    if (url.pathname === '/api/state/delta') return json(res, 200, stateFeed.delta(Number(url.searchParams.get('since')), url.searchParams.get('patches') === '1'));
+    if (url.pathname === '/api/state') { const snapshot = state(pageLimit(url.searchParams.get('messages'))); return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot); }
+    if (url.pathname === '/api/state/delta') { const delta = stateFeed.delta(Number(url.searchParams.get('since')), url.searchParams.get('patches') === '1'); return json(res, 200, nativeView ? nativeStateView(delta) : delta); }
     if (url.pathname === '/api/messages') return json(res, 200, projector.messages(pageLimit(url.searchParams.get('limit'), 50), url.searchParams.get('before')));
     if (url.pathname.startsWith('/api/work/')) {
       const work = engine.work(decodeURIComponent(url.pathname.slice('/api/work/'.length)));
@@ -378,9 +384,10 @@ const server = createServer(async (req, res) => {
       return json(res, 200, data);
     }
     if (url.pathname === '/api/events') {
-      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write('data: {}\n\n');
-      if (chatProvider.active()) res.write(threadFrame(chatProvider.live.snapshot()));
-      clients.add(res); pairing.stream(access.device, res); req.on('close', () => clients.delete(res)); return;
+      const revision = stateFeed.snapshot().rev;
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write(`data: ${JSON.stringify({ revision, rev: revision, topics: [], scopes: [] })}\n\n`);
+      if (chatProvider.active() && !nativeView) res.write(threadFrame(chatProvider.live.snapshot()));
+      clients.add(res); if (nativeView) nativeClients.add(res); pairing.stream(access.device, res); req.on('close', () => { clients.delete(res); nativeClients.delete(res); }); return;
     }
     if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
       const client = url.pathname === '/auth/managed/callback' ? connections.managed : t3;
@@ -395,7 +402,8 @@ const server = createServer(async (req, res) => {
       const file = existsSync(path) && extname(path) ? path : join(directory, 'index.html');
       res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
       res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }[extname(file)] ?? 'application/octet-stream');
-      res.end(readFileSync(file)); return;
+      cacheClientAsset(res, file);
+      return sendResponse(req, res, 200, readFileSync(file));
     }
     const name = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).slice(1);
     const publicDir = existsSync(join(builtDir, 'index.html')) ? builtDir : fallbackDir;
@@ -404,7 +412,8 @@ const server = createServer(async (req, res) => {
     if (name.startsWith('assets/')) res.setHeader('cache-control', 'private, max-age=86400');
     else res.setHeader('cache-control', 'no-cache');
     res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.webmanifest': 'application/manifest+json', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.ico': 'image/x-icon' }[extname(name)] ?? 'application/octet-stream');
-    res.end(readFileSync(path));
+    cacheClientAsset(res, path);
+    return sendResponse(req, res, 200, readFileSync(path));
   } catch (error) {
     if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
       store.set(url.pathname === '/auth/managed/callback' ? 'connectionError:managed' : 'connectionError', error.message); notify();
@@ -425,7 +434,7 @@ try {
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
-const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) response.write(text); });
+const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) if (!nativeClients.has(response)) response.write(text); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
 const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void shipmentSettlement.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);

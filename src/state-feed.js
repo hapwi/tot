@@ -8,6 +8,18 @@ import { releaseEvents } from './releases.js';
 import { workerEnvironment } from './connections.js';
 
 export const MESSAGE_WINDOW = 150;
+
+/** The embedded T3 client already owns chat activity and provider setup, including its history. */
+export function nativeStateView(value) {
+  const result = { ...value };
+  if (Array.isArray(value.work)) result.work = value.work.filter(work => work.kind === 'assignment');
+  else if (value.work) {
+    const upsert = value.work.upsert ?? [];
+    result.work = { ...value.work, upsert: upsert.filter(work => work.kind === 'assignment'), remove: [...new Set([...(value.work.remove ?? []), ...upsert.filter(work => work.kind !== 'assignment').map(work => work.id)])] };
+  }
+  if (value.coordinator) result.coordinator = { ...value.coordinator, catalog: null, handoff: null };
+  return result;
+}
 const fields = {
   messages: ['messages', 'history'], work: ['work'], agents: ['agents'], pendingInputs: ['pendingInputs'],
   pullRequests: ['pullRequests'], releases: ['releases'], knowledge: ['knowledge'], preferences: ['preferences'],
