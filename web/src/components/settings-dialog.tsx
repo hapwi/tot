@@ -1,4 +1,5 @@
 import { HostConnections } from '@/components/host-connections'
+import { PushSettings } from '@/components/push-settings'
 import { TotChatSettings } from '@/components/tot-chat-settings'
 import { ProviderCoordinatorSettings } from '@/components/provider-coordinator-settings'
 import { useEffect, useRef, useState } from 'react'
@@ -389,6 +390,8 @@ function InstructionsForm({ open, name, onError, refresh }: { open: boolean; nam
       <div className="min-h-0 overflow-y-auto px-6 py-5">
         <FieldGroup>
           <FieldDescription>{name}'s role is built in. These preferences tailor your conversations from the next request.</FieldDescription>
+          <PushSettings />
+          <Separator />
           <Field orientation="horizontal">
             <FieldContent>
               <FieldLabel htmlFor="detailed-replies">Detailed replies</FieldLabel>

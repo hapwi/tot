@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 export const PAIRING_SCOPES = ['read', 'chat:write', 'settings:write', 'agents:operate', 'approvals:answer', 't3:connect', 'work:manage'];
 const writes = {
+  '/api/push/subscribe': 'settings:write', '/api/push/unsubscribe': 'settings:write',
   '/api/chat/bootstrap': 'work:manage',
   '/api/chat/browser-session': 'work:manage',
   '/api/chat/input-client': 'chat:write',
@@ -97,7 +98,7 @@ export class Pairing {
     const device = token && this.devices().find(device => device.tokenHash === digest(token));
     if (!this.active(device) || device.origin !== origin) reject(401, 'Machine access expired or was revoked. Pair again on the host.');
     if (url.pathname === '/pairing/revoke' && req.method === 'POST') { json(res, 200, this.revoke(device.deviceId)); return null; }
-    const scope = req.method === 'GET' && reads.has(url.pathname) ? 'read' : writes[url.pathname];
+    const scope = req.method === 'GET' && (reads.has(url.pathname) || url.pathname === '/api/push') ? 'read' : writes[url.pathname];
     if (!scope || !['GET', 'POST'].includes(req.method) || !device.scopes.includes(scope)) reject(403, 'This device has not been approved for this action.');
     return { device };
   }
