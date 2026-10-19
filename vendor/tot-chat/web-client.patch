@@ -1,0 +1,107 @@
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -167,6 +167,7 @@
+ 
+ export default defineConfig(() => {
+   return {
++    base: process.env.VITE_TOT_CHAT === "1" ? "/code/" : "/",
+     assetsInclude: ["**/*.wasm"],
+     plugins: [
+       devCompressionPlugin(),
+@@ -219,6 +220,7 @@
+     },
+     resolve: {
+       tsconfigPaths: true,
++      alias: process.env.TOT_APP_SOURCE ? [{ find: "@tot", replacement: process.env.TOT_APP_SOURCE }, { find: /^@\//, replacement: `${process.env.TOT_APP_SOURCE}/` }] : [],
+       dedupe: ["react", "react-dom"],
+     },
+     experimental: {
+--- a/apps/web/src/router.ts
++++ b/apps/web/src/router.ts
+@@ -5,6 +5,7 @@
+ export function getRouter(history: RouterHistory) {
+   return createRouter({
+     routeTree,
++    basepath: import.meta.env.VITE_TOT_CHAT === "1" ? "/code" : undefined,
+     history,
+     context: {},
+     defaultPreload: "intent",
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -314,6 +314,8 @@
+       unsubscribe?.();
+     };
+   }, [navigate, pathname]);
++
++  if (import.meta.env.VITE_TOT_CHAT === "1") return <SidebarProvider defaultOpen={false} className="h-dvh! min-h-0!">{children}</SidebarProvider>;
+ 
+   return (
+     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -1,3 +1,4 @@
++import { TotResultCards } from "../../tot/TotResultCards";
+ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
+ import { shallow } from "zustand/vanilla/shallow";
+ import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
+@@ -2580,7 +2581,7 @@
+   return (
+     <>
+       <div className="relative min-w-0 px-1 py-0.5">
+-        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
++        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
+         <div data-thread-find-text="true">
+           <AssistantCitationSource
+             messageId={row.message.id}
+@@ -2603,6 +2604,7 @@
+             />
+           </AssistantCitationSource>
+         </div>
++        {import.meta.env.VITE_TOT_CHAT === "1" ? <TotResultCards messageId={row.message.id} /> : null}
+         <AssistantChangedFilesSection
+           turnSummary={row.assistantTurnDiffSummary}
+           routeThreadKey={ctx.routeThreadKey}
+--- a/apps/web/src/AppRoot.tsx
++++ b/apps/web/src/AppRoot.tsx
+@@ -1,3 +1,4 @@
++import { TotClientBridge } from "./tot/TotResultCards";
+ import { RouterProvider } from "@tanstack/react-router";
+ 
+ import { BrowserProfileReporter } from "./browser/BrowserProfileReporter";
+@@ -14,6 +15,7 @@
+ export function AppRoot({ router }: { readonly router: AppRouter }) {
+   return (
+     <AppAtomRegistryProvider>
++      {import.meta.env.VITE_TOT_CHAT === "1" ? <TotClientBridge /> : null}
+       <RouterProvider router={router} />
+       <ElectronBrowserHost />
+       <BrowserProfileReporter />
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -1134,5 +1134,18 @@
+   });
+   const composerDraftTarget = queuedRunEdit.draftTarget;
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1") return;
++    const insert = (event: MessageEvent) => {
++      const data = event.data;
++      if (event.source !== window.parent || event.origin !== location.origin || data?.type !== "tot-composer-insert"
++        || data.environmentId !== environmentId || data.threadId !== threadId || typeof data.text !== "string") return;
++      if (data.replace) useComposerDraftStore.getState().setPrompt(composerDraftTarget, data.text);
++      else composerRef.current?.insertTextAtEnd(data.text, { ensureLeadingBoundary: true });
++      composerRef.current?.focusAtEnd();
++    };
++    window.addEventListener("message", insert);
++    return () => window.removeEventListener("message", insert);
++  }, [composerDraftTarget, composerRef, environmentId, threadId]);
+   const reportedModelSelection = serverProjection
+     ? deriveReportedModelSelection(serverProjection)
+     : null;
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -2535,1 +2535,1 @@
+-    <div className="group/timeline-row relative flex items-center gap-1 border-b border-border/60 pb-2 pe-0.5 pt-1">
++    <div className={cn("group/timeline-row relative flex items-center gap-1 pb-2 pe-0.5 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
+@@ -3523,1 +3523,1 @@
+-    <div className="border-b border-border/60 pb-2 pt-1">
++    <div className={cn("pb-2 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>

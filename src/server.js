@@ -35,6 +35,7 @@ import { readThreadWindow } from './thread-window.js';
 import { projectIcon } from './project-icons.js';
 import { readMemory, exportPersonalMemory } from './memory.js';
 import { syncPullRequests } from './pull-requests.js';
+import { NativeWebClient, isNativeRequest } from './chat/web-client.js';
 import { stopAgent, resumeAgent } from './job-control.js';
 import { uploadPhoto, photoBytes, photoView, discardPhoto } from './photos.js';
 import { MAX_PHOTO_BYTES } from './photo-limits.ts';
@@ -67,6 +68,7 @@ const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackMan
 const pendingInputs = new PendingInputConnections(store, connections, notify);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
@@ -79,6 +81,8 @@ provider.stream = workerStream;
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
+const nativeWebDir = fileURLToPath(new URL('../out/tot-native-web/', import.meta.url));
+store.set('chat-native-client-ready', existsSync(join(nativeWebDir, 'index.html')));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
 let agentsCache = null; let agentsRequest = null;
 let routinesCache = null; let routinesRequest = null;
@@ -113,6 +117,7 @@ const server = createServer(async (req, res) => {
   }
   const url = new URL(req.url, origin);
   try {
+    if (isNativeRequest(url.pathname)) { nativeWeb.http(req, res); return; }
     if (url.pathname === '/provider/mcp') {
       if (req.method !== 'POST') return json(res, 405, { error: 'Use the scoped provider tool transport.' });
       return await nativeProvider.handleMcp(req, res, await body(req));
@@ -134,6 +139,7 @@ const server = createServer(async (req, res) => {
         return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers), provider.active() ? provider.session()?.id : null));
       }
       const input = await body(req);
+      if (url.pathname === '/api/chat/browser-session') return json(res, 200, await nativeWeb.bootstrap(req, res, access));
       if (url.pathname === '/api/machines/invite' || url.pathname === '/api/machines/revoke') {
         if (!hostControls) return json(res, 403, { error: 'Approve or revoke other devices from Tot on the Linux host at its loopback address.' });
         return json(res, 200, url.pathname.endsWith('/invite') ? pairing.approve(input) : pairing.revoke(input.deviceId));
@@ -369,6 +375,16 @@ const server = createServer(async (req, res) => {
       await client.finishAuth(url.searchParams); await client.discover(); store.set('connectionError', null); engine.recover(); notify();
       res.writeHead(303, { location: '/?connected=1' }); res.end(); return;
     }
+    if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
+      const directory = resolve(nativeWebDir);
+      const name = url.pathname.slice('/code/'.length);
+      const path = resolve(directory, name || 'index.html');
+      if (!path.startsWith(directory + sep)) throw new Error('Invalid native client asset path.');
+      const file = existsSync(path) && extname(path) ? path : join(directory, 'index.html');
+      res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
+      res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }[extname(file)] ?? 'application/octet-stream');
+      res.end(readFileSync(file)); return;
+    }
     const name = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).slice(1);
     const publicDir = existsSync(join(builtDir, 'index.html')) ? builtDir : fallbackDir;
     const path = resolve(publicDir, name);
@@ -384,6 +400,10 @@ const server = createServer(async (req, res) => {
       res.writeHead(303, { location: `/?connectionError=${encodeURIComponent(error.message)}` }); res.end();
     } else json(res, error.status ?? 400, { error: error.message });
   }
+});
+server.on('upgrade', (req, socket, head) => {
+  if (!allowedHosts.has(req.headers.host) || !isNativeRequest(new URL(req.url, origin).pathname)) { socket.destroy(); return; }
+  nativeWeb.upgrade(req, socket, head);
 });
 try {
   await chatRuntime.start();
@@ -413,5 +433,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

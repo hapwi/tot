@@ -117,6 +117,7 @@
     --muted: #eef2f7;
     --muted-foreground: #66738a;
     --accent: #eaeff7;
+    --message-surface: var(--accent);
     --accent-foreground: #1d2840;
     --destructive: oklch(0.577 0.245 27.325);
     --border: #e2e7f0;
@@ -244,7 +245,7 @@
     height: var(--tot-viewport-height, 100dvh);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  .tot-conversation-start { height: calc(3.5rem + var(--tot-safe-top)); }
+  .tot-conversation-start { height: calc(7rem + var(--tot-safe-top)); }
   /* The chat's working line appears with the header companion's dots (same .15s delay) and stays
      still whenever companion motion is off or reduced motion is requested. */
   .tot-working-text { color: var(--muted-foreground); }
@@ -426,27 +427,3 @@
 @keyframes tot-bench-in { from { opacity: 0; translate: 12px 0; } }
 @keyframes tot-bench-cover { from { opacity: 0; translate: 0 8px; } }
 @keyframes tot-station-pulse { 50% { box-shadow: inset 0 0 0 2px var(--primary), 0 0 0 7px color-mix(in oklab, var(--primary) 8%, transparent); } }
-
-/* T3 default chat surfaces (apps/web/src/index.css, 1451e7cb2, MIT).
-   Companion colors belong to Tot's shell, not native message bubbles. */
-.tot-chat-surface {
-  --background: var(--color-zinc-25, #fcfcfc);
-  --foreground: var(--color-zinc-800);
-  --card: white;
-  --muted: var(--color-zinc-50);
-  --muted-foreground: var(--color-zinc-500);
-  --accent: var(--color-zinc-100);
-  --border: var(--color-zinc-200);
-  --primary: oklch(0.488 0.217 264);
-  --message-surface: var(--accent);
-}
-.dark .tot-chat-surface {
-  --background: var(--color-neutral-950);
-  --foreground: var(--color-neutral-100);
-  --card: color-mix(in srgb, var(--background) 97%, white);
-  --muted: rgb(255 255 255 / 3%);
-  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, white);
-  --accent: rgb(255 255 255 / 4%);
-  --border: rgb(255 255 255 / 6%);
-  --primary: oklch(0.571 0.21 264);
-}

@@ -205,7 +205,7 @@ export class T3 {
     })[0];
     if (result.isError) {
       const error = new Error(structured?.message ?? structured?.error?.message ?? `T3 refused ${name}.`);
-      if (/^Invalid parameters for tool 't3_thread_launch':/.test(error.message)) error.nonAccepted = true;
+      if (name === 't3_thread_launch' && (/^Invalid parameters for tool 't3_thread_launch':/.test(error.message) || error.message === 'Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.')) error.nonAccepted = true;
       throw error;
     }
     return structured;

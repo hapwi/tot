@@ -26,7 +26,7 @@ Establish a supported connection to T3 Code, then build the smallest complete ex
 
 ## Run locally
 
-Requires Node.js 24 or later and your normal T3 Code environment with external MCP OAuth support for project workers. Tot Chat is our pinned fork of the actual T3 backend: it owns provider selection, native sessions and streaming. The optional normal-T3 connection owns project workers through separately validated MCP routes.
+Requires Node.js 24 or later and your normal T3 Code environment with external MCP OAuth support for project workers. Tot Code uses the matching pinned T3 backend and web client: T3 owns the composer, dispatch, sessions, streaming, timeline and provider controls. Tot adds its companion shell, identity, memory, ownership and result cards. The optional normal-T3 connection controls the user's separate project environment through its actual MCP tools.
 
 Once the Tot-owned coordinator is configured, normal chat, saved replies, local attachments and Tot activity work independently of T3 authorization and discovery. The native provider session retains genuine user and assistant turns. Tot retrieves older history or project context only when needed; it does not fetch the current message on every input. Unavailable T3 project tools do not disable the conversation. The web and desktop clients use this same Tot service and history over the existing private connection.
 
@@ -47,7 +47,7 @@ Optional environment variables:
 - `TOT_PORT`: local port (default `4317`).
 - `TOT_DATA_DIR`: separate private state directory for an isolated instance. The default is `$XDG_DATA_HOME/tot` or `~/.local/share/tot`.
 
-The React/Vite/shadcn frontend requires its local dependencies and a production build. Tot Chat includes the pinned T3 backend fork under `vendor/tot-chat`; normal T3 remains the project-worker runtime. `npm run chat:build` builds the frozen backend source. Tot installs and starts its own isolated loopback service; it does not launch a floating latest version or update normal T3. See the managed-runtime setup for migration and account gates. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
+The companion frontend requires its local dependencies and a production build. `npm run chat:build` builds the frozen T3 backend; `npm run chat:web:build` builds the matching web client. Both validate the pinned archives and apply reviewable local patches. After committing a clean build, `npm run chat:web:activate` activates its verified immutable client package; restart the Tot service only at an authorized idle boundary. Browser authorization uses T3's supported pairing/session exchange, with HttpOnly cookies tied to Tot device access. Read-only devices retain the existing read-only surface. Normal T3 remains the project-worker runtime and is never updated by these builds. See [the integration boundary](docs/t3-chat-baseline.md). Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
 
 ## Linux desktop workbench
 

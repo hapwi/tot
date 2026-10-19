@@ -12,6 +12,8 @@ import { T3ChatClient } from './t3-client.js';
 import { stopRun } from '../run-stop.js';
 import { publicChatActivity } from './activity.js';
 import { LiveThread } from './live.js';
+import { resultCardDisplays } from './result-cards.js';
+import { WorkerMcp } from './worker-mcp.js';
 
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -24,6 +26,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     super(store, worker, directory, origin, notify);
     this.rpc = new T3ChatClient(store);
     this.live = new LiveThread();
+    this.workerMcp = new WorkerMcp(this);
   }
   active() { return this.store.get('coordinator-backend') === 'tot-t3'; }
   owns(work) { return this.store.get(`work-source:${work?.id}`)?.backend === 'tot-t3'; }
@@ -261,7 +264,10 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.transaction(() => {
       if (item.kind === 'snapshot') {
         if (item.projection?.thread?.id !== session.threadId) throw new Error('Tot Chat snapshot identity changed.');
+        this.observeNativeSelection(item.projection.thread);
         this.receiveNativeChildren(item.projection.subagents ?? []);
+        for (const run of item.projection.runs ?? []) this.store.set(`chat-run:${session.id}:${run.id}`, { id: run.id, userMessageId: run.userMessageId, status: run.status });
+        for (const message of item.projection.messages ?? []) this.adoptNativeMessage(message);
         for (const run of item.projection.runs ?? []) this.receiveRun(run);
         for (const message of item.projection.messages ?? []) this.receiveMessage(message);
         for (const request of item.projection.runtimeRequests ?? []) this.receiveRequest(request);
@@ -269,6 +275,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
         this.settleProjection(item.projection);
       } else {
         const event = item.event;
+        if (event?.type === 'thread.updated') this.observeNativeSelection(event.payload);
         if (event?.type === 'subagent.updated') this.receiveNativeChildren([event.payload]);
         if (event?.type === 'run.created' || event?.type === 'run.updated') this.receiveRun(event.payload);
         if (event?.type === 'message.updated') this.receiveMessage(event.payload);
@@ -287,13 +294,15 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   receiveRun(run) {
     const session = this.session(), workId = this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`), work = workId && this.work(workId);
-    if (!work || run.threadId !== session.threadId) return;
+    if (run.threadId !== session.threadId) return;
     this.store.set(`chat-run:${session.id}:${run.id}`, { id: run.id, userMessageId: run.userMessageId, status: run.status });
+    if (!work) return;
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
     const input = inputId && this.store.get(`provider-input:${inputId}`);
     if (input && input.messageId !== run.userMessageId) return;
     if (!input || input.workId !== workId || input.runId && input.runId !== run.id) throw new Error('Tot Chat run acceptance changed.');
     const finished = terminal.has(run.status);
+    if (['interrupted', 'cancelled'].includes(run.status)) this.store.set(`stopped-run:${run.id}`, true);
     this.store.set(`provider-input:${input.id}`, { ...input, phase: finished ? 'terminal' : 'accepted', runId: run.id, status: run.status });
     const source = this.store.get(`work-source:${workId}`);
     this.store.set(`work-source:${workId}`, { ...source, runId: run.id, messageId: run.userMessageId });
@@ -323,10 +332,38 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : run.status === 'waiting' ? 'waiting' : 'running', activeInputId: currentInput?.runId === run.id ? currentInput.id : input.id, activeRunId: run.id });
     }
   }
+  adoptNativeMessage(message) {
+    const session = this.session(), enabledAt = this.store.get('chat-native-client-since');
+    if (!enabledAt || !session || message.threadId !== session.threadId || message.role !== 'user' || message.createdBy !== 'user' || !['web', 'mobile'].includes(message.creationSource)
+      || Date.parse(message.createdAt) < Date.parse(enabledAt) || this.store.get(`chat-message-work:${session.id}:${message.id}`)) return;
+    if (typeof message.text !== 'string' || message.text.length > 500000 || this.work(message.id)) throw new Error('The native user message has an invalid or conflicting identity.');
+    const run = message.runId && this.store.get(`chat-run:${session.id}:${message.runId}`);
+    const steering = run && run.userMessageId !== message.id;
+    const work = { id: message.id, project_id: '__workspace__', coordinator_id: `tot-t3:${session.id}`, request: message.text, prompt: '', status: 'queued', thread_id: session.threadId, run_id: message.runId ?? null, message_id: message.id, credential_id: null, result: null, error: null, activity: '[]', created_at: message.createdAt, updated_at: message.updatedAt ?? message.createdAt };
+    this.store.put('work', work);
+    this.store.put('messages', { id: work.id, project_id: work.project_id, role: 'user', text: work.request, work_id: work.id, created_at: work.created_at });
+    this.store.set(`work-source:${work.id}`, { backend: 'tot-t3', sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, runId: message.runId, messageId: message.id, primaryMessageId: run?.userMessageId ?? message.id });
+    this.store.set(`work-environment:${work.id}`, session.environmentId);
+    this.store.set(`work-worker-environment:${work.id}`, this.worker.connection()?.environmentId ?? null);
+    this.store.set(`chat-message-work:${session.id}:${message.id}`, work.id);
+    this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
+    this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true });
+    if (run && !terminal.has(run.status)) this.saveSession({ ...session, activeInputId: work.id, activeRunId: run.id, state: run.status === 'waiting' ? 'waiting' : 'running' });
+    // Observe native intake; never dispatch, queue or steer a second copy.
+  }
+  observeNativeSelection(thread) {
+    const session = this.session();
+    if (!this.store.get('chat-native-client-since') || thread?.id !== session?.threadId || !thread.modelSelection) return;
+    const selection = { ...session.selection, providerId: thread.modelSelection.instanceId, modelId: thread.modelSelection.model, options: Object.fromEntries((thread.modelSelection.options ?? []).map(option => [option.id, option.value])), runtimeMode: thread.runtimeMode };
+    if (hash(selection) === hash(session.selection)) return;
+    this.store.set('chat-selection', selection);
+    this.saveSession({ ...session, selection });
+  }
   receiveMessage(message) {
     const session = this.session();
     if (message.threadId !== session.threadId || typeof message.text !== 'string') return;
     if (message.role === 'user') {
+      this.adoptNativeMessage(message);
       const workId = this.store.get(`chat-message-work:${session.id}:${message.id}`), input = workId && this.store.get(`provider-input:${workId}`);
       if (input?.delivery !== 'steer' || !message.runId) return;
       const work = this.work(workId), run = this.store.get(`chat-run:${session.id}:${message.runId}`);
@@ -340,7 +377,8 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       return;
     }
     if (message.role !== 'assistant') return;
-    const work = this.store.all('work', 'run_id=?', message.runId).find(work => this.owns(work));
+    const oldId = `tot-chat-message:${session.environmentId}:${message.id}`, saved = this.store.all('messages', 'id=?', oldId)[0];
+    const work = saved ? this.work(saved.work_id) : this.store.all('work', 'run_id=? ORDER BY created_at DESC,rowid DESC', message.runId).find(work => this.owns(work) && work.created_at <= message.createdAt);
     if (!work || message.text.length > 500000) return;
     const id = `tot-chat-message:${session.environmentId}:${message.id}`, old = this.store.all('messages', 'id=?', id)[0], text = factEnvelope(message.text).text;
     this.store.put('messages', { id, project_id: work.project_id, role: 'assistant', text, work_id: work.id, created_at: old?.created_at ?? message.createdAt });
@@ -553,20 +591,32 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       const expected = createHmac('sha256', secret).update(token[1]).digest();
       if (!timingSafeEqual(expected, Buffer.from(token[2], 'base64url'))) return reply(403, { error: 'Invalid Tot Chat tool identity.' });
       const claims = JSON.parse(Buffer.from(token[1], 'base64url').toString()), session = this.session();
-      if (!session || !this.active() || claims.environmentId !== session.environmentId || claims.threadId !== session.threadId || claims.providerInstanceId !== session.selection.providerId) return reply(403, { error: 'This tool connection belongs to another Tot Chat environment or thread.' });
+      if (!session || !this.active() || claims.environmentId !== session.environmentId || claims.threadId !== session.threadId) return reply(403, { error: 'This tool connection belongs to another Tot Chat environment or thread.' });
       if (body.id == null) return reply(202);
       let result;
       if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot-chat', version: '0.4.0' } };
       else if (body.method === 'ping') result = {};
-      else if (body.method === 'tools/list') result = { tools: coordinatorTools.filter(tool => tool.name !== 'tot_chat_handoff_ack') };
+      else if (body.method === 'tools/list') result = { tools: [...await this.workerMcp.tools(), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
       else if (body.method === 'tools/call') {
         const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
+        if (this.store?.get('chat-native-client-since')) {
+          this.observeNativeSelection(projection.thread);
+          for (const current of projection.runs ?? []) this.store.set(`chat-run:${session.id}:${current.id}`, { id: current.id, userMessageId: current.userMessageId, status: current.status });
+          for (const message of projection.messages ?? []) this.adoptNativeMessage(message);
+          for (const current of projection.runs ?? []) if (!terminal.has(current.status)) this.receiveRun(current);
+        }
         const run = projection.runs.find(run => run.id === this.session().activeRunId);
         const providerThread = run && projection.providerThreads.find(thread => thread.id === run.providerThreadId);
-        if (!run || terminal.has(run.status) || !claims.runtimeProviderSessionId || providerThread?.providerSessionId !== claims.runtimeProviderSessionId) throw new Error('The signed provider session is not the exact live Tot Chat source.');
-        const value = await this.tool(session.id, body.params.name, body.params.arguments ?? {}), text = JSON.stringify(value);
-        if (Buffer.byteLength(text ?? '') > 32000) throw new Error('Retrieve a smaller scoped result.');
-        result = { content: [{ type: 'text', text }] };
+        if (!run || claims.providerInstanceId !== (providerThread?.providerInstanceId ?? this.session().selection.providerId) || terminal.has(run.status) || !claims.runtimeProviderSessionId || providerThread?.providerSessionId !== claims.runtimeProviderSessionId) throw new Error('The signed provider session is not the exact live Tot Chat source.');
+        if (coordinatorTools.some(tool => tool.name === body.params.name)) {
+          const value = await this.tool(session.id, body.params.name, body.params.arguments ?? {}), text = JSON.stringify(value);
+          if (Buffer.byteLength(text ?? '') > 32000) throw new Error('Retrieve a smaller scoped result.');
+          result = { content: [{ type: 'text', text }] };
+        } else {
+          const input = this.store.get(`provider-input:${this.session().activeInputId}`), work = input && this.work(input.workId);
+          if (!work) throw new Error('No accepted native Tot input owns this tool call.');
+          result = await this.workerMcp.call({ workId: input.assignmentWorkId ?? work.id, sourceWorkId: work.id, coordinatorRunId: run.id }, body.params.name, body.params.arguments ?? {});
+        }
       }
       else return reply(200, { jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Unsupported Tot Chat tool method.' } });
       return reply(200, { jsonrpc: '2.0', id: body.id, result });
@@ -577,7 +627,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   view() {
     const session = this.session();
-    return { backend: 'tot-t3', providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
+    return { backend: 'tot-t3', nativeClient: this.store.get('chat-native-client-ready', false), resultCardDisplays: resultCardDisplays(this.store), providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
   }
   close() { this.closed = true; this.rpc.close(); }
 }

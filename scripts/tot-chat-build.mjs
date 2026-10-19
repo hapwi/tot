@@ -35,7 +35,8 @@ const run = (command, args, cwd) => new Promise((resolve, reject) => {
   child.on('exit', code => code === 0 ? resolve() : reject(new Error(`Tot Chat packaging exited ${code}.`)));
 });
 // Frozen upstream dependencies only. Lifecycle, test, lint and typecheck scripts do not run.
-await run('pnpm', ['--config.manage-package-manager-versions=false', '--config.package-manager-strict=false', '--filter', 't3...', 'install', '--frozen-lockfile', '--ignore-scripts'], directory);
+const manager = process.env.PNPM_BIN ?? 'pnpm';
+await run(/\.[cm]js$/.test(manager) ? process.execPath : manager, [...(/\.[cm]js$/.test(manager) ? [manager] : []), '--config.manage-package-manager-versions=false', '--config.package-manager-strict=false', '--filter', 't3...', 'install', '--frozen-lockfile', '--ignore-scripts'], directory);
 const server = join(directory, 'apps/server');
 await run(join(directory, 'node_modules/.bin/vp'), ['pack'], server);
 const sourceCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();

@@ -1,3 +1,4 @@
+import { NativeConversation, canEmbedNativeChat } from '@/components/native-conversation'
 import { machineStorageKey } from '@/lib/machines'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
@@ -87,7 +88,7 @@ function AppGate() {
 
 /** Inserts text at the composer caret through the native setter, so the draft saves as if typed. */
 function insertIntoComposer(input: HTMLTextAreaElement | null, text: string, replace = false) {
-  if (!input) return
+  if (!input) { window.dispatchEvent(new CustomEvent('tot-composer-insert', { detail: { text, replace } })); return }
   const start = replace ? 0 : input.selectionStart, end = replace ? input.value.length : input.selectionEnd
   const before = input.value.slice(0, start)
   const spaced = !replace && before && !/\s$/.test(before) ? ` ${text}` : text
@@ -100,6 +101,7 @@ function insertIntoComposer(input: HTMLTextAreaElement | null, text: string, rep
 
 function Shell() {
   const store = useTotStore()
+  const nativeChat = useStoreSelector(state => Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId)) && canEmbedNativeChat()
   useVisualViewport()
   const { prefs } = usePreferences()
   const narrow = useMediaQuery('(max-width: 1023px)')
@@ -277,8 +279,8 @@ function Shell() {
       <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <ShellHeader name={name} working={working} bench={bench} onShowWorkArea={() => bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
-          <ShellStage covered={overlay} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} suggest={suggest} onOpenWork={openWork} />
-          <ShellComposerDock composerOverlay={composerOverlay} notice={notice} onDismissNotice={() => setNotice(null)} name={name} showNotice={showNotice} onOpenAgent={openAgent} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} onSubmitted={onSubmitted} replyTo={replyTo} onClearReply={clearReply} />
+          <ShellStage nativeChat={nativeChat} covered={overlay} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} suggest={suggest} onOpenWork={openWork} />
+          {!nativeChat && <ShellComposerDock composerOverlay={composerOverlay} notice={notice} onDismissNotice={() => setNotice(null)} name={name} showNotice={showNotice} onOpenAgent={openAgent} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} onSubmitted={onSubmitted} replyTo={replyTo} onClearReply={clearReply} />}
           {overlay && current && (
             <WorkbenchPanel state={bench} dispatch={dispatch} overlay narrow={narrow} composerInset={composerInset} add={add} renderSurface={surfaceBody} onCloseSurface={closeSurface} onReturnToComposer={returnToComposer} />
           )}
@@ -323,12 +325,15 @@ function ShellHeader({ name, working, bench, onShowWorkArea, onSettings }: {
   // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
   const disconnected = stage === 'connect'
   return (
-    <header className="tot-chat-surface pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex h-12 items-center gap-2 border-b border-border/60 bg-background px-3">
+    <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
       {!disconnected && <SidebarTrigger variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" />}
-      <h1 className="flex min-w-0 items-center gap-2 text-sm font-medium">
-        {!showWelcome && <Companion className="size-6" mood={working ? 'working' : 'idle'} />}
-        <span className="truncate">{name}</span>
-      </h1>
+      <h1 className="sr-only">Conversation with {name}</h1>
+      {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
+      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
+        <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
+        <Companion className="size-16" mood={working ? 'working' : 'idle'} />
+        <span className="-mt-0.5 text-xs font-medium tracking-tight">{name}</span>
+      </div>
       <div className="ml-auto flex items-center gap-2">
         {disconnected && (
           <Tooltip>
@@ -355,7 +360,8 @@ function ShellHeader({ name, working, bench, onShowWorkArea, onSettings }: {
   )
 }
 
-function ShellStage({ covered, name, working, scrollToEndRef, reply, retryMessage, showNotice, composerInset, suggest, onOpenWork }: {
+function ShellStage({ nativeChat, covered, name, working, scrollToEndRef, reply, retryMessage, showNotice, composerInset, suggest, onOpenWork }: {
+  nativeChat: boolean
   covered: boolean
   name: string
   working: boolean
@@ -372,7 +378,7 @@ function ShellStage({ covered, name, working, scrollToEndRef, reply, retryMessag
   return (
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div className={cn('relative flex min-h-0 flex-1 overflow-hidden', covered && 'invisible')} aria-hidden={covered || undefined} inert={covered}>
-      {showWelcome ? (
+      {nativeChat ? <NativeConversation /> : showWelcome ? (
         // Reserve the dock's measured footprint so the centered welcome never sits under it.
         <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
           <Welcome name={name} onError={showNotice} onChanged={() => void store.refresh()} onSuggest={suggest} />

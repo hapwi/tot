@@ -19,6 +19,8 @@
     "desktop:build:mac": "node scripts/desktop-build.mjs darwin-arm64",
     "desktop:install": "node scripts/desktop-install.mjs",
     "chat:build": "node scripts/tot-chat-build.mjs",
+    "chat:web:build": "node scripts/tot-web-build.mjs",
+    "chat:web:activate": "node scripts/tot-web-build.mjs --activate",
     "chat": "node --env-file-if-exists=.env.local scripts/chat.mjs"
   },
   "devDependencies": {

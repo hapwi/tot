@@ -50,6 +50,19 @@ export class T3ChatClient {
     this.connecting = this.open().finally(() => { this.connecting = null; });
     return this.connecting;
   }
+  /** Exchange a one-use native pairing credential for the upstream browser session. */
+  async browserSession(label = 'Tot Code browser') {
+    const runtime = this.runtime();
+    await this.descriptor();
+    if (digest(await readFile(runtime.executable)) !== runtime.executableSha256) throw new Error('The owned Tot runtime executable changed.');
+    // Use T3's standard browser-client grant, just as its own pairing UI does.
+    const { stdout } = await run(runtime.executable, ['auth', 'pairing', 'create', '--base-dir', runtime.baseDir, '--ttl', '5m', '--label', label, '--json'], { timeout: 15000, maxBuffer: 500000 });
+    const grant = JSON.parse(stdout);
+    const response = await fetch(runtime.endpoint + '/api/auth/browser-session', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credential: grant.credential }) });
+    const value = response.ok && await response.json();
+    if (!value?.authenticated || !response.headers.getSetCookie().length) throw new Error('Tot Code browser authorization failed.');
+    return { cookies: response.headers.getSetCookie(), expiresAt: value.expiresAt };
+  }
   async open() {
     await this.descriptor();
     if (!this.authorized()) throw new Error('Authorize the dedicated Tot chat backend. Normal T3 project authorization is separate.');

@@ -6,12 +6,12 @@
   "sha256": "51c2540e488574cc7f8f0f69ac0e49cd443fe55a72d8ad018f4ea228f89f5f56",
   "paths": [
     "apps/server",
+    "apps/web",
     "packages",
     "scripts",
     "patches",
     "native",
     "assets",
-    "apps/web/package.json",
     "apps/desktop/package.json",
     "apps/marketing/package.json",
     "apps/mobile/package.json",
@@ -24,7 +24,7 @@
     "t3.json",
     "third-party-licenses.config.json"
   ],
-  "purpose": "Editable Tot Chat fork of the actual T3 backend and its locked workspace packages. Current Tot UI remains the client; normal T3 remains the optional project-worker backend.",
+  "purpose": "Tot Code fork of the matching T3 backend and web client. Tot adds its persistent project-lead harness; normal T3 remains the project-worker environment reached through MCP.",
   "upstreamUserProfilesCopied": false,
   "normalT3Modified": false,
   "patchDirectory": "patches",
@@ -34,5 +34,7 @@
     "Bounded Tot developer instructions separate from genuine user messages",
     "Per-thread signed Tot tool gateway with explicit T3 environment/thread/provider-session identity",
     "Upstream provider base policy, model discovery, native sessions and streaming retained"
-  ]
+  ],
+  "webArchive": "upstream-web-source.tar.gz",
+  "webSha256": "1486843baa438fe3b0b9420217ddcb3eeb7eaecabf0b0e96be5bb77c7206fc97"
 }

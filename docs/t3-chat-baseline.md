@@ -1,52 +1,52 @@
 # T3 chat baseline
 
-Tot is a T3 wrapper with a project-lead harness. Core provider configuration,
-model selection, threads, message dispatch, steering, attachments, streamed
-activity, stopping and errors follow T3. Tot adds identity, durable project
-knowledge, goal ownership and worker coordination. Those additions must not
-become an alternative chat runtime or require another provider setup.
+Tot Code is a separate T3 instance with Tot's project-lead harness and companion
+shell. The regular T3 Code app remains the user's project environment, reached
+through its supported MCP connection. Neither instance borrows the other's
+thread IDs or server authorization.
 
-The backend is the pinned T3 source in `vendor/tot-chat/SOURCE.json`, commit
-`16918b57d6754d6f145e9b6367c825aa31a740da`, with reviewable harness patches.
-The current local T3 source used for the client comparison is commit
-`1451e7cb2`. The application is not a wholesale copy of T3's web client.
+Backend and web source are pinned together at
+`16918b57d6754d6f145e9b6367c825aa31a740da` in
+`vendor/tot-chat/SOURCE.json`. The archives, patches and resulting immutable
+packages have recorded digests. No source upgrade is part of this correction.
 
 ## Source trace
 
-| Behavior | T3 source | Tot boundary |
+| Behavior | Upstream source | Tot boundary |
 | --- | --- | --- |
-| Provider instances, custom models, authentication status | `apps/server/src/serverSettings.ts`, `packages/contracts/src/server.ts` | Read connected T3's public `server.getConfig`; apply exact non-secret instances through the fork's native `server.updateSettings`. Keep provider CLI homes/logins. Refresh at startup and model-picker open. Changes wait for idle. Redacted secrets are not transferable through this interface. |
-| Model selection | `packages/contracts/src/orchestrationV2.ts`, `apps/web/src/components/chat/ProviderModelPicker.tsx` | Use the native catalog and `thread.model-selection.set`, preserving exact instance, model and options. No fallback model. |
-| Submit, queue and steer | `apps/web/src/components/ChatView.tsx`, `packages/contracts/src/orchestrationV2.ts` | Native `message.dispatch` with `start_immediately`, `queue_after_active` for worker notifications, and native steering for active user follow-ups. Tot keeps ownership/idempotency receipts. |
-| Live thread and reconnect | `orchestration.subscribeThread` and its native snapshot/events | Pass public in-flight run/reply/activity frames to the browser before Tot's durable projection. Hydration makes the live thread authoritative for activity; older saved state cannot revive a completed run. |
-| Working timer | `orchestrationV2RunWorkStartedAt` in `packages/contracts/src/orchestrationV2.ts` | `workStartedAt ?? startedAt ?? requestedAt` from the native run, never the saved Tot request's creation time. |
-| Timeline anchoring | `apps/web/src/components/chat/timelineScrollAnchoring.ts`, `ChatView.tsx`, `MessagesTimeline.tsx` | Use LegendList end-follow on actual content, preserving manual scroll position. Do not reserve a viewport or force a new user message to the top. Working is a separate compact row without a divider; the composer owns submission feedback. |
-| Stop, permission and error state | Native run/runtime-request projection and dispatch commands | Tot retains exact source identities and blocking gates. A disconnected or uncertain submission is not silently retried. |
-| Attachments and replies | Native attachment upload and message dispatch | Existing native uploads and persistent Tot attachment/reply identities remain; this alignment does not replace them. |
-| Message presentation | `MessagesTimeline.tsx`, `ChatMarkdown.tsx`, `ComposerPrimaryActions.tsx`, `apps/web/src/index.css` | Use T3's 46rem chat column, neutral 80% user bubbles, inline assistant Markdown, copy/timestamp metadata and separate working row. Remove per-update Reply links/chips and the floating companion over messages. |
-| Application identity | `packages/provider-core/src/server/runtimeInstructions.ts` and native adapters | The fork supplies the bounded Tot identity through the existing shared application runtime context. Native provider base policies and authentication remain intact. |
-| Provider accounts and status | `ProviderHostLive.ts`, `ProviderCredentialStore.ts`, `subscribeServerConfig` | Verify the connected source's on-disk environment identity before sharing its native persistent provider-account binding on the same host. Do not copy tokens. Only the provider-credential interface uses that binding; server authorization remains Tot-owned. Subscribe to native status changes rather than retaining a startup snapshot. |
+| Composer, optimistic echo, sending, queue/steering, attachments and errors | `apps/web/src/components/ChatView.tsx` and `components/chat/ChatComposer.tsx` | Run the actual client. Browser commands and uploads pass unchanged to Tot's isolated native backend. The harness observes accepted native inputs without dispatching another copy. |
+| Streaming, chronological rows, working time and scrolling | `MessagesTimeline.tsx`, native thread projection and timeline anchoring | Run the matching native subscription, projection, Markdown and list components; no Tot typewriter or work-group transcript projection in this path. |
+| Provider models and options | Native provider picker and `thread.model-selection.set` | Keep the exact selected instance/model/options. Observe native changes for durable Tot state. Existing supported provider-settings synchronization remains; redacted remote secrets cannot be copied. |
+| Provider tools and policy | Native Codex/Claude/ACP adapters and shared runtime instructions | Preserve native tools and the selected runtime policy. Append bounded Tot identity to native context. The project-lead instructions direct project implementation to regular T3 workers. |
+| Regular T3 project and thread operations | Connected instance's actual `tools/list` and `tools/call` | Forward advertised schemas and calls; inherit exact caller model/options on external launches lacking a bound caller. Preserve source/run checks, acceptance uncertainty, original assignment ownership and worker grant ceilings. Tools requiring an agent bound inside regular T3 still require that native context. |
+| Memory, goals and outcome evidence | Existing Tot harness | Durable state remains separate from T3-owned execution state. Native turn completion does not establish project delivery. |
+| PR/shipment cards | Tot `PullRequestCard` and `ReleaseCard` | Add cards after their native assistant message. Use actual T3 PR references and existing verified shipment receipts. `tot_show_results` can display recorded cards again. |
+| Companion and theme | Existing Tot shell/preferences | Keep the centered Tot and localized blur. Share Tot's existing color tokens with the client so chat, composer, sidebar and work area use one palette. |
+| Workbench references | Native composer's draft store and editor handle | Insert requested file/goal references into the actual native draft. Preserve attachments; never submit through the bridge. |
+| Browser authorization | Native CLI pairing and `/api/auth/browser-session` | Exchange a one-use standard browser grant. Keep native cookies HttpOnly and bind transport access to the authorized Tot device, environment and expiry; revoke its sockets when device access ends. |
 
-## Corrections from this investigation
+## Evidence and remaining boundaries
 
-- Tot's durable projection delayed visible run acknowledgement; chat frames now
-  bypass it while Tot-specific work state persists separately.
-- A saved-session fallback could keep Working and Stop active after the native
-  run ended. The hydrated live thread now owns those activity controls.
-- The timer used request creation time, producing unrelated elapsed durations.
-- The turn-anchor adaptation reserved a viewport while running, moving short
-  replies above a large blank area. Remove the reservation and forced top scroll;
-  follow the content end during streaming as well as after completion.
-- The fork's local provider settings disabled Cursor/Grok even when connected T3
-  reported them ready. Provider configuration now originates from connected T3.
-- Original-run-only worker reads hid later activity after a provider switch.
-  The accepted thread can now be read across runs, with the accepted run retained
-  as the ownership anchor and completion evidence still assessed separately.
+The saved failed project launch was rejected before intake because it omitted
+`modelSelection` and the project had no default. The previous retry guard treated
+that known rejection as uncertain. The exact pre-intake error is now classified
+as nonacceptance; external native launches inherit the existing selected model
+and options without silently changing them.
 
-The public settings interface redacts stored secrets. It cannot transfer those
-credentials, and Tot must not substitute an empty value or claim readiness when
-the required authentication is unavailable. Same-host persistent provider accounts
-can instead use T3's own credential binding after verifying its environment ID;
-remote credential files are never fetched. A full replacement with T3's web
-client is a larger migration; these changes do not claim every T3 UI feature is
-present in Tot.
+A passive replay of one existing reply contained four public message updates
+of 62, 140, 238 and 238 characters over about 0.87 seconds. That establishes that
+the backend emitted incremental text; it does not measure model startup or prove
+a before/after generation speedup. No test message was sent into the user's
+conversation. The old client grouped messages by work ID, which could place a
+final answer above a later steering message. The native timeline owns ordering.
+
+The embedded native client requires the authorized Tot service's same-origin
+address. Older installations without an activated native package, read-only
+clients, and a separately hosted client pointing at a different machine origin
+retain the compatible existing surface. This migration does not claim those
+fallbacks are native or that every regular T3 tool works without its required
+in-instance caller. Native browser/desktop integrations also retain their own
+host prerequisites.
+
+Local builds and read-only browser inspection do not establish a live provider
+run or shipment. Keep release and deployment authorization separate.
