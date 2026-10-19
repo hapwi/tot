@@ -35,6 +35,19 @@ test('T3 answer semantics preserve provider identities, custom initial whitespac
   assert.deepEqual(Object.keys(validateAnswers([{ ...questions[0], required: false }], {})), []);
   for (const invalid of [{ ...answers, 'choice id': 'one' }, { ...answers, many: ['unknown'] }, { ...answers, extra: 'injected' }, { ...answers, many: ['B', 'B'] }]) assert.throws(() => validateAnswers(questions, invalid));
 });
+test('allowed choices and explanations use a native string without changing selected identities', () => {
+  const question = { ...questions[1], allowCustomAnswer: true };
+  const draft = { combineWithSelection: true, customAnswer: '  Keep both for keyboard access.  ', selectedOptionValues: [' A '] };
+  const both = selectOption(question, draft, 'B');
+  assert.equal(both.customAnswer, draft.customAnswer);
+  assert.deepEqual(both.selectedOptionValues, [' A ', 'B']);
+  const answer = ' A \nB\n\nKeep both for keyboard access.';
+  assert.equal(resolveAnswer(question, both), answer);
+  assert.equal(validateAnswers([question], { many: answer }).many, answer);
+  assert.deepEqual(resolveAnswer({ ...question, allowCustomAnswer: false }, both), [' A ', 'B']);
+  assert.equal(resolveAnswer(question, { ...both, combineWithSelection: false }), 'Keep both for keyboard access.');
+  assert.equal(resolveAnswer(question, { ...both, customAnswer: '' }).length, 2);
+});
 test('tracked running/terminal message-mode questions surface, respond exactly, persist acknowledgement and deduplicate', async () => {
   const f = fixture(); await f.pending.refresh(); const [request] = f.pending.view();
   assert.equal(request.threadId, 'worker'); assert.equal(request.status, 'pending');

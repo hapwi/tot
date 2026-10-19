@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Keep Tot's composer compact with a one-line editor that grows with longer drafts, smaller touch controls and less bottom spacing. The collapsed action can stop a running response, send a draft or resume the conversation using the existing action guards. Show current mode and access in desktop composer settings and mark nondefault settings on phones.
+- Let worker questions accept typed answers, choices or selected choices with an explanation when custom text is allowed. Keep the same native answer format and save unsent drafts through connection errors.
+
+- Keep worker-question forms outside the native composer form so answer taps retain focus and question controls cannot submit the main draft.
+- Remove the redundant "Answer sent" notice after a confirmed worker-question answer. Keep native answer evidence, sending state, resolved-elsewhere notices and error recovery.
+- Make worker questions easier to answer on phones with readable wrapping, larger choice targets, full-width actions and question focus/scroll handling when navigating or resizing for the keyboard. Keep desktop controls and native request identities.
+
 ## 0.4.0-alpha.3 - 2026-10-19
 
 Delivered through [PR #3](https://github.com/hapwi/tot/pull/3) at `4465219a5095601a540714dc54e452fc5f9e83c0`. Verified the remote default branch and package version after merge. Held README work, private host configuration and deferred dev-environment work are excluded. This source shipment publishes no installers, tags or GitHub Release assets.
