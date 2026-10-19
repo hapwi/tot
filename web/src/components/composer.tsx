@@ -4,7 +4,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from 'lucide-react'
 
 import { post, type ReplyScope, type Photo } from '@/lib/api'
-import { useComposerGate, useSelection } from '@/state/selectors'
+import { useComposerGate, useMeta } from '@/state/selectors'
 import { useTotStore } from '@/state/tot-store'
 import { useStableCallback } from '@/hooks/use-stable-callback'
 import { cn } from '@/lib/utils'
@@ -162,7 +162,10 @@ function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blo
   label: string
   editorRef: RefObject<HTMLTextAreaElement | null>
 }) {
-  const selection = useSelection()
+  const meta = useMeta()
+  const selection = meta.selection
+  const coordinator = meta.coordinator?.backend === 'tot-provider' ? meta.coordinator : null
+  const coordinatorModel = coordinator?.catalog?.models.find(model => model.id === coordinator.selection?.modelId)
   return (
     <InputGroupAddon
       align="block-end"
@@ -170,7 +173,11 @@ function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blo
       onClick={event => { if (!(event.target as HTMLElement).closest('button, [role=dialog]')) editorRef.current?.focus() }}
     >
       <div data-slot="composer-model-strip" className="tot-composer-models flex min-w-0 flex-1 items-center gap-1">
-        {selection && (
+        {coordinator ? (
+          <span className="truncate px-1.5 text-xs text-muted-foreground" title="Tot's current conversation model. Coordinator settings preserve its session and access policy.">
+            {coordinatorModel?.label ?? coordinator.selection?.modelId ?? 'Tot chat'}
+          </span>
+        ) : selection && (
           <ModelPicker onError={onError} onChanged={onSent} locked={locked}
             className="h-7 max-w-[11rem] rounded-md border-transparent bg-transparent px-1.5 text-xs font-normal text-muted-foreground shadow-none hover:bg-muted hover:text-foreground sm:max-w-56 [&>svg:last-child]:size-3" />
         )}

@@ -1,4 +1,4 @@
-import { sourceClient, assertWorker } from './connections.js';
+import { sourceClient, assertWorker, isTotSource } from './connections.js';
 // Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
 // list_thread_pull_requests snapshots. Tot persists references, never T3 state.
 import { execFile } from 'node:child_process';
@@ -22,7 +22,7 @@ export async function syncPullRequests(store, t3, work, { readGithub } = {}) {
   if (now - store.get(key, 0) < 30000) return;
   store.set(key, now);
   const cards = store.get('pull-request-cards', []);
-  const threads = [...(store.get(`work-source:${work.id}`)?.backend === 'tot-provider' ? [] : [{ threadId: work.thread_id, client: sourceClient(store, t3, work) }]), ...store.get(`workers:${work.id}`, []).map(worker => { assertWorker(store, t3, work.id, worker); return { threadId: worker.threadId, client: t3 }; })].filter(reference => reference.threadId);
+  const threads = [...(isTotSource(store.get(`work-source:${work.id}`)) ? [] : [{ threadId: work.thread_id, client: sourceClient(store, t3, work) }]), ...store.get(`workers:${work.id}`, []).map(worker => { assertWorker(store, t3, work.id, worker); return { threadId: worker.threadId, client: t3 }; })].filter(reference => reference.threadId);
   // Cards are one shared array, and GitHub reads stay serial so a later card sees the earlier write.
   for (const { threadId, client } of threads) {
     let linked;

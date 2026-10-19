@@ -1,11 +1,16 @@
 import { T3 } from './t3.js';
+export const isTotSource = source => ['tot-provider', 'tot-t3'].includes(source?.backend);
 
 export const workerEnvironment = (store, workId) => store.get(`work-worker-environment:${workId}`, store.get(`work-environment:${workId}`));
 export const sourceClient = (store, t3, work) => t3.roles ? t3.roles.forWork(work) : t3;
 export function retainedSource(store, target, source) {
   const binding = store.get(`work-source:${source.id}`);
   const handoff = store.get(`runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`);
-  if (binding?.backend === 'tot-provider') return handoff?.phase === 'active' && handoff.acknowledgedAt && handoff.workIds.includes(target.id) && handoff.from.environmentId === store.get(`work-environment:${target.id}`) && handoff.from.threadId === target.thread_id && handoff.to.sessionId === binding.sessionId && handoff.epoch === binding.epoch;
+  if (isTotSource(binding)) {
+    const original = store.get(`work-source:${target.id}`);
+    const fromMatches = isTotSource(original) ? handoff?.from.backend === original.backend && handoff.from.sessionId === original.sessionId : handoff?.from.environmentId === store.get(`work-environment:${target.id}`) && handoff.from.threadId === target.thread_id;
+    return handoff?.phase === 'active' && handoff.acknowledgedAt && handoff.workIds.includes(target.id) && fromMatches && handoff.to.sessionId === binding.sessionId && handoff.epoch === binding.epoch;
+  }
   return handoff?.phase === 'active' && handoff.acknowledgedAt && handoff.workIds.includes(target.id)
     && handoff.from.environmentId === store.get(`work-environment:${target.id}`) && handoff.from.threadId === target.thread_id
     && handoff.to.environmentId === store.get(`work-environment:${source.id}`) && handoff.to.threadId === source.thread_id;
@@ -54,7 +59,7 @@ export class Connections {
   }
   forWork(work) {
     if (!work) throw new Error('This assignment is unavailable.');
-    if (this.store.get(`work-source:${work.id}`)?.backend === 'tot-provider') throw new Error('A Tot-provider source cannot route through a T3 environment client.');
+    if (isTotSource(this.store.get(`work-source:${work.id}`))) throw new Error('A Tot-owned conversation source cannot route through the project-worker T3 client.');
     const environmentId = this.store.get(`work-environment:${work.id}`);
     const coordinatorEnvironment = this.store.get(`coordinator-environment:${work.coordinator_id}`);
     if (!environmentId || environmentId !== coordinatorEnvironment) throw new Error('The saved coordinator source environment could not be verified.');

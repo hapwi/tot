@@ -1,0 +1,81 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { createServer } from 'node:net';
+import { providerInstructions } from '../provider/instructions.js';
+
+const exec = promisify(execFile);
+const unit = 'tot-chat.service';
+const marker = '# Tot Chat owned backend v1';
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const quote = value => {
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new Error('Unsupported Tot Chat service path.');
+  return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('$', '$$')}"`;
+};
+
+export class TotChatRuntime {
+  constructor(store, directory, root) { Object.assign(this, { store, directory, root }); }
+  async install() {
+    if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Tot Chat is hosted on the existing Linux service. Other devices connect to it remotely.');
+    const artifact = JSON.parse(await readFile(join(this.root, 'out/tot-chat-artifact.json'), 'utf8'));
+    if (artifact.product !== 'Tot Chat' || artifact.sourceDirty || sha(await readFile(artifact.entry)) !== artifact.entrySha256) throw new Error('Build the exact clean Tot Chat fork before installing its service.');
+    const current = (await exec('git', ['rev-parse', 'HEAD'], { cwd: this.root })).stdout.trim();
+    if (current !== artifact.sourceCommit) throw new Error('The Tot Chat artifact is from another source commit.');
+    const saved = this.store.get('chat-t3-runtime');
+    const endpoint = 'http://127.0.0.1:4319';
+    if (!saved) await new Promise((resolve, reject) => {
+      const probe = createServer();
+      probe.once('error', () => reject(new Error('The Tot Chat port is occupied. No listener was changed.')));
+      probe.listen(4319, '127.0.0.1', () => probe.close(resolve));
+    });
+    const owned = join(this.directory, 'chat');
+    const baseDir = join(owned, 'backend-data'), workspace = join(owned, 'workspace');
+    await mkdir(workspace, { recursive: true, mode: 0o700 });
+    const instructionsFile = join(owned, 'instructions.txt'), secretFile = join(owned, 'gateway.key');
+    let key;
+    try { key = (await readFile(secretFile, 'utf8')).trim(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!key) { key = randomBytes(32).toString('base64url'); await writeFile(secretFile, key + '\n', { flag: 'wx', mode: 0o600 }); }
+    if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error('The existing Tot Chat gateway key was preserved but is invalid.');
+    const policy = providerInstructions(this.store);
+    if (Buffer.byteLength(policy.text) > 12000) throw new Error('Tot Chat identity instructions exceed their bound.');
+    await writeFile(instructionsFile, policy.text, { mode: 0o600 });
+    await writeFile(join(workspace, 'AGENTS.md'), policy.text, { mode: 0o600 });
+    await writeFile(join(workspace, 'CLAUDE.md'), policy.text, { mode: 0o600 });
+    const executable = join(owned, `tot-chat-${artifact.sourceCommit.slice(0, 12)}-${artifact.entrySha256.slice(0, 12)}`);
+    const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`;
+    const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(artifact.entry)} "$@"\n`;
+    await writeFile(executable, launcher, { mode: 0o700 });
+    const directory = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd/user');
+    await mkdir(directory, { recursive: true });
+    const unitPath = join(directory, unit);
+    let previous;
+    try { previous = await readFile(unitPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll('%', '%%')}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote('TOT_CHAT_GATEWAY_URL=http://127.0.0.1:4317/chat/mcp')}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\nExecStart=${[executable, 'serve', '--base-dir', baseDir, '--host', '127.0.0.1', '--port', '4319', '--auto-bootstrap-project-from-cwd'].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
+    if (previous && previous !== text) throw new Error('The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.');
+    if (!previous) { await writeFile(unitPath, text, { mode: 0o600, flag: 'wx' }); await exec('systemctl', ['--user', 'daemon-reload']); }
+    this.store.set('chat-t3-runtime', { ...saved, ...artifact, endpoint, unit, unitPath, unitSha256: sha(Buffer.from(text)), executable, executableSha256: sha(Buffer.from(launcher)), baseDir, workspace, instructionsFile, secretFile, instructionHash: policy.hash, instructionVersion: policy.version, phase: 'installed' });
+    await exec('systemctl', ['--user', 'start', unit]);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try {
+        const response = await fetch(endpoint + '/.well-known/t3/environment', { redirect: 'error', signal: AbortSignal.timeout(1000) });
+        const descriptor = response.ok && await response.json();
+        if (descriptor?.environmentId && descriptor.orchestrationProtocolVersion === 2) {
+          if (saved?.environmentId && saved.environmentId !== descriptor.environmentId || descriptor.environmentId === this.store.get('connection')?.environmentId) throw new Error('The Tot Chat environment identity changed or matches the project backend.');
+          const runtime = { ...this.store.get('chat-t3-runtime'), environmentId: descriptor.environmentId, phase: 'ready' };
+          this.store.set('chat-t3-runtime', runtime); return { product: 'Tot Chat', sourceCommit: artifact.sourceCommit, upstreamCommit: artifact.upstreamCommit, environmentId: runtime.environmentId, endpoint, unit };
+        }
+      } catch (error) { if (error.message.includes('environment identity')) throw error; }
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    throw new Error('Tot Chat was installed but its environment descriptor is not ready. No coordinator cutover occurred.');
+  }
+  async start() {
+    const runtime = this.store.get('chat-t3-runtime');
+    if (!runtime) return;
+    if (sha(await readFile(runtime.unitPath)) !== runtime.unitSha256 || sha(await readFile(runtime.entry)) !== runtime.entrySha256 || sha(await readFile(runtime.executable)) !== runtime.executableSha256) throw new Error('Tot Chat’s installed service identity changed. It was preserved without starting another runtime.');
+    await exec('systemctl', ['--user', 'start', unit]);
+  }
+}

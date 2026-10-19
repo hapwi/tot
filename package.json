@@ -17,7 +17,9 @@
     "desktop": "env -u ELECTRON_RUN_AS_NODE electron desktop",
     "desktop:build": "node scripts/desktop-build.mjs",
     "desktop:build:mac": "node scripts/desktop-build.mjs darwin-arm64",
-    "desktop:install": "node scripts/desktop-install.mjs"
+    "desktop:install": "node scripts/desktop-install.mjs",
+    "chat:build": "node scripts/tot-chat-build.mjs",
+    "chat": "node --env-file-if-exists=.env.local scripts/chat.mjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",

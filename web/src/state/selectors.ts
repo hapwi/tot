@@ -35,6 +35,11 @@ export const useLive = () => useStoreSelector(state => state.live)
 export const useConnected = () => useStoreSelector(state => state.connected)
 /** Setup, connection, model and discovery facts. Unchanged while messages stream. */
 export const useMeta = (): Meta => useStoreSelector(state => state.meta!)
+// Only composer controls use this catalog. Project/files/agent surfaces retain normal T3 discovery.
+export const useChatModelMeta = (): Meta => useStoreSelector(state => {
+  const meta = state.meta!
+  return meta.coordinator?.backend === 'tot-t3' ? { ...meta, discovery: meta.coordinator.composerCatalog ?? null } : meta
+}, shallowEqual)
 export const useSelection = (): Selection | null => useStoreSelector(state => state.meta?.selection ?? null)
 const NO_PROJECTS: Project[] = []
 const projectOrderCache = new WeakMap<Project[], { activity: RecentProjectActivity | undefined; value: Project[] }>()
@@ -90,7 +95,7 @@ export function useShellFrame() {
     return {
       stage,
       showWelcome: stage !== 'ready' || state.messageIds.length === 0,
-      blocked: stage === 'connect' ? 'Connect T3 to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null,
+      blocked: stage === 'connect' ? 'Set up Tot Chat to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null,
       activeWork,
       latestWork,
     }
@@ -99,7 +104,7 @@ export function useShellFrame() {
 const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
 
 /** One value drives both the header companion and the chat's working line. */
-export const useTotWorking = () => useStoreSelector(state => state.connected && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
+export const useTotWorking = () => useStoreSelector(state => (['tot-provider', 'tot-t3'].includes(state.meta?.coordinator?.backend ?? '') || state.connected) && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
 
 /** What the composer needs from the store, as primitives: nothing in a streaming reply touches it. */
 export function useComposerGate() {
@@ -114,7 +119,7 @@ export function useComposerGate() {
       agentThreadId: agent?.threadId ?? null,
       agentRunId: agent?.runId ?? null,
       reconcile: Boolean(activeWork) || state.work.some(work => work.error && !work.result),
-      modelId: state.meta?.selection?.modelId,
+      modelId: state.meta?.coordinator?.backend === 'tot-provider' ? state.meta.coordinator.selection?.modelId : state.meta?.selection?.modelId,
     }
   }, shallowEqual)
 }

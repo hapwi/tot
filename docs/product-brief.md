@@ -4,7 +4,7 @@
 
 Tot is an employee who reports to the user: their main project lead and head developer. The user delegates outcomes to Tot. Tot handles planning, assigning work, tracking progress, and following through. It brings the user decisions that actually require their judgment.
 
-Tot is installed separately from T3 Code and builds on top of its Orchestrator V2. T3 remains the place where worker agents run and where users can inspect detailed development work.
+Tot is its own custom application with Tot Chat, a pinned fork of T3's actual backend, persistent chat, provider selection and native sessions. Ordinary conversation and local attachments work independently of T3 Code. T3 is an optional connection for projects and worker agents; when unavailable, report project access as unavailable while keeping Tot chat usable.
 
 ## Primary experience
 
@@ -47,7 +47,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 ## Architecture direction to validate
 
 - A separately installed Tot companion service owns persistent knowledge, goals, assignments, and recovery state.
-- A T3-managed coordinator runs Tot's reasoning and uses supported orchestration operations.
+- Tot Chat's separate T3 backend owns the ongoing conversation, native provider session and event streaming independently of normal T3 Code. A connected T3 supplies supported project and worker operations.
 - T3 runs coding agents and owns their threads, workspaces, and execution lifecycle.
 - Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and desktop previews. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.

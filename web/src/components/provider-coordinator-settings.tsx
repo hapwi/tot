@@ -14,7 +14,7 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
   const [credential, setCredential] = useState('')
   const [login, setLogin] = useState<{ verificationUrl: string; userCode: string } | null>(null)
   const [answers, setAnswers] = useState<Record<string, string>>({})
-  if (!status) return null
+  if (!status || status.backend === 'tot-t3' || status.backend === 'paused') return null
   const model = status.catalog?.models.find(model => model.id === modelId)
   const handoff = status.handoff
   const retained = status.requestedLegacySelection

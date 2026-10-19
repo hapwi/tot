@@ -1,0 +1,179 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { RuntimeTransition } from '../runtime-transition.js';
+import { providerInstructions } from '../provider/instructions.js';
+
+const now = () => new Date().toISOString();
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+export class TotChatHandoff {
+  constructor(store, roles, native, chat, runtime, notify) { Object.assign(this, { store, roles, native, chat, runtime, notify }); }
+  async setup() {
+    const installed = await this.runtime.install();
+    await this.chat.rpc.provisionAuthorization();
+    const config = this.native.configuration(), selected = this.store.get('provider-selection');
+    if (config && selected) {
+      if (this.store.get('chat-config')) return { installed, catalog: await this.chat.discover() };
+      const launchArgs = config.launchArgv.map(arg => `'${arg.replaceAll("'", "'\\''")}'`).join(' ');
+      const providerId = this.store.get('selection')?.providerId;
+      if (!providerId || this.store.get('selection')?.providerId !== 'codex') throw new Error('Choose the exact coordinator provider in Tot Chat settings. No provider instance was substituted.');
+      await this.chat.rpc.request('server.updateSettings', { patch: { enableProviderUpdateChecks: false, continueThreadsAfterServerUpdate: false }, providerInstanceMutation: { operation: 'upsert', instanceId: providerId, instance: { driver: 'codex', enabled: true, config: { setupMode: 'existing', binaryPath: config.executable, homePath: config.home, shadowHomePath: '', launchArgs, customModels: config.customModels } } } }, { mutation: true });
+      this.store.set('chat-config', { providerId, source: 'existing-Tot-authorized-CLI-profile', executableSha256: config.executableSha256, home: config.home, upstreamCommit: installed.upstreamCommit });
+      this.store.set('chat-access-ceiling', selected.runtimeMode);
+      await this.chat.select({ providerId, modelId: selected.modelId, options: { ...(selected.effort === undefined ? {} : { reasoningEffort: selected.effort }), serviceTier: selected.serviceTier }, runtimeMode: selected.runtimeMode });
+    }
+    return { installed, catalog: await this.chat.discover() };
+  }
+  async prepare() {
+    const existing = this.store.get('chat-handoff');
+    if (existing && ['prepared', 'acknowledged', 'activation-blocked'].includes(existing.phase)) return existing;
+    if (existing && ['creating', 'creation-uncertain'].includes(existing.phase)) throw new Error('Reconcile the exact recorded target creation before preparing another thread.');
+    if (this.chat.active()) throw new Error('Tot Chat already owns the conversation.');
+    const native = this.native.active() ? this.native.session() : null;
+    if (native && (native.activeInputId || native.activeTurnId || native.state !== 'idle' || this.native.pending().length)) throw new Error('The current Tot conversation must reach an idle decision-free boundary before preparing migration.');
+    const selection = this.store.get('chat-selection');
+    if (!selection || selection.environmentId !== this.chat.rpc.runtime().environmentId) throw new Error('Choose Tot Chat’s own exact provider/model/options first.');
+    const catalog = await this.chat.discover();
+    if (!catalog.providers.some(provider => provider.instanceId === selection.providerId && provider.enabled && provider.models.some(model => model.slug === selection.modelId))) throw new Error('The exact Tot Chat provider/model is not in its own configured catalog.');
+    if (native && (selection.providerId !== this.store.get('selection')?.providerId || selection.modelId !== native.selection.modelId || selection.runtimeMode !== native.selection.runtimeMode)) throw new Error('Resolve the exact source/target provider, model and access before importing its native conversation. No substitution occurred.');
+    const projects = await this.chat.rpc.projectSnapshot();
+    const project = projects.find(project => project.workspaceRoot === this.chat.rpc.runtime().workspace);
+    if (!project) throw new Error('The dedicated Tot Chat workspace was not registered by its own backend.');
+    const scratch = { projectId: project.id };
+    const epoch = randomUUID(), sessionId = randomUUID(), threadId = `tot-chat:${sessionId}`, commandId = `tot-chat-create:${epoch}`;
+    const record = { epoch, phase: 'creating', createdAt: now(), from: native ? { backend: 'tot-provider', sessionId: native.id, nativeThreadId: native.nativeThreadId, coordinatorId: `tot-provider:${native.id}` } : { backend: this.store.get('coordinator-backend', 'legacy-t3') }, to: { backend: 'tot-t3', sessionId, coordinatorId: `tot-t3:${sessionId}`, environmentId: selection.environmentId, projectId: scratch.projectId, threadId }, commandId, selectionHash: hash(selection), workIds: this.store.all('work').map(work => work.id), sourceAck: null };
+    if (!native && this.store.all('work').some(work => work.run_id && !['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(work.status))) throw new Error('Retain and acknowledge the current source before preparing a different backend.');
+    if (existing) this.store.set(`chat-handoff:${existing.epoch}`, existing);
+    this.store.set('chat-handoff', record);
+    const command = { type: 'thread.create', commandId, threadId, projectId: scratch.projectId, title: `${providerInstructions(this.store).name}, your Tot Bot`, modelSelection: this.chat.modelSelection(selection), runtimeMode: selection.runtimeMode, interactionMode: 'default', branch: null, worktreePath: null, createdBy: 'user', creationSource: 'web' };
+    if (native) {
+      command.importedNativeThread = { ref: { driver: 'codex', nativeId: native.nativeThreadId, strength: 'strong' } };
+    }
+    try { await this.chat.command(command); }
+    catch (error) { this.store.set('chat-handoff', { ...record, phase: 'creation-uncertain', error: error.message }); throw error; }
+    const projection = await this.chat.rpc.request('orchestration.getThreadProjection', { threadId });
+    if (projection.thread.id !== threadId || projection.thread.projectId !== scratch.projectId || native && !projection.providerThreads.some(provider => provider.nativeThreadRef?.nativeId === native.nativeThreadId)) throw new Error('The T3 backend has not confirmed the exact imported conversation. Preserve the creation command and native source.');
+    const policy = providerInstructions(this.store);
+    const session = { id: sessionId, backend: 'tot-t3', epoch, environmentId: selection.environmentId, threadId, projectId: scratch.projectId, selection, state: 'prepared', activeInputId: null, activeRunId: null, importedNativeThreadId: native?.nativeThreadId ?? null, instructionHash: policy.hash, instructionVersion: policy.version, createdAt: now() };
+    this.chat.saveSession(session);
+    const prepared = { ...record, phase: native ? 'prepared' : 'acknowledged', targetAck: { environmentId: session.environmentId, threadId, importedNativeThreadId: session.importedNativeThreadId, selection: projection.thread.modelSelection, runtimeMode: projection.thread.runtimeMode, instructionHash: policy.hash, at: now() }, sourceAck: native ? null : { kind: 'fresh-install-no-prior-execution', at: now() } };
+    this.store.set('chat-handoff', prepared); this.notify(['connection']); return prepared;
+  }
+  requestAcknowledgement({ epoch }) {
+    const record = this.store.get('chat-handoff');
+    if (record?.epoch !== epoch || record.phase !== 'prepared') throw new Error('Prepare the exact Tot Chat target first.');
+    this.store.set('chat-handoff', { ...record, userRequestedAt: now() });
+    this.notify(['connection']); return this.view();
+  }
+  async acknowledgeIdle({ epoch, ownerThreadId, authorization }) {
+    const record = this.store.get('chat-handoff'), session = this.native.session();
+    if (record?.epoch !== epoch || record.phase !== 'prepared' || record.from.backend !== 'tot-provider' || record.from.sessionId !== session?.id || !ownerThreadId || authorization !== 'user-authorized-offline-source-handoff') throw new Error('Choose the exact prepared source and explicit shutdown handoff authorization.');
+    this.assertNoUncertainty();
+    if (session.state !== 'idle' || session.activeInputId || session.activeTurnId || session.nativeChildGate || session.creationUncertain) throw new Error('The original source is not idle and verified.');
+    const row = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%' AND json_extract(value,'$.sessionId')=? ORDER BY json_extract(value,'$.createdAt') DESC LIMIT 1").get(session.id);
+    const input = row && JSON.parse(row.value);
+    if (!input || input.phase !== 'terminal' || !input.nativeTurnId) throw new Error('The exact last accepted source input is not terminal.');
+    const client = await this.native.transport(session);
+    try {
+      const { thread } = await client.request('thread/read', { threadId: session.nativeThreadId, includeTurns: true });
+      const latest = thread?.turns?.at(-1);
+      if (thread?.id !== session.nativeThreadId || latest?.id !== input.nativeTurnId || !['completed', 'failed', 'interrupted'].includes(latest.status) || thread.turns.some(turn => turn.status === 'inProgress')) throw new Error('The public native source did not confirm the exact idle terminal cursor.');
+      for (const work of this.store.all('work')) if (this.store.get(`work-source:${work.id}`)?.sessionId === session.id) for (const worker of this.store.get(`workers:${work.id}`, [])) {
+        if (worker.environmentId !== this.roles.worker.connection()?.environmentId) throw new Error('An accepted child belongs to a different worker environment.');
+        const data = await this.roles.worker.call('t3_thread_read', { threadId: worker.threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
+        const run = data.recentRuns?.find(run => run.runId === worker.runId);
+        if (data.thread.projectId !== worker.projectId || data.thread.activeRunId || data.thread.pendingRequestCount || !run || !terminalStatus(run.status)) throw new Error('An accepted child is not terminal and decision-free.');
+      }
+      if (this.native.session().activeInputId || this.native.session().state !== 'idle') throw new Error('The source advanced during its handoff acknowledgement.');
+      const sourceAck = { ...record.from, kind: 'app-owned-idle-source-shutdown', ownerThreadId, authorization, inputId: input.id, workId: input.workId, runId: `tot-provider:${session.id}:turn:${input.nativeTurnId}`, nativeTurnId: input.nativeTurnId, guidanceHash: this.guidanceHash(session.id), acknowledgedAt: now() };
+      this.store.set('chat-handoff', { ...record, phase: 'acknowledged', userRequestedAt: now(), sourceAck });
+      return { epoch, sourceAck };
+    } finally { client.close(); }
+  }
+  async acknowledge({ epoch, ...binding }) {
+    const record = this.store.get('chat-handoff');
+    if (record?.epoch !== epoch || record.phase !== 'prepared' || !record.userRequestedAt) throw new Error('Choose the exact pending Tot Chat migration.');
+    const authority = this.native.source(binding);
+    const verified = await authority.verify();
+    const session = this.native.session();
+    if (record.from.backend !== 'tot-provider' || record.from.sessionId !== session.id || record.from.nativeThreadId !== session.nativeThreadId) throw new Error('The original Tot provider session changed.');
+    authority.assertCurrent();
+    const sourceAck = { ...record.from, workId: binding.workId, runId: binding.coordinatorRunId, inputId: session.activeInputId, guidanceHash: this.guidanceHash(session.id), provenance: verified.provenance, acknowledgedAt: now() };
+    this.store.set('chat-handoff', { ...record, phase: 'acknowledged', sourceAck });
+    this.notify(['connection']); return { epoch, acknowledged: true, next: 'The source finishes this genuine turn and accepted children; app activation then revalidates its exact terminal boundary.' };
+  }
+  assertNoUncertainty() {
+    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'stop:%' OR key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%' OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'pending-input-attempt:%'").all();
+    for (const row of rows) {
+      const value = JSON.parse(row.value);
+      if (row.key.startsWith('stop:') ? value && !value.completed : ['dispatching', 'uncertain', 'unconfirmed', 'pending', 'sending'].includes(value?.phase)) throw new Error('Preserve and reconcile pending stops, questions, permissions and uncertain deliveries before migration.');
+    }
+    if (this.native.pending().length || this.chat.pending().length) throw new Error('A real provider question or permission is pending.');
+  }
+  guidanceHash(sessionId) {
+    return hash(this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'provider-guidance:%' ORDER BY key").all().filter(row => this.store.get(`work-source:${JSON.parse(row.value).workId}`)?.sessionId === sessionId));
+  }
+  async activate({ epoch, resume = true }) {
+    const record = this.store.get('chat-handoff');
+    if (record?.epoch !== epoch || !['acknowledged', 'activation-blocked'].includes(record.phase) || !record.sourceAck) throw new Error('The exact current source must acknowledge this Tot Chat migration first.');
+    this.assertNoUncertainty();
+    if (record.from.backend === 'tot-provider') {
+      const native = this.native.session(record.from.sessionId), input = this.store.get(`provider-input:${record.sourceAck.inputId}`);
+      if (native?.state !== 'idle' || native.activeInputId || native.activeTurnId || native.nativeThreadId !== record.from.nativeThreadId || input?.phase !== 'terminal' || input.nativeTurnId && `tot-provider:${native.id}:turn:${input.nativeTurnId}` !== record.sourceAck.runId) throw new Error('The acknowledged Tot source turn is not terminal and idle.');
+      const latest = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%' AND json_extract(value,'$.sessionId')=? ORDER BY json_extract(value,'$.createdAt') DESC LIMIT 1").get(native.id);
+      if (!latest || JSON.parse(latest.value).id !== record.sourceAck.inputId) throw new Error('The source advanced after its acknowledgement. Obtain a new exact-source handoff.');
+      if (this.guidanceHash(native.id) !== record.sourceAck.guidanceHash) throw new Error('Source steering changed after acknowledgement. Preserve it and obtain a new exact-source handoff.');
+    }
+    const previous = this.store.get('provider-handoff');
+    const snapshot = previous?.from?.length ? await new RuntimeTransition(this.store, this.roles).quiescent(previous) : { sources: [], cursors: [], workers: [], observedAt: now() };
+    if (snapshot.sources.some(source => !previous.sourceAcks.some(ack => ack.coordinatorId === source.coordinatorId && ack.runId === source.latestRunId))) throw new Error('A retained T3 source advanced after its own acknowledgement.');
+    const target = this.chat.session(record.to.sessionId), projection = await this.chat.rpc.request('orchestration.getThreadProjection', { threadId: target.threadId });
+    if (projection.thread.id !== target.threadId || hash(target.selection) !== record.selectionHash || projection.runs.some(run => !terminalStatus(run.status)) || projection.runtimeRequests.some(request => request.status === 'pending')) throw new Error('The exact target conversation changed or has active/pending work.');
+    this.assertNoUncertainty();
+    this.store.transaction(() => {
+      if (!['acknowledged', 'activation-blocked'].includes(this.store.get('chat-handoff')?.phase) || this.store.get('chat-handoff')?.epoch !== epoch) throw new Error('Migration ownership changed.');
+      this.store.set('chat-current-session', target.id); this.chat.saveSession({ ...target, state: 'idle' });
+      const activated = { ...record, phase: 'active', snapshot, workIds: this.store.all('work').map(work => work.id), activatedAt: now(), sourceEventCursor: this.store.db.prepare('SELECT MAX(rowid) AS cursor FROM coordinator_events WHERE session_id=?').get(record.from.sessionId)?.cursor ?? null, acceptedUserCursor: this.store.db.prepare("SELECT rowid AS position,id FROM messages WHERE role='user' ORDER BY rowid DESC LIMIT 1").get() ?? null };
+      this.store.set('chat-handoff', activated);
+      const sources = [...(previous?.from ?? []), ...(record.from.coordinatorId ? [record.from] : [])];
+      for (const from of sources) this.store.set(`runtime-handoff:${from.coordinatorId}:${record.to.coordinatorId}`, { ...activated, from, acknowledgedAt: record.sourceAck.acknowledgedAt ?? record.sourceAck.at });
+      for (const work of this.store.all('work')) if (!work.run_id && this.native.owns(work) && !this.store.get(`stop:${work.id}`) && ['queued', 'saved'].includes(work.status)) {
+        this.store.set(`work-source-history:${work.id}`, { source: this.store.get(`work-source:${work.id}`), coordinatorId: work.coordinator_id, threadId: work.thread_id, runId: work.run_id, messageId: work.message_id, epoch });
+        this.store.set(`work-source:${work.id}`, { backend: 'tot-t3', sessionId: target.id, epoch, environmentId: target.environmentId, threadId: target.threadId });
+        this.chat.update(work.id, { coordinator_id: record.to.coordinatorId, thread_id: target.threadId, status: 'queued' });
+      }
+      if (record.from.sessionId) this.native.saveSession({ ...this.native.session(record.from.sessionId), state: 'retired' });
+      for (const row of this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'photo:%'").all()) {
+        const photo = JSON.parse(row.value);
+        if (photo && !photo.claimed && photo.providerSessionId === record.from.sessionId) this.store.set(row.key, { ...photo, originalProviderSessionId: photo.providerSessionId, providerSessionId: target.id });
+      }
+      this.store.set('coordinator-backend', 'tot-t3');
+    });
+    this.native.close(); if (resume) this.chat.recover(); this.notify(); return this.store.get('chat-handoff');
+  }
+  cancel({ epoch }) {
+    const record = this.store.get('chat-handoff');
+    if (record?.epoch !== epoch || !['prepared', 'acknowledged', 'activation-blocked'].includes(record.phase)) throw new Error('Choose the exact unactivated Tot Chat handoff. Uncertain thread creation requires explicit reconciliation.');
+    this.store.set('chat-handoff', { ...record, phase: 'cancelled', cancelledAt: now() });
+    this.native.recover(); this.notify(['connection']); return this.view();
+  }
+  async pause({ epoch }) {
+    const record = this.store.get('chat-handoff'), session = this.chat.session();
+    if (record?.epoch !== epoch || record.phase !== 'active' || session?.state !== 'idle' || session.activeInputId || this.chat.pending().length) throw new Error('Pausing Tot Chat requires the exact active epoch and an idle decision-free conversation.');
+    this.assertNoUncertainty();
+    if (this.store.all('work').some(work => this.chat.owns(work) && !['completed', 'failed', 'blocked', 'interrupted', 'cancelled'].includes(work.status))) throw new Error('Finish the accepted Tot Chat work and children before pausing its intake.');
+    this.store.set('chat-handoff', { ...record, phase: 'paused', pausedAt: now(), rollback: 'Intake paused. Original conversation and native/T3 references retained. No old backend is automatically revived.' });
+    this.store.set('coordinator-backend', 'paused'); this.notify(['connection']); return this.view();
+  }
+  recover() {
+    const record = this.store.get('chat-handoff');
+    if (record?.phase !== 'acknowledged' || this.activating || this.native.session()?.state !== 'idle' || this.native.session()?.activeInputId) return;
+    this.activating = true;
+    void this.activate({ epoch: record.epoch }).catch(error => {
+      if (this.store.get('chat-handoff')?.phase === 'acknowledged') this.store.set('chat-handoff', { ...this.store.get('chat-handoff'), phase: 'activation-blocked', error: error.message });
+      this.notify(['connection']);
+    }).finally(() => { this.activating = false; });
+  }
+  view() { return { chat: this.chat.view(), migration: this.store.get('chat-handoff') }; }
+}
+
+const terminalStatus = status => ['completed', 'failed', 'interrupted', 'cancelled'].includes(status);

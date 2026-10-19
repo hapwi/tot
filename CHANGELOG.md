@@ -2,6 +2,11 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Added Tot Chat as a pinned, MIT-attributed fork of T3's actual backend, with its own isolated service, provider catalog, native conversation and streaming. Kept normal T3 Code separate for projects and workers, so disconnected project access does not disable chat.
+- Sent genuine user text directly through T3 message dispatch with compact Tot Bot instructions, on-demand scoped context and sanitized event delivery. Added explicit legacy/native/Tot-Chat namespaces, exact-source offline handoff, retained history/cursors and guarded migration controls.
+
+- Made Tot's ongoing native conversation answer directly without mandatory per-message context fetches. Kept optional project tools separate from ordinary chat and refreshed bounded identity/guidance instructions at the next idle session boundary.
+- Kept configured Tot-owned chat available without T3 connection/discovery, including local attachment upload, saved replies and coordinator activity. T3 project and worker authorization remains separate.
 - Used T3's supported 50-run history limit during coordinator handoff, retaining exact-run lookups and all source/worker quiescence guards.
 - Retained terminal legacy assignments with terminal, unbound worker references as historical handoff records without inventing environments or routing them as live workers. Active or conflicting references still block cutover.
 - Accepted T3's supported 12-character pairing codes for the separately authorized worker event connection.

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export function sourceIdentity() {
   const directory = fileURLToPath(new URL('.', import.meta.url));
   const digest = createHash('sha256');
-  for (const name of readdirSync(directory).filter(name => /\.(?:js|ts|json|md)$/.test(name)).sort()) digest.update(name + '\0').update(readFileSync(new URL(name, import.meta.url)));
+  for (const name of readdirSync(directory, { recursive: true }).filter(name => /\.(?:js|ts|json|md)$/.test(name)).sort()) digest.update(name + '\0').update(readFileSync(new URL(name, import.meta.url)));
   let sourceCommit = null, sourceDirty = null;
   try {
     const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();

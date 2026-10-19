@@ -2,7 +2,7 @@ const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', '
 export const workById = (store, id) => store.all('work', 'id=?', id)[0];
 
 export function coordinatorSource(store, t3, { workId, coordinatorRunId, sourceWorkId = workId }) {
-  if (store.get(`work-source:${sourceWorkId}`)?.backend === 'tot-provider') {
+  if (['tot-provider', 'tot-t3'].includes(store.get(`work-source:${sourceWorkId}`)?.backend)) {
     if (!t3.roles?.provider) throw new Error('The Tot-provider source service is unavailable.');
     return t3.roles.provider.source({ workId, coordinatorRunId, sourceWorkId });
   }

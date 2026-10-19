@@ -1,64 +1,52 @@
-# Set up Tot's coordinator session
+# Tot Chat and normal T3 Code
 
-Tot owns its coordinator provider session in the existing Node service. It reuses a focused MIT-licensed adaptation of T3's provider transport, public event contracts and runtime-policy mapping. It does not require a second ordinary T3 conversation or send a repeated memory/queue wrapper as the user's message. Normal T3 remains the separate project-worker environment.
+Tot 0.4.0 is Unreleased. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
-This development implementation stays under 0.4.0 Unreleased. Source availability, installation, provider readiness, acknowledged migration and user acceptance are separate stages. Keep the existing coordinator until the migration gates below are satisfied. The earlier separate unmodified T3 server is foundation only and its ordinary-thread activation path is disabled. Its data and existing owned process are preserved.
+The same Linux Tot service and data serve web, phone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. The Mac client remains a remote client.
 
-## Configure an existing provider
+## Build and provision
 
-The current local adapter supports the pinned existing Linux x64 Codex CLI 0.163.0 executable recorded in `src/provider/codex-pin.json`. Tot verifies its digest before execution and never installs or updates provider CLIs. It resolves an existing mise Codex shim through `mise which codex`, then saves the concrete versioned executable path. An incompatible executable or unsupported provider remains unavailable. The Mac application is a remote client of the existing Linux Tot HTTPS service and does not run this adapter locally.
+`vendor/tot-chat/SOURCE.json` pins the upstream commit and archive checksum; patches and MIT attribution remain alongside it. `npm run chat:build` verifies the archive, applies the small fork patch and bundles the T3 server with frozen upstream dependencies, without lifecycle scripts, tests or provider upgrades. `out/tot-chat-artifact.json` identifies the exact Tot commit, upstream commit, patch and executable digests. Installation requires a clean matching source artifact.
 
-After the complete development batch is installed, open Settings, Connection and choose **Use installed Codex CLI**. This resolves the installed native executable and the normal user CLI profile. An alternative legitimate user profile can be configured on Linux through the supported Tot API command:
-
-```sh
-npm run runtime -- configure '{"executable":"/absolute/path/to/codex","home":"/absolute/path/to/user-cli-profile"}'
-npm run runtime -- catalog
-```
-
-Do not point Tot at T3 auth overlays or copy provider credentials. Discovery uses the provider's own account and model APIs. If the profile is not authenticated, **Sign in with Codex** starts its supported device-code flow. Complete the sign-in privately, then refresh coordinator models. No secrets belong in chat or command-line arguments.
-
-Use **Use T3's configured Codex profile** after pairing the normal worker read connection to read the selected instance's public executable, user home, launch arguments and custom-model settings. Tot resolves the executable to the pinned native binary and uses that legitimate CLI home directly. It never reads T3's private database or borrows a shadow-home login. An auth overlay or environment override needs explicit profile reconciliation; its presence does not establish a login failure. Public settings do not prove that T3 has no process-level launch overrides.
-
-The catalog follows T3: built-in suggestions plus configured custom slugs and names, explicit custom capabilities or the first built-in's fallback capabilities. It does not expand custom aliases. Standard/`default` is independent of additional paid speed tiers. Capabilities record their source; they do not prove entitlement or native acceptance. Use **Keep saved exact model and options** to retain the existing exact choice in the selected CLI profile. No choice changes automatically.
-
-The normal worker grant remains the access ceiling. Tot sends the exact model, effort and tier and checks the native session acknowledgement before user input. Provider rejection remains an error, without a model fallback or automatic retry. A raw discovery omission alone calls for checking configured inventory, not a new login or a substitute model.
-
-## Keep instructions and messages separate
-
-Tot installs its compact versioned identity and authority policy through supported developer instructions. It preserves provider base policy. Actual user text and native attachment references enter as genuine user input. Scoped tools retrieve bounded relevant history, facts, preferences, projects and accepted work. A full memory, queue, project catalog or workflow bundle is not pasted into every turn.
-
-Full user-visible history and accepted work remain in Tot's existing data directory. Native provider session and turn IDs are stored in a separate Tot-provider source namespace. They never masquerade as normal-T3 environment/thread/run references. Resume uses supported native session/history interfaces. Lost acceptance remains uncertain until exact identity can be reconciled; Tot does not blindly resend.
-
-Settings, Companion contains **Bot name**. The default personal name is Tot. The same stored value is used by connected clients and the model's Tot Bot identity. Names are bounded single-line data, distinct from the user's name and project names. The Tot product brand and historical IDs remain unchanged. A rename refreshes developer instructions at the next idle turn boundary and changes the instruction hash. It never interrupts a live turn or replays the full conversation.
-
-## Pair worker events separately
-
-Coordinator assistant messages and public tool/task activity come directly from the provider transport into Tot's durable journal and existing SSE projection. Private reasoning, injected prompts, raw protocol logs and provider credentials are excluded from that projection.
-
-Normal-worker streaming needs a separate environment grant. Existing `mcp-client` OAuth sessions cannot authenticate T3 WebSocket RPC. Create a pairing credential in normal T3 with only `orchestration:read`. The supported local CLI provides `t3 auth pairing create --scope orchestration:read --label 'Tot worker events'`; resolve the normal environment deliberately and do not use the old dedicated server's base directory. Enter the credential privately in Tot's **Worker event connection** control. Do not paste it into chat. Tot exchanges it for an exact read-only session, verifies the worker environment, obtains a short-lived WebSocket ticket and subscribes to exact accepted worker threads.
-
-Worker event cursors are durable and scoped by environment and thread. Snapshot recovery does not treat a bounded window as full history. Unknown events advance the cursor without exposing unknown payloads. Worker updates wake the coordinator through supported native tool-output input with empty user input. They are never fabricated user messages. Stops, pending decisions and uncertain acceptance remain gates. Existing MCP launch/steer authority and its ceiling remain separate and unchanged.
-
-## Acknowledge the source before cutover
-
-The setup controls prepare a durable handoff only after exact provider/catalog readiness and separate worker-stream authorization. Preparation establishes an empty native provider session and records its actual model, options, permission policy and instruction hash acknowledgement. It holds unsent inputs without changing their IDs and creates no synthetic user turn. The old coordinator remains in control until the acknowledged cutover.
-
-Codex may leave an empty thread without a persisted rollout until a genuine turn arrives. After its exact native resume rejection, Tot may replace only that empty native setup when its durable input ledger proves that nothing was dispatched. The logical Tot session and epoch remain unchanged, and the prior empty native identity is retained for audit. Any dispatched input, pending decision or uncertain creation blocks this recovery.
-
-The exact existing source owner acknowledges the recorded epoch while its current run can still be verified. That owner can call the app's supported interface on Linux:
+On the Linux host, stop Tot at a verified idle boundary before using the offline app setup command:
 
 ```sh
-npm run runtime -- acknowledge '{"epoch":"EXACT_EPOCH","workId":"EXACT_CURRENT_WORK_ID","coordinatorRunId":"EXACT_CURRENT_SOURCE_RUN_ID"}'
+npm run chat -- setup
+npm run chat -- status
+npm run chat -- prepare
 ```
 
-Acknowledgement is not activation. The source must then finish its turn and accepted children. **Continue acknowledged handoff** rechecks source identities, accepted run/message cursors, pending permissions/questions/stops and uncertain sends. Tot resumes the same prepared native session, verifies the effective model/policy and persists app-validated activation readiness. It rechecks source quiescence before an atomic ownership switch. A model's free-form acknowledgement alone is insufficient.
+Setup installs `tot-chat.service` under the user's systemd directory, binds only `127.0.0.1:4319`, and uses Tot's own `chat/backend-data` and `chat/workspace`. It creates authorization through the owned backend's supported pairing CLI and OAuth exchange. Those grants never authenticate normal T3. It preserves normal T3, its data, providers and logins, and the superseded headless foundation service. Existing custom units block replacement.
 
-Original T3 references, goals, stopped work, queue records and approval evidence remain stored. Closed historical sources are not reopened. Unfinished historical outcomes remain open until separately assessed. New project work uses validated Tot routing against the normal worker catalog. These routes validate their own operations; they do not claim to intercept arbitrary shell commands or unrelated clients.
+The explicitly authorized executable, user CLI home, launch arguments and custom models are configured through Tot Chat's public provider settings. No credentials, private T3 database or shadow auth overlays are copied. T3 itself merges built-in and explicitly configured custom models, supplies capability fallbacks and normalizes Standard/default separately from optional additional tiers. Catalog suggestions are not authentication or entitlement proof. Exact native provider acknowledgements/errors remain authoritative; preparing a T3 conversation does not prove a model turn was accepted.
 
-An unactivated handoff can be cancelled. **Pause at rollback boundary** requires an idle provider, verified terminal provider-owned work and no unresolved stops or delivery. It records a new rollback epoch and pauses intake without reviving the superseded ordinary-thread architecture. Original references and accepted cursors remain available. Resume from that paused state uses **Resume acknowledged session**, with the exact rollback epoch, target hash, unchanged catalog readiness and rechecked source quiescence. It records a new epoch and never replays accepted input. Native child-agent activity is unsupported in the coordinator and holds the session unverified rather than assuming those children ended.
+Settings → Model and the composer read Tot Chat's own catalog. Project pickers, files, changes, browsers and workers still read normal T3's authorized environment. Source identity includes the backend namespace and exact environment/thread/run. References never route by a global environment replacement.
 
-## Installation and acceptance
+## Conversation and instructions
 
-The Linux installer preserves the single Tot service, instance, database, photos, profiles and normal-worker configuration. It no longer provisions an ordinary T3 coordinator-thread service as a prerequisite. Existing native windows and the old dedicated service are not stopped by the source update.
+Genuine user text is `message.dispatch.text`, unchanged by Tot. A compact, bounded developer identity is separate from it; provider base policy is preserved. Scoped tools retrieve relevant older history, preferences or project facts only when needed. No full memory/queue wrapper is fetched or pasted into every message. Worker activity enters as actual T3 background notifications rather than fake user messages.
 
-For the current batch, final packaging, installation, actual Tot app restart/relaunch and test-ready activation wait until the harness/name contribution and the separately owned recent-project/Changelog changes are all integrated. Final delivery must use the existing exact-commit private development packaging flow, including the Mac artifact manifest/checksums. A next-launch installation alone does not establish that the running app was updated. Application acceptance belongs to the user.
+Tot retains its existing instance, conversation, goals, accepted work, queue, photos and source records. A migration imports the existing native conversation through T3's supported native-thread reference. No private provider storage is read or rewritten. Old IDs remain immutable and new references use the `tot-t3` namespace. Instructions and the validated personal **Bot name** refresh at a safe turn boundary with a matching version/hash; the default name is Tot and the identity is **Tot Bot**.
+
+Public assistant output, concise activity and task transitions stream into Tot's durable journal and SSE projection. Private reasoning, injected prompts, provider internals and credentials are excluded.
+
+## Source handoff and recovery
+
+Preparation records a new exact epoch, source manifest and target acknowledgement before cutover. A live source can acknowledge only through its source-bound tool after a real user migration request. It must then finish its current turn and children. No synthetic consent message is sent.
+
+When the user has explicitly taken Tot offline and authorized the implementation owner to migrate it, the offline app command can acknowledge that exact idle source:
+
+```sh
+npm run chat -- acknowledge-idle '{"epoch":"EXACT_EPOCH","ownerThreadId":"EXACT_IMPLEMENTATION_OWNER","authorization":"user-authorized-offline-source-handoff"}'
+npm run chat -- activate '{"epoch":"EXACT_EPOCH"}'
+```
+
+This performs a public native `thread/read`, checks its exact last accepted terminal input, pending decisions, uncertain sends, stops, and accepted children. It records an app-owned shutdown acknowledgement rather than pretending a historical model run consented. Activation revalidates the exact source cursor, guidance hash, retained normal-T3 sources/children, target selection and decision-free state. Offline activation does not dispatch queued inputs until the app is resumed. Uncertain target creation is retained for reconciliation, never retried as a new thread.
+
+Cancellation preserves the original conversation before activation. A post-activation pause requires an idle decision-free boundary and retains histories, cursors and rollback evidence; it never automatically revives an obsolete backend or stopped work.
+
+## Project events and authentication
+
+Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
+
+Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. Private feature-branch development artifacts remain version 0.4.0; no versioned release is authorized.

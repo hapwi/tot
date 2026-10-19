@@ -94,7 +94,10 @@ export class StateProjector {
           connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label, version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
           connectionError: store.get('connectionError'), selection: saved ? { ...selection, options: saved.options ?? (model ? modelOptions(model) : {}), runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null,
           local: typeof this.local === 'function' ? this.local() : this.local, t3PublicEndpoint: this.t3PublicEndpoint, dataDir: this.dataDir });
-        if (this.provider?.active()) {
+        if (this.provider?.view().backend === 'tot-t3') {
+          const selected = store.get('chat-selection');
+          result.selection = selected ? { ...selected, scope: 'workspace', providerTitle: selected.providerId } : null;
+        } else if (this.provider?.active()) {
           const selected = store.get('provider-selection');
           result.selection = selected ? { scope: 'workspace', providerId: selected.profileId, providerTitle: 'Codex CLI', modelId: selected.modelId, modelTitle: selected.modelId, options: { reasoningEffort: selected.effort, serviceTier: selected.serviceTier }, runtimeMode: selected.runtimeMode } : null;
         }
@@ -125,7 +128,7 @@ export function changeTopics(table, key = '') {
   if (table === 'messages') return ['messages'];
   if (table === 'work') return ['work', 'messages'];
   if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];
-  if (/^(provider-|coordinator-backend|worker-stream|connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(key)) return ['connection', 'discovery', 'work'];
+  if (/^(chat-|provider-|coordinator-backend|worker-stream|connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(key)) return ['connection', 'discovery', 'work'];
   if (key === 'connection' || key === 'connectionError' || key === 'selection') return ['connection', 'agents'];
   if (key === 'discovery') return ['discovery', 'connection', 'agents'];
   if (key === 'preferences') return ['preferences', 'connection'];

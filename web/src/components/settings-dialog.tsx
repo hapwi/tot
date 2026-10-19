@@ -1,3 +1,4 @@
+import { TotChatSettings } from '@/components/tot-chat-settings'
 import { ProviderCoordinatorSettings } from '@/components/provider-coordinator-settings'
 import { useEffect, useRef, useState } from 'react'
 import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react'
@@ -146,6 +147,10 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, 
           </TabsContent>
           <TabsContent value="connection" className="overflow-y-auto px-6 py-5">
             <FieldGroup>
+              <TotChatSettings onError={onError} refresh={refresh} />
+              <Separator />
+              <FieldLegend variant="label">T3 Code project workers</FieldLegend>
+              <FieldDescription>Optional. Tot Chat keeps working when this project connection is unavailable.</FieldDescription>
               <ConnectionSummary state={state} />
               <ConnectForm state={state} onError={onError} />
               <ProviderCoordinatorSettings status={state.coordinator} onError={onError} refresh={refresh} />
@@ -172,7 +177,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, 
 
 function ConnectionSummary({ state }: { state: Meta }) {
   const c = state.connection
-  if (!c) return <Alert><AlertDescription>T3 is not connected.</AlertDescription></Alert>
+  if (!c) return <Alert><AlertDescription>Project workers are disconnected. Tot Chat is independent.</AlertDescription></Alert>
   const expired = c.expiresAt < Date.now()
   return (
     <Alert variant={expired ? 'destructive' : 'default'}>

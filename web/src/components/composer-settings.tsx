@@ -16,7 +16,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePreferences } from '@/components/preferences'
-import { useMeta } from '@/state/selectors'
+import { useChatModelMeta } from '@/state/selectors'
 import { allowedRuntimeModes, runtimeModeConfig, runtimeModeLabel } from '@/lib/runtime-modes'
 
 type ComposerSettingsProps = {
@@ -69,15 +69,16 @@ function effectiveValue(option: ModelOption, saved: ModelOptionValues | undefine
 
 export function ComposerSettings({ locked, canReconcile, onError, onChanged }: ComposerSettingsProps) {
   const { saved } = usePreferences()
-  const state = useMeta()
+  const state = useChatModelMeta()
+  const coordinator = state.coordinator?.backend === 'tot-provider' ? state.coordinator : null
   const [busy, setBusy] = useState<string | null>(null)
   const selection = state.selection
   const provider = state.discovery?.providers.find((p) => p.providerInstanceId === selection?.providerId)
   const model = provider?.models.find((m) => m.id === selection?.modelId)
   const ceiling = state.discovery?.runtimeMode
-  const accessModes = selection ? allowedRuntimeModes(provider?.runtimeModes, ceiling) : []
+  const accessModes = !coordinator && selection ? allowedRuntimeModes(provider?.runtimeModes, ceiling) : []
   const access = selection?.runtimeMode ?? ceiling
-  const options = model?.options ?? []
+  const options = coordinator ? [] : model?.options ?? []
   const values = selectionValues(options, selection?.options)
 
 
@@ -85,7 +86,7 @@ export function ComposerSettings({ locked, canReconcile, onError, onChanged }: C
     if (!selection) return
     setBusy(id)
     try {
-      await post('/api/selection', { providerId: selection.providerId, modelId: selection.modelId, options: { ...values, [id]: value } })
+      await post(state.coordinator?.backend === 'tot-t3' ? '/api/chat/selection' : '/api/selection', { providerId: selection.providerId, modelId: selection.modelId, options: { ...values, [id]: value } })
       onChanged()
     } catch (e) {
       onError(e instanceof Error ? e.message : 'Could not change the model setting.')
@@ -98,7 +99,7 @@ export function ComposerSettings({ locked, canReconcile, onError, onChanged }: C
     if (!selection) return
     setBusy('runtimeMode')
     try {
-      await post('/api/selection', { providerId: selection.providerId, modelId: selection.modelId, options: values, runtimeMode })
+      await post(state.coordinator?.backend === 'tot-t3' ? '/api/chat/selection' : '/api/selection', { providerId: selection.providerId, modelId: selection.modelId, options: values, runtimeMode })
       onChanged()
     } catch (e) {
       onError(e instanceof Error ? e.message : 'Could not change execution access.')
@@ -133,7 +134,7 @@ export function ComposerSettings({ locked, canReconcile, onError, onChanged }: C
   }
 
   const optionsDisabled = Boolean(locked) || busy !== null
-  const status = settingsStatus(selection, model, options.length, locked)
+  const status = coordinator ? 'Tot chat uses its own saved model and access policy. Project tools connect separately through T3.' : settingsStatus(selection, model, options.length, locked)
   // Settings menus stay open after a choice so the result is visible.
   const keepOpen = (event: Event) => event.preventDefault()
 
@@ -151,7 +152,7 @@ export function ComposerSettings({ locked, canReconcile, onError, onChanged }: C
         className="w-72 max-w-[calc(100vw-1rem)] max-h-[min(30rem,var(--radix-dropdown-menu-content-available-height))]"
       >
         <DropdownMenuLabel className="flex flex-col gap-0.5 py-1.5">
-          <span className="text-sm font-medium text-foreground">{selection ? selection.modelTitle : 'No lead model'}</span>
+          <span className="text-sm font-medium text-foreground">{coordinator ? coordinator.catalog?.models.find(model => model.id === coordinator.selection?.modelId)?.label ?? coordinator.selection?.modelId : selection ? selection.modelTitle : 'No lead model'}</span>
           <span className="text-xs font-normal text-muted-foreground">{status}</span>
         </DropdownMenuLabel>
         {options.map((option) => (
@@ -202,7 +203,7 @@ export function ComposerSettings({ locked, canReconcile, onError, onChanged }: C
         )}
         <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem checked={saved.hapstack} disabled={busy !== null} onSelect={keepOpen} onCheckedChange={(checked) => void setHapstack(checked === true)}>
-          <ItemText label="Hapstack" description="Adds compact engineering briefs to new requests." />
+          <ItemText label="Hapstack" description="Makes engineering workflow guidance available when relevant." />
         </DropdownMenuCheckboxItem>
         {canReconcile && (
           <>

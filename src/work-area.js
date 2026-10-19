@@ -1,4 +1,4 @@
-import { workerEnvironment, sourceClient } from './connections.js';
+import { workerEnvironment, sourceClient, isTotSource } from './connections.js';
 import { randomUUID } from 'node:crypto';
 import { browserUrl } from '../desktop/guards.js';
 import { coordinatorSource, workById } from './coordinator-source.js';
@@ -169,7 +169,7 @@ export class WorkArea {
   }
   async activity(workId, options = {}) {
     const work = workById(this.store, workId);
-    if (this.store.get(`work-source:${workId}`)?.backend === 'tot-provider' || this.store.get(`work-activity-provider-session:${workId}`)) return this.t3.roles.provider.activity(workId, options);
+    if (isTotSource(this.store.get(`work-source:${workId}`)) || this.store.get(`work-activity-provider-session:${workId}`)) return this.t3.roles.provider.activity(workId, options);
     const client = sourceClient(this.store, this.t3, work), environmentId = client.connection()?.environmentId;
     const coordinator = work && this.store.all('coordinators', 'id=?', work.coordinator_id)[0];
     if (!work || !environmentId || this.store.get(`work-environment:${workId}`) !== environmentId || coordinator?.thread_id !== work.thread_id) throw new Error('This Tot activity is unavailable in this environment.');

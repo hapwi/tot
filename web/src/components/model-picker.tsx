@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { CheckIcon, ChevronDownIcon, StarIcon } from 'lucide-react'
 
 import { post, providerName, type Provider, type TotState } from '@/lib/api'
-import { useMeta } from '@/state/selectors'
+import { useMeta, useChatModelMeta } from '@/state/selectors'
 import type { Meta } from '@/state/tot-store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -135,7 +135,7 @@ export function ModelPicker(props: ModelPickerProps) {
 
 function LegacyModelPicker({ onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
   const { saved } = usePreferences()
-  const state = useMeta()
+  const state = useChatModelMeta()
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [favoriting, setFavoriting] = useState(false)
@@ -166,7 +166,7 @@ function LegacyModelPicker({ onError, onChanged, locked, size = 'sm', className,
     setSaving(true)
     try {
       // Options are omitted so the backend applies the new model's own advertised defaults.
-      await post('/api/selection', { providerId: entry.provider.providerInstanceId, modelId: entry.id })
+      await post(state.coordinator?.backend === 'tot-t3' ? '/api/chat/selection' : '/api/selection', { providerId: entry.provider.providerInstanceId, modelId: entry.id })
       onChanged()
     } catch (e) {
       onError(e instanceof Error ? e.message : 'Could not change the model.')

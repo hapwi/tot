@@ -1,6 +1,10 @@
 import { ProviderCoordinator } from './provider/coordinator.js';
 import { WorkerStream } from './provider/worker-stream.js';
 import { ProviderHandoff } from './provider/handoff.js';
+import { T3ChatCoordinator } from './chat/coordinator.js';
+import { Coordinators } from './chat/coordinators.js';
+import { TotChatRuntime } from './chat/runtime.js';
+import { TotChatHandoff } from './chat/handoff.js';
 import { validBotName, botName } from './bot-name.js';
 import { Connections } from './connections.js';
 import { validateSelection, holdsDispatch } from './runtime-transition.js';
@@ -61,10 +65,15 @@ const notify = topics => {
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
 const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
 const pendingInputs = new PendingInputConnections(store, connections, notify);
-const provider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
+const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
+const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
-const providerHandoff = new ProviderHandoff(store, connections, provider, workerStream, notify);
+const providerHandoff = new ProviderHandoff(store, connections, nativeProvider, workerStream, notify);
+const chatRuntime = new TotChatRuntime(store, dataDir, fileURLToPath(new URL('../', import.meta.url)));
+const chatHandoff = new TotChatHandoff(store, connections, nativeProvider, chatProvider, chatRuntime, notify);
+nativeProvider.chatHandoff = chatHandoff;
 provider.stream = workerStream;
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -106,7 +115,11 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === '/provider/mcp') {
       if (req.method !== 'POST') return json(res, 405, { error: 'Use the scoped provider tool transport.' });
-      return await provider.handleMcp(req, res, await body(req));
+      return await nativeProvider.handleMcp(req, res, await body(req));
+    }
+    if (url.pathname === '/chat/mcp') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'Use the scoped Tot Chat tool transport.' });
+      return await chatProvider.handleMcp(req, res, await body(req));
     }
     const access = url.pathname.startsWith('/api/') || url.pathname.startsWith('/pairing/') ? await pairing.guard(req, res, url) : { device: null };
     if (!access) return;
@@ -116,11 +129,11 @@ const server = createServer(async (req, res) => {
         const buffers = []; let size = 0;
         const limit = req.headers['content-type']?.startsWith('image/') ? MAX_PHOTO_BYTES : 50 * 1024 * 1024;
         for await (const part of req) { size += part.length; if (size > limit) throw new Error('This attachment exceeds T3’s limit (10 MiB per prepared image, 50 MiB per file). Your draft is kept.'); buffers.push(part); }
-        return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers)));
+        return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers), provider.active() ? provider.session()?.id : null));
       }
       const input = await body(req);
       if (url.pathname === '/api/pending-input/answer') return json(res, 200, await pendingInputs.respond(input));
-      if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id, provider.active() ? provider.session()?.id : null); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/connect') return json(res, 200, await t3.beginAuth(input.endpoint, `${access.device ? publicOrigin : req.headers.origin}/auth/callback`));
       if (url.pathname === '/api/discover') { await t3.discover(); if (connections.current() !== t3) await connections.current().discover(); const data = connections.discovery(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
       if (url.pathname === '/api/hapstack/check') { void hapstackUpdates.check(); return json(res, 202, hapstackUpdates.view()); }
@@ -155,8 +168,16 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/coordinator/configure') { const result = await provider.configure(input); notify(['connection']); return json(res, 200, result); }
       if (url.pathname === '/api/coordinator/discover') return json(res, 200, await provider.discover());
       if (url.pathname === '/api/coordinator/login') return json(res, 200, await provider.beginLogin());
-      if (url.pathname === '/api/coordinator/selection') return json(res, 200, provider.select(input));
-      if (url.pathname === '/api/coordinator/answer') return json(res, 200, provider.answer(input));
+      if (url.pathname === '/api/coordinator/selection') return json(res, 200, await provider.select(input));
+      if (url.pathname === '/api/coordinator/answer') return json(res, 200, await provider.answer(input));
+      if (url.pathname === '/api/chat/setup') return json(res, 200, await chatHandoff.setup());
+      if (url.pathname === '/api/chat/catalog') return json(res, 200, await chatProvider.discover());
+      if (url.pathname === '/api/chat/selection') return json(res, 200, await chatProvider.select(input));
+      if (url.pathname === '/api/chat/prepare') return json(res, 202, await chatHandoff.prepare());
+      if (url.pathname === '/api/chat/request-acknowledgement') return json(res, 200, chatHandoff.requestAcknowledgement(input));
+      if (url.pathname === '/api/chat/activate') return json(res, 200, await chatHandoff.activate(input));
+      if (url.pathname === '/api/chat/cancel') return json(res, 200, chatHandoff.cancel(input));
+      if (url.pathname === '/api/chat/pause') return json(res, 200, await chatHandoff.pause(input));
       if (url.pathname === '/api/coordinator/reconcile') { await provider.reconcile(input.sessionId); return json(res, 200, provider.view()); }
       if (url.pathname === '/api/coordinator/worker-stream') return json(res, 200, await workerStream.authorize(input));
       if (url.pathname === '/api/coordinator/handoff/prepare') return json(res, 202, await providerHandoff.prepare());
@@ -209,6 +230,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, await workArea.activity(url.searchParams.get('workId'), url.searchParams.has('beforePosition') ? { beforePosition: position('beforePosition') } : url.searchParams.has('afterPosition') ? { afterPosition: position('afterPosition') } : { recent: true }));
     }
     if (url.pathname === '/api/coordinator/status') return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
+    if (url.pathname === '/api/chat/status') return json(res, 200, chatHandoff.view());
     if (url.pathname === '/api/runtime/status') return json(res, 200, connections.view());
     if (url.pathname === '/api/runtime/workers') { const catalog = await t3.discover(); return json(res, 200, { role: 'worker', ...catalog }); }
     if (url.pathname === '/api/runtime/migration') { const migration = store.get('runtime-migration'); const handoff = migration?.handoff; return json(res, 200, migration ? { ...migration, handoff: handoff ? { phase: handoff.phase, threadId: handoff.threadId, runId: handoff.runId, messageId: handoff.messageId, clientRequestId: handoff.clientRequestId } : null } : null); }
@@ -352,9 +374,13 @@ const server = createServer(async (req, res) => {
     } else json(res, error.status ?? 400, { error: error.message });
   }
 });
+try {
+  await chatRuntime.start();
+  if (store.get('chat-t3-runtime')?.phase === 'ready') await chatProvider.rpc.provisionAuthorization();
+} catch (error) { store.set('chat-connection-error', error.message); }
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
+const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;
