@@ -45,8 +45,9 @@ if (platform === 'darwin') {
   await writeFile(icon, Buffer.concat([header, png]));
 }
 const bundleId = platform === 'darwin' ? 'com.hapwi.tot' : undefined;
-const [directory] = await packager({ dir: join(root, 'desktop'), out, name: 'Tot', executableName: 'tot', platform, arch, electronVersion, appVersion: version, appBundleId: bundleId, appCategoryType: 'public.app-category.developer-tools', overwrite: true, asar: false, prune: true, icon, ...(development ? { extendInfo: { CFBundleDisplayName: `Tot Development ${buildIdentity.sourceCommit.slice(0, 12)}` } } : {}), ignore: [/^\/verify(?:-workbench)?\.js$/] });
+const [directory] = await packager({ dir: join(root, 'desktop'), out, name: 'Tot', executableName: 'tot', platform, arch, electronVersion, appVersion: version, appBundleId: bundleId, appCategoryType: 'public.app-category.developer-tools', overwrite: true, asar: false, prune: true, icon, ignore: [/^\/verify(?:-workbench)?\.js$/] });
 const bundle = platform === 'darwin' ? join(directory, 'Tot.app') : directory;
+if (development) execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', `Tot Development ${buildIdentity.sourceCommit.slice(0, 12)}`, join(bundle, 'Contents/Info.plist')]);
 const resources = platform === 'darwin' ? join(bundle, 'Contents/Resources') : directory;
 if (development) await writeFile(join(resources, 'tot-development.json'), JSON.stringify({ product: 'Tot', version, platform, arch, ...buildIdentity }, null, 2) + '\n');
 await cp(join(root, 'desktop/T3-LICENSE.txt'), join(resources, 'T3-LICENSE.txt'));

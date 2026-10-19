@@ -26,6 +26,8 @@ The workflow `.github/workflows/development-mac.yml` runs only on pushes to this
 
 Artifacts are retained for 14 days, subject to repository policy and deletion. A download needs repository read and Actions read access. An expired build needs a newly successful packaging run and its exact run identity. GitHub-hosted private CI consumes the account's Actions allowance. See [private runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [artifact retention](https://docs.github.com/en/actions/tutorials/store-and-share-data), [run downloads](https://cli.github.com/manual/gh_run_download), and the [artifact API](https://docs.github.com/en/rest/actions/artifacts).
 
+Development and official release are separate operations. [T3 Code's release flow](https://github.com/pingdotgg/t3code/blob/main/docs/operations/release.md) also separates ongoing development from promotion of a tested commit. Tot currently uses private branch artifacts only. A future stable release must remain manual and pin the exact user-accepted commit. This workflow does not introduce scheduled nightlies, prereleases, or package publication.
+
 These are unsigned, unnotarized development builds. Packaging and download integrity do not establish Mac launch or Gatekeeper acceptance. Application acceptance belongs to the user. The connection and remote-preview limitations below apply to GitHub builds too.
 
 ## Install the private Mac review build
