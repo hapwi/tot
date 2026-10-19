@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### 0.4.0-alpha.5
+## 0.4.0-alpha.5 - 2026-10-19
 
 - Keep the agent dock visible above the composer on desktop and phone layouts, with full-width native connection banners.
 - Keep image thumbnails and removal controls inside the composer, preserve image proportions, and fit attachments and longer drafts within the phone viewport.

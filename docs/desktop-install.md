@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-Tot 0.4.0-alpha.5 is the current release candidate for the repository default branch under the [alpha release policy](release-policy.md). This source candidate supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
+Tot 0.4.0-alpha.5 is delivered to the repository default branch under the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
 ## Install a private GitHub development snapshot
 
@@ -82,7 +82,7 @@ If macOS blocks the app, retain the exact message. Follow [Apple's app opening g
 
 ## Download from a private GitHub release after publication
 
-These commands become usable only after separately authorized release asset publication. They do not select development artifacts. The 0.4.0-alpha.5 source candidate does not supply these release assets. No release is created by the installer.
+These commands become usable only after separately authorized release asset publication. They do not select development artifacts. The 0.4.0-alpha.5 source shipment does not supply these release assets. No release is created by the installer.
 
 Use GitHub CLI's existing login for an account with access to the private `hapwi/tot` repository. If login is missing, use its supported `gh auth login` flow. The installer never embeds tokens or requests credentials in chat. See [GitHub CLI login](https://cli.github.com/manual/gh_auth_login) and [release downloads](https://cli.github.com/manual/gh_release_download).
 
