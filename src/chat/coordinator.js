@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { ProviderCoordinator, coordinatorTools } from '../provider/coordinator.js';
 import { providerInstructions } from '../provider/instructions.js';
 import { pendingPhotos } from '../photos.js';
@@ -55,7 +55,15 @@ export class T3ChatCoordinator extends ProviderCoordinator {
           await this.rpc.request('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: 'upsert', instanceId, instance } }, { mutation: true });
         }
         config = await this.rpc.config();
-        this.store.set('chat-provider-source', { environmentId: source.environment.environmentId, checkedAt: now(), unavailable });
+        let credentialsDirectory = null;
+        // A same-host T3 source can share its native persistent provider-account
+        // binding. Verify the public environment identity on disk, never copy keys
+        // or share the server's own OAuth/session authorization store.
+        if (source.keybindingsConfigPath && isAbsolute(source.keybindingsConfigPath)) try {
+          const directory = dirname(source.keybindingsConfigPath);
+          if ((await readFile(join(directory, 'environment-id'), 'utf8')).trim() === source.environment.environmentId) credentialsDirectory = await realpath(join(directory, 'secrets'));
+        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        this.store.set('chat-provider-source', { environmentId: source.environment.environmentId, checkedAt: now(), unavailable, credentialsDirectory });
         if (unavailable.length) sourceError = `T3 provider settings could not be reused for: ${unavailable.join(', ')}. Their driver or redacted credentials are unavailable to this runtime.`;
       } catch (error) {
         // The worker connection must not disable Tot's already configured chat.
@@ -187,6 +195,18 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!this.active() || this.closed) return;
     const session = this.session();
     if (!session) return;
+    if (!this.catalogSubscription) {
+      this.catalogSubscription = true;
+      void this.rpc.request('subscribeServerConfig', {}, { onItem: event => {
+        if (!this.active()) return;
+        const providers = event.type === 'snapshot' ? event.config?.providers : event.type === 'providerStatuses' ? event.payload?.providers : null;
+        if (!providers) return;
+        const catalog = this.store.get('chat-catalog');
+        if (JSON.stringify(catalog?.providers) === JSON.stringify(providers)) return;
+        this.store.set('chat-catalog', { ...catalog, environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers });
+        this.notify(['connection']);
+      } }).catch(() => { this.catalogSubscription = false; });
+    }
     for (const work of this.store.all('work')) if ((this.owns(work) || this.controlFor(work.id)) && this.store.get(`stop:${work.id}`) && !this.store.get(`stop:${work.id}`).completed) void this.finishStop(work.id).catch(() => {});
     if (!this.subscription) {
       this.subscription = true;

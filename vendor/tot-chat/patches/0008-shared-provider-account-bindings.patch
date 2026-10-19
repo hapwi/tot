@@ -1,0 +1,31 @@
+--- a/apps/server/src/provider/ProviderHostLive.ts
++++ b/apps/server/src/provider/ProviderHostLive.ts
+@@ -19,6 +19,19 @@
+     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+     const secrets = yield* ServerSecretStore.ServerSecretStore;
+     const crypto = yield* Crypto.Crypto;
++    // Share only native provider-account bindings with the verified same-host T3
++    // source. Tot's own server authentication continues using its original store.
++    const providerCredentialsDirectory = process.env.TOT_CHAT_GATEWAY_URL
++      ? process.env.TOT_CHAT_PROVIDER_CREDENTIALS_DIR
++      : undefined;
++    const providerSecrets = providerCredentialsDirectory
++      ? yield* ServerSecretStore.make.pipe(
++          Effect.provideService(ServerConfig.ServerConfig, {
++            ...config,
++            secretsDir: providerCredentialsDirectory,
++          }),
++        )
++      : secrets;
+     return ProviderHost.ProviderHost.of({
+       paths: {
+         cwd: config.cwd,
+@@ -57,7 +70,7 @@
+               ),
+             ),
+           })),
+-          Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
++          Effect.provideService(ServerSecretStore.ServerSecretStore, providerSecrets),
+           Effect.provideService(Crypto.Crypto, crypto),
+         ),
+     });

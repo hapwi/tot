@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { T3ChatCoordinator } from '../src/chat/coordinator.js';
 
 function fixture(state = 'idle') {
@@ -52,4 +55,18 @@ test('worker settings connection failure preserves the native chat catalog and r
   assert.equal(catalog.providers.length, 2);
   assert.match(catalog.sourceError, /T3 is offline/);
   assert.deepEqual(f.mutations, []);
+});
+
+test('native provider-account sharing requires the connected source environment identity on this host', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'tot-provider-binding-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  mkdirSync(join(directory, 'secrets'));
+  writeFileSync(join(directory, 'environment-id'), 't3\n');
+  const f = fixture();
+  f.coordinator.stream.providerConfig = async () => ({ environment: { environmentId: 't3' }, keybindingsConfigPath: join(directory, 'keybindings.json'), settings: { providerInstances: f.instances } });
+  await f.coordinator.discover();
+  assert.equal(f.values.get('chat-provider-source').credentialsDirectory, realpathSync(join(directory, 'secrets')));
+  writeFileSync(join(directory, 'environment-id'), 'another-environment\n');
+  await f.coordinator.discover();
+  assert.equal(f.values.get('chat-provider-source').credentialsDirectory, null);
 });

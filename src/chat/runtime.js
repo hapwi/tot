@@ -80,7 +80,9 @@ export class TotChatRuntime {
     const unitPath = join(directory, unit);
     let previous;
     try { previous = await readFile(unitPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll('%', '%%')}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote('TOT_CHAT_GATEWAY_URL=http://127.0.0.1:4317/chat/mcp')}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\nExecStart=${[executable, 'serve', '--base-dir', baseDir, '--host', '127.0.0.1', '--port', '4319'].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
+    const providerSource = this.store.get('chat-provider-source');
+    const providerCredentials = providerSource?.environmentId === this.store.get('connection')?.environmentId && providerSource.credentialsDirectory ? `Environment=${quote(`TOT_CHAT_PROVIDER_CREDENTIALS_DIR=${providerSource.credentialsDirectory}`)}\n` : '';
+    const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll('%', '%%')}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote('TOT_CHAT_GATEWAY_URL=http://127.0.0.1:4317/chat/mcp')}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\n${providerCredentials}ExecStart=${[executable, 'serve', '--base-dir', baseDir, '--host', '127.0.0.1', '--port', '4319'].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
     if (previous && previous !== text) {
       if (!saved || sha(Buffer.from(previous)) !== saved.unitSha256 || this.store.get('coordinator-backend') === 'tot-t3' && !updateReceipt) throw new Error('The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.');
       const handoff = this.store.get('chat-handoff');

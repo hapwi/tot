@@ -21,10 +21,12 @@ const store = new Store(directory), roles = new Connections(store);
 const native = new ProviderCoordinator(store, roles.worker, directory, 'http://127.0.0.1:4317', () => {});
 native.stream = new WorkerStream(store, roles.worker, native, () => {});
 const chat = new T3ChatCoordinator(store, roles.worker, directory, 'http://127.0.0.1:4317', () => {});
+chat.stream = native.stream;
 const runtime = new TotChatRuntime(store, directory, resolve(import.meta.dirname, '..'));
 const handoff = new TotChatHandoff(store, roles, native, chat, runtime, () => {});
 try {
   const input = JSON.parse(json);
+  if (command === 'update' && chat.active() && native.stream.view().authenticated) await chat.discover();
   const result = command === 'update' ? await runtime.install({ update: true }) : command === 'status' ? handoff.view() : command === 'setup' ? await handoff.setup() : command === 'prepare' ? await handoff.prepare() : command === 'acknowledge-idle' ? await handoff.acknowledgeIdle(input) : command === 'activate' ? await handoff.activate({ ...input, resume: false }) : handoff.cancel(input);
   // Only public, bounded setup/identity fields. Credentials stay inside app-owned storage.
   console.log(JSON.stringify(result, null, 2));

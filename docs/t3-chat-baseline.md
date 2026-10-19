@@ -25,6 +25,7 @@ The current local T3 source used for the client comparison is commit
 | Attachments and replies | Native attachment upload and message dispatch | Existing native uploads and persistent Tot attachment/reply identities remain; this alignment does not replace them. |
 | Message presentation | `MessagesTimeline.tsx`, `ChatMarkdown.tsx`, `ComposerPrimaryActions.tsx`, `apps/web/src/index.css` | Use T3's 46rem chat column, neutral 80% user bubbles, inline assistant Markdown, copy/timestamp metadata and separate working row. Remove per-update Reply links/chips and the floating companion over messages. |
 | Application identity | `packages/provider-core/src/server/runtimeInstructions.ts` and native adapters | The fork supplies the bounded Tot identity through the existing shared application runtime context. Native provider base policies and authentication remain intact. |
+| Provider accounts and status | `ProviderHostLive.ts`, `ProviderCredentialStore.ts`, `subscribeServerConfig` | Verify the connected source's on-disk environment identity before sharing its native persistent provider-account binding on the same host. Do not copy tokens. Only the provider-credential interface uses that binding; server authorization remains Tot-owned. Subscribe to native status changes rather than retaining a startup snapshot. |
 
 ## Corrections from this investigation
 
@@ -43,6 +44,8 @@ The current local T3 source used for the client comparison is commit
 
 The public settings interface redacts stored secrets. It cannot transfer those
 credentials, and Tot must not substitute an empty value or claim readiness when
-the required authentication is unavailable. A full replacement with T3's web
+the required authentication is unavailable. Same-host persistent provider accounts
+can instead use T3's own credential binding after verifying its environment ID;
+remote credential files are never fetched. A full replacement with T3's web
 client is a larger migration; these changes do not claim every T3 UI feature is
 present in Tot.
