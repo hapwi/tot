@@ -1,6 +1,18 @@
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
 export const workById = (store, id) => store.all('work', 'id=?', id)[0];
 
+export function retainUnassessedAssignment(store, work) {
+  const input = store.get(`provider-input:${work.id}`), source = store.get(`work-source:${work.id}`);
+  if (work.status === 'completed' && input?.nativeClient && input.phase === 'terminal' && input.status === 'completed'
+    && source?.backend === 'tot-t3' && source.sessionId === store.get('chat-current-session')
+    && source.epoch === store.get(`chat-session:${source.sessionId}`)?.epoch && !store.get(`stop:${work.id}`)
+    && !store.get(`provider-outcome:${work.id}`) && !store.get(`assessment-source:${work.id}`) && store.get(`workers:${work.id}`, []).length) {
+    work = { ...work, status: 'waiting_for_workers' };
+    store.put('work', work);
+  }
+  return work;
+}
+
 export function coordinatorSource(store, t3, { workId, coordinatorRunId, sourceWorkId = workId }) {
   if (['tot-provider', 'tot-t3'].includes(store.get(`work-source:${sourceWorkId}`)?.backend)) {
     if (!t3.roles?.provider) throw new Error('The Tot-provider source service is unavailable.');

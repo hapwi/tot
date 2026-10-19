@@ -1,3 +1,4 @@
+import { versionedTitle } from '../../../src/task-target.js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SurfaceHeader } from '@/components/workbench/surface-header'
 import { useSurfaceActive } from '@/components/workbench/surface-active'
@@ -36,7 +37,7 @@ function threadChrome(snapshot: AgentThreadResponse | null, agent: Agent) {
   const activeId = typeof thread?.activeRunId === 'string' ? thread.activeRunId : null
   const currentRun = snapshot?.recentRuns?.find(run => run.runId === (activeId ?? thread?.latestRunId ?? agent.runId))
   const status = currentRun?.status ?? (typeof thread?.status === 'string' ? thread.status : agent.status)
-  const title = typeof thread?.title === 'string' ? thread.title : agent.title
+  const title = versionedTitle(typeof thread?.title === 'string' ? thread.title : agent.title, agent.targetVersion)
   return { thread, activeId, currentRun, status, title, artifacts: snapshot?.artifacts ?? [], startedAt: currentRun?.startedAt ?? agent.startedAt, completedAt: currentRun?.completedAt }
 }
 

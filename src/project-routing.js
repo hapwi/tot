@@ -1,7 +1,8 @@
 import { workerEnvironment, assertWorker, sourceClient, retainedSource } from './connections.js';
 import { createHash } from 'node:crypto';
 import { normalizeModelSelection } from './model-options.js';
-import { coordinatorSource } from './coordinator-source.js';
+import { coordinatorSource, retainUnassessedAssignment } from './coordinator-source.js';
+import { recordTaskTarget, taskTarget, versionedTitle } from './task-target.js';
 import { ensureGoal, goalView } from './goal-progress.js';
 
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
@@ -134,7 +135,7 @@ const legacySchemaRejections = new Map([
 // Turn completion does not establish assignment completion. Ownership is the
 // exact tracked run, never a project match or a linked historical PR.
 export async function projectOwner(store, t3, workId, threadId, { reopen = false, shipment = false, ordinaryOnly = true, manualContinuation = null } = {}) {
-  const work = workById(store, workId);
+  const savedWork = workById(store, workId), work = savedWork && retainUnassessedAssignment(store, savedWork);
   const tracked = store.get(`workers:${workId}`, []).filter(worker => worker.threadId === threadId);
   if (!work || !tracked.length) throw new Error('No exact assignment owner is tracked. Inspect the original assignment; do not reuse a project-matching thread.');
   assertWorker(store, t3, workId);
@@ -240,6 +241,8 @@ export class ProjectRouter {
     if (priorGoal && priorGoal.projectId !== projectId) throw new Error('This request already has a goal in another project. Keep independent project outcomes separate.');
     const project = await t3.call('t3_project_read', { projectId });
     if (project.id !== projectId || project.deletedAt || project.workspaceRoot !== workspaceRoot) throw new Error('The registered project/root binding changed. Resolve the actual root before dispatch.');
+    const target = recordTaskTarget(store, workId, projectId, input.targetVersion, [work]);
+    const title = versionedTitle(input.title, target?.version);
     let args, name, candidate;
     if (intent === 'new') {
       if (threadId) throw new Error('New work cannot target an old thread. Use a fresh ordinary project thread.');
@@ -257,8 +260,8 @@ export class ProjectRouter {
       }
       if (!input.title?.trim() || input.title.length > 160 || input.workspaceStrategy?.type !== 'root') throw new Error('Provide a concise title and explicit root workspaceStrategy. Other workspace strategies require a separately verified route.');
       name = 't3_thread_launch';
-      if (`${input.title} [tot:${routeId}]`.length > 160) throw new Error('The title and route marker together must fit 160 characters.');
-      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${input.title} [tot:${routeId}]`, message, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
+      if (`${title} [tot:${routeId}]`.length > 160) throw new Error('The title and route marker together must fit 160 characters.');
+      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${title} [tot:${routeId}]`, message, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
     } else {
       if (!threadId) throw new Error('An exact owner threadId is required.');
       if (intent === 'reopen') {
@@ -327,7 +330,7 @@ export class ProjectRouter {
       }
       store.set(key, { ...store.get(key), phase: 'accepted', accepted });
       const workers = store.get(`workers:${workId}`, []);
-      store.set(`workers:${workId}`, [...workers.filter(worker => worker.threadId !== accepted.threadId), { threadId: accepted.threadId, runId: accepted.runId, status: accepted.status ?? 'preparing', environmentId, projectId, projectTitle: project.title, title: input.title ?? candidate?.thread.title, originRunId: coordinatorRunId, sourceEnvironmentId: authority.environmentId, assignmentWorkId, routingReceipt: key }]);
+      store.set(`workers:${workId}`, [...workers.filter(worker => worker.threadId !== accepted.threadId), { threadId: accepted.threadId, runId: accepted.runId, status: accepted.status ?? 'preparing', environmentId, projectId, projectTitle: project.title, title: title ?? candidate?.thread.title, targetVersion: taskTarget(store, workId, projectId)?.version, originRunId: coordinatorRunId, sourceEnvironmentId: authority.environmentId, assignmentWorkId, routingReceipt: key }]);
       store.set(`waiting-workers:${workId}:${coordinatorRunId}`, true);
       ensureGoal(store, workId, projectId, intent === 'continue' ? assignmentWorkId : store.get(`work-goal-correction:${workId}`) ?? workId, true);
       if (input.manualContinuation) {

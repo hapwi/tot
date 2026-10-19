@@ -30,7 +30,7 @@ function fixture(t) {
     throw Error(name);
   } };
   const chat = Object.create(T3ChatCoordinator.prototype);
-  Object.assign(chat, { store, worker, notify() {}, session: () => session, active: () => true, pending: () => [], dispatch: async (control, events) => {
+  Object.assign(chat, { store, worker, notify() {}, session: () => session, active: () => true, pending: () => [], canRetryReport: async () => true, dispatch: async (control, events) => {
     deliveries.push({ control, events });
     const id = `worker:${hash(events)}`;
     store.set(`provider-input:${id}`, { id, phase: lost ? 'uncertain' : 'accepted', workId: control.id });
@@ -40,7 +40,7 @@ function fixture(t) {
   stream.pendingInputs = pending;
   const target = { key: hash(['regular', 'worker']), environmentId: 'regular', threadId: 'worker', projectId: 'project' };
   const receive = async (next, sequence) => { status = next; stream.receive(target, { kind: 'event', sequence, event: { type: 'run.updated', payload: { id: runId, threadId: 'worker', status } } }); await stream.wake(); };
-  return { store, chat, stream, worker, pending, deliveries, calls, receive, setRun: value => { runId = value }, question: () => { requestIds = ['question'] }, lose: () => { lost = true } };
+  return { directory, store, chat, stream, worker, pending, deliveries, calls, receive, setRun: value => { runId = value }, question: () => { requestIds = ['question'] }, lose: () => { lost = true } };
 }
 
 test('waiting to completed and duplicate events report one terminal run, using separate internal control and durable evidence', async t => {
@@ -137,4 +137,110 @@ test('uncertain wake acceptance is retained across recovery without redispatch',
   assert.equal(JSON.parse(row.value).phase, 'uncertain');
   await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.deliveries.length, 1);
+});
+
+test('a report is delivered only after its complete visible output is persisted, even with a newer user input', async t => {
+  const f = await completedControl(t);
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'The local README change is ready. No release was shipped.' });
+  assert.equal(prepared.text, 'Tot · Prepare the README locally · result · completed\nThe local README change is ready. No release was shipped.');
+  const reportKey = f.deliveries[0].events[0].reportKey;
+  assert.equal(f.store.get(reportKey).phase, 'prepared');
+  f.chat.receiveMessage({ id: 'partial', threadId: 'main', runId: 'monitor-run', role: 'assistant', text: prepared.text, streaming: true, createdAt: new Date().toISOString() });
+  assert.equal(f.store.get(reportKey).phase, 'prepared');
+  f.store.put('work', { ...f.chat.work(f.control.id), id: 'new-message', request: 'Now discuss Hapstack', created_at: '2099-01-01' });
+  f.chat.receiveMessage({ id: 'visible', threadId: 'main', runId: 'monitor-run', role: 'assistant', text: prepared.text, streaming: false, createdAt: new Date().toISOString() });
+  assert.equal(f.store.get(reportKey).phase, 'delivered');
+  assert.equal(f.store.get(reportKey).messageId, 'tot-chat-message:tot:visible');
+  assert.equal(f.store.all('messages', 'id=?', 'tot-chat-message:tot:visible')[0].text, prepared.text);
+});
+
+test('accepted notifications without visible reports survive restart and retry only after known terminal input', async t => {
+  const f = fixture(t);
+  await f.receive('completed', 1);
+  const event = f.deliveries[0].events[0], inputId = `worker:${hash([event])}`;
+  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  await restarted.wake(); assert.equal(f.deliveries.length, 1);
+  f.store.set(`provider-input:${inputId}`, { ...f.store.get(`provider-input:${inputId}`), phase: 'terminal', status: 'completed' });
+  await restarted.wake();
+  assert.equal(f.deliveries.length, 2);
+  assert.equal(f.deliveries[1].events[0].reportKey, event.reportKey);
+  assert.equal(f.deliveries[1].events[0].deliveryAttempt, 1);
+  assert.equal(f.store.get(event.reportKey).phase, 'pending');
+});
+
+test('restart reconciles persisted visible output before retrying a report with a lost delivery acknowledgement', async t => {
+  const f = await completedControl(t);
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'The inspected local result is ready.' });
+  const reportKey = f.deliveries[0].events[0].reportKey;
+  f.store.put('messages', { id: 'saved-output', project_id: 'project', role: 'assistant', text: prepared.text, work_id: f.control.id, created_at: new Date().toISOString() });
+  f.store.set('message-source:saved-output', { sessionId: 'chat', runId: 'monitor-run', streaming: false });
+  const reopened = new Store(f.directory);
+  t.after(() => reopened.close());
+  const chat = Object.assign(Object.create(T3ChatCoordinator.prototype), f.chat, { store: reopened });
+  await new WorkerStream(reopened, f.worker, chat, () => {}).wake();
+  assert.equal(reopened.get(reportKey).phase, 'delivered');
+  assert.equal(reopened.get(reportKey).messageId, 'saved-output');
+  assert.equal(f.deliveries.length, 1);
+});
+
+test('retrying a pending completed report grants delivery only and preserves stop and mutation guards', async t => {
+  const f = await completedControl(t);
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'Ready for review. No activation.' });
+  const event = f.deliveries[0].events[0], inputId = `worker:${hash([event])}`;
+  f.store.set(`provider-input:${inputId}`, { ...f.store.get(`provider-input:${inputId}`), phase: 'terminal', status: 'completed' });
+  Object.assign(f.chat.session(), { activeRunId: null, activeInputId: null, state: 'idle' });
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  const retry = f.deliveries[1], nextInputId = `worker:${hash(retry.events)}`;
+  assert.equal(retry.events[0].reportOnly, true);
+  f.chat.update(retry.control.id, { run_id: 'retry-run' });
+  f.store.set(`work-source:${retry.control.id}`, { ...f.store.get(`work-source:${retry.control.id}`), runId: 'retry-run' });
+  Object.assign(f.chat.session(), { activeRunId: 'retry-run', activeInputId: nextInputId, state: 'running' });
+  assert.equal((await f.chat.tool('chat', 'tot_task_update', {})).text, prepared.text);
+  for (const [name, args] of [['tot_outcome', { status: 'failed', evidence: 'Change history' }], ['tot_route', {}], ['tot_progress', {}], ['tot_context', { kind: 'work', workId: 'owner' }]]) {
+    await assert.rejects(f.chat.tool('chat', name, args), /delivery only/);
+  }
+  f.store.set('stopped-run:run1', true);
+  await assert.rejects(f.chat.tool('chat', 'tot_task_update', {}), /exact accepted worker/);
+  assert.equal(f.store.get(event.reportKey).phase, 'prepared');
+});
+
+test('a pending native question outlives an assessed completed owner and cannot be silently dismissed', async t => {
+  const f = fixture(t); f.question();
+  f.chat.update('owner', { status: 'completed' });
+  f.store.set('provider-outcome:owner', { status: 'completed' });
+  await f.pending.refresh(); await f.stream.wake();
+  assert.equal(f.deliveries[0].events[0].update.kind, 'question');
+  const control = f.deliveries[0].control, inputId = `worker:${hash(f.deliveries[0].events)}`;
+  f.chat.update(control.id, { run_id: 'question-run' });
+  f.store.set(`work-source:${control.id}`, { ...f.store.get(`work-source:${control.id}`), runId: 'question-run' });
+  f.chat.synchronized = true;
+  Object.assign(f.chat.session(), { activeRunId: 'question-run', activeInputId: inputId, state: 'running' });
+  await assert.rejects(f.chat.tool('chat', 'tot_task_update', { kind: 'no-change' }), /must remain pending/);
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'input', status: 'needs-input', summary: 'Use the already authorized documentation-only scope?' });
+  assert.equal(prepared.text, 'project · Prepare the README locally · input · needs-input\nUse the already authorized documentation-only scope?');
+});
+
+test('canonical terminal projection recovers a delayed visible reply before dispatching another report', async t => {
+  const f = await completedControl(t);
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'The exact result is ready.' });
+  const event = f.deliveries[0].events[0], inputId = `worker:${hash([event])}`;
+  f.store.set(`provider-input:${inputId}`, { ...f.store.get(`provider-input:${inputId}`), sessionId: 'chat', runId: 'monitor-run', messageId: 'event-message', phase: 'terminal', status: 'completed' });
+  Object.assign(f.chat.session(), { activeRunId: null, activeInputId: null, state: 'idle' });
+  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
+  f.chat.rpc = { request: async () => ({ thread: { id: 'main' }, runs: [{ id: 'monitor-run', userMessageId: 'event-message', status: 'completed' }], messages: [{ id: 'delayed', threadId: 'main', runId: 'monitor-run', role: 'assistant', text: prepared.text, streaming: false, createdAt: new Date().toISOString() }] }) };
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  assert.equal(f.store.get(event.reportKey).messageId, 'tot-chat-message:tot:delayed');
+  assert.equal(f.deliveries.length, 1);
+});
+
+test('a new accepted input during preparation keeps its active identity and prevents a competing send', async t => {
+  const f = fixture(t); f.chat.synchronized = true;
+  f.chat.refreshInstructions = async () => Object.assign(f.chat.session(), { state: 'running', activeInputId: 'new-user-input', activeRunId: 'new-user-run' });
+  let sent = 0;
+  f.chat.command = async () => { sent++; return { sequence: 1 }; };
+  await assert.rejects(f.chat.send(f.chat.session(), f.chat.work('owner')), error => error.nonAccepted === true && /became busy/.test(error.message));
+  assert.equal(f.chat.session().activeInputId, 'new-user-input');
+  assert.equal(f.chat.session().activeRunId, 'new-user-run');
+  assert.equal(sent, 0);
+  assert.equal(f.store.get('provider-input:owner'), null);
 });

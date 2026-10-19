@@ -144,7 +144,20 @@ test('real subscription routes preserve auth, origin, request-header and paired-
     const icon = await fetch(`${origin}${path}`);
     assert.equal(icon.status, 200); assert.equal(icon.headers.get('content-type'), 'image/png');
     assert.deepEqual(Buffer.from(await icon.arrayBuffer()), logo);
+    const head = await fetch(`${origin}${path}`, { method: 'HEAD' });
+    assert.equal(head.status, 200, `HEAD ${path}`);
+    assert.equal(head.headers.get('content-type'), 'image/png');
+    assert.equal(Number(head.headers.get('content-length')), logo.length);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
   }
+  const brandHead = await fetch(`${origin}/assets/pwa/tot-v2-180.png`, { method: 'HEAD' });
+  assert.equal(brandHead.status, 200);
+  for (const path of ['/', '/code/', '/manifest.webmanifest', '/manifest-light.webmanifest']) {
+    const head = await fetch(`${origin}${path}`, { method: 'HEAD' });
+    assert.equal(head.status, 200, `HEAD ${path}`);
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+  }
+  for (const path of ['/api/state', '/auth/callback']) assert.equal((await fetch(`${origin}${path}`, { method: 'HEAD' })).status, 405);
   const legacyManifest = await fetch(`${origin}/code/manifest.webmanifest`, { redirect: 'manual' });
   assert.equal(legacyManifest.status, 307); assert.equal(legacyManifest.headers.get('location'), '/manifest.webmanifest');
   const cookie = read.headers.get('set-cookie').split(';')[0];

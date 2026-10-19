@@ -1,5 +1,6 @@
 import { ProviderCoordinator } from './provider/coordinator.js';
 import { WorkerStream } from './provider/worker-stream.js';
+import { OrderedFollowThrough } from './ordered-work.js';
 import { ProviderHandoff } from './provider/handoff.js';
 import { T3ChatCoordinator } from './chat/coordinator.js';
 import { Coordinators } from './chat/coordinators.js';
@@ -79,6 +80,7 @@ const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigi
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
+workerStream.followthrough = new OrderedFollowThrough(store, t3, provider);
 workerStream.pendingInputs = pendingInputs;
 nativeProvider.pendingInputs = pendingInputs;
 chatProvider.pendingInputs = pendingInputs;
@@ -96,6 +98,8 @@ const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const nativeWebDir = fileURLToPath(new URL('../out/tot-native-web/', import.meta.url));
 store.set('chat-native-client-ready', existsSync(join(nativeWebDir, 'index.html')));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
+const appleIconPaths = new Set(['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/tot-icon.png', '/code/apple-touch-icon.png', '/code/apple-touch-icon-precomposed.png', '/code/tot-icon.png']);
+const pwaMetadataPaths = new Set(['/', '/code', '/code/', '/manifest.webmanifest', '/manifest-light.webmanifest', '/code/manifest.webmanifest']);
 let agentsCache = null; let agentsRequest = null;
 let routinesCache = null; let routinesRequest = null;
 
@@ -269,7 +273,8 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/agent/resume') { const accepted = await resumeAgent(store, t3, input); agentsCache = null; engine.recover(); notify(); return json(res, 202, accepted); }
       throw new Error('Unknown action.');
     }
-    if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed.' });
+    const pwaHead = req.method === 'HEAD' && (appleIconPaths.has(url.pathname) || pwaMetadataPaths.has(url.pathname) || /^\/assets\/pwa\/[\w.-]+\.png$/.test(url.pathname) || /^\/static\/manifest-[\w-]+\.webmanifest$/.test(url.pathname));
+    if (req.method !== 'GET' && !pwaHead) return json(res, 405, { error: 'Method not allowed.' });
     if (url.pathname === '/api/work/route') return json(res, 200, store.get(`project-route:${url.searchParams.get('workId')}:${url.searchParams.get('routeId')}`));
     if (url.pathname === '/api/workbench/action') return json(res, 200, workArea.read(url.searchParams.get('requestId')));
     if (url.pathname === '/api/workbench/actions') return json(res, 200, workArea.pending(req.headers['x-tot-client'], access));
@@ -417,7 +422,7 @@ const server = createServer(async (req, res) => {
       await client.finishAuth(url.searchParams); await client.discover(); store.set('connectionError', null); engine.recover(); notify();
       res.writeHead(303, { location: '/?connected=1' }); res.end(); return;
     }
-    if (['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/tot-icon.png', '/code/apple-touch-icon.png', '/code/apple-touch-icon-precomposed.png', '/code/tot-icon.png'].includes(url.pathname)) {
+    if (appleIconPaths.has(url.pathname)) {
       res.setHeader('content-type', 'image/png');
       return sendResponse(req, res, 200, readFileSync(new URL('../public/assets/pwa/tot-v2-180.png', import.meta.url)));
     }

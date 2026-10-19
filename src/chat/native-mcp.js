@@ -25,6 +25,7 @@ export class NativeMcp {
     return result.tools.filter(tool => isNativeUiTool(tool.name));
   }
   async call(binding, claims, name, args) {
+    if (this.chat.store?.get(`report-only:${binding.sourceWorkId}`)) throw new Error('This pending report permits visible delivery only.');
     const authority = this.chat.source(binding);
     await authority.verify();
     if (!(await this.tools(claims)).some(tool => tool.name === name)) throw new Error('Tot Code does not advertise this UI tool for the current provider session.');

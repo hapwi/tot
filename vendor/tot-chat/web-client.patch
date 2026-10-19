@@ -263,6 +263,15 @@
                              <ComposerSurface.ContextStrip
                                data-composer-model-strip="true"
                                aria-hidden={showComposerModelStrip ? undefined : true}
+@@ -8355,7 +8420,7 @@
+                     </ComposerSurface.Shell>
+                     <div
+                       aria-hidden
+-                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
++                      className={totMainWorkArea ? "h-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:h-[calc(env(safe-area-inset-bottom)+1rem)]" : "h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"}
+                     />
+                   </div>
+                 </div>
 @@ -8383,7 +8448,7 @@
                onConfirm={handleSwitchCheckoutToThreadStable}
              />
@@ -450,7 +459,28 @@
  import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
  import { useComposerTypingGuard } from "./useComposerTypingGuard";
  import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
-@@ -3935,6 +3937,7 @@
+@@ -2899,20 +2901,6 @@
+     : null;
+   const showResumeAction =
+     canResume && !composerDraftHasUserContent(composerDraft) && !isEditingQueuedMessage;
+-  const collapsedComposerPrimaryActionDisabled =
+-    phase === "running" ||
+-    isSendBusy ||
+-    isSendDisabled ||
+-    isConnecting ||
+-    noProviderAvailable ||
+-    projectSelectionRequired ||
+-    environmentUnavailable !== null ||
+-    (!composerSendState.hasSendableContent && !showResumeAction);
+-  const collapsedComposerPrimaryActionLabel = showResumeAction
+-    ? "Resume thread"
+-    : props.resumeCompactionTokens !== null && !props.keepFullHistory
+-      ? "Open composer to compact and send"
+-      : "Send message";
+   const showMobilePendingAnswerActions =
+     isMobileViewport && !isComposerCollapsedMobile && pendingPrimaryAction !== null;
+ 
+@@ -3935,6 +3923,7 @@
      return showPlanFollowUpPrompt || composerSendState.hasSendableContent;
    };
  
@@ -458,7 +488,7 @@
    const submitComposer = (
      event?: { preventDefault: () => void },
      dispatchMode?: ComposerDispatchMode,
-@@ -3981,7 +3984,7 @@
+@@ -3981,7 +3970,7 @@
              resolveComposerDispatchMode({
                running: phase === "running",
                alternateModifier: false,
@@ -467,7 +497,7 @@
                canSteer: !isCompacting,
              }),
            submissionIntent,
-@@ -4004,7 +4007,7 @@
+@@ -4004,7 +3993,7 @@
        resolveComposerDispatchMode({
          running: phase === "running",
          alternateModifier: event.metaKey || event.ctrlKey,
@@ -476,7 +506,7 @@
          canSteer: !isCompacting,
        }),
      );
-@@ -4016,7 +4019,7 @@
+@@ -4016,7 +4005,7 @@
        resolveComposerDispatchMode({
          running: phase === "running",
          alternateModifier: false,
@@ -485,7 +515,7 @@
          canSteer: !isCompacting,
        }),
      );
-@@ -4059,10 +4062,17 @@
+@@ -4059,10 +4048,17 @@
        window.cancelAnimationFrame(mobileComposerExpandReleaseFrameRef.current);
      }
      mobileComposerExpandInFlightRef.current = true;
@@ -505,7 +535,7 @@
        mobileComposerExpandReleaseFrameRef.current = window.requestAnimationFrame(() => {
          mobileComposerExpandReleaseFrameRef.current = null;
          mobileComposerExpandInFlightRef.current = false;
-@@ -4180,7 +4190,7 @@
+@@ -4180,7 +4176,7 @@
          resolveComposerDispatchMode({
            running: phase === "running",
            alternateModifier: submissionIntent === "alternate",
@@ -514,7 +544,7 @@
            canSteer: !isCompacting,
          }),
          submissionIntent,
-@@ -4801,10 +4811,11 @@
+@@ -4801,10 +4797,11 @@
      ? standaloneComposerImages.filter((image) => pendingSnapShotIdSet.has(image.id))
      : standaloneComposerImages;
    const composerControlsCollapsed = isComposerResting || isComposerCollapsedMobile;
@@ -529,7 +559,7 @@
    if (composerControlsHidden && isComposerModelPickerOpen) {
      setIsComposerModelPickerOpen(false);
    }
-@@ -5014,7 +5025,7 @@
+@@ -5014,7 +5011,7 @@
      setIsComposerScrollCollapsed,
    ]);
  
@@ -538,7 +568,18 @@
      ? restingControlsHiddenBlockCount
      : expandedControlsHiddenBlockCount;
    const iconOnlyBlockCount = composerControlsCollapsed
-@@ -6298,8 +6309,14 @@
+@@ -6282,6 +6279,10 @@
+   );
+ 
+   return (
++    <div data-tot-composer-stack={hideTotCompactControls ? "true" : undefined} className={hideTotCompactControls ? "flex min-h-0 flex-col" : "contents"}>
++      {import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? (
++        <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"><TotAgentDock /></div>
++      ) : null}
+     <form
+       ref={composerFormRef}
+       onSubmit={submitComposerStable}
+@@ -6298,8 +6299,14 @@
          setIsComposerScrollCollapsed(false);
          if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
            event.preventDefault();
@@ -555,8 +596,11 @@
          }
        }}
        onFocusCapture={(event) => {
-@@ -6354,7 +6371,7 @@
+@@ -6352,9 +6359,10 @@
+       }}
+       className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
        data-chat-composer-form="true"
++      data-tot-main-composer={hideTotCompactControls ? "true" : undefined}
        {...threadContextDropTargetProps()}
      >
 -      {composerControlsCollapsed && restingControlsHost
@@ -564,16 +608,7 @@
          ? createPortal(
              <div
                ref={attachRestingComposerControls}
-@@ -6377,7 +6394,7 @@
-             key={activeThreadId}
-             className="relative z-0"
-             items={bannerStackItems}
--            attachedAbove={props.queuedRunsControl}
-+            attachedAbove={import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? <><TotAgentDock />{props.queuedRunsControl}</> : props.queuedRunsControl}
-           />
-           {!activityStackItem && (shownSyncPhase || inlineTasksBadge) ? (
-             <ComposerBanner.Attachment>
-@@ -6599,7 +6616,7 @@
+@@ -6599,38 +6607,39 @@
                      : prompt.trim() ||
                        (showProviderUnavailable
                          ? "Enable a provider in Settings"
@@ -581,8 +616,69 @@
 +                        : import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? "Ask Tot anything" : "Ask anything...")}
                  </button>
                  {collapsedComposerImagePreviews}
-                 <button
-@@ -7158,7 +7175,7 @@
+-                <button
+-                  type="button"
+-                  data-chat-composer-transition-actions="true"
+-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
+-                  disabled={collapsedComposerPrimaryActionDisabled}
+-                  aria-label={collapsedComposerPrimaryActionLabel}
+-                  onPointerDown={(event) => event.preventDefault()}
+-                  onClick={(event) => {
+-                    event.stopPropagation();
+-                    if (showResumeAction) onResume();
+-                    else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
+-                      expandMobileComposer();
+-                    else submitComposer();
+-                  }}
+-                >
+-                  {showResumeAction ? (
+-                    <PlayIcon className="size-4 fill-current" aria-hidden="true" />
+-                  ) : (
+-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+-                      <path
+-                        d="M8 3L8 13M8 3L4 7M8 3L12 7"
+-                        stroke="currentColor"
+-                        strokeWidth="2"
+-                        strokeLinecap="round"
+-                        strokeLinejoin="round"
+-                      />
+-                    </svg>
+-                  )}
+-                </button>
++                <div data-chat-composer-transition-actions="true" className="shrink-0">
++                  <ComposerPrimaryActions
++                    compact
++                    canOperateThread={canOperateThread}
++                    pendingAction={null}
++                    isRunning={phase === "running"}
++                    canInterrupt={canInterrupt}
++                    followUpBehavior={totActiveTurnDefault}
++                    canSteer={!isCompacting}
++                    showPlanFollowUpPrompt={showPlanFollowUpPrompt}
++                    promptHasText={prompt.trim().length > 0}
++                    isSendBusy={isSendBusy}
++                    sendDisabledReason={sendDisabledReason}
++                    isConnecting={isConnecting}
++                    isEnvironmentUnavailable={environmentUnavailable !== null || noProviderAvailable || projectSelectionRequired}
++                    isPreparingWorktree={isPreparingWorktree}
++                    hasSendableContent={composerSendState.hasSendableContent}
++                    canResume={showResumeAction}
++                    preserveComposerFocusOnPointerDown
++                    isEditingQueuedMessage={isEditingQueuedMessage}
++                    onSubmitMessage={handleSubmitMessageStable}
++                    onResume={onResume}
++                    onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
++                    onInterrupt={handleInterruptPrimaryActionStable}
++                    onImplementPlanInNewThread={handleImplementPlanInNewThreadPrimaryActionStable}
++                    compactBeforeSendTokens={props.resumeCompactionTokens}
++                    keepFullHistory={props.keepFullHistory}
++                    onToggleKeepFullHistory={props.onToggleKeepFullHistory}
++                  />
++                </div>
+               </div>
+             ) : null}
+ 
+@@ -7158,7 +7167,7 @@
                                  ? "Enable a provider in Settings to send a message"
                                  : phase === "disconnected"
                                    ? DISCONNECTED_COMPOSER_PLACEHOLDER
@@ -591,7 +687,7 @@
                      }
                      disabled={
                        isConnecting ||
-@@ -7291,7 +7308,7 @@
+@@ -7291,7 +7300,7 @@
                      pendingAction={pendingPrimaryAction}
                      isRunning={phase === "running"}
                      canInterrupt={canInterrupt}
@@ -600,6 +696,13 @@
                      canSteer={!isCompacting}
                      alternateShortcutLabel={shortcutLabelForCommand(
                        keybindings,
+@@ -7365,5 +7374,6 @@
+         </ComposerSurface.Main>
+       </div>
+     </form>
++    </div>
+   );
+ });
 --- a/apps/web/src/components/chat/ChatHeader.tsx
 +++ b/apps/web/src/components/chat/ChatHeader.tsx
 @@ -264,6 +264,7 @@
@@ -621,12 +724,24 @@
  import {
    Menu,
    MenuPopup,
-@@ -43,14 +44,14 @@
+@@ -34,6 +35,9 @@
+ }) {
+   const composerFloatingLayerProps = useComposerMenuProps();
+   const size = props.size ?? "sm";
++  const totSettings = import.meta.env.VITE_TOT_CHAT === "1";
++  const summary = `${props.interactionMode === "plan" ? "Plan" : "Chat"} · ${props.runtimeModeOptions.find(option => option.mode === props.runtimeMode)?.label ?? props.runtimeMode}`;
++  const nondefault = props.interactionMode !== "default" || props.runtimeMode !== "approval-required";
+   const [open, setOpen] = useComposerMenuState(props.hidden);
+ 
+   return (
+@@ -42,15 +46,16 @@
+         render={
            <ComposerControl
              size={size}
-             className="shrink-0"
+-            className="shrink-0"
 -            aria-label="More composer controls"
-+            aria-label={import.meta.env.VITE_TOT_CHAT === "1" ? "Composer settings" : "More composer controls"}
++            className="relative shrink-0"
++            aria-label={import.meta.env.VITE_TOT_CHAT === "1" ? `Composer settings, ${summary}` : "More composer controls"}
              data-composer-shortcut={
                props.traitsMenuContent ? "composer.mode composer.effort" : "composer.mode"
              }
@@ -634,11 +749,12 @@
          }
        >
 -        <ComposerControlIcon icon={EllipsisIcon} size={size} />
-+        <ComposerControlIcon icon={import.meta.env.VITE_TOT_CHAT === "1" ? Settings2Icon : EllipsisIcon} size={size} />
++        <ComposerControlIcon icon={totSettings ? Settings2Icon : EllipsisIcon} size={size} />
++        {totSettings ? <><span className="hidden max-w-56 truncate text-xs sm:inline">{summary}</span>{nondefault ? <span aria-hidden="true" className="absolute top-1 right-1 size-1.5 rounded-full bg-primary sm:hidden" /> : null}</> : null}
        </MenuTrigger>
        <MenuPopup align="start" {...composerFloatingLayerProps}>
          {props.traitsMenuContent ? (
-@@ -89,6 +90,7 @@
+@@ -89,6 +94,7 @@
              </MenuRadioItem>
            ))}
          </MenuRadioGroup>
@@ -930,3 +1046,38 @@
    };
    const labelFor = (terminalId: string) =>
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
+--- a/apps/web/src/index.css
++++ b/apps/web/src/index.css
+@@ -2367,3 +2367,32 @@
+     }
+   }
+ }
++
++/* Tot keeps the native editor, attachment UI and action guards. */
++[data-tot-main-composer] [data-testid="composer-editor"] {
++  min-height: 1.5rem;
++  max-height: min(24rem, 40dvh);
++  overflow-y: auto;
++}
++[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-height: 2.5rem; }
++[data-tot-main-composer] [data-chat-composer-transition-actions] button,
++[data-tot-main-composer] [data-chat-composer-footer-controls] button {
++  min-height: 2.5rem;
++  min-width: 2.5rem;
++}
++[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.5rem; }
++[data-tot-main-composer] [data-chat-composer-footer] { padding-bottom: 0.5rem; }
++[data-tot-main-composer] [data-chat-composer-footer] .h-12 { height: 2.5rem; }
++
++[data-tot-composer-stack="true"] { max-height: calc(100dvh - 5rem); }
++[data-tot-composer-stack="true"] > form { flex-shrink: 0; }
++[data-tot-composer-stack="true"] > :first-child:not(form),
++[data-tot-composer-stack="true"] :is([data-slot="composer-banner-attachment"], [data-slot="composer-banner"], [data-tot-agent-slot]) {
++  display: flex;
++  flex-direction: column;
++  min-height: 0;
++}
++[data-tot-agent-slot] > [data-slot="agents-dock"] { flex-shrink: 0; }
++[data-tot-composer-stack="true"]:has([data-question-card]) [data-testid="composer-editor"] {
++  max-height: 20dvh;
++}

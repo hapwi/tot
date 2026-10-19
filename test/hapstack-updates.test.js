@@ -55,3 +55,25 @@ test('native reuse requires exact version and commit; unsafe bundle paths are re
   assert.equal(safeBundlePath('skills/../../outside'), false);
   assert.equal(safeBundlePath('skills/hap-mode/SKILL.md'), true);
 });
+
+test('an installation pin survives restart without resolving or activating a newer bundle', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tot-hapstack-pin-')); const store = new Store(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  let commit = 'a'.repeat(40), version = '0.5.1', resolves = 0;
+  const transport = { resolve: async () => { resolves++; return commit; }, download: async () => bundle(version) };
+  await new HapstackUpdates(store, dir, () => {}, transport).check();
+  store.set('hapstack-pin', commit);
+  commit = 'b'.repeat(40); version = '0.5.3';
+  const restarted = new HapstackUpdates(store, dir, () => {}, transport);
+  const pinned = await restarted.check();
+  assert.equal(pinned.version, '0.5.1');
+  assert.equal(pinned.commit, 'a'.repeat(40));
+  assert.equal(pinned.update.automatic, false);
+  assert.equal(pinned.update.pinned, true);
+  assert.equal(resolves, 1);
+  store.set('hapstack-pin', null);
+  const advanced = await restarted.check();
+  assert.equal(advanced.version, '0.5.3');
+  assert.equal(advanced.commit, 'b'.repeat(40));
+  assert.equal(advanced.update.automatic, true);
+});
