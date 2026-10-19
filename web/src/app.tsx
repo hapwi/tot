@@ -230,7 +230,7 @@ function Shell() {
   if (current && 'projectId' in current && current.projectId) lastProject.current = { projectId: current.projectId, workspace: 'target' in current ? current.target : undefined }
   else if (current?.kind === 'agent' && current.agent.projectId) lastProject.current = { projectId: current.agent.projectId, workspace: { kind: 'thread', threadId: current.agent.threadId } }
   const selectedProject = projects.some(project => project.id === lastProject.current?.projectId) ? lastProject.current!.projectId : projects.length === 1 ? projects[0].id : null
-  const selectedWorkspace = lastProject.current?.workspace
+  const selectedWorkspace = lastProject.current?.projectId === selectedProject ? lastProject.current?.workspace : undefined
   const add = useMemo<AddContext>(() => ({ projectId: selectedProject, workspace: selectedWorkspace, open: surface => open(surface), newBrowser, desktop: desktopAvailable(), connected, filesReason }), [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace])
   const returnConversation = useStableCallback(() => { dispatch({ type: 'hide' }); returnToComposer() })
   const actionEnvironment = useStoreSelector(state => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ''}`)

@@ -1,9 +1,10 @@
 import { useRef, useSyncExternalStore } from 'react'
 
-import type { Agent, ChatMessage, Project, Selection, Work } from '@/lib/api'
+import type { Agent, ChatMessage, Project, RecentProjectActivity, Selection, Work } from '@/lib/api'
 import { hasLiveExecution, isAgentExecuting, isTotWorking } from '../../../src/work-execution'
 import { orderAgents } from '../../../src/agent-order'
 import { setupStage, type SetupStage } from '@/lib/setup-stage'
+import { orderProjectsByActivity } from '@/lib/project-order'
 import { arrayElementsEqual, shallowEqual } from '@/state/share'
 import { useTotStore, type AgentsData, type Meta, type TotClientState } from '@/state/tot-store'
 
@@ -35,8 +36,23 @@ export const useConnected = () => useStoreSelector(state => state.connected)
 /** Setup, connection, model and discovery facts. Unchanged while messages stream. */
 export const useMeta = (): Meta => useStoreSelector(state => state.meta!)
 export const useSelection = (): Selection | null => useStoreSelector(state => state.meta?.selection ?? null)
-export const useDiscoveryProjects = (): Project[] => useStoreSelector(state => state.meta?.discovery?.projects ?? NO_PROJECTS)
 const NO_PROJECTS: Project[] = []
+const projectOrderCache = new WeakMap<Project[], { activity: RecentProjectActivity | undefined; value: Project[] }>()
+
+/** One recent-work order for every project picker, independent of message streaming. */
+export const useDiscoveryProjects = (): Project[] => useStoreSelector(state => {
+  const discovery = state.meta?.discovery
+  const projects = discovery?.projects ?? NO_PROJECTS
+  const reported = state.agents?.projectActivity
+  const environmentId = discovery?.projectEnvironmentId ?? discovery?.environmentId
+  const activity = reported?.environmentId && reported.environmentId === environmentId ? reported : undefined
+  const previous = projectOrderCache.get(projects)
+  if (previous && previous.activity === activity) return previous.value
+  const ordered = orderProjectsByActivity(projects, activity)
+  const value = previous && arrayElementsEqual(previous.value, ordered) ? previous.value : ordered
+  projectOrderCache.set(projects, { activity, value })
+  return value
+}, arrayElementsEqual)
 export const useSavedPreferences = () => useStoreSelector(state => state.meta?.preferences)
 
 export const useMessageIds = () => useStoreSelector(state => state.messageIds)

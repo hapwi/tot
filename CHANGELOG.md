@@ -2,6 +2,9 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Ordered sidebar projects and work-area project choices by the latest available T3 thread activity, keeping Workspace last and catalog order for ties or missing dates. Reused existing thread summaries without new history requests.
+- Made Add > Changelog offer a project picker even with a current project. Different project/workspace changelogs retain distinct tabs; choosing the same project preserves its workspace and another project uses its checkout.
+
 - Added the Tot-owned native provider-session path with bounded developer identity, genuine user inputs, scoped context/worker tools, sanitized direct event journaling/SSE, and explicit legacy/Tot-provider source namespaces. Exact profile/model readiness, separately paired worker streaming and acknowledged cutover remain required.
 - Added the explicit Bot name control and validation, using the same persisted personal name in Tot Bot identity instructions and assistant-name surfaces without changing the Tot product brand or historical IDs. Saved names refresh at an idle turn boundary.
 - Superseded ordinary-thread activation of the dedicated T3 foundation service. Preserve its data/process and normal T3 workers; final installation and actual Tot restart/relaunch wait for the combined development batch.

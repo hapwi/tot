@@ -2,8 +2,9 @@ import { orderAgents } from './agent-order.ts';
 const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 
 export async function agents(t3, store, pendingInputs = []) {
+  const environmentId = t3.connection()?.environmentId ?? null;
   const discovery = store.get('discovery');
-  const fresh = discovery?.environmentId === t3.connection()?.environmentId && Date.now() - Date.parse(discovery.checkedAt ?? '') < 60000;
+  const fresh = discovery?.environmentId === environmentId && Date.now() - Date.parse(discovery.checkedAt ?? '') < 60000;
   const projects = fresh ? [...discovery.projects] : []; let cursor = 0;
   while (!fresh) {
     const page = await t3.call('t3_project_list', { limit: 100, cursor });
@@ -33,6 +34,15 @@ export async function agents(t3, store, pendingInputs = []) {
     for (const row of rows) if (owned.has(row.parentThreadId) && !owned.has(row.threadId)) { owned.add(row.threadId); changed = true; }
     if (!changed) break;
   }
+  const latestByProject = new Map();
+  for (const row of rows) {
+    if (coordinators.has(row.threadId) || (!row.latestRunId && !row.itemCount)) continue;
+    const at = Date.parse(row.updatedAt ?? '');
+    if (!Number.isFinite(at)) continue;
+    const previous = latestByProject.get(row.projectId);
+    if (!previous || at > Date.parse(previous)) latestByProject.set(row.projectId, row.updatedAt);
+  }
+  const projectActivity = { environmentId, latestByProject: Object.fromEntries(latestByProject) };
   const activeRows = rows.filter(row => !coordinators.has(row.threadId) && running.has(row.status));
   // Thread timestamps change with every event. Read the run identity for an honest elapsed timer.
   for (let index = 0; index < activeRows.length; index += 4) {
@@ -71,7 +81,7 @@ export async function agents(t3, store, pendingInputs = []) {
     }));
     for (const saved of batch) if (saved) paused.push(saved);
   }
-  return { checkedAt: new Date().toISOString(), errors, paused,
+  return { checkedAt: new Date().toISOString(), errors, paused, projectActivity,
     agents: orderAgents(activeRows.filter(row => running.has(row.status)).map(row => ({
       threadId: row.threadId, title: row.title, projectId: row.projectId, projectTitle: row.projectTitle,
       providerInstanceId: row.providerInstanceId, driverKind: providers.find(p => p.providerInstanceId === row.providerInstanceId)?.driverKind,

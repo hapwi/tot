@@ -121,17 +121,16 @@ type SidebarProjectsProps = {
   onSelect: (project: Project) => void
 }
 
-/** Every authorized project in T3's order, with live work raised into its own group. Selection opens context only. */
+/** Authorized projects in shared recent-work order. Selection opens context only. */
 export function SidebarProjects({ projects, activity, selectedProjectId, onSelect }: SidebarProjectsProps) {
   const [open, setOpen] = useState(true)
   const [query, setQuery] = useState('')
   const list = useRef<HTMLDivElement>(null)
 
-  const ordered = useMemo(() => [...projects.filter((p) => !isScratch(p)), ...projects.filter(isScratch)], [projects])
   const needle = query.trim().toLowerCase()
   const matches = needle
-    ? ordered.filter((p) => p.title.toLowerCase().includes(needle) || p.workspaceRoot?.toLowerCase().includes(needle))
-    : ordered
+    ? projects.filter((p) => p.title.toLowerCase().includes(needle) || p.workspaceRoot?.toLowerCase().includes(needle))
+    : projects
 
   function onFilterKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape' && query) {

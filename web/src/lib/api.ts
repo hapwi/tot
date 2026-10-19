@@ -27,7 +27,7 @@ export type Provider = {
 export type Project = { id: string; title: string; workspaceRoot?: string; faviconPath?: string | null }
 export type Discovery = {
   environmentId?: string
-  projectEnvironmentId?: string
+  projectEnvironmentId?: string | null
   providers: Provider[]
   projects: Project[]
   checkedAt?: string
@@ -170,7 +170,8 @@ export type HapstackInfo = {
     checkIntervalMs: number
   }
 }
-export type AgentsResponse = { checkedAt: string; agents: Agent[]; paused?: Agent[]; errors: { projectId: string; message: string }[] }
+export type RecentProjectActivity = { environmentId: string | null; latestByProject: Record<string, string> }
+export type AgentsResponse = { checkedAt: string; projectActivity?: RecentProjectActivity; agents: Agent[]; paused?: Agent[]; errors: { projectId: string; message: string }[] }
 export type Activity = { type?: string; status?: string; title: string; text?: string; itemId?: string }
 export type GoalProgress = {
   workId: string; projectId: string; title: string; summary: string; stage: string; version: number; currentWorkId: string; canRefine: boolean

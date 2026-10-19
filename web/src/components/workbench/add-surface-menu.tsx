@@ -90,6 +90,8 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
 /** Runs an action that has no choices. */
 export const isDirectAdd = (key: AddKey, context: AddContext) => key === 'routines' || (key === 'changelog' || key === 'browser') && Boolean(context.projectId)
 
+const isDirectMenuAdd = (key: AddKey, context: AddContext) => key !== 'changelog' && isDirectAdd(key, context)
+
 export function runDirect(key: AddKey, context: AddContext) {
   if (key === 'browser' && context.projectId) context.newBrowser(context.projectId)
   if (key === 'changelog' && context.projectId) context.open(surfaces.changelog(context.projectId, context.workspace))
@@ -102,7 +104,7 @@ function SubItems({ action, context, onPicked }: { action: AddAction; context: A
     <DropdownMenuPortal>
     <DropdownMenuSubContent collisionPadding={8} className="w-80 min-w-0 max-w-[calc(100vw-1rem)] max-h-(--radix-dropdown-menu-content-available-height)">
       <Command className="h-auto min-h-0 max-h-[calc(var(--radix-dropdown-menu-content-available-height)-0.5rem)]">
-        <CommandInput placeholder={`Find ${action.key === 'files' || action.key === 'changes' || action.key === 'browser' ? 'a project' : `an ${action.key}`}…`} />
+        <CommandInput placeholder={`Find ${action.key === 'files' || action.key === 'changes' || action.key === 'changelog' || action.key === 'browser' ? 'a project' : `an ${action.key}`}…`} />
         <CommandList className="min-h-0 overscroll-contain"><CommandEmpty>Nothing matches.</CommandEmpty>
           <CommandGroup>
           {options.map(option => <CommandItem key={option.id} value={`${option.label} ${option.detail ?? ''}`} onSelect={() => { option.run(); onPicked() }} className="gap-2">
@@ -153,7 +155,7 @@ function MobileAddPicker({ context, actions, onPicked }: { context: AddContext; 
               </CommandItem>
             )) : actions.map(action => (
               <CommandItem key={action.key} value={action.label} disabled={Boolean(action.reason)} onSelect={() => {
-                if (isDirectAdd(action.key, context)) { runDirect(action.key, context); onPicked() }
+                if (isDirectMenuAdd(action.key, context)) { runDirect(action.key, context); onPicked() }
                 else { setPicking(action.key); setQuery('') }
               }} className="min-h-11 gap-2 [&>svg:last-child]:hidden">
                 {action.icon}{withReason(action)}
@@ -202,7 +204,7 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
       <DropdownMenuContent align="start" collisionPadding={8} className="w-60 min-w-0 max-w-[calc(100vw-1rem)]">
         <DropdownMenuGroup>
         {actions.map(action => {
-          const direct = isDirectAdd(action.key, context)
+          const direct = isDirectMenuAdd(action.key, context)
           const separated = action.key === 'routines'
           return (
             <Fragment key={action.key}>

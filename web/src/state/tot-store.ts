@@ -10,7 +10,7 @@ export type EntityTable<T extends { id: string }> = { readonly ids: readonly str
 /** Everything in a snapshot that is not a growing list. Components that need setup, connection or model facts read this. */
 export type Meta = Omit<TotState, 'messages' | 'work' | 'knowledge' | 'pullRequests' | 'releases' | 'pendingInputs' | 'history' | 'agents' | 'rev' | 'revision'>
 
-export type AgentsData = { readonly agents: Agent[]; readonly paused: Agent[]; readonly errors: AgentsResponse['errors'] }
+export type AgentsData = { readonly agents: Agent[]; readonly paused: Agent[]; readonly errors: AgentsResponse['errors']; readonly projectActivity: AgentsResponse['projectActivity'] }
 
 export type HistoryState = { readonly hasOlder: boolean; readonly cursor: string | null; readonly loading: boolean; readonly error: string | null }
 
@@ -485,8 +485,9 @@ export class TotStore {
       agents: shareKeyed(previous?.agents, data.agents ?? [], agentKey),
       paused: shareKeyed(previous?.paused, data.paused ?? [], agentKey),
       errors: share(previous?.errors, data.errors ?? []),
+      projectActivity: share(previous?.projectActivity, data.projectActivity),
     }
-    const agents = previous && previous.agents === next.agents && previous.paused === next.paused && previous.errors === next.errors ? previous : next
+    const agents = previous && previous.agents === next.agents && previous.paused === next.paused && previous.errors === next.errors && previous.projectActivity === next.projectActivity ? previous : next
     if (agents !== previous || this.state.agentsError) this.set({ agents, agentsError: null })
   }
 
