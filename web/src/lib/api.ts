@@ -236,6 +236,7 @@ export type TotState = {
   agents?: AgentsResponse
   /** The running Tot service, from its own package manifest at startup. */
   service?: { version: string; sourceCommit?: string | null; sourceDigest?: string }
+  coordinator?: CoordinatorStatus | null
   runtime?: {
     coordinatorRole: 'worker' | 'managed'
     worker: Connection
@@ -261,6 +262,17 @@ export type TotState = {
   t3PublicEndpoint: string | null
   connectionError: string | null
   dataDir?: string
+}
+export type CoordinatorStatus = {
+  backend: 'legacy-t3' | 'tot-provider' | 'paused'
+  requestedLegacySelection?: Selection | null
+  config: { version: string; profileId: string } | null
+  catalog: { profileId: string; authenticated: boolean; models: { id: string; model: string; label?: string; supportedReasoningEfforts: { reasoningEffort: string }[]; serviceTiers: { id: string; name?: string }[] }[] } | null
+  selection: { profileId: string; modelId: string; effort: string; serviceTier: string; runtimeMode: string } | null
+  session: { id: string; epoch: string; state: string; instructionHash: string } | null
+  workerStream: { authenticated: boolean; state: { phase: string; reason?: string } }
+  handoff: { epoch: string; phase: string; rollbackEpoch?: string } | null
+  pending: { key: string; kind: 'permission' | 'question'; status: 'pending' | 'responding'; live: boolean; summary?: string; questions?: { id: string; question: string }[] }[]
 }
 export type InputQuestion = { id: string; header: string; question: string; options: { label: string; description?: string; value?: string }[]; multiSelect?: boolean; allowCustomAnswer?: boolean; initialAnswer?: string; required?: boolean }
 export type PendingInput = { key: string; environmentId: string; threadId: string; requestId: string | null; title: string; projectTitle?: string; questions: InputQuestion[]; schemaHash?: string; status: 'pending' | 'unverified'; error?: string | null; firstSeenAt: string }

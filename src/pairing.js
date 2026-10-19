@@ -5,6 +5,10 @@ import { join } from 'node:path';
 
 export const PAIRING_SCOPES = ['read', 'chat:write', 'settings:write', 'agents:operate', 'approvals:answer', 't3:connect', 'work:manage'];
 const writes = {
+  '/api/coordinator/configure': 'settings:write', '/api/coordinator/discover': 'settings:write', '/api/coordinator/selection': 'settings:write',
+  '/api/coordinator/login': 't3:connect', '/api/coordinator/worker-stream': 't3:connect', '/api/coordinator/answer': 'approvals:answer',
+  '/api/coordinator/reconcile': 'work:manage', '/api/coordinator/handoff/prepare': 'work:manage', '/api/coordinator/handoff/ack': 'work:manage',
+  '/api/coordinator/handoff/activate': 'work:manage', '/api/coordinator/handoff/cancel': 'work:manage', '/api/coordinator/handoff/rollback': 'work:manage', '/api/coordinator/handoff/resume': 'work:manage',
   '/api/workbench/client': 'chat:write', '/api/workbench/action/check': 'chat:write', '/api/workbench/action/ack': 'chat:write',
   '/api/message': 'chat:write', '/api/steer': 'chat:write', '/api/photos': 'chat:write', '/api/photo/discard': 'chat:write',
   '/api/preferences': 'settings:write', '/api/selection': 'settings:write', '/api/hapstack/check': 'settings:write',
@@ -12,7 +16,7 @@ const writes = {
   '/api/pending-input/answer': 'approvals:answer', '/api/connect': 't3:connect', '/api/discover': 't3:connect',
   '/api/reconcile': 'work:manage', '/api/work/reference': 'work:manage', '/api/releases/receipt': 'work:manage',
 };
-const reads = new Set(['/api/workbench/action', '/api/workbench/actions', '/api/workbench/thread', '/api/workbench/changelogs', '/api/workbench/targets', '/api/coordinator/activity', '/api/memory/export', '/api/workbench/capabilities', '/api/workbench/files', '/api/workbench/file', '/api/workbench/content', '/api/workbench/changes', '/api/state', '/api/events', '/api/pending-input', '/api/routines', '/api/media', '/api/artifact', '/api/photo', '/api/project-icon', '/api/agents', '/api/agent', '/api/memory']);
+const reads = new Set(['/api/coordinator/status','/api/workbench/action', '/api/workbench/actions', '/api/workbench/thread', '/api/workbench/changelogs', '/api/workbench/targets', '/api/coordinator/activity', '/api/memory/export', '/api/workbench/capabilities', '/api/workbench/files', '/api/workbench/file', '/api/workbench/content', '/api/workbench/changes', '/api/state', '/api/events', '/api/pending-input', '/api/routines', '/api/media', '/api/artifact', '/api/photo', '/api/project-icon', '/api/agents', '/api/agent', '/api/memory']);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
 const reject = (status, message) => { throw Object.assign(new Error(message), { status }); };

@@ -1,3 +1,4 @@
+import { botName } from './bot-name.js';
 import { hostname, platform, release } from 'node:os';
 import { memoryProfile, memoryScopes, safeMemoryText } from './personal-memory.js';
 import { searchConversation } from './memory.js';
@@ -21,7 +22,7 @@ export function personalContext(store, { projectId = '__workspace__', request = 
   if (globalProfile) profile.workspaceProfile = globalProfile.facts.filter(fact => fact.projectId === '__workspace__').slice(0, 8);
   const history = request.trim() ? searchConversation(store, { projectId, query: request, limit: 3 }) : [];
   return {
-    identity: { ...identity, name: preferences.nickname?.trim().slice(0, 64) || identity.name },
+    identity: { ...identity, kind: 'Tot Bot', name: botName(store) },
     voice, memoryProtocol,
     preferences: { detailedReplies: preferences.detailedReplies === true, progressUpdates: preferences.progressUpdates !== false },
     runtime: {

@@ -93,3 +93,12 @@ The replacement frontend must use actual shadcn/ui components in a React/Vite/Ta
 ## Current interface refinements
 
 Personal preferences remain optional and small: detailed replies, progress updates and additional guidance; Tot's role stays built in. Chat supports actual photos and published visual artifacts. Running-agent inspection is a separate read-only view using T3's compact thread/work-log patterns, with a clear return to the ongoing conversation. Tot speaks as a warm, confident project lead, acts on authorized requests, and checks current sources before competitor comparisons.
+
+
+## Tot-owned coordinator correction
+
+The coordinator belongs to Tot's Node service and resumable native provider session. Reuse focused MIT T3 transport, protocol and public-event machinery without its full application/Effect graph. Preserve provider base policy. Stable bounded developer identity is separate from genuine user messages. Retrieve relevant history, memory and work through scoped bounded tools. Direct sanitized coordinator events feed Tot's journal/SSE. Normal-T3 workers retain separate authenticated routes and event pairing. Native provider IDs never replace old T3 environment/thread/run identities. The unmodified dedicated T3 service is foundation only, and its ordinary-thread activation path is superseded.
+
+Each instance has one user-editable personal Bot name, default Tot, stored through the existing nickname preference. This names the assistant as a Tot Bot, distinct from the user, projects and application brand. Treat the bounded single-line value as data. Apply saved names at a safe instruction-refresh boundary with a matching instruction hash, without interrupting work or replaying history. Existing messages and source IDs remain unchanged.
+
+Source completion does not establish authenticated model readiness, acknowledged cutover or application acceptance. The current final installation/restart is held until all newest requested changes, including the independently owned recent-project/Changelog contribution, are integrated. Keep all original unfinished outcomes and their approval evidence open until their own finish criteria are met.

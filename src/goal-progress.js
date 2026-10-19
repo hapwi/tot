@@ -39,7 +39,7 @@ export function goalCorrection(store, t3, workId, goalWorkId) {
 }
 export async function updateGoal(store, t3, input) {
   const authority = coordinatorSource(store, t3, input);
-  if (input.sourceWorkId && input.sourceWorkId !== input.workId) throw new Error('Progress needs the current request as its source.');
+  if (input.sourceWorkId && input.sourceWorkId !== input.workId && !(store.get(`work-kind:${input.sourceWorkId}`) === 'provider-control' && store.get(`work-source:${input.sourceWorkId}`)?.assignmentWorkId === input.workId)) throw new Error('Progress needs the current request as its source.');
   const rootId = input.goalWorkId ?? store.get(`work-goal:${input.workId}`) ?? input.workId;
   if (rootId !== input.workId && store.get(`work-goal:${input.workId}`) !== rootId) throw new Error('No accepted related goal revision is associated with this request.');
   const previous = recordedGoal(store, workById(store, rootId));

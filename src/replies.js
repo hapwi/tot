@@ -16,11 +16,12 @@ export function replyReference(store, t3, discovery, input) {
   if (target.kind === 'group' && (!work || work.id !== target.workId)) throw new Error('That response does not belong to the chosen request. Your draft is kept.');
   const coordinator = work && store.all('coordinators', 'id=?', work.coordinator_id)[0];
   const projects = new Set(discovery.projects.map(project => project.id));
-  const environmentId = work ? sourceClient(store, t3, work).connection()?.environmentId : t3.connection()?.environmentId;
+  const providerSource = work && store.get(`work-source:${work.id}`);
+  const environmentId = providerSource?.backend === 'tot-provider' ? null : work ? sourceClient(store, t3, work).connection()?.environmentId : t3.connection()?.environmentId;
   if (work && workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('This historical reply has no authorized project environment.');
   const members = target.kind === 'group' ? store.all('messages', "work_id=? AND role='assistant' ORDER BY created_at, rowid", work.id) : [message];
-  let workspaceScope = false;
-  if (coordinator?.selection) {
+  let workspaceScope = providerSource?.backend === 'tot-provider';
+  if (coordinator?.selection && !workspaceScope) {
     try { workspaceScope = JSON.parse(coordinator.selection).scope === 'workspace'; }
     catch { workspaceScope = false; }
   }
@@ -28,6 +29,11 @@ export function replyReference(store, t3, discovery, input) {
     const environment = store.get(`message-environment:${member.id}`);
     const workspace = member.project_id === '__workspace__' && work?.project_id === '__workspace__' && workspaceScope;
     const authorizedScope = workspace ? projects.size > 0 : projects.has(member.project_id);
+    if (providerSource?.backend === 'tot-provider') {
+      const source = store.get(`message-source:${member.id}`);
+      if (!authorizedScope || source?.backend !== 'tot-provider' || source.sessionId !== providerSource.sessionId) throw new Error('This provider reply has no matching saved session source.');
+      continue;
+    }
     if (!authorizedScope || (target.kind === 'group' && (!environmentId || !environment || member.project_id !== work.project_id)) || (environment && environment !== environmentId)) throw new Error('This reply target is outside the current authorized T3 environment. Your draft is kept.');
   }
   const records = members.length > 128 ? [...members.slice(0, 64), ...members.slice(-64)] : members;

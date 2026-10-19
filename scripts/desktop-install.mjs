@@ -4,8 +4,6 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { prepareDesktopService } from './desktop-service.mjs';
-import { ManagedRuntime } from '../src/managed-runtime.js';
-import { Store } from '../src/store.js';
 
 export async function installDesktop({ root = resolve(import.meta.dirname, '..'), home = homedir(), environment = process.env, node = process.execPath, run, readProcess, platform = process.platform } = {}) {
   if (platform !== 'linux') throw new Error('This installer provisions the Linux service. On Apple Silicon use scripts/install.sh or copy the prebuilt Tot.app into Applications.');
@@ -30,10 +28,6 @@ export async function installDesktop({ root = resolve(import.meta.dirname, '..')
   await mkdir(base, { recursive: true });
   await cp(artifact.path, destination, { recursive: true });
   const provisioned = await service.apply();
-  const store = new Store(service.dataDir);
-  let managedRuntime;
-  try { managedRuntime = await new ManagedRuntime(store, service.dataDir).install(); }
-  finally { store.close(); }
   if (previous) await writeFile(`${launcher}.backup-${suffix}`, previous, { mode: 0o700 });
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const staged = `${launcher}.next-${suffix}`;
@@ -43,7 +37,7 @@ export async function installDesktop({ root = resolve(import.meta.dirname, '..')
   const desktopValue = value => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('`', '\\`').replaceAll('$', '\\$').replaceAll('%', '%%');
   await writeFile(`${entry}.next-${suffix}`, `[Desktop Entry]\nType=Application\nName=Tot\nComment=Your local developer workbench\nExec="${desktopValue(launcher)}"\nIcon=${join(destination, 'resources/app/icon.png')}\nTerminal=false\nCategories=Development;IDE;\nStartupWMClass=tot-desktop\nX-Tot-Managed=true\n`, { mode: 0o644 });
   await rename(`${entry}.next-${suffix}`, entry);
-  return { destination, launcher, entry, service: service.origin, serviceInstallation: provisioned, managedRuntime: { version: managedRuntime.version, environmentId: managedRuntime.environmentId, endpoint: managedRuntime.endpoint, unit: managedRuntime.unit, pid: managedRuntime.pid } };
+  return { destination, launcher, entry, service: service.origin, serviceInstallation: provisioned };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
@@ -54,10 +48,10 @@ Keep this complete checkout and its selected Node executable available after ins
 Prepare the frontend and desktop artifact with npm run build and npm run desktop:build.
 This command installs the shell and a durable per-user tot-local.service, without starting,
 restarting or enabling it at login. Opening Tot starts that same service after reboot.
-A checksum-pinned upstream T3 runtime is installed in Tot-owned storage and its distinct
-loopback coordinator user service starts at login. Normal T3 is never changed. No provider
-CLI, sudo, system-wide unit or provider credentials are installed. Coordinator authorization
-and safe handoff remain separate supported setup steps.
+The Tot backend owns its coordinator provider session. Configure its pinned existing CLI
+and supported user profile in Tot settings. Normal T3 remains the separate worker environment.
+No provider CLI, sudo, system-wide unit or provider credentials are installed. Exact model
+selection, worker event pairing and acknowledged safe handoff remain separate setup steps.
 The service references this checkout's .env.local without copying its contents.
 Existing data and explicitly supplied Tot/XDG/Node environment overrides are retained.
 TOT_DESKTOP_SERVICE may select an exact localhost or 127.0.0.1 origin on TOT_PORT.

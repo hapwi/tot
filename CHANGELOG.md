@@ -2,6 +2,10 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Added the Tot-owned native provider-session path with bounded developer identity, genuine user inputs, scoped context/worker tools, sanitized direct event journaling/SSE, and explicit legacy/Tot-provider source namespaces. Exact profile/model readiness, separately paired worker streaming and acknowledged cutover remain required.
+- Added the explicit Bot name control and validation, using the same persisted personal name in Tot Bot identity instructions and assistant-name surfaces without changing the Tot product brand or historical IDs. Saved names refresh at an idle turn boundary.
+- Superseded ordinary-thread activation of the dedicated T3 foundation service. Preserve its data/process and normal T3 workers; final installation and actual Tot restart/relaunch wait for the combined development batch.
+
 - Added a checksum-pinned Tot-managed headless T3 coordinator service, separate coordinator and normal-worker authorization/catalogs, environment-bound execution routing, and a durable acknowledged cutover/rollback flow. Linux installation provisions the dedicated loopback runtime while preserving normal T3, the conversation, profiles, and old work references. Managed authorization and migration completion remain explicit setup gates.
 
 - Added private GitHub development branch snapshots and an exact-run Mac arm64 artifact installer. Builds retain version 0.4.0, carry the full source commit and workflow identity, and expire after 14 days. Development pushes do not create tags or releases or mark this candidate shipped.

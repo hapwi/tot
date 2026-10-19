@@ -1,3 +1,4 @@
+import { botName } from './bot-name.js';
 import { goalView } from './goal-progress.js';
 import { workExecution } from './work-execution.ts';
 import { modelOptions } from './model-options.js';
@@ -10,7 +11,7 @@ export const MESSAGE_WINDOW = 150;
 const fields = {
   messages: ['messages', 'history'], work: ['work'], agents: ['agents'], pendingInputs: ['pendingInputs'],
   pullRequests: ['pullRequests'], releases: ['releases'], knowledge: ['knowledge'], preferences: ['preferences'],
-  connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'runtime', 'local', 't3PublicEndpoint', 'dataDir'],
+  connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'runtime', 'coordinator', 'local', 't3PublicEndpoint', 'dataDir'],
   discovery: ['discovery'], hapstack: ['hapstack'],
 };
 const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
@@ -64,9 +65,10 @@ export class StateProjector {
     const { prompt, credential_id, ...work } = row;
     const workers = store.get(`workers:${row.id}`, []);
     const activity = JSON.parse(row.activity);
-    return { ...work, environmentId: store.get(`work-environment:${row.id}`), workerEnvironmentId: workerEnvironment(store, row.id), retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)), goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
+    const controlId = store.get(`provider-current-control:${row.id}`), control = controlId && store.all('work', 'id=?', controlId)[0];
+    return { ...work, source: store.get(`work-source:${row.id}`), environmentId: store.get(`work-environment:${row.id}`), workerEnvironmentId: workerEnvironment(store, row.id), retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)), goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
       detailAvailable: true, activity: full ? activity : activity.slice(-8).map(item => ({ ...item, text: item.text?.slice(0, 600) })),
-      execution: workExecution({ ...row, workers }, store.get(`run-state:${row.id}`)),
+      execution: workExecution({ ...row, ...(control?.run_id ? { run_id: control.run_id } : {}), workers }, store.get(`run-state:${control?.id ?? row.id}`)),
       outcome: store.get('queue', []).find(item => item.workId === row.id) ?? null,
       usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, workers };
   }
@@ -74,13 +76,13 @@ export class StateProjector {
     const store = reader(this.store), result = {};
     for (const topic of topics) {
       if (topic === 'messages') { const { messages, ...history } = this.messages(MESSAGE_WINDOW, null, store); Object.assign(result, { messages, history }); }
-      if (topic === 'work') result.work = store.all('work', '1 ORDER BY created_at DESC').map(row => this.work(row, store));
+      if (topic === 'work') result.work = store.all('work', '1 ORDER BY created_at DESC').filter(row => store.get(`work-kind:${row.id}`) !== 'provider-control').map(row => this.work(row, store));
       if (topic === 'agents') result.agents = this.agents();
       if (topic === 'pendingInputs') result.pendingInputs = this.pendingInputs.view();
       if (topic === 'pullRequests') result.pullRequests = store.get('pull-request-cards', []);
       if (topic === 'releases') result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
       if (topic === 'knowledge') result.knowledge = store.all('knowledge');
-      if (topic === 'preferences') result.preferences = { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, ...store.get('preferences') };
+      if (topic === 'preferences') result.preferences = { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, ...store.get('preferences'), nickname: botName(store) };
       if (topic === 'discovery') result.discovery = this.t3.roles?.discovery() ?? store.get('discovery');
       if (topic === 'hapstack') result.hapstack = this.hapstack.view();
       if (topic === 'connection') {
@@ -88,7 +90,7 @@ export class StateProjector {
         const { projectId, projectTitle, ...selection } = saved ?? {};
         const discovery = source.catalog();
         const model = discovery?.providers.find(p => p.providerInstanceId === saved?.providerId)?.models.find(m => m.id === saved?.modelId);
-        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion, ...this.serviceIdentity }, coordinatorPolicy: this.engine.policy(), runtime: this.t3.roles?.view() ?? null,
+        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion, ...this.serviceIdentity }, coordinator: this.provider ? { ...this.provider.view(), workerStream: this.workerStream.view() } : null, coordinatorPolicy: this.engine.policy(), runtime: this.t3.roles?.view() ?? null,
           connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label, version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
           connectionError: store.get('connectionError'), selection: saved ? { ...selection, options: saved.options ?? (model ? modelOptions(model) : {}), runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null,
           local: typeof this.local === 'function' ? this.local() : this.local, t3PublicEndpoint: this.t3PublicEndpoint, dataDir: this.dataDir });
@@ -119,10 +121,10 @@ export function changeTopics(table, key = '') {
   if (table === 'messages') return ['messages'];
   if (table === 'work') return ['work', 'messages'];
   if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];
-  if (/^(connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(key)) return ['connection', 'discovery', 'work'];
+  if (/^(provider-|coordinator-backend|worker-stream|connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(key)) return ['connection', 'discovery', 'work'];
   if (key === 'connection' || key === 'connectionError' || key === 'selection') return ['connection', 'agents'];
   if (key === 'discovery') return ['discovery', 'connection', 'agents'];
-  if (key === 'preferences') return ['preferences'];
+  if (key === 'preferences') return ['preferences', 'connection'];
   if (/^pending-input/.test(key)) return ['pendingInputs', 'agents'];
   if (/^release-/.test(key)) return ['releases'];
   if (key === 'pull-request-cards') return ['pullRequests'];

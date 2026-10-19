@@ -1,0 +1,49 @@
+{
+  "repository": "https://github.com/pingdotgg/t3code",
+  "commit": "9077e818d836ec6e9cc373d7469034cccc593a5a",
+  "license": "MIT",
+  "scope": "Focused Node adaptations of transport, runtime policy and public event contracts. No T3 app, private state or Effect dependency imported.",
+  "files": [
+    {
+      "path": "packages/effect-codex-app-server/src/client.ts",
+      "sha256": "d60165961c79bd11d8342d84b388217db6a07b4d9f0a7035a37224a1d3ea7d47"
+    },
+    {
+      "path": "packages/effect-codex-app-server/src/protocol.ts",
+      "sha256": "1095d256be8be351862a5cc86280bbb0512c4f576e4a324d818a5fe52c72da4a"
+    },
+    {
+      "path": "packages/effect-codex-app-server/src/_internal/stdio.ts",
+      "sha256": "fc6103f6dae012d365445a2ef3e6aa0db458fcbe73a6c481f6cdd962d7aee56d"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "sha256": "45b86e5beede24c93ea672d89f0c5c0fcc5270c91ca23a2ccce1f46424284c3b"
+    },
+    {
+      "path": "packages/client-runtime/src/rpc/session.ts",
+      "sha256": "4b9e3e8f13a98e6ab8ece8160153dd1ffde5e7cd6b3b131decf3c3b6f0976073"
+    },
+    {
+      "path": "packages/contracts/src/orchestrationV2.ts",
+      "sha256": "c5769e4832ea634a360ba55ca1ddf2f436b43ba3ff97cd298e5765c140bfa0d3"
+    },
+    {
+      "path": "packages/contracts/src/auth.ts",
+      "sha256": "e749bc252cee1dcfc5098a6145c4fecaee22a09719f33c71e67261c28b01bca5"
+    },
+    {
+      "path": "packages/contracts/src/environmentHttp.ts",
+      "sha256": "3450006542b24c2de314152329cc6e75ad36a910fa1156050dccdcb71cf6309c"
+    },
+    {
+      "path": "packages/contracts/src/environment.ts",
+      "sha256": "045b5b552d6712451f4f208cfc7a372c2b355ebd10cc6beaebbcd1868b61d74f"
+    },
+    {
+      "path": "apps/server/src/terminal/OutputProtocol.test.ts",
+      "sha256": "277eccd4f2576f11aa2b5e698e99774a44d33074a1c578aa049b2703db20ac3c"
+    }
+  ],
+  "note": "OutputProtocol.test.ts was read as a primary wire-format reference; no tests were run."
+}

@@ -3,6 +3,7 @@ import { workerAssignments } from './agents.js';
 
 export async function registerWorkerReference(store, t3, input) {
   const work = store.all('work', 'id=?', input.workId)[0];
+  if (store.get(`work-source:${input.workId}`)?.backend === 'tot-provider' && (!input.sourceThreadId || input.sourceThreadId === work?.thread_id)) throw new Error('Tot-provider sources register accepted normal workers through the validated route receipt, never a fabricated T3 tool item.');
   const environmentId = assertWorker(store, t3, input.workId);
   if (!work || !environmentId) throw new Error('This assignment belongs to another or unverified environment.');
   if (store.get(`stop:${work.id}`) || ['cancelled', 'interrupted'].includes(work.status)) throw new Error('The user stopped this assignment. A handoff cannot resume it.');

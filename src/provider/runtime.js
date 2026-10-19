@@ -1,0 +1,21 @@
+import { accessSync, constants, realpathSync, existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, dirname, delimiter } from 'node:path';
+export function installedCodex() {
+  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+    const path = join(directory, 'codex');
+    try {
+      accessSync(path, constants.X_OK);
+      const executable = realpathSync(path);
+      if (!executable.endsWith('.js')) return executable;
+      const name = `@openai/codex-${process.platform}-${process.arch}`;
+      const require = createRequire(executable);
+      let vendor;
+      try { vendor = join(dirname(require.resolve(`${name}/package.json`)), 'vendor'); }
+      catch { vendor = join(dirname(executable), '..', 'vendor'); }
+      const triple = process.platform === 'linux' && process.arch === 'x64' ? 'x86_64-unknown-linux-musl' : null;
+      if (triple && existsSync(join(vendor, triple, 'bin/codex'))) return realpathSync(join(vendor, triple, 'bin/codex'));
+    } catch { /* Continue through the configured executable search path. */ }
+  }
+  throw new Error('No compatible installed Codex CLI was found. Tot does not install or upgrade providers.');
+}

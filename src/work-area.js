@@ -57,9 +57,9 @@ export class WorkArea {
     if (changed) this.store.set('work-area-actions', records);
   }
   valid(record) {
-    const work = workById(this.store, record.workId);
+    const work = workById(this.store, record.sourceWorkId ?? record.workId);
     return record.bootId === this.bootId && record.environmentId === this.t3.connection()?.environmentId && workerEnvironment(this.store, record.workId) === record.environmentId
-      && this.store.get(`work-environment:${record.workId}`) === (record.sourceEnvironmentId ?? record.environmentId)
+      && (record.sourceSessionId ? this.store.get(`work-source:${record.sourceWorkId ?? record.workId}`)?.sessionId === record.sourceSessionId && this.store.get(`work-source:${record.sourceWorkId ?? record.workId}`)?.epoch === record.sourceEpoch : this.store.get(`work-environment:${record.workId}`) === (record.sourceEnvironmentId ?? record.environmentId))
       && work?.run_id === record.coordinatorRunId && active.has(work.status) && !this.store.get(`stop:${record.workId}`) && !this.store.get(`stopped-run:${record.coordinatorRunId}`) && record.expiresAt > Date.now();
   }
   async target(input) {
@@ -134,7 +134,7 @@ export class WorkArea {
       if (target.kind === 'preview' && !client.nativePreview) throw new Error('This Tot client cannot show native previews. Send the request from Tot Desktop.');
       await authority.verify(); authority.assertCurrent();
       if (this.clientFor(input.workId) !== client || !client.visible) throw new Error('The originating Tot client disconnected.');
-      const record = { requestId: input.requestId, fingerprint, workId: input.workId, coordinatorRunId: input.coordinatorRunId, environmentId: this.t3.connection()?.environmentId, sourceEnvironmentId: authority.environmentId, clientId: client.clientId, bootId: this.bootId, target, status: 'pending', createdAt: new Date().toISOString(), expiresAt: Date.now() + 30000 };
+      const record = { requestId: input.requestId, fingerprint, workId: input.workId, sourceWorkId: input.sourceWorkId ?? input.workId, coordinatorRunId: input.coordinatorRunId, environmentId: this.t3.connection()?.environmentId, sourceEnvironmentId: authority.environmentId, sourceSessionId: this.store.get(`work-source:${input.sourceWorkId ?? input.workId}`)?.sessionId, sourceEpoch: this.store.get(`work-source:${input.sourceWorkId ?? input.workId}`)?.epoch, clientId: client.clientId, bootId: this.bootId, target, status: 'pending', createdAt: new Date().toISOString(), expiresAt: Date.now() + 30000 };
       this.store.set('work-area-actions', [...this.records().slice(-127), record]);
       return this.receipt(record);
     } finally { this.opening.delete(key); }
@@ -169,6 +169,7 @@ export class WorkArea {
   }
   async activity(workId, options = {}) {
     const work = workById(this.store, workId);
+    if (this.store.get(`work-source:${workId}`)?.backend === 'tot-provider' || this.store.get(`work-activity-provider-session:${workId}`)) return this.t3.roles.provider.activity(workId, options);
     const client = sourceClient(this.store, this.t3, work), environmentId = client.connection()?.environmentId;
     const coordinator = work && this.store.all('coordinators', 'id=?', work.coordinator_id)[0];
     if (!work || !environmentId || this.store.get(`work-environment:${workId}`) !== environmentId || coordinator?.thread_id !== work.thread_id) throw new Error('This Tot activity is unavailable in this environment.');

@@ -26,7 +26,7 @@ Establish a supported connection to T3 Code, then build the smallest complete ex
 
 ## Run locally
 
-Requires Node.js 24 or later and your normal T3 Code environment with external MCP OAuth support for project workers. Installed Linux Tot provisions its own separately pinned T3 coordinator service.
+Requires Node.js 24 or later and your normal T3 Code environment with external MCP OAuth support for project workers. The development coordinator adapter uses an existing checksum-pinned provider CLI through Tot-owned sessions, with separate authenticated normal-T3 worker routes.
 
 ```sh
 npm install
@@ -38,14 +38,14 @@ Open **http://127.0.0.1:4317**. Connect through T3’s own approval screen, choo
 
 Start with a bounded request such as “Read the README and report the next useful step; do not edit files or launch agents.” Progress, permission blockers and results appear in chat. The agents tray opens real work in a separate read-only view. Approve actions or answer blocking questions in T3. “Reconcile saved work” resumes inspection after connection problems. Restarting Tot retains the conversation and work identities.
 
-Settings contain the main model selection, the Hapstack toggle, Tot appearance/color/name/motion, normal worker connection renewal, and managed coordinator setup. See [managed runtime setup](docs/managed-runtime.md) for its separate approval and safe handoff. Existing installations keep their current coordinator until that handoff is acknowledged.
+Settings contain model selection, the Hapstack toggle, Tot appearance/color/motion, the personal Bot name, normal worker connection renewal, and Tot-owned coordinator setup. See [managed runtime setup](docs/managed-runtime.md) for its separate approval and safe handoff. Existing installations keep their current coordinator until that handoff is acknowledged.
 
 Optional environment variables:
 
 - `TOT_PORT`: local port (default `4317`).
 - `TOT_DATA_DIR`: separate private state directory for an isolated instance. The default is `$XDG_DATA_HOME/tot` or `~/.local/share/tot`.
 
-The React/Vite/shadcn frontend requires its local dependencies and a production build. Upstream T3 remains the agent runtime. Tot pins and manages a separate headless T3 instance for its coordinator; no paid provider SDK is embedded. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
+The React/Vite/shadcn frontend requires its local dependencies and a production build. Upstream T3 remains the agent runtime. Tot owns its coordinator session and reuses focused T3 transport/event machinery with a pinned existing provider CLI; no paid provider SDK is embedded. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
 
 ## Linux desktop workbench
 
@@ -57,7 +57,7 @@ npm run desktop:build
 npm run desktop:install
 ```
 
-The Linux installer verifies and installs the pinned upstream coordinator runtime and starts its distinct loopback user service. It preserves the normal T3 app and does not restart the existing Tot conversation service or desktop client. Complete the separate coordinator approval and handoff in Settings → Connection.
+The Linux installer preserves the single Tot service, normal T3 app and existing conversation data. Configure the existing provider CLI, exact catalog choice and separate worker event pairing in Settings → Connection, then complete the acknowledged handoff. Final installation and actual Tot restart/relaunch require the complete integrated development batch.
 
 Open **Tot** from the application launcher, or run `~/.local/bin/tot-desktop`. For development, `npm run desktop` opens the shell directly from this checkout. `TOT_DESKTOP_SERVICE` may select another exact loopback HTTP origin.
 
@@ -75,7 +75,7 @@ See [desktop installation](docs/desktop-install.md) for private GitHub developme
 
 See [integration findings](docs/integration-research.md) and [local architecture and limitations](docs/local-architecture.md). The targeted milestone checks run with `npm run test:milestone`; they cover persistence, recovery without duplicate launches/sends, project context scope, failure reporting, OAuth callback validation and the workflow toggle. They use an isolated test store and controlled T3 responses; they do not establish a live provider run.
 
-The current API supplies coordinator instructions as message context; it does not expose a separate external system-prompt field. External MCP authorization is expiring and cannot subscribe to T3’s WebSocket feed. Tot uses bounded MCP waits while work is active and no model calls while idle. Full remote PR inventory, complex goal hierarchies, OS installation and automatic global workspace event subscriptions are outside this first slice.
+Legacy coordinator references keep their original T3 message-context path until acknowledged cutover. The Tot-owned adapter separates compact developer instructions from genuine user messages and receives public coordinator events directly. Worker WebSocket events require their own supported read-only pairing grant; MCP OAuth does not grant that access. Full remote PR inventory, complex goal hierarchies, OS installation and automatic global workspace event subscriptions are outside this first slice.
 
 ## Private access from another device
 
@@ -87,7 +87,7 @@ High-resolution Tot marks and their built-in imagegen prompts are recorded in [v
 
 ## Workspace-wide chat redesign
 
-Tot now chooses only a main provider/model in onboarding. Its coordinator uses a neutral T3-managed scratch workspace and receives the full authorized project inventory. Repository selection follows the conversation rather than a compulsory setup field. Existing chat, assignments and project knowledge are retained. Project-specific facts remain explicitly labelled and are stored separately from workspace-level goals/preferences.
+Tot now chooses only a main provider/model in onboarding. Its coordinator uses a neutral workspace and retrieves bounded relevant project inventory through scoped tools. Legacy T3 scratch references remain intact until acknowledged handoff. Repository selection follows the conversation rather than a compulsory setup field. Existing chat, assignments and project knowledge are retained. Project-specific facts remain explicitly labelled and are stored separately from workspace-level goals/preferences.
 
 Claude rebuilt the frontend with React, Vite, Tailwind and actual shadcn/ui conversation/message/composer components. Development UI dependencies are local to this project; T3 continues to own execution, sessions, permissions and workspace operations. Generated companion variants with integrated eyes live in `public/assets/tot-*-face.png`; prompts are recorded in [the asset manifest](docs/tot-companion-prompts.json).
 

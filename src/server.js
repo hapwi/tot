@@ -1,6 +1,9 @@
+import { ProviderCoordinator } from './provider/coordinator.js';
+import { WorkerStream } from './provider/worker-stream.js';
+import { ProviderHandoff } from './provider/handoff.js';
+import { validBotName, botName } from './bot-name.js';
 import { Connections } from './connections.js';
-import { ManagedRuntime } from './managed-runtime.js';
-import { RuntimeTransition, validateSelection, holdsDispatch } from './runtime-transition.js';
+import { validateSelection, holdsDispatch } from './runtime-transition.js';
 import { sourceIdentity } from './source-identity.js';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
@@ -45,7 +48,6 @@ const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allow
 await pairing.control(dataDir);
 const connections = new Connections(store);
 const t3 = connections.worker;
-const managedRuntime = new ManagedRuntime(store, dataDir);
 const projectRouter = new ProjectRouter(store, t3);
 const workArea = new WorkArea(store, t3, origin);
 const previewRequests = new PreviewRequests(workArea);
@@ -59,7 +61,11 @@ const notify = topics => {
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
 const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
 const pendingInputs = new PendingInputConnections(store, connections, notify);
-const runtimeTransition = new RuntimeTransition(store, connections, engine, managedRuntime, notify);
+const provider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
+connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
+const workerStream = new WorkerStream(store, t3, provider, notify);
+const providerHandoff = new ProviderHandoff(store, connections, provider, workerStream, notify);
+provider.stream = workerStream;
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const serviceIdentity = sourceIdentity();
@@ -70,7 +76,7 @@ let routinesCache = null; let routinesRequest = null;
 
 for (const work of store.all('work')) persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`));
 const projector = new StateProjector({ store, t3, engine, pendingInputs, pairing, hapstack: hapstackUpdates,
-  serviceVersion, serviceIdentity, dataDir, local: localExecutables, t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
+  serviceVersion, serviceIdentity, dataDir, provider, workerStream, local: localExecutables, t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
   agents: () => agentsCache ?? { agents: [], paused: [], errors: [], checkedAt: null } });
 stateFeed = new StateFeed(projector, frame => {
   for (const response of clients) response.write(`event: change\ndata: ${JSON.stringify(frame)}\n\n`);
@@ -98,6 +104,10 @@ const server = createServer(async (req, res) => {
   }
   const url = new URL(req.url, origin);
   try {
+    if (url.pathname === '/provider/mcp') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'Use the scoped provider tool transport.' });
+      return await provider.handleMcp(req, res, await body(req));
+    }
     const access = url.pathname.startsWith('/api/') || url.pathname.startsWith('/pairing/') ? await pairing.guard(req, res, url) : { device: null };
     if (!access) return;
     if (req.method === 'POST') {
@@ -115,8 +125,8 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/discover') { await t3.discover(); if (connections.current() !== t3) await connections.current().discover(); const data = connections.discovery(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
       if (url.pathname === '/api/hapstack/check') { void hapstackUpdates.check(); return json(res, 202, hapstackUpdates.view()); }
       if (url.pathname === '/api/preferences') {
-        const p = { ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }), ...input };
-        if (typeof p.hapstack !== 'boolean' || typeof p.motion !== 'boolean' || !['orbit', 'pebble', 'bloom'].includes(p.appearance) || !['blue', 'violet', 'green', 'rose'].includes(p.color) || typeof p.nickname !== 'string' || !p.nickname.trim() || p.nickname.length > 32) throw new Error('Choose a Tot appearance and a name of up to 32 characters.');
+        const p = { nickname: botName(store), ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }), ...input };
+        if (typeof p.hapstack !== 'boolean' || typeof p.motion !== 'boolean' || !['orbit', 'pebble', 'bloom'].includes(p.appearance) || !['blue', 'violet', 'green', 'rose'].includes(p.color) || !validBotName(p.nickname)) throw new Error('Choose a Tot appearance and a name of up to 32 characters.');
         const theme = p.theme ?? store.get('preferences')?.theme ?? 'system';
         if (!['system', 'light', 'dark'].includes(theme)) throw new Error('Choose System, Light or Dark appearance.');
         const customInstructions = p.customInstructions ?? store.get('preferences')?.customInstructions ?? '';
@@ -127,10 +137,11 @@ const server = createServer(async (req, res) => {
         const favoriteModels = p.favoriteModels ?? store.get('preferences')?.favoriteModels ?? [];
         if (!Array.isArray(favoriteModels) || favoriteModels.length > 100 || favoriteModels.some(m => !m || typeof m.providerId !== 'string' || typeof m.modelId !== 'string' || !m.providerId || !m.modelId || m.providerId.length > 300 || m.modelId.length > 300)) throw new Error('Choose up to 100 model favorites.');
         const uniqueFavorites = [...new Map(favoriteModels.map(m => [`${m.providerId}\0${m.modelId}`, { providerId: m.providerId, modelId: m.modelId }])).values()];
-        store.set('preferences', { hapstack: p.hapstack, appearance: p.appearance, color: p.color, nickname: p.nickname.trim(), motion: p.motion, theme, customInstructions, detailedReplies, progressUpdates, favoriteModels: uniqueFavorites });
+        store.set('preferences', { hapstack: p.hapstack, appearance: p.appearance, color: p.color, nickname: p.nickname, motion: p.motion, theme, customInstructions, detailedReplies, progressUpdates, favoriteModels: uniqueFavorites });
         notify(); return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/selection') {
+        if (provider.active()) throw new Error('Use the exact Tot-provider catalog and safe session handoff to change this coordinator.');
         if (holdsDispatch(store.get('runtime-migration'))) throw new Error('Finish or cancel the pending runtime handoff before changing its selection.');
         if (store.all('work').some(w => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`))) throw new Error('Finish or reconcile the current work before changing the main model.');
         const source = connections.current();
@@ -140,25 +151,20 @@ const server = createServer(async (req, res) => {
         store.set(source.selectionKey, selected);
         notify(['connection', 'discovery']); return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/runtime/install') { const runtime = await managedRuntime.install(); notify(['connection']); return json(res, 200, { version: runtime.version, endpoint: runtime.endpoint, environmentId: runtime.environmentId, phase: runtime.phase }); }
-      if (url.pathname === '/api/runtime/authorize') {
-        const runtime = await managedRuntime.observe();
-        const result = await connections.managed.beginAuth(runtime.endpoint, `${origin}/auth/managed/callback`);
-        return json(res, 200, { ...result, onHost: 'Approve this connection on the Linux host running Tot. The managed runtime listens only on that host’s loopback interface.' });
-      }
-      if (url.pathname === '/api/runtime/discover') { const data = await connections.managed.discover(); notify(['connection']); return json(res, 200, data); }
-      if (url.pathname === '/api/runtime/selection') {
-        if (holdsDispatch(store.get('runtime-migration'))) throw new Error('Cancel the pending handoff before changing its target selection.');
-        const client = input.role === 'worker' ? connections.worker : input.role === 'managed' ? connections.managed : null;
-        if (!client) throw new Error('Choose an explicit coordinator role.');
-        if (client === connections.current()) throw new Error('Use the main model control to change the active coordinator.');
-        await client.discover();
-        store.set(client.selectionKey, validateSelection(client, input));
-        notify(['connection']); return json(res, 200, { ok: true });
-      }
-      if (url.pathname === '/api/runtime/prepare') { const result = await runtimeTransition.prepare(input.direction ?? 'managed'); notify(['connection']); return json(res, 202, { epoch: result.epoch, phase: result.phase }); }
-      if (url.pathname === '/api/runtime/continue') { await runtimeTransition.advance(); return json(res, 200, connections.view()); }
-      if (url.pathname === '/api/runtime/cancel') return json(res, 200, runtimeTransition.cancel());
+      if (['/api/runtime/install', '/api/runtime/authorize', '/api/runtime/discover', '/api/runtime/selection', '/api/runtime/prepare', '/api/runtime/continue', '/api/runtime/cancel'].includes(url.pathname)) throw new Error('The ordinary T3 coordinator-thread setup is superseded. Configure the Tot-owned coordinator in settings.');
+      if (url.pathname === '/api/coordinator/configure') { const result = provider.configure(input); notify(['connection']); return json(res, 200, result); }
+      if (url.pathname === '/api/coordinator/discover') return json(res, 200, await provider.discover());
+      if (url.pathname === '/api/coordinator/login') return json(res, 200, await provider.beginLogin());
+      if (url.pathname === '/api/coordinator/selection') return json(res, 200, provider.select(input));
+      if (url.pathname === '/api/coordinator/answer') return json(res, 200, provider.answer(input));
+      if (url.pathname === '/api/coordinator/reconcile') { await provider.reconcile(input.sessionId); return json(res, 200, provider.view()); }
+      if (url.pathname === '/api/coordinator/worker-stream') return json(res, 200, await workerStream.authorize(input));
+      if (url.pathname === '/api/coordinator/handoff/prepare') return json(res, 202, await providerHandoff.prepare());
+      if (url.pathname === '/api/coordinator/handoff/ack') return json(res, 200, await providerHandoff.acknowledge(input));
+      if (url.pathname === '/api/coordinator/handoff/activate') return json(res, 200, await providerHandoff.activate(input));
+      if (url.pathname === '/api/coordinator/handoff/cancel') return json(res, 200, providerHandoff.cancel(input));
+      if (url.pathname === '/api/coordinator/handoff/resume') return json(res, 200, await providerHandoff.resume(input));
+      if (url.pathname === '/api/coordinator/handoff/rollback') return json(res, 200, await providerHandoff.rollback(input));
       if (url.pathname === '/api/message') {
         goalCorrection(store, t3, input.id, input.goalWorkId);
         workArea.bind(input.id, input.clientToken, access);
@@ -202,6 +208,7 @@ const server = createServer(async (req, res) => {
       const position = key => { const n = Number(url.searchParams.get(key)); if (!Number.isSafeInteger(n) || n < 0) throw new Error('Invalid activity position.'); return n; };
       return json(res, 200, await workArea.activity(url.searchParams.get('workId'), url.searchParams.has('beforePosition') ? { beforePosition: position('beforePosition') } : url.searchParams.has('afterPosition') ? { afterPosition: position('afterPosition') } : { recent: true }));
     }
+    if (url.pathname === '/api/coordinator/status') return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
     if (url.pathname === '/api/runtime/status') return json(res, 200, connections.view());
     if (url.pathname === '/api/runtime/workers') { const catalog = await t3.discover(); return json(res, 200, { role: 'worker', ...catalog }); }
     if (url.pathname === '/api/runtime/migration') { const migration = store.get('runtime-migration'); const handoff = migration?.handoff; return json(res, 200, migration ? { ...migration, handoff: handoff ? { phase: handoff.phase, threadId: handoff.threadId, runId: handoff.runId, messageId: handoff.messageId, clientRequestId: handoff.clientRequestId } : null } : null); }
@@ -347,7 +354,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { void runtimeTransition.advance(); engine.recover(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
+const recovery = setInterval(() => { engine.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;
@@ -365,5 +372,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { stateFeed.close(); engine.stopped = true; pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

@@ -1,69 +1,58 @@
-# Set up Tot's managed coordinator
+# Set up Tot's coordinator session
 
-Installed Linux Tot owns a separate pinned upstream T3 runtime. Your normal T3 environment continues to own project workers, project files, browser tabs, provider configuration, and execution state. Tot keeps its single existing conversation, memory, goals, and queue.
+Tot owns its coordinator provider session in the existing Node service. It reuses a focused MIT-licensed adaptation of T3's provider transport, public event contracts and runtime-policy mapping. It does not require a second ordinary T3 conversation or send a repeated memory/queue wrapper as the user's message. Normal T3 remains the separate project-worker environment.
 
-## Install the runtime
+This development implementation stays under 0.4.0 Unreleased. Source availability, installation, provider readiness, acknowledged migration and user acceptance are separate stages. Keep the existing coordinator until the migration gates below are satisfied. The earlier separate unmodified T3 server is foundation only and its ordinary-thread activation path is disabled. Its data and existing owned process are preserved.
 
-Run the normal Linux desktop installer after preparing the frontend and desktop package. It provisions the managed runtime automatically. To provision it without replacing the desktop shell, run:
+## Configure an existing provider
 
-```sh
-npm run runtime -- install
-```
+The current local adapter supports the pinned Linux x64 Codex CLI 0.154.0 executable recorded in `src/provider/codex-pin.json`. Tot verifies its digest before execution and never installs or updates provider CLIs. An incompatible executable or unsupported provider remains unavailable. The Mac application is a remote client of the existing Linux Tot HTTPS service and does not run this adapter locally.
 
-The installer verifies the exact upstream archive and `SHA256SUMS` against `src/runtime-pin.json`. It checks the binary platform, version, and required `serve` flags before installation. It creates `tot-coordinator-t3.service` with a separate base directory under Tot's data directory and a fixed `http://127.0.0.1:4318` listener. It never uses `latest` at startup or changes the normal T3 desktop or its unit. A foreign listener or customized unit blocks installation. The same healthy managed process is reused on subsequent installs.
-
-The current Linux x64 pin is `0.1.1-nightly.20261018.3285`. The Mac remains a remote client of the existing Linux Tot HTTPS address and installs no runtime. One managed coordinator unit per Linux user is currently supported. A second Tot data directory cannot take over that unit.
-
-Keep the complete Tot checkout and Node 24+ available. Runtime and conversation data are separate directories under the existing Tot data directory. No provider is installed, and no normal T3 configuration or credentials are copied. Existing user authentication is reused only through supported provider CLI execution. A provider unavailable in the managed catalog requires its supported setup flow.
-
-## Authorize the new coordinator
-
-In Tot on the Linux host, open **Settings → Connection → Tot coordinator**. Select **Authorize coordinator on Linux**, then open the T3 approval link on that host. Approve the intended runtime ceiling on T3's own screen. The normal worker connection remains unchanged.
-
-The managed server is loopback-only. A Mac cannot open the Linux loopback authorization link as its own address. Perform this setup on Linux, then keep using the existing private Tot HTTPS service from the Mac. No new Tailscale route or public listener is needed.
-
-If T3 requests pairing, use the installed managed executable, not a global normal-T3 command. Find its exact path and base directory with:
+After the complete development batch is installed, open Settings, Connection and choose **Use installed Codex CLI**. This resolves the installed native executable and the normal user CLI profile. An alternative legitimate user profile can be configured on Linux through the supported Tot API command:
 
 ```sh
-npm run runtime -- status
-npm run runtime -- observe
+npm run runtime -- configure '{"executable":"/absolute/path/to/codex","home":"/absolute/path/to/user-cli-profile"}'
+npm run runtime -- catalog
 ```
 
-Run that executable's supported `pair --base-dir MANAGED_BASE_DIR` command locally and use its new pairing link with **Add environment** in the normal T3 desktop for inspection. Alternatively, use its `auth pairing create --base-dir MANAGED_BASE_DIR` flow for the approval page. These one-time credentials belong in the local pairing flow. Never paste them into chat or copy a normal T3 token. Pairing credentials are separate from Tot's external MCP OAuth grant.
+Do not point Tot at T3 auth overlays or copy provider credentials. Discovery uses the provider's own account and model APIs. If the profile is not authenticated, **Sign in with Codex** starts its supported device-code flow. Complete the sign-in privately, then refresh coordinator models. No secrets belong in chat or command-line arguments.
 
-Refresh the coordinator models after approval. Choose an exact provider instance and advertised model from this managed catalog, with an explicitly supported access mode. The main model control applies to the active coordinator after handoff. A saved choice from normal T3 does not imply that the corresponding managed provider is ready. Tot does not replace a provider by a similarly named model or silently reduce access.
+Choose an exact profile, advertised model, reasoning effort, service tier and access mode. The normal worker grant remains a ceiling and the provider must apply the requested model and permission policy exactly. The existing T3 provider instance ID and model choice are retained as historical selection, not silently converted into a CLI profile. A missing model or option requires an explicit supported choice or profile. There is no model-name fallback.
 
-The OAuth grant can expire. Reauthorize the affected role through its own control. A failed or expired managed grant preserves normal worker authorization, the conversation, and execution references.
+## Keep instructions and messages separate
 
-## Hand off the existing conversation
+Tot installs its compact versioned identity and authority policy through supported developer instructions. It preserves provider base policy. Actual user text and native attachment references enter as genuine user input. Scoped tools retrieve bounded relevant history, facts, preferences, projects and accepted work. A full memory, queue, project catalog or workflow bundle is not pasted into every turn.
 
-Select **Prepare safe handoff**. Tot journals the transition and holds new requests durably while the old coordinator and accepted workers finish. It does not interrupt, restart, settle, or resume them. Pending decisions and uncertain sends must be reconciled first.
+Full user-visible history and accepted work remain in Tot's existing data directory. Native provider session and turn IDs are stored in a separate Tot-provider source namespace. They never masquerade as normal-T3 environment/thread/run references. Resume uses supported native session/history interfaces. Lost acceptance remains uncertain until exact identity can be reconciled; Tot does not blindly resend.
 
-Tot sends the actual setup context to the new coordinator once. It activates the role only after the exact terminal acknowledgement. The handoff is a migration operation, not a test assignment. Existing work IDs, accepted execution identities, stopped work, and original approval evidence stay intact. The old coordinator remains available for inspection.
+Settings, Companion contains **Bot name**. The default personal name is Tot. The same stored value is used by connected clients and the model's Tot Bot identity. Names are bounded single-line data, distinct from the user's name and project names. The Tot product brand and historical IDs remain unchanged. A rename refreshes developer instructions at the next idle turn boundary and changes the instruction hash. It never interrupts a live turn or replays the full conversation.
 
-For supported local operation, use:
+## Pair worker events separately
+
+Coordinator assistant messages and public tool/task activity come directly from the provider transport into Tot's durable journal and existing SSE projection. Private reasoning, injected prompts, raw protocol logs and provider credentials are excluded from that projection.
+
+Normal-worker streaming needs a separate environment grant. Existing `mcp-client` OAuth sessions cannot authenticate T3 WebSocket RPC. Create a pairing credential in normal T3 with only `orchestration:read`. The supported local CLI provides `t3 auth pairing create --scope orchestration:read --label 'Tot worker events'`; resolve the normal environment deliberately and do not use the old dedicated server's base directory. Enter the credential privately in Tot's **Worker event connection** control. Do not paste it into chat. Tot exchanges it for an exact read-only session, verifies the worker environment, obtains a short-lived WebSocket ticket and subscribes to exact accepted worker threads.
+
+Worker event cursors are durable and scoped by environment and thread. Snapshot recovery does not treat a bounded window as full history. Unknown events advance the cursor without exposing unknown payloads. Worker updates wake the coordinator through supported native tool-output input with empty user input. They are never fabricated user messages. Stops, pending decisions and uncertain acceptance remain gates. Existing MCP launch/steer authority and its ceiling remain separate and unchanged.
+
+## Acknowledge the source before cutover
+
+The setup controls prepare a durable handoff only after exact provider/catalog readiness and separate worker-stream authorization. Preparation holds unsent inputs without changing their IDs. It creates no synthetic user turn.
+
+The exact existing source owner acknowledges the recorded epoch while its current run can still be verified. That owner can call the app's supported interface on Linux:
 
 ```sh
-npm run runtime -- catalog managed
-npm run runtime -- select '{"providerId":"EXACT_INSTANCE_ID","modelId":"EXACT_MODEL_ID","options":{"EXACT_OPTION_ID":"EXACT_VALUE"},"runtimeMode":"full-access"}'
-npm run runtime -- prepare managed
-npm run runtime -- continue
+npm run runtime -- acknowledge '{"epoch":"EXACT_EPOCH","workId":"EXACT_CURRENT_WORK_ID","coordinatorRunId":"EXACT_CURRENT_SOURCE_RUN_ID"}'
 ```
 
-Replace selection placeholders with the actual catalog IDs and values. Omit `options` when no explicit options are needed. The requested access must fit the real OAuth and provider ceiling. `continue` advances only the saved transition. It does not restart an owner to unblock it. The running Tot service also advances a prepared transition through bounded metadata observations after real work ends. It makes no idle model calls.
+Acknowledgement is not activation. The source must then finish its turn and accepted children. **Continue acknowledged handoff** rechecks source identities, accepted run/message cursors, pending permissions/questions/stops and uncertain sends. Tot establishes an empty native provider session, verifies the effective model/policy and persists app-validated target readiness. It rechecks source quiescence before an atomic ownership switch. A model's free-form acknowledgement alone is insufficient.
 
-An unsent attachment cannot be sent under another environment's upload identity. Tot retains its caption and local file and reports reattachment if its original authorization no longer matches. No uploaded ID is silently remapped.
+Original T3 references, goals, stopped work, queue records and approval evidence remain stored. Closed historical sources are not reopened. Unfinished historical outcomes remain open until separately assessed. New project work uses validated Tot routing against the normal worker catalog. These routes validate their own operations; they do not claim to intercept arbitrary shell commands or unrelated clients.
 
-## Roll back without losing newer work
+An unactivated handoff can be cancelled. **Pause at rollback boundary** requires an idle provider, verified terminal provider-owned work and no unresolved stops or delivery. It records a new rollback epoch and pauses intake without reviving the superseded ordinary-thread architecture. Original references and accepted cursors remain available. Resume from that paused state uses **Resume acknowledged session**, with the exact rollback epoch, target hash, unchanged catalog readiness and rechecked source quiescence. It records a new epoch and never replays accepted input. Native child-agent activity is unsupported in the coordinator and holds the session unverified rather than assuming those children ended.
 
-Before the new handoff starts, use **Cancel pending handoff** or `npm run runtime -- cancel`. This releases held requests back to the unchanged source.
+## Installation and acceptance
 
-After activation, use **Prepare rollback**, or `npm run runtime -- prepare worker`. The same quiescent handoff and exact acknowledgement apply. Rollback creates a new coordinator source in the retained normal environment. It preserves both environments, accepted messages, and newer history. It never restores an old database snapshot or automatically replays accepted work.
+The Linux installer preserves the single Tot service, instance, database, photos, profiles and normal-worker configuration. It no longer provisions an ordinary T3 coordinator-thread service as a prerequisite. Existing native windows and the old dedicated service are not stopped by the source update.
 
-A runtime upgrade is a separate deliberate operation. The current installer refuses replacing a different active pin. Future installation updates must preserve user profiles, conversation storage, worker state, and the managed environment's data directory.
-
-## Check installation identity
-
-`npm run runtime -- observe` checks the owned unit's actual process, executable, base directory, loopback arguments, version, and environment descriptor. `npm run runtime -- status` shows separate role authorization and migration phase without tokens. Neither command starts project work.
-
-Packaging and process checks do not establish application acceptance, provider readiness, or successful cutover. Read the exact development integration record for the current source commit, Linux activation, Mac workflow artifact, performed checks, and any remaining approval gate. Version 0.4.0 remains Unreleased until the user authorizes shipping.
+For the current batch, final packaging, installation, actual Tot app restart/relaunch and test-ready activation wait until the harness/name contribution and the separately owned recent-project/Changelog changes are all integrated. Final delivery must use the existing exact-commit private development packaging flow, including the Mac artifact manifest/checksums. A next-launch installation alone does not establish that the running app was updated. Application acceptance belongs to the user.
