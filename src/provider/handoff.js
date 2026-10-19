@@ -8,7 +8,7 @@ export class ProviderHandoff {
   constructor(store, roles, coordinator, stream, notify) { Object.assign(this, { store, roles, coordinator, stream, notify }); this.inspector = new RuntimeTransition(store, roles); }
   async prepare() {
     const existing = this.store.get('provider-handoff');
-    if (existing?.phase === 'awaiting-ack') return existing;
+    if (existing?.phase === 'awaiting-ack') return this.prepareTarget(existing);
     if (this.coordinator.active()) throw new Error('Tot already owns the provider session. Prepare a guarded rollback to change backends.');
     const readiness = await this.coordinator.readiness();
     if (!this.stream.view().authenticated) throw new Error('Authorize the separate normal-worker event stream before handoff.');
@@ -25,7 +25,16 @@ export class ProviderHandoff {
       this.store.set('provider-handoff', record);
       for (const work of this.store.all('work')) if (!work.run_id) this.store.set(`runtime-held:${work.id}`, epoch);
     });
-    this.notify(['connection']); return record;
+    this.notify(['connection']); return this.prepareTarget(record);
+  }
+  async prepareTarget(record) {
+    const readiness = await this.coordinator.readiness();
+    if (digest(readiness) !== record.readinessHash || !this.stream.view().authenticated) throw new Error('Target readiness changed. Preserve this epoch and reconcile its exact profile before native setup.');
+    await this.coordinator.ensureSession(this.coordinator.session(record.to.sessionId));
+    const target = this.coordinator.session(record.to.sessionId), current = this.store.get('provider-handoff');
+    if (current?.epoch !== record.epoch || current.phase !== 'awaiting-ack') throw new Error('The source handoff changed during target setup. No cutover occurred.');
+    const prepared = { ...current, targetSetupAck: { sessionId: target.id, nativeThreadId: target.nativeThreadId, instructionHash: target.instructionHash, effectivePolicy: target.effectivePolicy, at: now() } };
+    this.store.set('provider-handoff', prepared); this.notify(['connection']); return prepared;
   }
   async acknowledge({ epoch, workId, coordinatorRunId }) {
     const record = this.store.get('provider-handoff');

@@ -41,7 +41,7 @@ Worker event cursors are durable and scoped by environment and thread. Snapshot 
 
 ## Acknowledge the source before cutover
 
-The setup controls prepare a durable handoff only after exact provider/catalog readiness and separate worker-stream authorization. Preparation holds unsent inputs without changing their IDs. It creates no synthetic user turn.
+The setup controls prepare a durable handoff only after exact provider/catalog readiness and separate worker-stream authorization. Preparation establishes an empty native provider session and records its actual model, options, permission policy and instruction hash acknowledgement. It holds unsent inputs without changing their IDs and creates no synthetic user turn. The old coordinator remains in control until the acknowledged cutover.
 
 The exact existing source owner acknowledges the recorded epoch while its current run can still be verified. That owner can call the app's supported interface on Linux:
 
@@ -49,7 +49,7 @@ The exact existing source owner acknowledges the recorded epoch while its curren
 npm run runtime -- acknowledge '{"epoch":"EXACT_EPOCH","workId":"EXACT_CURRENT_WORK_ID","coordinatorRunId":"EXACT_CURRENT_SOURCE_RUN_ID"}'
 ```
 
-Acknowledgement is not activation. The source must then finish its turn and accepted children. **Continue acknowledged handoff** rechecks source identities, accepted run/message cursors, pending permissions/questions/stops and uncertain sends. Tot establishes an empty native provider session, verifies the effective model/policy and persists app-validated target readiness. It rechecks source quiescence before an atomic ownership switch. A model's free-form acknowledgement alone is insufficient.
+Acknowledgement is not activation. The source must then finish its turn and accepted children. **Continue acknowledged handoff** rechecks source identities, accepted run/message cursors, pending permissions/questions/stops and uncertain sends. Tot resumes the same prepared native session, verifies the effective model/policy and persists app-validated activation readiness. It rechecks source quiescence before an atomic ownership switch. A model's free-form acknowledgement alone is insufficient.
 
 Original T3 references, goals, stopped work, queue records and approval evidence remain stored. Closed historical sources are not reopened. Unfinished historical outcomes remain open until separately assessed. New project work uses validated Tot routing against the normal worker catalog. These routes validate their own operations; they do not claim to intercept arbitrary shell commands or unrelated clients.
 
