@@ -38,7 +38,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
   const workArea = useContext(NativeWorkAreaContext)
   const [nativeDocument, setDocument] = useState<Document | null>(null)
   const [nativeReady, setNativeReady] = useState(0)
-  const [slots, setSlots] = useState<Element[]>([])
+  const [slots, setSlots] = useState<{ element: Element; identity: string }[]>([])
   const [hapstackPending, setHapstackPending] = useState(false)
   const [hapstackError, setHapstackError] = useState('')
   const { prefs } = usePreferences()
@@ -78,11 +78,11 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     let scheduled = 0
     const read = () => {
       scheduled = 0
-      const next = [...nativeDocument.querySelectorAll('[data-tot-agent-slot], [data-tot-message-id], [data-tot-workarea-slot]')]
-      setSlots(previous => previous.length === next.length && previous.every((element, index) => element === next[index]) ? previous : next)
+      const next = [...nativeDocument.querySelectorAll('[data-tot-agent-slot], [data-tot-message-id], [data-tot-workarea-slot]')].map(element => ({ element, identity: element.getAttribute('data-tot-workarea-slot') ?? element.getAttribute('data-tot-message-id') ?? 'agents' }))
+      setSlots(previous => previous.length === next.length && previous.every((slot, index) => slot.element === next[index].element && slot.identity === next[index].identity) ? previous : next)
     }
     const observer = new MutationObserver(() => { if (!scheduled) scheduled = requestAnimationFrame(read) })
-    observer.observe(nativeDocument.body, { childList: true, subtree: true })
+    observer.observe(nativeDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tot-workarea-slot', 'data-tot-message-id'] })
     read()
     return () => { observer.disconnect(); cancelAnimationFrame(scheduled) }
   }, [nativeDocument])
@@ -156,5 +156,5 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     return <div id="workbench-surface" className="flex min-h-0 flex-1 flex-col">{surface && workArea ? workArea.render(surface) : <p className="p-4 text-sm text-muted-foreground">This project view is no longer available. Choose a connected project from the + menu.</p>}</div>
   }
   if (error) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
-  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className="h-full min-h-0 w-full flex-1 border-0" />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(slot => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : slot.hasAttribute('data-tot-agent-slot') ? <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></> : <>{workByMessage.has(slot.getAttribute('data-tot-message-id') ?? '') ? <><GoalCard workId={workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')!} onOpen={onOpenWork} />{previews?.filter(preview => preview.displayWorkId === workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')).map(preview => <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />)}</> : null}</>, slot))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
+  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className="h-full min-h-0 w-full flex-1 border-0" />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : slot.hasAttribute('data-tot-agent-slot') ? <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></> : <>{workByMessage.has(slot.getAttribute('data-tot-message-id') ?? '') ? <><GoalCard workId={workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')!} onOpen={onOpenWork} />{previews?.filter(preview => preview.displayWorkId === workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')).map(preview => <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />)}</> : null}</>, slot))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
 }
