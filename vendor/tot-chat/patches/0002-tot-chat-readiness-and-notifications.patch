@@ -1,0 +1,22 @@
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -3155,7 +3155,7 @@
+           `
+               : sql<PayloadRow>`
+             SELECT payload_json FROM orchestration_v2_projection_provider_threads
+-            WHERE (thread_id = ${threadId} AND status = 'active')
++            WHERE (thread_id = ${threadId} AND (status = 'active' OR (${process.env.TOT_CHAT_GATEWAY_URL !== undefined} AND status = 'not_loaded')))
+               OR provider_thread_id IN (SELECT value FROM json_each(${cohortProviderThreadIds}))
+               OR owner_node_id IN (SELECT value FROM json_each(${cohortNodeIds}))
+             ORDER BY COALESCE(first_run_ordinal, 0), provider_thread_id ASC
+--- a/apps/server/src/ws.ts
++++ b/apps/server/src/ws.ts
+@@ -1815,7 +1815,7 @@
+                     ? threadLaunch.retryPreparation(command)
+                     : ThreadMessageIntake.dispatchCommand(
+                         ThreadManagementService.withCreationProvenance(command, {
+-                          createdBy: "user",
++                          createdBy: process.env.TOT_CHAT_GATEWAY_URL && command.type === "message.dispatch" && command.createdBy === "agent" && command.notification?.source.kind === "background_task" && command.text === "" ? "agent" : "user",
+                           creationSource:
+                             "creationSource" in command ? command.creationSource : "web",
+                         }),

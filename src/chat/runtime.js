@@ -5,6 +5,7 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
+import { T3ChatClient } from './t3-client.js';
 import { providerInstructions } from '../provider/instructions.js';
 
 const exec = promisify(execFile);
@@ -55,7 +56,16 @@ export class TotChatRuntime {
     try { previous = await readFile(unitPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll('%', '%%')}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote('TOT_CHAT_GATEWAY_URL=http://127.0.0.1:4317/chat/mcp')}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\nExecStart=${[executable, 'serve', '--base-dir', baseDir, '--host', '127.0.0.1', '--port', '4319'].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
     if (previous && previous !== text) {
-      if (!saved || sha(Buffer.from(previous)) !== saved.unitSha256 || this.store.get('coordinator-backend') === 'tot-t3' || this.store.get('chat-handoff')) throw new Error('The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.');
+      if (!saved || sha(Buffer.from(previous)) !== saved.unitSha256 || this.store.get('coordinator-backend') === 'tot-t3' ) throw new Error('The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.');
+      const handoff = this.store.get('chat-handoff');
+      if (handoff) {
+        if (!['creating', 'creation-uncertain', 'prepared', 'acknowledged', 'activation-blocked', 'cancelled'].includes(handoff.phase)) throw new Error('The installed Tot Chat backend has an active ownership epoch.');
+        const client = new T3ChatClient(this.store);
+        try {
+          const projection = await client.request('orchestration.getThreadProjection', { threadId: handoff.to.threadId });
+          if (projection.thread.id !== handoff.to.threadId || projection.runs.some(run => !['completed', 'failed', 'interrupted', 'cancelled'].includes(run.status)) || projection.runtimeRequests.some(request => request.status === 'pending')) throw new Error('The prepared target has live work or pending decisions.');
+        } finally { client.close(); }
+      }
       await exec('systemctl', ['--user', 'stop', unit]);
       await writeFile(`${unitPath}.backup-${Date.now()}`, previous, { mode: 0o600, flag: 'wx' });
       await writeFile(unitPath, text, { mode: 0o600 });

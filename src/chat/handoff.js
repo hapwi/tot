@@ -37,7 +37,7 @@ export class TotChatHandoff {
   async prepare() {
     const existing = this.store.get('chat-handoff');
     if (existing && ['prepared', 'acknowledged', 'activation-blocked'].includes(existing.phase)) return existing;
-    if (existing && ['creating', 'creation-uncertain'].includes(existing.phase)) throw new Error('Reconcile the exact recorded target creation before preparing another thread.');
+    if (existing && ['creating', 'creation-uncertain'].includes(existing.phase)) return this.finishPrepared(existing);
     if (this.chat.active()) throw new Error('Tot Chat already owns the conversation.');
     const native = this.native.active() ? this.native.session() : null;
     if (native && (native.activeInputId || native.activeTurnId || native.state !== 'idle' || this.native.pending().length)) throw new Error('The current Tot conversation must reach an idle decision-free boundary before preparing migration.');
@@ -73,12 +73,20 @@ export class TotChatHandoff {
     }
     try { await this.chat.command(command); }
     catch (error) { this.store.set('chat-handoff', { ...record, phase: 'creation-uncertain', error: error.message }); throw error; }
+    return this.finishPrepared(record);
+  }
+  async finishPrepared(record) {
+    const { threadId, projectId, sessionId } = record.to;
+    const selection = this.store.get('chat-selection');
+    if (hash(selection) !== record.selectionHash || this.chat.rpc.runtime().environmentId !== record.to.environmentId) throw new Error('The exact prepared target selection or environment changed.');
+    const nativeThreadId = record.from.nativeThreadId ?? null;
     const projection = await this.chat.rpc.request('orchestration.getThreadProjection', { threadId });
-    if (projection.thread.id !== threadId || projection.thread.projectId !== scratch.projectId || native && !projection.providerThreads.some(provider => provider.nativeThreadRef?.nativeId === native.nativeThreadId)) throw new Error('The T3 backend has not confirmed the exact imported conversation. Preserve the creation command and native source.');
+    if (projection.thread.id !== threadId || projection.thread.projectId !== projectId || hash(projection.thread.modelSelection) !== hash(this.chat.modelSelection(selection)) || projection.thread.runtimeMode !== selection.runtimeMode || nativeThreadId && !projection.providerThreads.some(provider => provider.nativeThreadRef?.nativeId === nativeThreadId && provider.nativeThreadRef.strength === 'strong' && provider.providerInstanceId === selection.providerId)) throw new Error('The T3 backend has not confirmed the exact imported conversation. Preserve the creation command and native source; reconcile this same target.');
+    if (projection.runs.some(run => !terminalStatus(run.status)) || projection.runtimeRequests.some(request => request.status === 'pending')) throw new Error('The prepared target has active work or decisions.');
     const policy = providerInstructions(this.store);
-    const session = { id: sessionId, backend: 'tot-t3', epoch, environmentId: selection.environmentId, threadId, projectId: scratch.projectId, selection, state: 'prepared', activeInputId: null, activeRunId: null, importedNativeThreadId: native?.nativeThreadId ?? null, instructionHash: policy.hash, instructionVersion: policy.version, createdAt: now() };
+    const session = { id: sessionId, backend: 'tot-t3', epoch: record.epoch, environmentId: selection.environmentId, threadId, projectId, selection, state: 'prepared', activeInputId: null, activeRunId: null, importedNativeThreadId: nativeThreadId, instructionHash: policy.hash, instructionVersion: policy.version, createdAt: record.createdAt };
     this.chat.saveSession(session);
-    const prepared = { ...record, phase: native ? 'prepared' : 'acknowledged', targetAck: { environmentId: session.environmentId, threadId, importedNativeThreadId: session.importedNativeThreadId, selection: projection.thread.modelSelection, runtimeMode: projection.thread.runtimeMode, instructionHash: policy.hash, at: now() }, sourceAck: native ? null : { kind: 'fresh-install-no-prior-execution', at: now() } };
+    const prepared = { ...record, phase: nativeThreadId ? 'prepared' : 'acknowledged', targetAck: { environmentId: session.environmentId, threadId, importedNativeThreadId: nativeThreadId, selection: projection.thread.modelSelection, runtimeMode: projection.thread.runtimeMode, instructionHash: policy.hash, at: now() }, sourceAck: nativeThreadId ? null : { kind: 'fresh-install-no-prior-execution', at: now() } };
     this.store.set('chat-handoff', prepared); this.notify(['connection']); return prepared;
   }
   requestAcknowledgement({ epoch }) {
