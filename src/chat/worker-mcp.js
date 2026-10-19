@@ -38,7 +38,13 @@ export class WorkerMcp {
     if (send) {
       const receipt = store.get(`native-mcp:${binding.sourceWorkId}:${hash([name, args])}`);
       if (receipt?.phase === 'accepted' && receipt.environmentId === environmentId) return receipt.result;
-      const owners = store.all('work').filter(work => store.get(`workers:${work.id}`, []).some(worker => worker.threadId === args.threadId && worker.environmentId === environmentId));
+      const ownerIds = new Set();
+      for (const work of store.all('work')) for (const worker of store.get(`workers:${work.id}`, [])) {
+        if (worker.threadId !== args.threadId || worker.environmentId !== environmentId) continue;
+        const rootId = store.get(`work-goal:${work.id}`) ?? worker.assignmentWorkId ?? work.id;
+        ownerIds.add(store.get(`goal:${rootId}`)?.ownerWorkId ?? worker.assignmentWorkId ?? work.id);
+      }
+      const owners = [...ownerIds].map(id => chat.work(id)).filter(Boolean);
       if (owners.length > 1) throw new Error('This thread has ambiguous assignment ownership. Reconcile its original owner first.');
       owner = owners[0];
       if (notification && owner?.id !== binding.workId) throw new Error('A worker notification can continue only its exact accepted assignment.');
@@ -95,6 +101,7 @@ export class WorkerMcp {
           store.set(`work-worker-environment:${workId}`, environmentId);
           store.set(`waiting-workers:${workId}:${binding.coordinatorRunId}`, true);
           if (projectId) ensureGoal(store, workId, projectId, workId, true);
+          if (projectId && workId !== binding.workId) ensureGoal(store, binding.workId, projectId, workId);
         });
       }
       return result;

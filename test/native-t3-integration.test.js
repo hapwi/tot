@@ -16,6 +16,7 @@ function fixture(t) {
   const session = { id: 'session', epoch: 'epoch', environmentId: 'tot', threadId: 'thread', state: 'idle', selection: { providerId: 'codex', modelId: 'model', runtimeMode: 'approval-required', options: { reasoningEffort: 'low' } } };
   store.set('chat-current-session', session.id); store.set('chat-session:session', session); store.set('chat-native-client-since', '2026-10-19T00:00:00Z');
   store.set('discovery', { projects: [{ id: 'project', workspaceRoot: '/project' }] });
+  store.set('connection', { environmentId: 'regular', credentialId: 'credential' });
   const chat = Object.create(T3ChatCoordinator.prototype);
   Object.assign(chat, { store, worker: { connection: () => ({ environmentId: 'regular', credentialId: 'credential' }) }, notify() {} });
   return { store, chat, session };
@@ -91,6 +92,8 @@ test('native follow-ups retain the original assignment and returned run without 
   chat.adoptNativeMessage(user);
   store.set('workers:user', [{ threadId: 'worker', runId: 'old-run', projectId: 'project', environmentId: 'regular', status: 'running' }]);
   chat.adoptNativeMessage({ ...user, id: 'correction', createdAt: '2026-10-19T01:00:02Z', text: 'Fix the same bug' });
+  // A retained correction may already reference the same original assignment.
+  store.set('workers:correction', [{ threadId: 'worker', runId: 'old-run', projectId: 'project', environmentId: 'regular', assignmentWorkId: 'user' }]);
   chat.source = () => ({ verify: async () => ({ thread: { runtimeMode: 'approval-required' }, provenance: { environmentId: 'tot' } }), assertCurrent() {} });
   let sends = 0;
   chat.worker.call = async () => ({ thread: { threadId: 'worker', projectId: 'project', latestRunId: 'old-run', status: 'running' } });
@@ -102,7 +105,9 @@ test('native follow-ups retain the original assignment and returned run without 
   assert.equal(sends, 1);
   assert.equal(store.get('workers:user')[0].projectId, 'project');
   assert.equal(store.get('workers:user')[0].runId, 'new-run');
-  assert.equal(store.get('workers:correction'), null);
+  assert.equal(store.get('workers:correction')[0].runId, 'old-run');
+  assert.equal(store.get('goal:user').ownerWorkId, 'user');
+  assert.equal(store.get('work-goal:correction'), 'user');
 });
 
 test('notifications cannot launch new work or resume a stopped owner through native MCP', async t => {
