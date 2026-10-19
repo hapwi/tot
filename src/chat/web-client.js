@@ -50,6 +50,15 @@ export class NativeWebClient {
     if (!binding) throw new Error('Open Tot Code through its authorized application.');
     return binding;
   }
+  associateInput(req, input, access, workArea) {
+    const browser = this.check(req), session = this.chat.session();
+    const client = workArea.session(input.clientToken, access);
+    if (browser.environmentId !== session?.environmentId || input.environmentId !== session.environmentId || input.threadId !== session.threadId) throw new Error('The native Tot input belongs to another conversation.');
+    const work = this.chat.work(input.id), receipt = this.store.get(`provider-input:${input.id}`);
+    if (work && (!receipt?.nativeClient || receipt.sessionId !== session.id || !receipt.observedAt || Date.parse(receipt.observedAt) < client.registeredAt)) throw new Error('An older request cannot move to a new Tot window. Send a new request from this window.');
+    workArea.bind(input.id, input.clientToken, access);
+    return { associated: true };
+  }
   options(req) {
     const endpoint = new URL(this.chat.rpc.runtime().endpoint);
     const { authorization: _authorization, ...headers } = req.headers;

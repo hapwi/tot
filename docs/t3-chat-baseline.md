@@ -50,3 +50,11 @@ host prerequisites.
 
 Local builds and read-only browser inspection do not establish a live provider
 run or shipment. Keep release and deployment authorization separate.
+
+## Current client/harness refinements
+
+The backend's `src/provider/instructions.js` was already the authoritative Tot identity source. `src/chat/session-instructions.js` now generates the provider compatibility files and native instruction payload from it, using atomic file replacement. Codex receives developer/application context, Claude appends the shared runtime context, and Cursor/Grok use the common ACP runtime-instruction channel. Provider policy and project-worker instruction files stay native. The compatibility files are generated artifacts, not independent prompts. User guidance remains durable, with refreshes at idle boundaries.
+
+Steering, originating-window association, exact worker ownership, stop/permission gates, acceptance receipts and result verification are code paths, not formatting instructions. A concise developer-brief compiler links accepted feedback IDs before the native project tool dispatch. Formatting rules guide generation and retain native code-block copy controls and verified result cards; no response rewriting pass is applied.
+
+The top-right project change inventory reads authorized local project checkouts and omits zero/zero line totals. It does not aggregate every registered worktree or remote checkout. Worker Files, Changes and Changelog retain their workspace selector. Terminal availability still depends on the selected runtime/workspace; the neutral Tot coordinator terminal is not presented as a regular project worker terminal.

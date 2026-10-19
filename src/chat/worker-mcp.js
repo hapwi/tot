@@ -74,7 +74,7 @@ export class WorkerMcp {
       const pending = store.get(slot);
       if (this.pending.has(slot) || pending && store.get(pending)?.phase === 'uncertain') throw new Error('T3 acceptance is uncertain. Inspect the saved native receipt and exact thread before retrying.');
       this.pending.add(slot);
-      store.set(key, { phase: 'uncertain', environmentId, source: verified.provenance, tool: name, createdAt: new Date().toISOString() });
+      store.set(key, { phase: 'uncertain', environmentId, source: verified.provenance, tool: name, assignmentWorkId: owner?.id ?? binding.workId, threadId: args.threadId, projectId: target?.projectId ?? args.projectId, brief: store.get(`developer-brief:${binding.sourceWorkId}`)?.message === args.message ? `developer-brief:${binding.sourceWorkId}` : undefined, createdAt: new Date().toISOString() });
       store.set(slot, key);
     }
     try {

@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { prepareDeveloperBrief } from '../src/chat/developer-brief.js';
+import { NativeMcp } from '../src/chat/native-mcp.js';
+import { NativeWebClient } from '../src/chat/web-client.js';
+
+test('brief compiler combines accepted feedback, rejects omitted or unrelated sources, and keeps concrete criteria', () => {
+  const feedback = [{ id: 'first', thread_id: 'tot', run_id: 'run', created_at: '1' }, { id: 'second', thread_id: 'tot', run_id: 'run', created_at: '2' }];
+  const settings = new Map(feedback.map(work => [`provider-input:${work.id}`, { nativeClient: true }]));
+  const store = { all: () => feedback, get: key => settings.get(key), set: (key, value) => settings.set(key, value) };
+  const input = { intendedBehavior: 'Keep completed work durations.', context: 'Simple greetings must not move the timeline.', acceptanceCriteria: ['A greeting reserves no timer row.', 'Real completed work retains its duration.'] };
+  const brief = prepareDeveloperBrief(store, feedback[1], input);
+  assert.deepEqual(brief.feedbackIds, ['first', 'second']);
+  assert.match(brief.message, /Acceptance criteria\n- A greeting/);
+  assert.throws(() => prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ['second'] }), /Missing request IDs: first/);
+  assert.throws(() => prepareDeveloperBrief(store, feedback[1], { ...input, feedbackIds: ['other', 'second'] }), /exact accepted Tot turn/);
+});
+
+test('Tot browser tools use the native session, retain live-source checks and reject ordinary project tools', async () => {
+  let live = true, sent = 0;
+  const bridge = new NativeMcp({ source: () => ({ verify: async () => { if (!live) throw Error('stopped'); }, assertCurrent: () => { if (!live) throw Error('stopped'); } }) });
+  bridge.client = () => ({ rpc: async (method, input) => {
+    if (method === 'tools/list') return { tools: [{ name: 'preview_open' }, { name: 't3_thread_launch' }] };
+    sent++; return input;
+  } });
+  const claims = { nativeAuthorizationHeader: 'private' };
+  assert.deepEqual((await bridge.tools(claims)).map(tool => tool.name), ['preview_open']);
+  await assert.rejects(bridge.call({}, claims, 't3_thread_launch', {}), /does not advertise/);
+  assert.equal(sent, 0);
+  const result = await bridge.call({}, claims, 'preview_open', { url: 'http://localhost:5173' });
+  assert.equal(result.name, 'preview_open'); assert.equal(sent, 1);
+  live = false;
+  await assert.rejects(bridge.call({}, claims, 'preview_open', {}), /stopped/);
+  assert.equal(sent, 1);
+  const isolated = new NativeMcp({ rpc: { runtime: () => ({ environmentId: 'native' }) } });
+  assert.throws(() => isolated.client({ environmentId: 'regular', nativeAuthorizationHeader: 'Bearer secret' }), /unavailable/);
+});
+
+test('native input connects to its originating authorized client without dispatching; older and wrong-thread inputs are rejected', () => {
+  const receipt = { nativeClient: true, sessionId: 'session', observedAt: '2026-10-19T10:00:01Z' };
+  const client = Object.create(NativeWebClient.prototype);
+  client.store = { get: () => receipt };
+  client.chat = { session: () => ({ id: 'session', environmentId: 'tot', threadId: 'main' }), work: () => ({}) };
+  client.check = () => ({ environmentId: 'tot' });
+  let bound = 0;
+  const workArea = { session: () => ({ registeredAt: Date.parse('2026-10-19T10:00:00Z') }), bind: () => bound++ };
+  const input = { id: 'message', environmentId: 'tot', threadId: 'main', clientToken: 'window' };
+  assert.deepEqual(client.associateInput({}, input, {}, workArea), { associated: true });
+  assert.equal(bound, 1);
+  assert.throws(() => client.associateInput({}, { ...input, threadId: 'other' }, {}, workArea), /another conversation/);
+  receipt.observedAt = '2026-10-19T09:59:59Z';
+  assert.throws(() => client.associateInput({}, input, {}, workArea), /older request/);
+  assert.equal(bound, 1);
+});
+
+test('all provider compatibility artifacts are generated from one backend policy, including deliverable formatting and optional workflow state', async t => {
+  const { mkdtemp, mkdir, readFile, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { providerInstructions } = await import('../src/provider/instructions.js');
+  const { writeSessionInstructions } = await import('../src/chat/session-instructions.js');
+  const directory = await mkdtemp(join(tmpdir(), 'tot-instructions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const runtime = { workspace: join(directory, 'internal'), instructionsFile: join(directory, 'instructions.txt') };
+  await mkdir(runtime.workspace);
+  const settings = new Map([['coordinator-backend', 'tot-t3'], ['preferences', { nickname: 'Tot', hapstack: false, customInstructions: 'Keep my project constraints.' }], ['connection', { token: 'DO_NOT_INCLUDE_THIS_CREDENTIAL' }]]);
+  const policy = providerInstructions({ get: key => settings.get(key) });
+  await writeSessionInstructions(runtime, policy);
+  assert.equal(await readFile(runtime.instructionsFile, 'utf8'), policy.text);
+  for (const file of ['AGENTS.md', 'CLAUDE.md']) {
+    const generated = await readFile(join(runtime.workspace, file), 'utf8');
+    assert.match(generated, /Generated by Tot/);
+    assert.ok(generated.endsWith(policy.text));
+  }
+  const representatives = [
+    ['prompt request', /complete self-contained prompt in ONE fenced text block/],
+    ['just the prompt', /output only that fenced block/],
+    ['prompt revision', /preserve its established format and provide the complete revised deliverable/],
+    ['ordinary conversation', /concise prose for ordinary conversation/],
+    ['result card', /do not substitute a plain link for an available requested card/],
+  ];
+  for (const [request, expected] of representatives) assert.match(policy.text, expected, request);
+  assert.match(policy.text, /Hapstack is OFF/);
+  assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
+  assert.ok(Buffer.byteLength(policy.text) <= 12000);
+  settings.set('preferences', { hapstack: true });
+  assert.notEqual(providerInstructions({ get: key => settings.get(key) }).hash, policy.hash);
+});

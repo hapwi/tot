@@ -294,3 +294,24 @@ export async function projectChangelogs(store, projectId, options = {}) {
   files.sort((a, b) => Number(b === 'CHANGELOG.md') - Number(a === 'CHANGELOG.md') || a.split('/').length - b.split('/').length || a.localeCompare(b));
   return { projectId, files, truncated: truncated || Boolean(queue.length && !files.some(path => !path.includes('/'))), workspace: location.workspace };
 }
+
+/** Bounded, read-only inventory of authorized project checkouts with textual changes. */
+export async function changedProjects(store) {
+  const connection = store.get('connection'), discovery = store.get('discovery');
+  if (!connection || discovery?.environmentId !== connection.environmentId) fail('Refresh the T3 connection before browsing project changes.', 403);
+  const projects = discovery.projects.slice(0, 100), items = [], unavailable = [];
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(4, projects.length) }, async () => {
+    while (index < projects.length) {
+      const project = projects[index++];
+      try {
+        const changes = await projectChanges(store, project.id);
+        const additions = changes.files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+        const deletions = changes.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+        if (additions || deletions) items.push({ projectId: project.id, title: project.title, additions, deletions, truncated: changes.truncated });
+      } catch (error) { unavailable.push({ projectId: project.id, title: project.title, error: error.message }); }
+    }
+  }));
+  if (store.get('connection')?.environmentId !== connection.environmentId) fail('The project environment changed.', 403);
+  return { items: items.sort((a, b) => a.title.localeCompare(b.title)), unavailable, truncated: discovery.projects.length > projects.length, scope: 'working-tree' };
+}

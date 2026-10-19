@@ -14,7 +14,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { workbenchCapabilities, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
+import { workbenchCapabilities, changedProjects, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
 import { StateProjector, StateFeed, pageLimit } from './state-feed.js';
 import { PreviewRequests } from './preview-requests.js';
 import { WorkArea } from './work-area.js';
@@ -140,6 +140,7 @@ const server = createServer(async (req, res) => {
       }
       const input = await body(req);
       if (url.pathname === '/api/chat/browser-session') return json(res, 200, await nativeWeb.bootstrap(req, res, access));
+      if (url.pathname === '/api/chat/input-client') return json(res, 200, nativeWeb.associateInput(req, input, access, workArea));
       if (url.pathname === '/api/machines/invite' || url.pathname === '/api/machines/revoke') {
         if (!hostControls) return json(res, 403, { error: 'Approve or revoke other devices from Tot on the Linux host at its loopback address.' });
         return json(res, 200, url.pathname.endsWith('/invite') ? pairing.approve(input) : pairing.revoke(input.deviceId));
@@ -163,6 +164,7 @@ const server = createServer(async (req, res) => {
         if (!Array.isArray(favoriteModels) || favoriteModels.length > 100 || favoriteModels.some(m => !m || typeof m.providerId !== 'string' || typeof m.modelId !== 'string' || !m.providerId || !m.modelId || m.providerId.length > 300 || m.modelId.length > 300)) throw new Error('Choose up to 100 model favorites.');
         const uniqueFavorites = [...new Map(favoriteModels.map(m => [`${m.providerId}\0${m.modelId}`, { providerId: m.providerId, modelId: m.modelId }])).values()];
         store.set('preferences', { hapstack: p.hapstack, appearance: p.appearance, color: p.color, nickname: p.nickname, motion: p.motion, theme, customInstructions, detailedReplies, progressUpdates, favoriteModels: uniqueFavorites });
+        if (chatProvider.active() && chatProvider.session()?.state === 'idle') await chatProvider.refreshInstructions();
         notify(); return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/selection') {
@@ -262,6 +264,7 @@ const server = createServer(async (req, res) => {
       const discovery = store.get('discovery'), environmentId = t3.connection()?.environmentId ?? null;
       return json(res, 200, { ...workbenchCapabilities, instanceId: pairing.instanceId, environmentId, authorizedProjectIds: environmentId && discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : [] });
     }
+    if (url.pathname === '/api/workbench/changed-projects') return json(res, 200, await changedProjects(store));
     if (url.pathname.startsWith('/api/workbench/')) {
       const projectId = url.searchParams.get('projectId'), path = url.searchParams.get('path') ?? '';
       if (url.pathname === '/api/workbench/preview') return json(res, 200, previewRequests.pending(req.headers['x-tot-client'], access));

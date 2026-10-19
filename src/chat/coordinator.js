@@ -1,3 +1,4 @@
+import { writeSessionInstructions } from './session-instructions.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -14,6 +15,7 @@ import { publicChatActivity } from './activity.js';
 import { LiveThread } from './live.js';
 import { resultCardDisplays } from './result-cards.js';
 import { WorkerMcp } from './worker-mcp.js';
+import { NativeMcp, isNativeUiTool } from './native-mcp.js';
 
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -27,6 +29,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.rpc = new T3ChatClient(store);
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
+    this.nativeMcp = new NativeMcp(this);
   }
   active() { return this.store.get('coordinator-backend') === 'tot-t3'; }
   owns(work) { return this.store.get(`work-source:${work?.id}`)?.backend === 'tot-t3'; }
@@ -115,14 +118,18 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   modelSelection(selection) { return { instanceId: selection.providerId, model: selection.modelId, options: Object.entries(selection.options ?? {}).map(([id, value]) => ({ id, value })) }; }
   command(command) { return this.rpc.request('orchestration.dispatchCommand', command, { mutation: true }); }
-  async refreshInstructions() {
-    const session = this.session(), policy = providerInstructions(this.store), runtime = this.rpc.runtime();
-    if (!session || session.instructionHash === policy.hash) return;
-    if (session.activeInputId || session.state !== 'idle' || this.blockingPending().length) throw new Error('Tot Chat identity refresh waits for an idle conversation boundary.');
-    await writeFile(runtime.instructionsFile, policy.text, { mode: 0o600 });
-    await writeFile(join(runtime.workspace, 'AGENTS.md'), policy.text, { mode: 0o600 });
-    await writeFile(join(runtime.workspace, 'CLAUDE.md'), policy.text, { mode: 0o600 });
-    this.saveSession({ ...session, instructionHash: policy.hash, instructionVersion: policy.version });
+  refreshInstructions() {
+    if (this.instructionRefresh) return this.instructionRefresh;
+    this.instructionRefresh = (async () => {
+      const session = this.session(), policy = providerInstructions(this.store), runtime = this.rpc.runtime();
+      if (!session || session.instructionHash === policy.hash) return;
+      if (session.activeInputId || session.state !== 'idle' || this.blockingPending().length) throw new Error('Tot Chat identity refresh waits for an idle conversation boundary.');
+      await writeSessionInstructions(runtime, policy);
+      // Native intake can arrive while files are written: retain its live state.
+      this.saveSession({ ...this.session(session.id), instructionHash: policy.hash, instructionVersion: policy.version });
+      this.store.set('chat-instruction-error', null);
+    })().finally(() => { this.instructionRefresh = null; });
+    return this.instructionRefresh;
   }
   async submit(text, id, photos = [], replyInput = null) {
     if (typeof text !== 'string' || (!text.trim() && !photos.length) || text.length > 30000 || !/^[a-zA-Z0-9-]{16,80}$/.test(id ?? '')) throw new Error('A bounded user message and stable message ID are required.');
@@ -326,6 +333,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
         if (outcome && run.status === 'completed') this.update(workId, { status: outcome.status });
       }
       if (session.activeInputId === input.id || session.activeRunId === run.id) this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : this.blockingPending().length ? 'waiting' : 'idle', activeInputId: null, activeRunId: null });
+      if (this.session().state === 'idle' && this.rpc?.runtime) void this.refreshInstructions().catch(error => { this.store.set('chat-instruction-error', error.message); this.notify(['connection']); });
       queueMicrotask(() => this.recover());
     } else {
       const currentInput = session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
@@ -347,7 +355,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.set(`work-worker-environment:${work.id}`, this.worker.connection()?.environmentId ?? null);
     this.store.set(`chat-message-work:${session.id}:${message.id}`, work.id);
     this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
-    this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true });
+    this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true, observedAt: now() });
     if (run && !terminal.has(run.status)) this.saveSession({ ...session, activeInputId: work.id, activeRunId: run.id, state: run.status === 'waiting' ? 'waiting' : 'running' });
     // Observe native intake; never dispatch, queue or steer a second copy.
   }
@@ -596,7 +604,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       let result;
       if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot-chat', version: '0.4.0' } };
       else if (body.method === 'ping') result = {};
-      else if (body.method === 'tools/list') result = { tools: [...await this.workerMcp.tools(), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
+      else if (body.method === 'tools/list') result = { tools: [...(await this.workerMcp.tools()).filter(tool => !claims.nativeAuthorizationHeader || !isNativeUiTool(tool.name)), ...await this.nativeMcp.tools(claims), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
       else if (body.method === 'tools/call') {
         const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
         if (this.store?.get('chat-native-client-since')) {
@@ -615,7 +623,10 @@ export class T3ChatCoordinator extends ProviderCoordinator {
         } else {
           const input = this.store.get(`provider-input:${this.session().activeInputId}`), work = input && this.work(input.workId);
           if (!work) throw new Error('No accepted native Tot input owns this tool call.');
-          result = await this.workerMcp.call({ workId: input.assignmentWorkId ?? work.id, sourceWorkId: work.id, coordinatorRunId: run.id }, body.params.name, body.params.arguments ?? {});
+          const binding = { workId: input.assignmentWorkId ?? work.id, sourceWorkId: work.id, coordinatorRunId: run.id };
+          result = isNativeUiTool(body.params.name) && claims.nativeAuthorizationHeader
+            ? await this.nativeMcp.call(binding, claims, body.params.name, body.params.arguments ?? {})
+            : await this.workerMcp.call(binding, body.params.name, body.params.arguments ?? {});
         }
       }
       else return reply(200, { jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Unsupported Tot Chat tool method.' } });

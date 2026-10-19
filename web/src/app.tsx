@@ -1,3 +1,4 @@
+import { ProjectChangesMenu } from '@/components/workbench/project-changes-menu'
 import { NativeConversation, canEmbedNativeChat } from '@/components/native-conversation'
 import { machineStorageKey } from '@/lib/machines'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -169,6 +170,14 @@ function Shell() {
   const returnToComposer = useCallback(() => composerRef.current?.focus({ preventScroll: true }), [])
 
   // Mod+J shows or hides the work area, wherever focus is.
+  useEffect(() => {
+    const hide = () => dispatch({ type: 'hide' })
+    const shortcut = (event: Event) => { if ((event as CustomEvent).detail === 'work-area.toggle') dispatch({ type: benchRef.current.open ? 'hide' : 'show' }) }
+    window.addEventListener('tot-native-panel-open', hide)
+    window.addEventListener('tot-shell-shortcut', shortcut)
+    return () => { window.removeEventListener('tot-native-panel-open', hide); window.removeEventListener('tot-shell-shortcut', shortcut) }
+  }, [])
+  useEffect(() => { if (nativeChat && bench.open) window.dispatchEvent(new Event('tot-close-native-panel')) }, [nativeChat, bench.open])
   const benchRef = useRef(bench)
   useEffect(() => { benchRef.current = bench }, [bench])
   useEffect(() => {
@@ -224,7 +233,10 @@ function Shell() {
     if (surface.kind === 'browser' && !surface.pending) void runDesktop(bridge => bridge.command({ type: 'close', tabId: surface.tabId }))
     dispatch({ type: 'close', id: surface.id })
   }, [])
-  const newBrowser = useCallback((projectId: string | null) => open(surfaces.browser(`new-${crypto.randomUUID()}`, true, projectId)), [open])
+  const newBrowser = useCallback((projectId: string | null) => {
+    if (nativeChat && !desktopAvailable()) { dispatch({ type: 'hide' }); window.dispatchEvent(new Event('tot-open-native-browser')); return }
+    open(surfaces.browser(`new-${crypto.randomUUID()}`, true, projectId))
+  }, [open, nativeChat])
   useEffect(() => { closePendingBrowsers(new Set(bench.surfaces.filter(surface => surface.kind === 'browser' && surface.pending).map(surface => surface.id)), desktopBridge()) }, [bench.surfaces])
   const filesReason = useStoreSelector(state => !state.connected ? 'Connect T3 to browse projects.' : null) ?? (capabilities.status === 'ready' ? null : capabilities.status === 'loading' ? 'Checking what this Tot service can show…' : capabilities.reason)
   const lastProject = useRef<{ projectId: string; workspace?: import('@/lib/workbench').ChangeTarget } | null>(null)
@@ -232,7 +244,7 @@ function Shell() {
   else if (current?.kind === 'agent' && current.agent.projectId) lastProject.current = { projectId: current.agent.projectId, workspace: { kind: 'thread', threadId: current.agent.threadId } }
   const selectedProject = projects.some(project => project.id === lastProject.current?.projectId) ? lastProject.current!.projectId : projects.length === 1 ? projects[0].id : null
   const selectedWorkspace = lastProject.current?.projectId === selectedProject ? lastProject.current?.workspace : undefined
-  const add = useMemo<AddContext>(() => ({ projectId: selectedProject, workspace: selectedWorkspace, open: surface => open(surface), newBrowser, desktop: desktopAvailable(), connected, filesReason }), [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace])
+  const add = useMemo<AddContext>(() => ({ projectId: selectedProject, workspace: selectedWorkspace, open: surface => open(surface), newBrowser, desktop: desktopAvailable() || nativeChat, connected, filesReason }), [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat])
   const returnConversation = useStableCallback(() => { dispatch({ type: 'hide' }); returnToComposer() })
   const actionEnvironment = useStoreSelector(state => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ''}`)
   useWorkAreaActions(bench, actionEnvironment, open, returnConversation, showNotice)
@@ -278,7 +290,7 @@ function Shell() {
       />
       <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <ShellHeader name={name} working={working} bench={bench} onShowWorkArea={() => bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
+          <ShellHeader onOpenChanges={projectId => open(surfaces.project(projectId, 'changes'))} name={name} working={working} bench={bench} onShowWorkArea={() => bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
           <ShellStage nativeChat={nativeChat} covered={overlay} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} suggest={suggest} onOpenWork={openWork} />
           {!nativeChat && <ShellComposerDock composerOverlay={composerOverlay} notice={notice} onDismissNotice={() => setNotice(null)} name={name} showNotice={showNotice} onOpenAgent={openAgent} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} onSubmitted={onSubmitted} replyTo={replyTo} onClearReply={clearReply} />}
           {overlay && current && (
@@ -314,11 +326,12 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
   return <div className="flex h-full min-h-0 flex-col"><AgentThreadView embedded key={`${environment}:${agent.threadId}`} environmentKey={environmentKey} agent={agent} onBack={onBack} /></div>
 }
 
-function ShellHeader({ name, working, bench, onShowWorkArea, onSettings }: {
+function ShellHeader({ name, working, bench, onShowWorkArea, onSettings, onOpenChanges }: {
   name: string
   working: boolean
   bench: WorkbenchState
   onShowWorkArea: () => void
+  onOpenChanges: (projectId: string) => void
   onSettings: () => void
 }) {
   const { showWelcome, stage } = useShellFrame()
@@ -332,9 +345,10 @@ function ShellHeader({ name, working, bench, onShowWorkArea, onSettings }: {
       <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
         <Companion className="size-16" mood={working ? 'working' : 'idle'} />
-        <span className="-mt-0.5 text-xs font-medium tracking-tight">{name}</span>
+        <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
       <div className="ml-auto flex items-center gap-2">
+        {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {disconnected && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -378,7 +392,7 @@ function ShellStage({ nativeChat, covered, name, working, scrollToEndRef, reply,
   return (
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div className={cn('relative flex min-h-0 flex-1 overflow-hidden', covered && 'invisible')} aria-hidden={covered || undefined} inert={covered}>
-      {nativeChat ? <NativeConversation /> : showWelcome ? (
+      {nativeChat ? <NativeConversation onOpenWork={onOpenWork} /> : showWelcome ? (
         // Reserve the dock's measured footprint so the centered welcome never sits under it.
         <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
           <Welcome name={name} onError={showNotice} onChanged={() => void store.refresh()} onSuggest={suggest} />

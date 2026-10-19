@@ -20,7 +20,7 @@ export class WorkArea {
     try { client = this.session(input.clientToken, access); } catch { /* A new session cannot adopt an old session's requests. */ }
     if (!client) {
       if (this.clients.size >= 64) throw new Error('Too many active Tot clients.');
-      client = { clientToken: randomUUID(), clientId: randomUUID(), bootId: this.bootId, device: deviceKey(access), environmentId: this.t3.connection()?.environmentId };
+      client = { clientToken: randomUUID(), clientId: randomUUID(), bootId: this.bootId, device: deviceKey(access), environmentId: this.t3.connection()?.environmentId, registeredAt: Date.now() };
       this.clients.set(client.clientToken, client);
     }
     const projects = this.store.get('discovery');

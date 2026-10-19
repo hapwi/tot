@@ -52,7 +52,7 @@ export function useWorkAreaActions(bench: WorkbenchState, environment: string, o
               const deadline = Math.min(request.expiresAt, Date.now() + 15000)
               let ready = false
               while (!stopped && !document.hidden && Date.now() < deadline) {
-                if (surfaceId === 'conversation') { ready = Boolean(document.querySelector('.tot-composer-dock textarea')); break }
+                if (surfaceId === 'conversation') { ready = Boolean(document.querySelector('.tot-composer-dock textarea') || document.querySelector<HTMLIFrameElement>('iframe[title="Tot Code thread"]')?.contentDocument?.querySelector('[data-testid="composer-editor"]')); break }
                 const current = live.current.bench
                 if (!current.open || current.activeId !== surfaceId) throw new Error('The user moved away before this view was acknowledged.')
                 const panel = document.querySelector('#workbench-surface')

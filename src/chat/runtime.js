@@ -1,3 +1,4 @@
+import { writeSessionInstructions } from './session-instructions.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
@@ -54,10 +55,7 @@ export class TotChatRuntime {
     if (!key) { key = randomBytes(32).toString('base64url'); await writeFile(secretFile, key + '\n', { flag: 'wx', mode: 0o600 }); }
     if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error('The existing Tot Chat gateway key was preserved but is invalid.');
     const policy = providerInstructions(this.store);
-    if (Buffer.byteLength(policy.text) > 12000) throw new Error('Tot Chat identity instructions exceed their bound.');
-    await writeFile(instructionsFile, policy.text, { mode: 0o600 });
-    await writeFile(join(workspace, 'AGENTS.md'), policy.text, { mode: 0o600 });
-    await writeFile(join(workspace, 'CLAUDE.md'), policy.text, { mode: 0o600 });
+    await writeSessionInstructions({ instructionsFile, workspace }, policy);
     const installedDistribution = join(owned, 'runtimes', artifact.distributionSha256);
     const manifestPath = join(installedDistribution, 'runtime-files.json');
     let installed = false;

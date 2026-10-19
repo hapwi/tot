@@ -86,6 +86,41 @@ export async function continuedOwner(store, t3, work, owner, data) {
   return candidate;
 }
 
+/** Reconcile explicit user continuations in the same unfinished ordinary thread.
+ * A provider switch is permitted only across a contiguous chain of native,
+ * user-started runs. A later arbitrary/agent run is not ownership evidence.
+ */
+export async function userContinuedOwner(store, t3, work, owner, data) {
+  const thread = data.thread, environmentId = t3.connection()?.environmentId;
+  if (!unfinished.has(work.status) || store.get(`stop:${work.id}`) || thread.parentThreadId || thread.archived || thread.settled
+    || owner.environmentId !== environmentId || workerEnvironment(store, work.id) !== environmentId
+    || thread.threadId !== owner.threadId || thread.projectId !== owner.projectId) return null;
+  const runs = data.recentRuns ?? [], original = runs.find(run => run.runId === owner.runId);
+  const latest = runs.find(run => run.runId === thread.latestRunId);
+  if (!original || !latest || latest.providerInstanceId !== thread.providerInstanceId || latest.ordinal <= original.ordinal || latest.ordinal - original.ordinal > 49) return null;
+  const chain = runs.filter(run => run.ordinal >= original.ordinal && run.ordinal <= latest.ordinal).sort((a, b) => a.ordinal - b.ordinal);
+  if (chain.length !== latest.ordinal - original.ordinal + 1 || chain.some(run => stopped.has(run.status) || store.get(`stopped-run:${run.runId}`))) return null;
+  const needed = new Map(chain.slice(1).map(run => [run.runId, run])), evidence = [];
+  let afterPosition;
+  for (let page = 0; needed.size && page < 8; page++) {
+    const read = await t3.call('t3_thread_read', { threadId: owner.threadId, view: 'messages', limit: 100, runLimit: 1, maxCharsPerItem: 1, ...(afterPosition == null ? {} : { afterPosition }) });
+    if (read.thread?.latestRunId !== thread.latestRunId || read.thread.projectId !== owner.projectId || read.thread.archived || read.thread.settled) return null;
+    for (const item of read.items ?? []) {
+      const run = needed.get(item.runId);
+      if (!run || item.type !== 'user_message' || item.createdBy !== 'user' || !['web', 'mobile'].includes(item.creationSource)
+        || item.visibility !== 'local' || item.sourceThreadId !== owner.threadId || !item.messageId
+        || item.updatedAt !== run.requestedAt) continue;
+      evidence.push({ from: chain.find(previous => previous.ordinal === run.ordinal - 1).runId, to: run.runId, itemId: item.itemId, providerInstanceId: run.providerInstanceId });
+      needed.delete(run.runId);
+    }
+    if (!read.hasMore || read.nextPosition == null || read.nextPosition === afterPosition) break;
+    afterPosition = read.nextPosition;
+  }
+  if (needed.size || store.get(`stop:${work.id}`) || chain.some(run => store.get(`stopped-run:${run.runId}`))) return null;
+  return { ...owner, runId: latest.runId, status: thread.status, providerInstanceId: latest.providerInstanceId,
+    previousRunId: owner.runId, userContinuations: [...(owner.userContinuations ?? []), ...evidence].slice(-50), userContinuationObservedAt: new Date().toISOString() };
+}
+
 // One-time repair evidence explicitly identified by the user in the 0.4.0 assignment.
 // Other legacy transport-loss records cannot be unlocked by an agent-provided transcript.
 const legacySchemaRejections = new Map([
@@ -106,7 +141,8 @@ export async function projectOwner(store, t3, workId, threadId, { reopen = false
   let owner = tracked.find(worker => worker.runId && worker.runId === thread.latestRunId);
   if (!owner && !manualContinuation) {
     for (const previous of tracked.slice(-8).reverse()) {
-      owner = await continuedOwner(store, t3, work, previous, data);
+      owner = await continuedOwner(store, t3, work, previous, data)
+        ?? await userContinuedOwner(store, t3, work, previous, data);
       if (owner) break;
     }
   }
@@ -128,7 +164,7 @@ export async function projectOwner(store, t3, workId, threadId, { reopen = false
   }
   if (!reopen && (thread.settled || !unfinished.has(work.status) && !openShipment)) throw new Error('This assignment is historical. New independent work requires a fresh ordinary project thread.');
   if (!reopen && (store.get(`stop:${workId}`) || store.get(`stopped-run:${owner.runId}`) || stopped.has(thread.status) || stopped.has(owner.status))) throw new Error('The owner was stopped. Only an explicit request to resume this exact thread can continue it.');
-  if ((owner.continuationObservedAt || owner.acceptedContinuationObservedAt) && !tracked.some(worker => worker.runId === owner.runId)) {
+  if ((owner.continuationObservedAt || owner.acceptedContinuationObservedAt || owner.userContinuationObservedAt) && !tracked.some(worker => worker.runId === owner.runId)) {
     const all = store.get(`workers:${workId}`, []);
     store.set(`workers:${workId}`, [...all.filter(worker => worker.threadId !== threadId), owner]);
   }

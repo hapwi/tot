@@ -101,7 +101,9 @@ function SidebarProvider({
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
-        event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
+        !event.defaultPrevented && !event.repeat && !event.isComposing && !event.altKey && !event.shiftKey &&
+        !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) &&
+        event.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
         (event.metaKey || event.ctrlKey)
       ) {
         event.preventDefault()
@@ -109,8 +111,10 @@ function SidebarProvider({
       }
     }
 
+    const handleShellShortcut = (event: Event) => { if ((event as CustomEvent).detail === 'sidebar.toggle') toggleSidebar() }
+    window.addEventListener('tot-shell-shortcut', handleShellShortcut)
     window.addEventListener("keydown", handleKeyDown)
-    return () => window.removeEventListener("keydown", handleKeyDown)
+    return () => { window.removeEventListener("keydown", handleKeyDown); window.removeEventListener('tot-shell-shortcut', handleShellShortcut) }
   }, [toggleSidebar])
 
   // We add a state so that we can do data-state="expanded" or "collapsed".
