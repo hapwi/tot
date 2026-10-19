@@ -2,6 +2,8 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Fixed Tot Chat rejecting valid context and routing calls by signing and validating the actual provider runtime session separately from the MCP credential ID. Existing failed activity remains historical.
+
 - Fixed the Tot Chat Codex read-only policy rejecting its own validated MCP tools before they reached the gateway. Explicit approval is limited to the existing named Tot tools; source, stop, route and worker permission checks remain enforced.
 - Clarified direct replies for ordinary conversation without turn-start context lookups, and removed the redundant original-request chip from native Tot Chat replies. Kept the selected model/reasoning effort and genuine message history unchanged.
 

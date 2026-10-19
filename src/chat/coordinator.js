@@ -441,7 +441,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
         const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
         const run = projection.runs.find(run => run.id === this.session().activeRunId);
         const providerThread = run && projection.providerThreads.find(thread => thread.id === run.providerThreadId);
-        if (!run || terminal.has(run.status) || providerThread?.providerSessionId !== claims.providerSessionId) throw new Error('The signed provider session is not the exact live Tot Chat source.');
+        if (!run || terminal.has(run.status) || !claims.runtimeProviderSessionId || providerThread?.providerSessionId !== claims.runtimeProviderSessionId) throw new Error('The signed provider session is not the exact live Tot Chat source.');
         const value = await this.tool(session.id, body.params.name, body.params.arguments ?? {}), text = JSON.stringify(value);
         if (Buffer.byteLength(text ?? '') > 32000) throw new Error('Retrieve a smaller scoped result.');
         result = { content: [{ type: 'text', text }] };
