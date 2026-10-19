@@ -1,0 +1,122 @@
+# Changelog
+
+## 0.4.0 - Unreleased, local review candidate
+
+- Added private GitHub development branch snapshots and an exact-run Mac arm64 artifact installer. Builds retain version 0.4.0, carry the full source commit and workflow identity, and expire after 14 days. Development pushes do not create tags or releases or mark this candidate shipped.
+
+- Added Apple Silicon macOS arm64 client packaging, Finder connection settings for the existing private Linux HTTPS service, remote preview locality, and isolated platform artifacts with SHA-256 manifests. Prepared a platform-aware private GitHub or private HTTPS installer without publishing a release. Mac signing, launch, and Gatekeeper acceptance remain unverified.
+
+- Browser opens in the selected project, verifies its running local HTTP pages, opens a clear match automatically and offers bounded choices when several match. Manual address input takes priority; desktop host identity prevents remote clients from opening the service host's loopback addresses as their own.
+
+- Added client-bound, acknowledged Tot work-area navigation and local thread links, with safe public coordinator activity beside the ongoing conversation.
+- Matched both floating chat-header controls to the compact work-area control sizing.
+- Made verified-shipment settlement of eligible participating threads an explicit coordinator closeout duty, while preserving unfinished work and the persistent coordinator.
+- Added compact inline durable project-goal cards with related correction provenance, accepted owners, evidence-backed progress, blockers and owned next actions.
+- Added a narrowly validated current-source recovery route for dependency-unblocked original blocked assignments, preserving original ownership and acceptance receipts.
+- Distinguished primary Files/Changes/Notes tabs from compact workspace and secondary change-scope controls, following the local T3 panel hierarchy.
+- Added a rendered project Changelog work-area tab with bounded safe discovery and visible-file refresh.
+
+- Enabled retained word wrap by default in Files and Changes, with accessible wrap/copy controls and Pierre measured, virtualized source/unified diff rendering.
+- Replaced the native Workspace dropdown and custom work-area view/scope buttons with the installed shadcn Select and ToggleGroup compositions.
+
+- Bounded conversation history, older-message paging, incremental state updates and streaming text patches.
+- Smaller coordinator follow-ups, shared concurrent metadata reads and slower polling of historical questions.
+- Explicit checkout/worker workspace selection, branch-range Changes, file revisions and local dev-server discovery.
+- Desktop preview controls and request-linked project preview opening. Agent control of native preview content remains unavailable.
+- Attachment-only requests retain the actual empty caption and original attachment content.
+- Kept the agent bar closed by default and compacted pasted-text attachment chips.
+- Added a unified work-area tab strip, add menu, pinned files, workspace/scope selectors, windowed source/diff viewing and worker highlighting.
+- Removed the duplicate top-right Overview icon; the right-sidebar control opens the work area, with Overview still in navigation and the add menu.
+- Subsequently removed Overview completely, including navigation, add choices, shortcuts, idle opening and its exclusive metadata endpoint. Saved Overview tabs are discarded while supported tabs and separate chat drafts/settings/work are retained.
+- Kept mobile add choices in one viewport-bounded, searchable pane with Back navigation and wrapping labels; bounded surface scrolling and the safe-area composer dock, and prevented covered chat content from bleeding through.
+- Normalized routing model selections before dispatch; retained proven-rejection retry receipts and bounded server-restart continuation evidence without weakening stop gates.
+- Backfilled verified prior release entries.
+- Documented branch-based development and changelog policy.
+
+This candidate is not shipped. Local packaging, installation, user review and performance results are tracked separately.
+
+Prior dates below use UTC. Release entries are backed by Tot release receipts and the corresponding Git package versions, except 0.2.0 as noted. Historical checks were not rerun for this backfill.
+
+## 0.3.3 - 2026-10-18
+
+Commit [671ef916](https://github.com/hapwi/tot/commit/671ef9164ad347a09e9be89bcfceadcde95ef4cf).
+
+- Moved the working indicator into the final conversation row with a 10px gap after content and footer.
+- Retained activity logic, shimmer, reduced-motion rules and existing scroll settings.
+
+## 0.3.2 - 2026-10-18
+
+Commit [896e16d5](https://github.com/hapwi/tot/commit/896e16d5fdc3f2fc4d23cdeb7cb3a12759f466f5).
+
+- Redesigned verified release cards and added service version to the sidebar.
+- Unified real-execution avatar activity and the Tot is working shimmer line.
+- Improved chat images and bounded question cards with persistent answer actions.
+- Added desktop service startup and durable per-user service provisioning.
+- Improved active coordinator and unfinished assignment continuation routing.
+
+## 0.3.1 - 2026-10-18
+
+Commit [10215754](https://github.com/hapwi/tot/commit/10215754de3e4f6f821f38943cd0bc5dedd7ce54).
+
+- Added validated project routing to preserve unfinished owners and reject settled-owner reuse for new work.
+- Updated coordinator policy and architecture documentation.
+- Installed Tot 0.3.1 and activated the local service and desktop app.
+
+## 0.3.0 - 2026-10-18
+
+Commit [876ff064](https://github.com/hapwi/tot/commit/876ff064cb3540615de8ab68364ffff867d421eb).
+
+- Desktop workbench and manual embedded preview with honest web/mobile fallback.
+- Durable persona and memory improvements.
+- Attachment/paste and reply improvements.
+- Claude UI polish with consistent slim scrollbars.
+- Preserved private web/PWA support and disabled parked Vercel Git auto-deployment.
+
+## 0.2.3 - 2026-10-18
+
+Commit [268fe35a](https://github.com/hapwi/tot/commit/268fe35a7e9239a1670c3b2bc9d6806075a24a09).
+
+- Shortened coordinator policy and removed conflicting thread/direct-edit permissions; exact named-provider routing remains within supported T3 authority.
+- Derived continuation/lifecycle reminder from the same policy source; retain persistent custom instructions, pinned workflow, scoped memory and one lifecycle/release receipt schema.
+- Expose loaded policy/reminder hashes for nonmutating runtime verification.
+- Remove code-block edge masks and improve dark comment contrast while preserving light syntax colors, copy and horizontal scrolling.
+
+## 0.2.2 - 2026-10-18
+
+Commit [d30ff55a](https://github.com/hapwi/tot/commit/d30ff55ae7dd8fa5bea7353a8746f6321826479e).
+
+- Track exact delegated child and verified automatic parent continuation through final integration.
+- Persist and retry idempotent completion-report delivery without reopening archived conversations or mistaking reporting for running work.
+- Remove misplaced local Machines controls and clarify the retained connection-file boundary.
+
+## 0.2.1 - 2026-10-18
+
+Commit [a9bd3885](https://github.com/hapwi/tot/commit/a9bd3885ae0624bb2d21b8bfb532d5a4fd95ed46).
+
+- Align the following timeline before paint when the composer changes height.
+- Keep paused reader anchors and existing composer expansion/collapse behavior.
+
+## 0.2.0 - 2026-10-18
+
+Commit [e394437f](https://github.com/hapwi/tot/commit/e394437f1352dbd1118364e386226af7e314e341).
+
+- Added approved local machine pairing and private connection handling.
+- Made routine send status quieter.
+
+The date is the verified version commit date. No 0.2.0 release receipt was available.
+
+## 0.1.1 - 2026-10-18
+
+Commit [f9263bb4](https://github.com/hapwi/tot/commit/f9263bb49de89bd116cf1cbe68fc49bf05435acf).
+
+- Recover interrupted completion reporting with truthful live execution state.
+- Deliver followups through native steering or explicit safe queue without ordinary interrupts.
+- Verified release cards, compact bubbles and corrected assignment-routing policy.
+- Single-layout sidebar/composer transitions and bounded textarea auto-growth.
+
+## 0.1.0 - 2026-10-18
+
+Commit [6547d815](https://github.com/hapwi/tot/commit/6547d815e259955a99bafd6513ea35379c2b93dd).
+
+- Smoother mobile chat, reliable pause controls and reader position.
+- Inline questions and reply context, a floating header and new app icons.

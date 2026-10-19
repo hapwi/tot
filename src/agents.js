@@ -1,15 +1,19 @@
 import { orderAgents } from './agent-order.ts';
 const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 
-export async function agents(t3, store) {
-  const projects = []; let cursor = 0;
-  do {
+export async function agents(t3, store, pendingInputs = []) {
+  const discovery = store.get('discovery');
+  const fresh = discovery?.environmentId === t3.connection()?.environmentId && Date.now() - Date.parse(discovery.checkedAt ?? '') < 60000;
+  const projects = fresh ? [...discovery.projects] : []; let cursor = 0;
+  while (!fresh) {
     const page = await t3.call('t3_project_list', { limit: 100, cursor });
     projects.push(...page.projects); cursor = page.nextCursor;
-  } while (cursor != null);
+    if (cursor == null) break;
+  }
   const coordinators = new Set(store.all('coordinators').map(c => c.thread_id).filter(Boolean));
   const rows = []; const errors = [];
   const providers = store.get('discovery')?.providers ?? [];
+  const questionThreads = new Set(pendingInputs.filter(input => input.status === 'pending').map(input => input.threadId));
   for (let index = 0; index < projects.length; index += 4) {
     await Promise.all(projects.slice(index, index + 4).map(async project => {
       try {
@@ -75,6 +79,7 @@ export async function agents(t3, store) {
       role: typeof row.role === 'string' ? row.role : null,
       startedAt: row.startedAt, requestedAt: row.requestedAt, runId: row.runId,
       ownedByTot: owned.has(row.threadId),
+      attention: questionThreads.has(row.threadId) ? 'question' : null,
     }))) };
 }
 

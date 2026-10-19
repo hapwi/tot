@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { normalizeModelSelection } from './model-options.js';
+import { coordinatorSource } from './coordinator-source.js';
+import { ensureGoal, goalView } from './goal-progress.js';
 
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
 const unfinished = new Set([...active, 'blocked', 'failed']);
@@ -6,15 +9,104 @@ const stopped = new Set(['interrupted', 'cancelled']);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const workById = (store, id) => store.all('work', 'id=?', id)[0];
 
+
+/** Follow only T3's deterministic server-restart notifications, never a later arbitrary run. */
+export async function restartOwner(store, t3, work, owner, data) {
+  const environmentId = t3.connection()?.environmentId, thread = data.thread;
+  if (!unfinished.has(work.status) || store.get(`stop:${work.id}`) || owner.environmentId !== environmentId
+    || store.get(`work-environment:${work.id}`) !== environmentId || !owner.runId || thread.threadId !== owner.threadId
+    || thread.projectId !== owner.projectId || thread.archived || thread.settled) return null;
+  let runId = owner.runId;
+  const runs = data.recentRuns ?? [], evidence = [];
+  for (let step = 0; runId !== thread.latestRunId && step < 8; step++) {
+    const old = runs.find(run => run.runId === runId);
+    if (!old || store.get(`stopped-run:${runId}`) || old.providerInstanceId !== thread.providerInstanceId
+      || owner.providerInstanceId && old.providerInstanceId !== owner.providerInstanceId) return null;
+    const itemId = `turn-item:message:${encodeURIComponent(`message:restart-continuation:${runId}`)}`;
+    const read = await t3.call('t3_thread_read', { threadId: owner.threadId, itemId, limit: 1, runLimit: 1, maxCharsPerItem: 200 });
+    const item = read.items?.find(item => item.itemId === itemId);
+    const next = runs.find(run => run.runId === item?.runId);
+    if (!item || item.visibility !== 'local' || item.sourceThreadId !== owner.threadId || item.type !== 'notification'
+      || !item.text?.startsWith('T3 Code restarted and resumed this turn\n') || !next || next.ordinal !== old.ordinal + 1
+      || next.providerInstanceId !== old.providerInstanceId || next.model !== old.model || store.get(`stopped-run:${next.runId}`)
+      || read.thread.latestRunId !== thread.latestRunId) return null;
+    evidence.push({ from: runId, to: next.runId, itemId });
+    runId = next.runId;
+  }
+  if (runId !== thread.latestRunId || !evidence.length || stopped.has(thread.status) || store.get(`stop:${work.id}`)
+    || evidence.some(link => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`))) return null;
+  return { ...owner, runId, status: thread.status, previousRunId: owner.runId,
+    continuations: [...(owner.continuations ?? []), ...evidence].slice(-16), continuationObservedAt: new Date().toISOString() };
+}
+
+/** Recover accepted related steering first, then server-restart continuations. No sends occur here. */
+export async function continuedOwner(store, t3, work, owner, data) {
+  const environmentId = t3.connection()?.environmentId, thread = data.thread;
+  if (!unfinished.has(work.status) || store.get(`stop:${work.id}`) || owner.environmentId !== environmentId
+    || store.get(`work-environment:${work.id}`) !== environmentId || thread.threadId !== owner.threadId
+    || thread.projectId !== owner.projectId || thread.archived || thread.settled || !owner.runId) return null;
+  const binding = owner.routingReceipt && store.get(owner.routingReceipt);
+  const anchor = binding?.phase === 'accepted' && binding.accepted?.threadId === owner.threadId
+    && binding.intent === 'continue' ? binding.assignmentWorkId : work.id;
+  const original = workById(store, anchor);
+  if (!original || !unfinished.has(original.status) || store.get(`stop:${anchor}`)
+    || store.get(`work-environment:${anchor}`) !== environmentId) return null;
+  const receipts = store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'project-route:%' AND json_extract(value,'$.assignmentWorkId')=? AND json_extract(value,'$.threadId')=? AND json_extract(value,'$.phase')='accepted' ORDER BY json_extract(value,'$.createdAt') DESC LIMIT 8").all(anchor, owner.threadId).map(row => ({ key: row.key, receipt: JSON.parse(row.value) }));
+  let candidate = owner;
+  for (let step = 0; candidate.runId !== thread.latestRunId && step < 8; step++) {
+    const old = data.recentRuns?.find(run => run.runId === candidate.runId);
+    if (!old || store.get(`stopped-run:${old.runId}`) || old.providerInstanceId !== thread.providerInstanceId) return null;
+    const match = receipts.find(({ receipt }) => receipt.intent === 'continue' && receipt.projectId === owner.projectId
+      && receipt.accepted?.threadId === owner.threadId && receipt.accepted?.messageId
+      && data.recentRuns.some(run => run.runId === receipt.accepted.runId && run.ordinal === old.ordinal + 1));
+    if (!match) {
+      const restarted = await restartOwner(store, t3, work, candidate, data);
+      return restarted ?? (candidate.runId === thread.latestRunId ? candidate : null);
+    }
+    const { key, receipt } = match, accepted = receipt.accepted;
+    const relatedId = key.slice('project-route:'.length).split(':')[0];
+    const related = workById(store, relatedId), next = data.recentRuns.find(run => run.runId === accepted.runId);
+    const tracked = store.get(`workers:${relatedId}`, []).find(worker => worker.threadId === owner.threadId && worker.routingReceipt === key);
+    if (!related || !tracked || tracked.environmentId !== environmentId || tracked.projectId !== owner.projectId
+      || store.get(`work-environment:${relatedId}`) !== environmentId || store.get(`stop:${relatedId}`)
+      || store.get(`stopped-run:${next.runId}`) || next.providerInstanceId !== old.providerInstanceId || next.model !== old.model
+      || tracked.runId !== next.runId && !tracked.continuations?.some(link => link.from === next.runId)) return null;
+    const itemId = `turn-item:message:${encodeURIComponent(accepted.messageId)}`;
+    const read = await t3.call('t3_thread_read', { threadId: owner.threadId, itemId, limit: 1, runLimit: 1, maxCharsPerItem: 1 });
+    const item = read.items?.find(item => item.itemId === itemId);
+    if (!item || item.runId !== next.runId || item.messageId !== accepted.messageId || item.sourceThreadId !== owner.threadId
+      || item.visibility !== 'local' || item.type !== 'user_message' || item.createdBy !== 'agent' || item.creationSource !== 'mcp'
+      || read.thread.latestRunId !== thread.latestRunId) return null;
+    candidate = { ...candidate, runId: next.runId, status: next.status, previousRunId: owner.runId,
+      acceptedContinuations: [...(candidate.acceptedContinuations ?? []), { from: old.runId, to: next.runId, routingReceipt: key, itemId }].slice(-16), acceptedContinuationObservedAt: new Date().toISOString() };
+  }
+  if (candidate.runId !== thread.latestRunId || store.get(`stop:${work.id}`) || store.get(`stop:${anchor}`)
+    || candidate.acceptedContinuations?.some(link => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`))) return null;
+  return candidate;
+}
+
+// One-time repair evidence explicitly identified by the user in the 0.4.0 assignment.
+// Other legacy transport-loss records cannot be unlocked by an agent-provided transcript.
+const legacySchemaRejections = new Map([
+  ['project-route:749c49ad-3e0b-47e4-a394-387cb35d0500:streamer-local-update-749c49ad-r1', { fingerprint: 'c02a642a01c240b0cc604a9cdf8978fbac27a79a9203b845a0a083dc04c44bb8', itemId: 'turn-item:provider:codex:native-item:exec-268fa50f-74f6-4e20-a605-464a1aded7e5' }],
+  ['project-route:6e8db21d-1b0f-4a33-bb3c-cb69f4f84c66:streamer-pane-reload-6e8db21d-r1', { fingerprint: 'c0ffd4d250784c845f8f285b5c509c82e0a22707bd9aba420ac9ce961fd129bf', itemId: 'turn-item:provider:codex:native-item:exec-769d85e1-d18e-48f3-92d7-fff874b200de' }],
+]);
+
 // Turn completion does not establish assignment completion. Ownership is the
 // exact tracked run, never a project match or a linked historical PR.
 export async function projectOwner(store, t3, workId, threadId, { reopen = false, shipment = false, ordinaryOnly = true, manualContinuation = null } = {}) {
   const work = workById(store, workId);
   const tracked = store.get(`workers:${workId}`, []).filter(worker => worker.threadId === threadId);
   if (!work || !tracked.length) throw new Error('No exact assignment owner is tracked. Inspect the original assignment; do not reuse a project-matching thread.');
-  const data = await t3.call('t3_thread_read', { threadId, limit: 1, runLimit: manualContinuation ? 50 : 1, maxCharsPerItem: manualContinuation ? 2000 : 1, ...(manualContinuation ? { itemId: manualContinuation.itemId } : {}) });
+  const data = await t3.call('t3_thread_read', { threadId, limit: 1, runLimit: 50, maxCharsPerItem: manualContinuation ? 2000 : 1, ...(manualContinuation ? { itemId: manualContinuation.itemId } : {}) });
   const thread = data.thread;
   let owner = tracked.find(worker => worker.runId && worker.runId === thread.latestRunId);
+  if (!owner && !manualContinuation) {
+    for (const previous of tracked.slice(-8).reverse()) {
+      owner = await continuedOwner(store, t3, work, previous, data);
+      if (owner) break;
+    }
+  }
   if (manualContinuation) {
     const item = data.items?.find(item => item.itemId === manualContinuation.itemId);
     const previous = tracked.find(worker => data.recentRuns?.some(run => run.runId === worker.runId && run.status === 'failed'));
@@ -33,6 +125,10 @@ export async function projectOwner(store, t3, workId, threadId, { reopen = false
   }
   if (!reopen && (thread.settled || !unfinished.has(work.status) && !openShipment)) throw new Error('This assignment is historical. New independent work requires a fresh ordinary project thread.');
   if (!reopen && (store.get(`stop:${workId}`) || store.get(`stopped-run:${owner.runId}`) || stopped.has(thread.status) || stopped.has(owner.status))) throw new Error('The owner was stopped. Only an explicit request to resume this exact thread can continue it.');
+  if ((owner.continuationObservedAt || owner.acceptedContinuationObservedAt) && !tracked.some(worker => worker.runId === owner.runId)) {
+    const all = store.get(`workers:${workId}`, []);
+    store.set(`workers:${workId}`, [...all.filter(worker => worker.threadId !== threadId), owner]);
+  }
   return { work, owner, thread };
 }
 
@@ -46,28 +142,57 @@ export class ProjectRouter {
     this.inflight.set(key, pending);
     return pending;
   }
+  async reconcileRejection({ input, rejectionItemId }) {
+    const { store, t3 } = this;
+    if (!input?.workId || !input.routeId || !rejectionItemId) throw new Error('Provide the exact original input and its T3 rejectionItemId.');
+    const key = `project-route:${input.workId}:${input.routeId}`, saved = store.get(key), work = workById(store, input.workId);
+    if (!saved || saved.accepted || saved.intent !== 'new' || saved.fingerprint !== hash(input) || !work
+      || store.get(`work-environment:${work.id}`) !== t3.connection()?.environmentId) throw new Error('This is not an unaccepted route in the saved environment.');
+    if (saved.phase === 'rejected') return saved;
+    const authorized = legacySchemaRejections.get(key);
+    if (authorized?.fingerprint !== saved.fingerprint || authorized.itemId !== rejectionItemId) throw new Error('This legacy route has no user-confirmed pre-dispatch rejection. Preserve uncertain acceptance.');
+    const page = await t3.call('t3_thread_read', { threadId: work.thread_id, itemId: rejectionItemId, view: 'activity', limit: 1, runLimit: 1, maxCharsPerItem: 30000 });
+    const item = page.items?.find(item => item.itemId === rejectionItemId);
+    const output = item?.text?.match(/\n400 (\{"error":.*\})\s*$/);
+    let error; try { error = JSON.parse(output?.[1] ?? 'null')?.error; } catch {}
+    if (!item || item.textTruncated || item.sourceThreadId !== work.thread_id || item.visibility !== 'local'
+      || item.type !== 'command_execution' || item.status !== 'completed' || item.runId !== input.coordinatorRunId
+      || !item.text.includes(input.routeId) || typeof error !== 'string'
+      || !/^Invalid parameters for tool 't3_thread_launch':/.test(error) || !error.includes('modelSelection')) throw new Error('The exact pre-dispatch schema rejection could not be verified. Network errors remain uncertain.');
+    const found = await t3.call('t3_thread_list', { projectId: saved.projectId, titleContains: `[tot:${input.routeId}]`, includeSubagents: true, limit: 100 });
+    if (found.projectId !== saved.projectId || found.nextCursor != null || found.threads?.length !== 0) throw new Error('T3 may have accepted this launch. Preserve the route and reconcile its thread.');
+    const current = store.get(key);
+    if (store.get(`work-environment:${work.id}`) !== t3.connection()?.environmentId || current?.fingerprint !== saved.fingerprint || current.accepted) throw new Error('The route changed during reconciliation.');
+    const result = { ...current, phase: 'rejected', decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }),
+      error, rejectionEvidence: { threadId: work.thread_id, itemId: rejectionItemId, runId: item.runId, projectId: saved.projectId, observedAt: new Date().toISOString() } };
+    store.set(key, result);
+    return result;
+  }
   async route(input) {
     const { store, t3 } = this;
     const { workId, coordinatorRunId, projectId, workspaceRoot, intent, threadId, assignmentWorkId = workId, routeId, message } = input;
     if (!['new', 'continue', 'reopen'].includes(intent) || !/^[a-zA-Z0-9-]{16,80}$/.test(routeId ?? '') || !message?.trim() || message.length > 30000) throw new Error('Provide intent (new/continue/reopen), a stable routeId and a bounded task message.');
-    const work = workById(store, workId), environmentId = t3.connection()?.environmentId;
-    const current = () => {
-      const saved = workById(store, workId);
-      if (!environmentId || store.get(`work-environment:${workId}`) !== environmentId || t3.connection()?.environmentId !== environmentId || !saved || saved.run_id !== coordinatorRunId || !active.has(saved.status) || store.get(`stop:${workId}`)) throw new Error('This routing request is not the current unfinished assignment in the authorized environment.');
-    };
-    current();
+    const authority = coordinatorSource(store, t3, input);
+    const { target: work, environmentId, assertCurrent: current } = authority;
+    const recovery = input.sourceWorkId != null && input.sourceWorkId !== workId;
+    if (recovery && (intent !== 'continue' || assignmentWorkId !== workId || input.manualContinuation || input.purpose)) throw new Error('Dependency recovery only continues the exact original unfinished owner.');
+    const correction = store.get(`work-goal-correction:${workId}`), correctionGoal = correction && store.get(`goal:${correction}`);
+    if (correctionGoal && (intent !== 'continue' || assignmentWorkId !== correctionGoal.ownerWorkId)) throw new Error('This goal correction must continue its exact accepted unfinished owner.');
     if (input.manualContinuation && (intent !== 'continue' || !/\b(?:restarted|resumed|continued)\b/i.test(work.request)
       || !input.manualContinuation.runId || !input.manualContinuation.itemId)) throw new Error('Manual continuation tracking requires the recorded user restart and exact run/message identities.');
     if (input.purpose != null && (input.purpose !== 'shipment' || !/\b(?:ship|release|merge)\b/i.test(work.request))) throw new Error('Shipment routing requires shipping authority in the recorded user request.');
     const key = `project-route:${workId}:${routeId}`, fingerprint = hash(input), previous = store.get(key);
+    if (previous?.phase === 'rejected' && previous.decision && previous.decision !== hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined })) throw new Error('Use a new routeId for a different routing decision.');
     if (previous) {
-      if (previous.fingerprint !== fingerprint) throw new Error('This routeId belongs to another routing decision.');
+      if (previous.phase !== 'rejected' && previous.fingerprint !== fingerprint) throw new Error('This routeId belongs to another routing decision.');
       if (previous.accepted) return previous.accepted;
-      throw new Error('Routing acceptance is uncertain. Inspect T3 and this saved route before retrying; do not launch a duplicate.');
+      if (previous.phase !== 'rejected') throw new Error('Routing acceptance is uncertain. Inspect T3 and this saved route before retrying; do not launch a duplicate.');
     }
     const slot = `project-route-owner:${workId}:${projectId}`, pendingRoute = store.get(slot);
-    if (pendingRoute && store.get(pendingRoute)?.phase !== 'accepted') throw new Error('A prior route for this assignment/project has uncertain acceptance. Reconcile it instead of using a new routeId.');
+    if (pendingRoute && !['accepted', 'rejected'].includes(store.get(pendingRoute)?.phase)) throw new Error('A prior route for this assignment/project has uncertain acceptance. Reconcile it instead of using a new routeId.');
     if (!store.get('discovery')?.projects.some(project => project.id === projectId) || (work.project_id !== '__workspace__' && work.project_id !== projectId)) throw new Error('The project is outside this assignment’s authorized scope.');
+    const priorGoal = goalView(store, work);
+    if (priorGoal && priorGoal.projectId !== projectId) throw new Error('This request already has a goal in another project. Keep independent project outcomes separate.');
     const project = await t3.call('t3_project_read', { projectId });
     if (project.id !== projectId || project.deletedAt || project.workspaceRoot !== workspaceRoot) throw new Error('The registered project/root binding changed. Resolve the actual root before dispatch.');
     let args, name, candidate;
@@ -87,7 +212,8 @@ export class ProjectRouter {
       }
       if (!input.title?.trim() || input.title.length > 160 || input.workspaceStrategy?.type !== 'root') throw new Error('Provide a concise title and explicit root workspaceStrategy. Other workspace strategies require a separately verified route.');
       name = 't3_thread_launch';
-      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${input.title} [tot:${routeId}]`, message: `Current Tot assignment: ${workId}. Project root: ${workspaceRoot}. This is new independent work. Historical PR links and prior thread outcomes are context only, not the current assignment or shipment lineage.\n\n${message}`, ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}) };
+      if (`${input.title} [tot:${routeId}]`.length > 160) throw new Error('The title and route marker together must fit 160 characters.');
+      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${input.title} [tot:${routeId}]`, message: `Current Tot assignment: ${workId}. Project root: ${workspaceRoot}. This is new independent work. Historical PR links and prior thread outcomes are context only, not the current assignment or shipment lineage.\n\n${message}`, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
     } else {
       if (!threadId) throw new Error('An exact owner threadId is required.');
       if (intent === 'reopen') {
@@ -101,19 +227,45 @@ export class ProjectRouter {
       name = 't3_thread_send';
       args = { threadId, message, mode: 'auto', clientRequestId: `tot-route-${hash([environmentId, workId, routeId]).slice(0, 40)}` };
     }
-    const source = await t3.call('t3_thread_read', { threadId: work.thread_id, limit: 1, runLimit: 1, maxCharsPerItem: 1 });
-    if ((source.thread.activeRunId ?? source.thread.latestRunId) !== coordinatorRunId || source.thread.threadId !== work.thread_id) throw new Error('The coordinator has moved to another run. Reconcile the original request.');
+    const verifiedSource = await authority.verify();
+    const source = { thread: verifiedSource.thread };
+    if (recovery) {
+      if (candidate.thread.activeRunId || candidate.thread.pendingRequestCount || candidate.thread.settled
+        || !['completed', 'idle'].includes(candidate.thread.status)) throw new Error('The dependency owner is busy, waiting, stopped, or not terminal.');
+      const pending = await t3.call('t3_pending_request_list', { threadId });
+      if (!Array.isArray(pending.requestIds) || pending.requestIds.length) throw new Error('The dependency owner has pending or unverifiable decisions.');
+      let cursor = 0, pages = 0; const descendants = new Set([threadId]), rows = [];
+      do {
+        const page = await t3.call('t3_thread_list', { projectId, includeSubagents: true, limit: 100, cursor });
+        rows.push(...page.threads); cursor = page.nextCursor;
+        if (++pages >= 20 && cursor != null) throw new Error('Dependency child inspection is incomplete.');
+      } while (cursor != null);
+      for (let i = 0; i < rows.length; i++) for (const row of rows) if (descendants.has(row.parentThreadId)) descendants.add(row.threadId);
+      if (rows.some(row => row.threadId !== threadId && descendants.has(row.threadId) && (row.activeRunId || row.pendingRequestCount || active.has(row.status) || stopped.has(row.status)))) throw new Error('The dependency owner has active, waiting, or stopped children.');
+    }
     const modes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
     if (candidate && (!modes.includes(source.thread.runtimeMode) || !modes.includes(candidate.thread.runtimeMode) || modes.indexOf(candidate.thread.runtimeMode) > modes.indexOf(source.thread.runtimeMode))) throw new Error('The target owner would expand the coordinator’s permissions.');
     if (intent === 'new') { args.runtimeMode = source.thread.runtimeMode; args.interactionMode = source.thread.interactionMode; }
-    current();
-    store.set(key, { fingerprint, intent, projectId, assignmentWorkId, threadId, phase: 'dispatching', createdAt: new Date().toISOString() });
+    const ownerAvailable = () => {
+      if (intent !== 'reopen' && candidate && (store.get(`stop:${assignmentWorkId}`) || store.get(`stopped-run:${candidate.owner.runId}`)
+        || [...(candidate.owner.continuations ?? []), ...(candidate.owner.acceptedContinuations ?? [])].some(link => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`)))) throw new Error('The assignment owner was stopped during routing.');
+    };
+    current(); ownerAvailable();
+    store.set(key, { fingerprint, decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }), intent, projectId, assignmentWorkId, threadId, source: verifiedSource.provenance, phase: 'dispatching', createdAt: new Date().toISOString() });
     store.set(slot, key);
-    if (candidate?.thread.settled) await t3.call('t3_thread_organize', { threadId, action: 'unsettle' });
-    current();
-    const accepted = input.manualContinuation
+    let accepted, dispatchAttempted = false;
+    try {
+      if (candidate?.thread.settled) await t3.call('t3_thread_organize', { threadId, action: 'unsettle' });
+      current(); ownerAvailable();
+      dispatchAttempted = true;
+      accepted = input.manualContinuation
       ? { threadId, runId: candidate.thread.activeRunId, projectId, status: candidate.thread.status, delivery: 'observed-user-continuation' }
       : await t3.call(name, args);
+    } catch (error) {
+      store.set(key, { ...store.get(key), phase: !dispatchAttempted || error.nonAccepted === true ? 'rejected' : 'uncertain',
+        error: String(error.message).slice(0, 2000), rpcCode: error.rpcCode ?? null, observedAt: new Date().toISOString() });
+      throw error;
+    }
     if (accepted.projectId && accepted.projectId !== projectId || intent !== 'new' && accepted.threadId !== threadId || !accepted.threadId) throw new Error('T3 returned a different routing identity; reconcile the saved route.');
     // A preparing launch may not yet have a run. Retain its thread identity;
     // normal reconciliation resolves the exact run without another launch.
@@ -128,6 +280,7 @@ export class ProjectRouter {
       const workers = store.get(`workers:${workId}`, []);
       store.set(`workers:${workId}`, [...workers.filter(worker => worker.threadId !== accepted.threadId), { threadId: accepted.threadId, runId: accepted.runId, status: accepted.status ?? 'preparing', environmentId, projectId, projectTitle: project.title, title: input.title ?? candidate?.thread.title, originRunId: coordinatorRunId, routingReceipt: key }]);
       store.set(`waiting-workers:${workId}:${coordinatorRunId}`, true);
+      ensureGoal(store, workId, projectId, intent === 'continue' ? assignmentWorkId : store.get(`work-goal-correction:${workId}`) ?? workId, true);
       if (input.manualContinuation) {
         const original = workById(store, assignmentWorkId);
         const tracked = store.get(`workers:${assignmentWorkId}`, []);
@@ -135,6 +288,13 @@ export class ProjectRouter {
         store.set(`waiting-workers:${assignmentWorkId}:${original.run_id}`, true);
         store.put('work', { ...original, status: 'waiting_for_workers', result: null, error: null, updated_at: new Date().toISOString() });
         const queue = store.get('queue', []), entry = queue.find(item => item.workId === assignmentWorkId);
+        if (entry) { entry.status = 'running'; entry.completion = null; entry.blockKind = null; entry.updatedAt = new Date().toISOString(); store.set('queue', queue); }
+      }
+      if (recovery) {
+        const original = workById(store, workId);
+        store.put('work', { ...original, status: 'waiting_for_workers', result: null, error: null, updated_at: new Date().toISOString() });
+        store.set(`waiting-workers:${workId}:${original.run_id}`, true);
+        const queue = store.get('queue', []), entry = queue.find(item => item.workId === workId);
         if (entry) { entry.status = 'running'; entry.completion = null; entry.blockKind = null; entry.updatedAt = new Date().toISOString(); store.set('queue', queue); }
       }
       if (input.purpose === 'shipment') store.set(`release-required:${workId}`, true);

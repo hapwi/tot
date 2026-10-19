@@ -34,6 +34,7 @@ export class PendingInputs {
     this.store = store; this.t3 = t3; this.notify = notify;
     this.polling = null; this.responding = new Map();
     this.verified = false;
+    this.checked = new Map();
   }
   environment() { return this.t3.connection()?.environmentId; }
   targets() {
@@ -82,6 +83,12 @@ export class PendingInputs {
     // Includes terminal runs: message-mode questions can outlive the provider turn.
     for (const target of this.targets()) {
       if (this.environment() !== environmentId) return;
+      const key = `${environmentId}:${target.threadId}`;
+      const open = this.records().some(record => record.threadId === target.threadId && ['pending', 'unverified'].includes(record.status));
+      const work = this.store.all('work', 'id=?', target.workId)[0];
+      const active = work && !['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back', 'blocked'].includes(work.status);
+      if (!open && !active && Date.now() - (this.checked.get(key) ?? 0) < 120000) continue;
+      this.checked.set(key, Date.now());
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each target updates the shared question records before the next thread is listed
         const { requestIds } = await this.t3.call('t3_pending_request_list', { threadId: target.threadId });

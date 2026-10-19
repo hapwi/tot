@@ -1,0 +1,119 @@
+# Install Tot Desktop
+
+Tot 0.4.0 remains an Unreleased development candidate. Private development branch pushes can produce installable GitHub Actions artifacts without changing the version, merging to `main`, creating a tag or GitHub Release, or marking 0.4.0 shipped.
+
+## Install a private GitHub development snapshot
+
+Requires Apple Silicon, macOS 13 or newer, and [GitHub CLI](https://cli.github.com/) with your existing login and access to private `hapwi/tot`. Use `gh auth login` if needed. Never paste credentials into Tot chat. The Mac needs no checkout, Node, build tools, or T3 installation.
+
+Use the full commit SHA and successful run ID from the development delivery record. Replace both placeholders with that exact pair:
+
+```sh
+commit=FULL_40_CHARACTER_COMMIT_SHA
+run=SUCCESSFUL_WORKFLOW_RUN_ID
+gh api -H 'Accept: application/vnd.github.raw+json' \
+  "repos/hapwi/tot/contents/scripts/install.sh?ref=$commit" \
+  > "$HOME/Downloads/tot-development-install.sh" &&
+sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0 \
+  --development-run "$run" --commit "$commit"
+```
+
+The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
+
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. The package version stays `0.4.0`.
+
+The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It runs no app tests, frontend builds, lint, type checks, releases, or deployments. The artifact name is `tot-development-0.4.0-darwin-arm64-FULL_SHA-ATTEMPT`. It contains `install.sh`, the Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
+
+Artifacts are retained for 14 days, subject to repository policy and deletion. A download needs repository read and Actions read access. An expired build needs a newly successful packaging run and its exact run identity. GitHub-hosted private CI consumes the account's Actions allowance. See [private runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [artifact retention](https://docs.github.com/en/actions/tutorials/store-and-share-data), [run downloads](https://cli.github.com/manual/gh_run_download), and the [artifact API](https://docs.github.com/en/rest/actions/artifacts).
+
+These are unsigned, unnotarized development builds. Packaging and download integrity do not establish Mac launch or Gatekeeper acceptance. Application acceptance belongs to the user. The connection and remote-preview limitations below apply to GitHub builds too.
+
+## Install the private Mac review build
+
+Requires Apple Silicon, macOS 13 Ventura or newer, and access to the existing private Tailscale network. This is a native arm64 Electron app. Intel Mac and universal builds are unsupported.
+
+The private review download directory is:
+
+```text
+https://haplinux.taild451ec.ts.net/downloads/tot-0.4.0-arm64-b36c68cb/
+```
+
+The delivery record reports whether those exact files were successfully retrieved. This directory uses the existing Linux Tot HTTPS service. It is available only while that service and private Tailscale access remain available. It is not a GitHub release URL.
+
+On your Mac, download the installer and run it against that private directory:
+
+```sh
+curl --fail --show-error --proto '=https' \
+  https://haplinux.taild451ec.ts.net/downloads/tot-0.4.0-arm64-b36c68cb/install.sh \
+  --output "$HOME/Downloads/tot-install.sh"
+sh "$HOME/Downloads/tot-install.sh" --version 0.4.0 \
+  --from-url https://haplinux.taild451ec.ts.net/downloads/tot-0.4.0-arm64-b36c68cb
+```
+
+The installer downloads the platform ZIP, manifest, and checksums with normal certificate verification. It checks their version, platform, archive SHA-256, bundle identity, executable permissions, and arm64 architecture. It copies the app to `~/Applications/Tot.app` without opening it. An existing app remains untouched unless you explicitly use `--replace`. Replacement requires the matching Tot bundle identity and keeps a backup. Quit an existing Tot app yourself before replacing it.
+
+Alternatively, download these three files from that directory into one folder:
+
+- `Tot-0.4.0-darwin-arm64.zip`.
+- `Tot-0.4.0-darwin-arm64.manifest.json`.
+- `Tot-0.4.0-darwin-arm64.sha256`.
+
+Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of `--from-url`. You can also verify the files with `shasum -a 256 -c Tot-0.4.0-darwin-arm64.sha256`, extract the ZIP in Finder, and move `Tot.app` into Applications yourself. Preserve an unrelated existing app with the same name.
+
+## Connect the Mac to your existing Tot
+
+Open Tot from Finder. On first launch, confirm `https://haplinux.taild451ec.ts.net` in the connection window. Keep Tailscale connected on your Mac. The Linux service retains the same conversation, history, data, coordinator, and T3 authorization. You do not install Node, T3, or another Tot service on the Mac.
+
+Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts an exact HTTPS origin without credentials, a path, query, or fragment. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.json`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
+
+A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check Tailscale and the Linux service. The client never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
+
+Native project previews run on the Mac. Linux `127.0.0.1` and `::1` listeners are unavailable from this client. Discovery retains the `tot-project-previews-v1` service-host identity and disables those automatic choices for remote clients. Enter an already reachable authorized private preview URL when one exists. No address rewriting, forwarding, proxy, or port exposure is provided. Files and Changes remain views of the authorized Linux checkout.
+
+## Signing and Mac validation limits
+
+These review and development bundles have no Tot Developer ID signature or Apple notarization. No user Mac launch, installation, or Gatekeeper acceptance has been observed. An upstream runtime signature is not a signature of the complete renamed Tot app. The Linux-produced private review bundle also lacks framework ASAR integrity-digest enforcement because `codesign` is unavailable on Linux. Packaging on a GitHub Mac runner does not establish launch or distribution-signature acceptance.
+
+If macOS blocks the app, retain the exact message. Follow [Apple's app opening guidance](https://support.apple.com/en-us/102445). This build does not require or provide a security bypass. A damaged or invalid-signature error may require a Mac build/signing environment. Do not disable Gatekeeper or change system security settings to make the build run.
+
+## Download from a private GitHub release after publication
+
+These commands become usable only after separately authorized release asset publication. They do not select development artifacts and do not work for the current unreleased 0.4.0 candidate. No release is created by the installer.
+
+Use GitHub CLI's existing login for an account with access to the private `hapwi/tot` repository. If login is missing, use its supported `gh auth login` flow. The installer never embeds tokens or requests credentials in chat. See [GitHub CLI login](https://cli.github.com/manual/gh_auth_login) and [release downloads](https://cli.github.com/manual/gh_release_download).
+
+The future release must contain the installer as `install.sh` alongside each target's assets. For a published version, download that installer first and run it:
+
+```sh
+gh release download v0.4.0 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.4.0
+```
+
+The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.
+
+## Preserve the existing Linux installation
+
+The current checkout-based Linux commands remain:
+
+```sh
+npm run build
+npm run desktop:build
+npm run desktop:install
+```
+
+The Linux shell uses its existing loopback service and managed per-user systemd setup. It requires the complete checkout and Node 24+. The installer does not start or restart that service. Existing data, settings, and profiles remain in their existing locations.
+
+The prebuilt GitHub installer also supports Linux x64. Run it from a complete matching Tot checkout with its dependencies and built frontend already present. It uses the downloaded prebuilt shell with the existing managed installer. It does not bootstrap a coordinator from a standalone Linux archive. Current Mac delivery does not publish or supply a new Linux release asset.
+
+## Package assets locally
+
+Use the installed packager 20.3.0 and Electron 44.4.5:
+
+```sh
+npm run desktop:build:mac
+npm run desktop:build
+```
+
+Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.
+
+The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies only the desktop shell, icon, licenses, and Electron runtime. Service state, environment files, profiles, and checkout contents do not belong in these assets.

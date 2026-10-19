@@ -1,0 +1,35 @@
+const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
+export const workById = (store, id) => store.all('work', 'id=?', id)[0];
+
+export function coordinatorSource(store, t3, { workId, coordinatorRunId, sourceWorkId = workId }) {
+  const environmentId = t3.connection()?.environmentId;
+  const target = workById(store, workId), source = workById(store, sourceWorkId);
+  const assertCurrent = () => {
+    const now = workById(store, sourceWorkId), original = workById(store, workId);
+    if (!environmentId || t3.connection()?.environmentId !== environmentId || !now || !original
+      || store.get(`work-environment:${workId}`) !== environmentId || store.get(`work-environment:${sourceWorkId}`) !== environmentId
+      || now.run_id !== coordinatorRunId || !active.has(now.status) || store.get(`stop:${sourceWorkId}`) || store.get(`stop:${workId}`)
+      || store.get(`stopped-run:${coordinatorRunId}`) || original.thread_id !== now.thread_id || original.coordinator_id !== now.coordinator_id
+      || store.all('coordinators', 'id=?', now.coordinator_id)[0]?.thread_id !== now.thread_id) throw new Error('This request has no current coordinator source in the authorized environment.');
+    if (sourceWorkId !== workId && !['blocked', 'waiting_for_workers'].includes(original.status)) throw new Error('Only an unfinished blocked dependency assignment can use a separate coordinator source.');
+  };
+  assertCurrent();
+  const verify = async () => {
+    const data = await t3.call('t3_thread_read', { threadId: source.thread_id, limit: 1, runLimit: 1, maxCharsPerItem: 1 });
+    assertCurrent();
+    if (data.thread.projectId !== store.all('coordinators', 'id=?', source.coordinator_id)[0]?.project_id || data.thread.threadId !== source.thread_id || data.thread.activeRunId !== coordinatorRunId) throw new Error('The coordinator source is no longer the live run.');
+    let provenance = { workId: sourceWorkId, threadId: source.thread_id, runId: coordinatorRunId };
+    if (sourceWorkId !== workId) {
+      if (!source.message_id) throw new Error('The current source has no accepted message identity.');
+      const itemId = `turn-item:message:${encodeURIComponent(source.message_id)}`;
+      const page = await t3.call('t3_thread_read', { threadId: source.thread_id, itemId, limit: 1, runLimit: 1, maxCharsPerItem: 1 });
+      const item = page.items?.find(item => item.itemId === itemId);
+      assertCurrent();
+      if (page.thread.activeRunId !== coordinatorRunId || !item || item.runId !== coordinatorRunId || item.messageId !== source.message_id
+        || item.sourceThreadId !== source.thread_id || item.visibility !== 'local' || item.type !== 'user_message') throw new Error('The current source message/run provenance could not be verified.');
+      provenance = { ...provenance, messageId: source.message_id, itemId };
+    }
+    return { thread: data.thread, provenance };
+  };
+  return { target, source, environmentId, assertCurrent, verify };
+}

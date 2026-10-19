@@ -1,10 +1,11 @@
 import { ResourceImage } from '@/hooks/use-resource-url'
 // Adapted from T3 Code AgentElapsed and ProviderSubagentBar,
 // MIT, revision 13aa882c22d584de5388dfce3b3ca413387ba059. See vendor/t3/LICENSE.
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { FolderIcon } from 'lucide-react'
 import { terminalStatuses, type Project } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { useNow } from '@/state/clock'
 
 export function ProjectFavicon({ project, className = 'size-5' }: { project?: Project; className?: string }) {
   const [failed, setFailed] = useState(false)
@@ -13,20 +14,21 @@ export function ProjectFavicon({ project, className = 'size-5' }: { project?: Pr
     : <FolderIcon aria-hidden className={cn('shrink-0 text-muted-foreground', className)} />
 }
 
-// T3's DOM-only timer keeps second-by-second time out of transcript renders.
+function elapsedLabel(startedAt: string | null | undefined, end: number) {
+  const seconds = Math.max(0, Math.floor((end - Date.parse(startedAt ?? '')) / 1000))
+  if (!Number.isFinite(seconds)) return ''
+  return seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s` : `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}m`
+}
+
+const elapsedClass = 'shrink-0 text-xs text-muted-foreground tabular-nums'
+
+/** Reads the shared clock, so only mounted running rows tick and one timer serves them all. */
+function LiveElapsed({ startedAt }: { startedAt?: string | null }) {
+  const now = useNow(1000)
+  return <span aria-hidden className={elapsedClass}>{elapsedLabel(startedAt, now)}</span>
+}
+
 export function AgentElapsed({ status, startedAt, completedAt }: { status: string; startedAt?: string | null; completedAt?: string | null }) {
-  const label = useRef<HTMLSpanElement>(null)
-  const settled = terminalStatuses.has(status)
-  useLayoutEffect(() => {
-    const update = () => {
-      const start = Date.parse(startedAt ?? ''), end = settled ? Date.parse(completedAt ?? '') : Date.now()
-      const seconds = Math.max(0, Math.floor((end - start) / 1000))
-      if (label.current) label.current.textContent = !Number.isFinite(seconds) ? '' : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s` : `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}m`
-    }
-    update()
-    if (settled) return
-    const timer = setInterval(update, 1000)
-    return () => clearInterval(timer)
-  }, [startedAt, completedAt, settled])
-  return <span ref={label} aria-hidden className="shrink-0 text-xs text-muted-foreground tabular-nums" />
+  if (!terminalStatuses.has(status)) return <LiveElapsed startedAt={startedAt} />
+  return <span aria-hidden className={elapsedClass}>{elapsedLabel(startedAt, Date.parse(completedAt ?? ''))}</span>
 }

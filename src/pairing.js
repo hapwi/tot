@@ -5,13 +5,14 @@ import { join } from 'node:path';
 
 export const PAIRING_SCOPES = ['read', 'chat:write', 'settings:write', 'agents:operate', 'approvals:answer', 't3:connect', 'work:manage'];
 const writes = {
+  '/api/workbench/client': 'chat:write', '/api/workbench/action/check': 'chat:write', '/api/workbench/action/ack': 'chat:write',
   '/api/message': 'chat:write', '/api/steer': 'chat:write', '/api/photos': 'chat:write', '/api/photo/discard': 'chat:write',
   '/api/preferences': 'settings:write', '/api/selection': 'settings:write', '/api/hapstack/check': 'settings:write',
   '/api/interrupt': 'agents:operate', '/api/agent/stop': 'agents:operate', '/api/agent/resume': 'agents:operate',
   '/api/pending-input/answer': 'approvals:answer', '/api/connect': 't3:connect', '/api/discover': 't3:connect',
   '/api/reconcile': 'work:manage', '/api/work/reference': 'work:manage', '/api/releases/receipt': 'work:manage',
 };
-const reads = new Set(['/api/memory/export', '/api/workbench/capabilities', '/api/workbench/files', '/api/workbench/file', '/api/workbench/content', '/api/workbench/changes', '/api/state', '/api/events', '/api/pending-input', '/api/routines', '/api/media', '/api/artifact', '/api/photo', '/api/project-icon', '/api/agents', '/api/agent', '/api/overview', '/api/memory']);
+const reads = new Set(['/api/workbench/action', '/api/workbench/actions', '/api/workbench/thread', '/api/workbench/changelogs', '/api/workbench/targets', '/api/coordinator/activity', '/api/memory/export', '/api/workbench/capabilities', '/api/workbench/files', '/api/workbench/file', '/api/workbench/content', '/api/workbench/changes', '/api/state', '/api/events', '/api/pending-input', '/api/routines', '/api/media', '/api/artifact', '/api/photo', '/api/project-icon', '/api/agents', '/api/agent', '/api/memory']);
 const digest = value => createHash('sha256').update(value).digest('hex');
 const secret = () => randomBytes(32).toString('base64url');
 const reject = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -76,8 +77,8 @@ export class Pairing {
     res.setHeader('access-control-expose-headers', 'X-Tot-Instance'); res.setHeader('x-tot-instance', this.instanceId);
     if (req.method === 'OPTIONS') {
       const headers = (req.headers['access-control-request-headers'] ?? '').toLowerCase().split(',').map(value => value.trim()).filter(Boolean);
-      if (!['GET', 'POST'].includes(req.headers['access-control-request-method']) || headers.some(header => !['authorization', 'content-type', 'x-tot-instance', 'x-tot-request', 'x-tot-file-name'].includes(header))) reject(403, 'Preflight rejected.');
-      res.writeHead(204, { 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'Authorization, Content-Type, X-Tot-Instance, X-Tot-Request, X-Tot-File-Name' }); res.end(); return null;
+      if (!['GET', 'POST'].includes(req.headers['access-control-request-method']) || headers.some(header => !['authorization', 'content-type', 'x-tot-instance', 'x-tot-request', 'x-tot-file-name', 'x-tot-client'].includes(header))) reject(403, 'Preflight rejected.');
+      res.writeHead(204, { 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'Authorization, Content-Type, X-Tot-Instance, X-Tot-Request, X-Tot-File-Name, X-Tot-Client' }); res.end(); return null;
     }
     if (req.headers['x-tot-instance'] !== this.instanceId) reject(401, 'Wrong Tot instance.');
     if ([...url.searchParams.keys()].some(key => /token|credential|code|secret/i.test(key))) reject(400, 'Credentials must not appear in URLs.');

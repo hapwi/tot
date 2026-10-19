@@ -2,6 +2,8 @@ import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { CheckIcon, ChevronDownIcon, StarIcon } from 'lucide-react'
 
 import { post, providerName, type Provider, type TotState } from '@/lib/api'
+import { useMeta } from '@/state/selectors'
+import type { Meta } from '@/state/tot-store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
@@ -44,7 +46,6 @@ function score(entry: Entry, query: string): number | null {
 }
 
 type ModelPickerProps = {
-  state: TotState
   onError: (message: string) => void
   onChanged: () => void
   locked?: string | null
@@ -53,7 +54,7 @@ type ModelPickerProps = {
   id?: string
 }
 
-function modelPickerSources(state: TotState, railProvider: string | null) {
+function modelPickerSources(state: Pick<Meta, 'discovery' | 'selection'>, railProvider: string | null) {
   const providers = state.discovery?.providers ?? []
   const selection = state.selection
   const ready = providers.filter(isReady)
@@ -122,8 +123,9 @@ function ModelPickerResults({ results, shownProviderId, favoriteEntries, shownPr
   )
 }
 
-export function ModelPicker({ state, onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
+export function ModelPicker({ onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
   const { saved } = usePreferences()
+  const state = useMeta()
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [favoriting, setFavoriting] = useState(false)

@@ -1,7 +1,6 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icons = {
-  overview: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
   project: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"/>',
   settings: '<path d="m9 3-1 3-3 1 1 3-2 2 2 2-1 3 3 1 1 3h6l1-3 3-1-1-3 2-2-2-2 1-3-3-1-1-3Z"/><circle cx="12" cy="12" r="3"/>',
   send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
@@ -10,11 +9,10 @@ const icons = {
   check: '<path d="m5 12 4 4L19 6"/>',
 };
 const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
-$('#overview-button').innerHTML = icon('overview'); $('#project-button').innerHTML = icon('project'); $('#settings-button').innerHTML = icon('settings');
+$('#project-button').innerHTML = icon('project'); $('#settings-button').innerHTML = icon('settings');
 const colors = { blue: '#315fdc', violet: '#8057c9', green: '#27836e', rose: '#c24e7b' };
-let state; let view = 'chat'; let overviewData = null; let overviewLoading = false; let noticeTimer; let loadingState = false;
+let state; let noticeTimer; let loadingState = false;
 let draft = localStorage.getItem('tot:draft') ?? ''; let requestId = localStorage.getItem('tot:requestId') ?? crypto.randomUUID();
-let lastInteraction = Date.now(); let idleTimer;
 const prefs = () => ({ appearance: 'orbit', color: 'blue', motion: true, nickname: 'Tot', hapstack: true, ...(state?.preferences ?? {}) });
 const name = () => prefs().nickname || 'Tot';
 const avatarAssets = { orbit: '/assets/tot-knot.png', pebble: '/assets/tot-pebble.png', bloom: '/assets/tot-loop.png' };
@@ -131,38 +129,20 @@ function projectKnowledge() {
   $('#project-content').innerHTML = selection ? `<h3>${esc(selection.projectTitle)}</h3><p class="help">Knowledge is scoped to this project and carried into new model sessions. The full conversation remains saved locally.</p><div class="prose">${knowledge ? markdown(knowledge.text) : '<p>Project knowledge will appear here as you work with Tot.</p>'}</div><h3>Goals & assignments</h3>${state.work.filter(w => w.project_id === selection.projectId).map(w => `<div class="goal-row"><span>${esc(w.request.slice(0, 180))}</span><small>${esc(w.status)}</small>${workLink(w.thread_id)}</div>`).join('') || '<p class="help">Your first assignment starts a retained work record.</p>'}` : '<p>Choose a project to start building shared knowledge.</p>';
   $('#project').showModal();
 }
-async function openOverview(refresh = false) {
-  if (!state?.selection) return;
-  view = 'overview'; render();
-  if (overviewLoading) return;
-  overviewLoading = true;
-  try { overviewData = await api('/api/overview' + (refresh ? '?refresh=1' : '')); }
-  catch (e) { notice(e.message); }
-  finally { overviewLoading = false; if (view === 'overview') render(); }
-}
-function overview() {
-  const d = overviewData;
-  $('#main').innerHTML = `<section class="overview-shell"><div class="overview-heading"><div><span class="view-label">Across your T3 workspace</span><h1>The work at a glance.</h1><p>${d ? `Updated ${relative(d.checkedAt).toLowerCase()}` : 'Reading the live T3 workspace…'}</p></div><button id="return-chat" class="secondary">${icon('chat')} Back to conversation</button></div>${d ? `<div class="overview-stats"><div><strong>${d.running}</strong><span>Threads active</span></div><div><strong>${d.waiting}</strong><span>Waiting for input</span></div><div><strong>${d.projects.filter(p => p.changes > 0).length}</strong><span>Projects with local changes</span></div></div><div class="overview-section-heading"><h2>Projects</h2><button class="text-button" id="refresh-overview">Refresh</button></div><div class="project-list">${d.projects.map(p => `<details class="project-overview"><summary><span class="project-symbol">${icon('project')}</span><span class="project-name">${esc(p.title)}<small>${p.error ? 'T3 data unavailable' : `${p.running} active · ${p.waiting} waiting`}</small></span><span class="change-count">${p.changes == null ? 'Changes unknown' : p.changes ? `${p.changes} changed files` : 'Working tree clean'}</span><span class="pr-count">${p.prs.length} linked PR${p.prs.length === 1 ? '' : 's'}</span><span>⌄</span></summary><div class="project-overview-details">${p.error || p.gitError ? `<p class="error-text">${esc(p.error ?? p.gitError)}</p>` : ''}<code>${esc(p.workspaceRoot)}</code>${p.prs.map(pr => `<a class="pr-link" href="${esc(safeLink(pr.url))}" target="_blank" rel="noopener">PR #${esc(pr.number)} ${icon('arrow')}</a>`).join('')}${p.threads.map(t => `<div class="thread-row"><a href="t3-thread://v1/${esc(t.id)}">${esc(t.title)}</a><span class="status ${t.status === 'running' ? 'ready' : ''}">${esc(t.status)}</span></div>`).join('') || '<p class="help">No active T3 threads.</p>'}</div></details>`).join('')}</div><h2 class="goals-heading">Goals with Tot</h2>${d.goals.length ? d.goals.slice(0, 20).map(g => `<div class="goal-row"><span>${esc(g.request.slice(0, 160))}</span><small>${esc(g.status)}</small>${workLink(g.threadId)}</div>`).join('') : '<p class="help">Goals and unfinished work will stay here as you assign them.</p>'}<p class="overview-limit">${esc(d.limits)} This view reads metadata without starting a model turn.</p>` : '<div class="loading-line"><span class="work-dot"></span> Reading projects and activity from T3…</div>'}</section>`;
-  $('#return-chat').onclick = () => { view = 'chat'; lastInteraction = Date.now(); scheduleIdle(); render(); };
-  $('#refresh-overview')?.addEventListener('click', () => openOverview(true));
-}
 function render() {
   if (!state) return;
   const focus = document.activeElement?.id; const start = $('#message')?.selectionStart; const end = $('#message')?.selectionEnd;
   const openWork = [...document.querySelectorAll('.work-card[open]')].map(e => e.id);
   const previous = $('#conversation'); const scroll = previous?.scrollTop ?? 0; const atBottom = !previous || previous.scrollHeight - previous.scrollTop - previous.clientHeight < 80;
-  brand(); if (!state.selection) onboarding(); else if (view === 'overview') overview(); else chat();
+  brand(); if (!state.selection) onboarding(); else chat();
   for (const id of openWork) if (document.getElementById(id)) document.getElementById(id).open = true;
   if (focus === 'message' && $('#message')) { $('#message').focus({ preventScroll: true }); $('#message').setSelectionRange(start, end); }
   if ($('#conversation')) $('#conversation').scrollTop = atBottom ? $('#conversation').scrollHeight : scroll;
 }
 async function refresh() { if (loadingState) return; loadingState = true; try { state = await api('/api/state'); render(); } finally { loadingState = false; } }
-function scheduleIdle() { clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (state?.selection && view === 'chat' && Date.now() - lastInteraction >= 900000 && !document.querySelector('dialog[open]')) void openOverview(); }, Math.max(1, 900000 - (Date.now() - lastInteraction))); }
-for (const event of ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart']) document.addEventListener(event, () => { lastInteraction = Date.now(); scheduleIdle(); }, { passive: true });
-$('#overview-button').onclick = () => view === 'overview' ? (view = 'chat', render()) : action(() => openOverview());
 $('#settings-button').onclick = settings;
 $('#project-button').onclick = projectKnowledge;
 document.querySelectorAll('.close-dialog').forEach(button => { button.onclick = () => button.closest('dialog').close(); });
 const events = new EventSource('/api/events'); events.addEventListener('change', () => action(refresh)); events.addEventListener('open', () => action(refresh));
-await action(refresh); scheduleIdle();
+await action(refresh);
 const params = new URLSearchParams(location.search); if (params.has('connectionError')) notice(params.get('connectionError')); history.replaceState(null, '', '/');

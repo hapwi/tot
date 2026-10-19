@@ -1,0 +1,146 @@
+import { useRef, useSyncExternalStore } from 'react'
+
+import type { Agent, ChatMessage, Project, Selection, Work } from '@/lib/api'
+import { hasLiveExecution, isAgentExecuting, isTotWorking } from '../../../src/work-execution'
+import { orderAgents } from '../../../src/agent-order'
+import { setupStage, type SetupStage } from '@/lib/setup-stage'
+import { arrayElementsEqual, shallowEqual } from '@/state/share'
+import { useTotStore, type AgentsData, type Meta, type TotClientState } from '@/state/tot-store'
+
+/**
+ * Subscribes to one derived slice. The slice keeps its identity while `isEqual` holds, so the
+ * component renders only when what it reads changed.
+ */
+export function useStoreSelector<T>(selector: (state: TotClientState) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {
+  const store = useTotStore()
+  const cache = useRef<{ state: TotClientState; selector: (state: TotClientState) => T; value: T } | null>(null)
+  const getSnapshot = () => {
+    const state = store.getState()
+    const cached = cache.current
+    if (cached && cached.state === state && cached.selector === selector) return cached.value
+    const value = selector(state)
+    const kept = cached && isEqual(cached.value, value) ? cached.value : value
+    cache.current = { state, selector, value: kept }
+    return kept
+  }
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot)
+}
+
+const NO_AGENTS: Agent[] = []
+
+export const useLoaded = () => useStoreSelector(state => state.loaded)
+export const useStateError = () => useStoreSelector(state => state.error)
+export const useLive = () => useStoreSelector(state => state.live)
+export const useConnected = () => useStoreSelector(state => state.connected)
+/** Setup, connection, model and discovery facts. Unchanged while messages stream. */
+export const useMeta = (): Meta => useStoreSelector(state => state.meta!)
+export const useSelection = (): Selection | null => useStoreSelector(state => state.meta?.selection ?? null)
+export const useDiscoveryProjects = (): Project[] => useStoreSelector(state => state.meta?.discovery?.projects ?? NO_PROJECTS)
+const NO_PROJECTS: Project[] = []
+export const useSavedPreferences = () => useStoreSelector(state => state.meta?.preferences)
+
+export const useMessageIds = () => useStoreSelector(state => state.messageIds)
+export const useMessage = (id: string) => useStoreSelector(state => state.messageById.get(id))
+/** The messages behind a row, kept as the same array while none of them changed. */
+export function useMessages(ids: readonly string[]): ChatMessage[] {
+  return useStoreSelector(state => ids.flatMap(id => state.messageById.get(id) ?? []), arrayElementsEqual)
+}
+/** The user message that opened a work item: a request's durable id is its work id. */
+export const useRequestMessage = (workId: string | null | undefined) => useStoreSelector(state => {
+  const message = workId ? state.messageById.get(workId) : undefined
+  return message && message.role === 'user' ? message : undefined
+})
+
+export const useWorkList = () => useStoreSelector(state => state.work)
+export const useWork = (id: string | null | undefined) => useStoreSelector(state => id ? state.workById.get(id) : undefined)
+export const useHasActiveWork = () => useStoreSelector(state => state.work.some(hasLiveExecution))
+export const useWorkSignature = () => useStoreSelector(state => state.workSignature)
+export const usePendingInputs = () => useStoreSelector(state => state.pendingInputs)
+export const usePullRequests = () => useStoreSelector(state => state.pullRequests)
+export const useReleases = () => useStoreSelector(state => state.releases)
+export const useKnowledge = () => useStoreSelector(state => state.knowledge)
+
+export const useAgentsData = (): AgentsData | null => useStoreSelector(state => state.agents)
+export const useAgentsError = () => useStoreSelector(state => state.agentsError)
+/** Running and paused agents together, in the order T3 reports them. */
+export const useAgentList = (): Agent[] => useStoreSelector(state => state.agents ? [...state.agents.agents, ...state.agents.paused] : NO_AGENTS, arrayElementsEqual)
+
+/** The facts that decide whether the app is showing setup or the conversation. */
+export function useShellFrame() {
+  return useStoreSelector(state => {
+    const stage: SetupStage = state.meta ? setupStage({ ...state.meta, connection: state.connected ? state.meta.connection : null }) : 'connect'
+    const activeWork = state.work.find(hasLiveExecution)
+    const latestWork = activeWork ?? state.work.find(work => !TERMINAL.has(work.status) || (work.error && !work.result))
+    return {
+      stage,
+      showWelcome: stage !== 'ready' || state.messageIds.length === 0,
+      blocked: stage === 'connect' ? 'Connect T3 to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null,
+      activeWork,
+      latestWork,
+    }
+  }, shallowEqual)
+}
+const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
+
+/** One value drives both the header companion and the chat's working line. */
+export const useTotWorking = () => useStoreSelector(state => state.connected && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
+
+/** What the composer needs from the store, as primitives: nothing in a streaming reply touches it. */
+export function useComposerGate() {
+  return useStoreSelector(state => {
+    const frame = state.meta ? setupStage({ ...state.meta, connection: state.connected ? state.meta.connection : null }) : 'connect'
+    const activeWork = state.work.find(hasLiveExecution)
+    const agent = state.agents?.agents.find(item => item.ownedByTot && item.runId)
+    return {
+      blocked: frame === 'connect' ? 'Connect T3 to start…' : frame === 'discover' ? 'Waiting for T3 discovery…' : frame === 'model' ? 'Choose a lead model to start…' : null,
+      activeWorkId: activeWork?.id ?? null,
+      activeRunId: activeWork?.run_id ?? null,
+      agentThreadId: agent?.threadId ?? null,
+      agentRunId: agent?.runId ?? null,
+      reconcile: Boolean(activeWork) || state.work.some(work => work.error && !work.result),
+      modelId: state.meta?.selection?.modelId,
+    }
+  }, shallowEqual)
+}
+
+export type AgentsSummary = {
+  count: number
+  /** Running agents (not paused). */
+  live: number
+  /** Distinct provider drivers in dock order, comma-joined so the summary compares shallowly. */
+  providers: string
+  questions: number
+  /** The first open pending question tied to a listed agent. */
+  questionKey: string | null
+  questionTitle: string | null
+}
+
+/**
+ * What the collapsed agent bar shows. A question comes from `Agent.attention` when the service
+ * reports it, and otherwise from open pending inputs that share an agent's thread. There is no
+ * approval attention: approvals stay in T3.
+ */
+export function useAgentsSummary(): AgentsSummary {
+  return useStoreSelector(state => {
+    const list = state.agents ? [...state.agents.agents, ...state.agents.paused] : NO_AGENTS
+    const ordered = orderAgents(list)
+    const asked = state.pendingInputs.filter(input => input.requestId)
+    let questions = 0
+    let questionKey: string | null = null
+    let questionTitle: string | null = null
+    for (const agent of ordered) {
+      const pending = asked.find(input => input.threadId === agent.threadId)
+      const attention = agent.attention ?? (pending ? 'question' : null)
+      if (attention === 'question') {
+        questions++
+        if (!questionKey) { questionKey = (pending ?? asked[0])?.key ?? null; questionTitle = agent.title }
+      }
+    }
+    return {
+      count: ordered.length,
+      live: ordered.filter(agent => isAgentExecuting(agent)).length,
+      providers: [...new Set(ordered.map(agent => agent.driverKind ?? 'unknown'))].join(','),
+      questions, questionKey, questionTitle,
+    }
+  }, shallowEqual)
+}

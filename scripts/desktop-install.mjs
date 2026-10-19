@@ -6,7 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { prepareDesktopService } from './desktop-service.mjs';
 
 export async function installDesktop({ root = resolve(import.meta.dirname, '..'), home = homedir(), environment = process.env, node = process.execPath, run, readProcess, platform = process.platform } = {}) {
-  const artifact = JSON.parse(await readFile(join(root, 'out/desktop-artifact.json')));
+  if (platform !== 'linux') throw new Error('This installer provisions the Linux service. On Apple Silicon use scripts/install.sh or copy the prebuilt Tot.app into Applications.');
+  const artifact = JSON.parse(await readFile(environment.TOT_DESKTOP_ARTIFACT ?? join(root, 'out/desktop-artifact.json')));
+  if (artifact.platform && (artifact.platform !== 'linux' || artifact.arch !== 'x64')) throw new Error('The Linux installer requires a Linux x64 artifact.');
   await access(join(artifact.path, 'tot'));
   const data = environment.XDG_DATA_HOME ?? join(home, '.local/share');
   const base = join(data, 'tot-desktop');

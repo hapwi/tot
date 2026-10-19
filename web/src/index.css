@@ -5,10 +5,47 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Type tokens. Work-area and chrome text uses text-ui; chat prose uses text-body. */
+@theme {
+  --text-ui-2xs: 0.6875rem;
+  --text-ui-2xs--line-height: 1rem;
+  --text-ui-xs: 0.75rem;
+  --text-ui-xs--line-height: 1rem;
+  --text-ui: 0.8125rem;
+  --text-ui--line-height: 1.25rem;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.5rem;
+}
+
+/* One keyboard focus ring for every control; the inset form is for rows inside a scrolling list. */
+@utility focus-ring {
+  outline: none;
+  &:focus-visible { @apply ring-2 ring-ring/60; }
+}
+@utility focus-ring-inset {
+  outline: none;
+  &:focus-visible { @apply ring-2 ring-inset ring-ring/60; }
+}
+
 /* T3 ComposerSurface/ChatComposer proportions (MIT, vendor/t3/LICENSE).
    Opaque surfaces intentionally replace native glass: images/text outside the rounded
    silhouette must never be covered by a rectangular blur or fade. */
-.tot-composer-shell { --tot-composer-surface: var(--card); }
+.tot-composer-dock {
+  /* Include the dock's safe-area padding in its limit when the visual viewport shrinks. */
+  max-height: calc(100% - var(--tot-header-reserve) - var(--tot-safe-top));
+}
+.tot-composer-shell {
+  --tot-composer-surface: var(--card);
+  /* The whole dock (questions, notices, agent bar, composer) stays below the floating header. Panels
+     above the composer shrink and scroll inside themselves; the composer never gives up height. */
+  max-height: calc(var(--tot-viewport-height, 100dvh) - var(--tot-header-reserve) - var(--tot-safe-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+.tot-agent-dot[data-motion="on"] { animation: tot-agent-pulse 2s ease-in-out infinite; }
+@keyframes tot-agent-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .tot-agent-dot[data-motion="on"] { animation: none; } }
 .tot-composer-form { position: relative; }
 .tot-composer-main[data-slot="input-group"] {
   background: var(--tot-composer-surface);
@@ -166,6 +203,8 @@
   :root {
     --tot-safe-top: max(0px, calc(env(safe-area-inset-top, 0px) - var(--tot-viewport-top, 0px)));
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
+    /* Room the floating header keeps at the top of the viewport. */
+    --tot-header-reserve: 4.75rem;
   }
   :root[data-keyboard] { --tot-safe-bottom: 0px; }
 }
@@ -351,6 +390,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tot-companion * { animation: none !important; transition: none !important; }
+}
+
+/* Radix supplies the collision/keyboard-aware available space; one phone picker scrolls
+   within it rather than opening a second pane outside the screen. */
+.tot-add-picker {
+  width: min(22rem, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem));
+  max-width: var(--radix-popover-content-available-width);
+  max-height: min(var(--radix-popover-content-available-height), calc(var(--tot-viewport-height, 100dvh) - var(--tot-safe-top) - var(--tot-safe-bottom) - 1rem));
 }
 
 /* Workbench: the work area beside (or over) the conversation. */

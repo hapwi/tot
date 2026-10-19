@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react'
 
-import { post, relativeTime, type HapstackInfo, type Preferences, type Theme, type TotState } from '@/lib/api'
+import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from '@/lib/api'
+import { useHasActiveWork, useMeta } from '@/state/selectors'
+import type { Meta } from '@/state/tot-store'
 import { appearances, colors, companionArt, companionColors } from '@/lib/companion'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -32,13 +34,13 @@ type SettingsDialogProps = {
   onOpenChange: (open: boolean) => void
   tab: SettingsTab
   onTabChange: (tab: SettingsTab) => void
-  state: TotState
-  activeWork: boolean
   onError: (message: string) => void
   refresh: () => Promise<void>
 }
 
-export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, activeWork, onError, refresh }: SettingsDialogProps) {
+export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, refresh }: SettingsDialogProps) {
+  const state = useMeta()
+  const activeWork = useHasActiveWork()
   const { saved, setPreview } = usePreferences()
   // The draft is captured when the dialog opens, so later saved-state refreshes
   // never overwrite choices the user has not saved yet.
@@ -118,7 +120,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor="settings-model">Lead model</FieldLabel>
-                <ModelPicker id="settings-model" state={state} onError={onError} onChanged={() => void refresh()} size="default" className="w-full" locked={activeWork ? 'Finish or reconcile the current work first.' : null} />
+                <ModelPicker id="settings-model" onError={onError} onChanged={() => void refresh()} size="default" className="w-full" locked={activeWork ? 'Finish or reconcile the current work first.' : null} />
                 <FieldDescription>
                   {activeWork
                     ? 'Finish or reconcile the current work before changing the model.'
@@ -166,7 +168,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
   )
 }
 
-function ConnectionSummary({ state }: { state: TotState }) {
+function ConnectionSummary({ state }: { state: Meta }) {
   const c = state.connection
   if (!c) return <Alert><AlertDescription>T3 is not connected.</AlertDescription></Alert>
   const expired = c.expiresAt < Date.now()

@@ -47,7 +47,7 @@ export async function prepareDesktopService({ root, home, environment = process.
   const file = parseEnv(await optionalFile(envFile) ?? '');
   const config = effective(environment, file, root, home);
   const origin = serviceOrigin(environment.TOT_DESKTOP_SERVICE ?? `http://127.0.0.1:${config.port}`);
-  if (new URL(origin).hostname === '[::1]' || Number(new URL(origin).port || 80) !== config.port) throw new Error('TOT_DESKTOP_SERVICE must match this checkout service port on 127.0.0.1 or localhost. The service binds IPv4 loopback; no listener configuration was changed.');
+  if (new URL(origin).protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(new URL(origin).hostname) || Number(new URL(origin).port || 80) !== config.port) throw new Error('TOT_DESKTOP_SERVICE must match this checkout service port on 127.0.0.1 or localhost. The service binds IPv4 loopback; no listener configuration was changed.');
   const configHome = environment.XDG_CONFIG_HOME ?? join(home, '.config');
   const unitPath = join(configHome, 'systemd/user', unit);
   const assigned = ['HOME', 'PATH', ...settings.filter(key => environment[key] !== undefined)];

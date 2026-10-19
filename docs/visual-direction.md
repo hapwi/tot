@@ -3,14 +3,14 @@
 The conversation is a quiet working relationship, with compact evidence of actual T3 work. Avoid a corporate dashboard, org chart or workflow authoring canvas. Use cool paper `#f7f9fc`, white `#ffffff`, slate ink `#24324b`, muted slate `#748198`, cobalt `#315fdc`, and fine dividers `#e2e7f0`. The rebuilt chat uses locally bundled Geist, replacing the early Aptos/Segoe UI/system font stack. Align conversation text left, keep the conversation column near 800 pixels, and put secondary controls at the top right. Center only the initial welcome/onboarding moment.
 
 ```
-Tot / head developer                          overview  project  settings
+Tot / head developer                                    project  settings
                           selected project / connection
                           continuing conversation
                           compact expandable T3 work
                           message composer
 ```
 
-The manual or idle overview replaces the conversation temporarily; it does not become the default landing surface after setup. Settings are an accessible modal with model/project, Hapstack and companion customization. Reduced motion is respected. The first vector cartoon planet was rejected by the user and replaced with generated high-resolution transparent artwork. The generated source PNG is the still used for the icon/favicon; CSS adds gentle motion to the same image in-app. Appearance IDs remain stable internally for saved preferences: orbit → Knot, pebble → Pebble, bloom → Loop. No third-party AI logo is copied.
+Settings are an accessible modal with model/project, Hapstack and companion customization. Reduced motion is respected. The first vector cartoon planet was rejected by the user and replaced with generated high-resolution transparent artwork. The generated source PNG is the still used for the icon/favicon; CSS adds gentle motion to the same image in-app. Appearance IDs remain stable internally for saved preferences: orbit → Knot, pebble → Pebble, bloom → Loop. No third-party AI logo is copied.
 
 ## Generated assets
 

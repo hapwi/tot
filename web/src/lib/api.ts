@@ -103,6 +103,8 @@ export type Agent = {
   runId: string | null
   parentThreadId: string | null
   ownedByTot: boolean
+  /** A verified pending question for this agent, when the service reports it. Absent on older services. */
+  attention?: 'question' | null
 }
 export type ThreadItem = {
   itemId?: string
@@ -167,7 +169,15 @@ export type HapstackInfo = {
 }
 export type AgentsResponse = { checkedAt: string; agents: Agent[]; paused?: Agent[]; errors: { projectId: string; message: string }[] }
 export type Activity = { type?: string; status?: string; title: string; text?: string; itemId?: string }
+export type GoalProgress = {
+  workId: string; projectId: string; title: string; summary: string; stage: string; version: number; currentWorkId: string; canRefine: boolean
+  parts?: { id: string; label: string; state: string; ownerWorkId: string; next?: string; blocker?: string }[]
+  done: { text: string; evidence: { threadId: string; runId: string; itemId: string } }[]; next: string[]
+  revisions: { workId: string; request: string; at: string }[]; completionEvidence: { workId: string; evidence: string }[]
+}
 export type Work = {
+  goal?: GoalProgress | null
+  goalWorkId?: string | null
   execution?: import('../../../src/work-execution').WorkExecution
   id: string
   project_id?: string | null
@@ -180,7 +190,7 @@ export type Work = {
   activity: Activity[]
   /** Worker threads T3 reports for this work; never the coordinator thread. */
   workers?: Worker[]
-  outcome?: { status: string; completion?: string; evidence?: string } | null
+  outcome?: { status: string; completion?: string; evidence?: string; dependsOn?: string[]; blockKind?: string } | null
   usage?: { availability: 'unavailable'; reason: string }
   created_at: string
   updated_at: string
@@ -215,6 +225,12 @@ export type ReleaseEvent = {
 }
 export type TotState = {
   instanceId?: string
+  /** The service revision this snapshot was taken at (epoch-based, so a restart never reuses one). */
+  rev?: number
+  revision?: number
+  /** Whether older messages exist before the returned window, and the opaque cursor to read them. */
+  history?: { hasOlder: boolean; cursor: string | null }
+  agents?: AgentsResponse
   /** The running Tot service, from its own package manifest at startup. */
   service?: { version: string }
   releases?: ReleaseEvent[]
@@ -236,36 +252,20 @@ export type TotState = {
 export type InputQuestion = { id: string; header: string; question: string; options: { label: string; description?: string; value?: string }[]; multiSelect?: boolean; allowCustomAnswer?: boolean; initialAnswer?: string; required?: boolean }
 export type PendingInput = { key: string; environmentId: string; threadId: string; requestId: string | null; title: string; projectTitle?: string; questions: InputQuestion[]; schemaHash?: string; status: 'pending' | 'unverified'; error?: string | null; firstSeenAt: string }
 export type PullRequest = { id: string; workId: string; host: string; repository: string; number: number; url: string; title?: string | null; state?: string | null; isDraft?: boolean | null; headBranch?: string | null; baseBranch?: string | null; checkedAt: string; source: 'github_live' | 't3_snapshot'; checks?: { total: number; passed: number; failed: number; pending: number } | null; review?: string | null; mergeState?: string | null; error?: string }
-export type OverviewProject = {
-  id: string
-  title: string
-  workspaceRoot: string
-  changes: number | null
-  gitError: string | null
-  error: string | null
-  threads: { id: string; title: string; status: string; settled?: boolean; parentThreadId?: string | null; driverKind?: string | null }[]
-  prs: { url: string; number?: number; title?: string; state?: string }[]
-  running: number
-  waiting: number
-}
-export type Overview = {
-  checkedAt: string
-  projects: OverviewProject[]
-  running: number
-  waiting: number
-  goals: { id: string; projectId?: string | null; request: string; status: string; threadId?: string | null; error?: string | null }[]
-  limits: string
-}
-
 export const terminalStatuses = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
 
 export const defaultPreferences: Preferences = { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [] }
 
-export async function getJson<T>(path: string): Promise<T> {
-  const response = await apiFetch(path, { headers: { accept: 'application/json' } })
+/** A failed request. `status` lets callers tell a missing route (404) or an expired cursor (410) from a real failure. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
+
+export async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await apiFetch(path, { ...init, headers: { accept: 'application/json', ...init?.headers } })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
-    throw new Error(data.error ?? 'The request failed.')
+    throw new ApiError(data.error ?? 'The request failed.', response.status)
   }
   const data = await response.json().catch(() => ({}))
   return data as T
@@ -288,14 +288,14 @@ export async function post<T = { ok: true }>(path: string, body: unknown, signal
 
 export function safeHref(url: string | undefined | null) {
   if (!url) return undefined
-  return /^(https?:\/\/|t3-thread:\/\/v1\/)/i.test(url) ? url : undefined
+  return /^https?:\/\//i.test(url) || url.startsWith('t3-thread://v1/') ? url : undefined
 }
 
 export function providerName(provider: Provider) {
   return provider.displayName || provider.driverKind
 }
 
-export function isConnected(state: TotState) {
+export function isConnected(state: Pick<TotState, 'connection'>) {
   return Boolean(state.connection && state.connection.expiresAt > Date.now())
 }
 

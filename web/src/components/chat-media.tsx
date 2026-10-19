@@ -43,7 +43,7 @@ export function ChatImage({ url, alt, size, className }: { url: string; alt: str
     onLoad={image => { if (image.naturalWidth && image.naturalHeight) setNatural({ width: image.naturalWidth, height: image.naturalHeight }) }}
     className={cn('relative block max-w-full shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring', className)}
     imageClassName={cn('block', natural ? 'size-full object-cover' : 'h-auto max-h-[inherit] w-auto max-w-full', cropped && (ratio! < 1 ? 'object-top' : 'object-left'))}>
-    {cropped && <span aria-hidden className="absolute right-1.5 bottom-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[0.6875rem] text-foreground shadow-sm backdrop-blur-sm"><Maximize2Icon className="size-3" />Full image</span>}
+    {cropped && <span aria-hidden className="absolute right-1.5 bottom-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-ui-2xs text-foreground shadow-sm backdrop-blur-sm"><Maximize2Icon className="size-3" />Full image</span>}
   </ImageView>
 }
 

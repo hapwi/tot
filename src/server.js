@@ -3,18 +3,21 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { workbenchCapabilities, projectFiles, projectFile, projectContent, projectChanges } from './workbench.js';
-import { workExecution } from './work-execution.ts';
+import { workbenchCapabilities, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
+import { StateProjector, StateFeed, pageLimit } from './state-feed.js';
+import { PreviewRequests } from './preview-requests.js';
+import { WorkArea } from './work-area.js';
+import { coordinatorSource } from './coordinator-source.js';
+import { goalCorrection, ensureGoal, goalView, updateGoal } from './goal-progress.js';
 import { Store } from './store.js';
 import { Pairing } from './pairing.js';
 import { registerWorkerReference } from './work-references.js';
-import { ProjectRouter } from './project-routing.js';
+import { ProjectRouter, projectOwner } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
 import { T3, localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
 import { modelOptions } from './model-options.js';
-import { overview } from './overview.js';
 import { agents } from './agents.js';
 import { PendingInputs } from './pending-input.js';
 import { routines } from './routines.js';
@@ -39,41 +42,36 @@ const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allow
 await pairing.control(dataDir);
 const t3 = new T3(store);
 const projectRouter = new ProjectRouter(store, t3);
+const workArea = new WorkArea(store, t3, origin);
+const previewRequests = new PreviewRequests(workArea);
+const coordinatorSourceForAction = record => coordinatorSource(store, t3, record).verify();
 const clients = new Set();
-const notify = () => { for (const response of clients) response.write('event: change\ndata: {}\n\n'); };
+let stateFeed;
+const notify = topics => {
+  if (topics) stateFeed?.invalidate(topics);
+  else if (!stateFeed?.dirty.size) stateFeed?.invalidate(['messages', 'work', 'pendingInputs', 'agents', 'hapstack']);
+};
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
-const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates });
+const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
 const pendingInputs = new PendingInputs(store, t3, notify);
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
-let overviewCache = null; let overviewRequest = null;
 let agentsCache = null; let agentsRequest = null;
 let routinesCache = null; let routinesRequest = null;
 
-function state() {
-  const c = t3.connection();
-  const saved = store.get('selection');
-  const { projectId, projectTitle, ...selectedModel } = saved ?? {};
-  const discovery = store.get('discovery');
-  const model = discovery?.providers.find(p => p.providerInstanceId === saved?.providerId)?.models.find(m => m.id === saved?.modelId);
-  const selectedOptions = saved?.options ?? (model ? modelOptions(model) : {});
-  for (const work of store.all('work')) persistArtifactMessages(store, work, c?.environmentId);
-  const savedMessages = store.all('messages', '1 ORDER BY created_at, rowid');
-  const messages = savedMessages.filter(message => message.id !== `${message.work_id}:result` || !savedMessages.some(other => other.id !== message.id && other.work_id === message.work_id && other.text === message.text && store.get(`message-source:${other.id}`)?.itemId));
-  for (const work of store.all('work')) {
-    const preview = !terminal.has(work.status) && !messages.some(message => message.work_id === work.id && message.role === 'assistant') && store.get(`live-response:${work.id}`);
-    if (preview?.text && !messages.some(message => message.id === `${work.id}:result`)) messages.push({ id: `${work.id}:result`, project_id: work.project_id, role: 'assistant', text: preview.text, work_id: work.id, created_at: preview.createdAt, streaming: true });
-  }
-  return { instanceId: pairing.instanceId, service: { version: serviceVersion }, coordinatorPolicy: engine.policy(), connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label,
-    version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
-    selection: saved ? { ...selectedModel, options: selectedOptions, runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null, discovery, local: localExecutables(), hapstack: hapstackUpdates.view(),
-    preferences: { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }) },
-    t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null, connectionError: store.get('connectionError'),
-    messages: messages.sort((a, b) => a.created_at.localeCompare(b.created_at)).map(message => ({ ...message, delivery: message.role === 'user' && message.work_id ? store.get(`send-intent:${message.work_id}`) : null, reply_to_message_id: store.get(`message-reply:${message.id}`), reply_to: store.get(`message-reply-target:${message.id}`), response_event_at: store.get(`message-final:${message.id}`)?.eventAt ?? null, run_id: store.get(`message-source:${message.id}`)?.runId ?? null, streaming: store.get(`message-source:${message.id}`)?.streaming ?? message.streaming ?? false, artifacts: messageArtifacts(store, message), photos: store.get(`message-photos:${message.id}`, []).map(id => store.get(`photo:${id}`)).filter(Boolean).map(photoView) })),
-    work: store.all('work', '1 ORDER BY created_at DESC').map(({ prompt, credential_id, ...w }) => ({ ...w, execution: workExecution({ ...w, workers: store.get(`workers:${w.id}`, []) }, store.get(`run-state:${w.id}`)), outcome: store.get('queue', []).find(item => item.workId === w.id) ?? null, usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, activity: JSON.parse(w.activity), workers: store.get(`workers:${w.id}`, []) })),
-    releases: releaseEvents(store, c?.environmentId), pendingInputs: pendingInputs.view(), pullRequests: store.get('pull-request-cards', []), knowledge: store.all('knowledge'), dataDir };
+for (const work of store.all('work')) persistArtifactMessages(store, work, t3.connection()?.environmentId);
+const projector = new StateProjector({ store, t3, engine, pendingInputs, pairing, hapstack: hapstackUpdates,
+  serviceVersion, dataDir, local: localExecutables, t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
+  agents: () => agentsCache ?? { agents: [], paused: [], errors: [], checkedAt: null } });
+stateFeed = new StateFeed(projector, frame => {
+  for (const response of clients) response.write(`event: change\ndata: ${JSON.stringify(frame)}\n\n`);
+});
+const state = limit => stateFeed.snapshot(limit);
+async function refreshAgents() {
+  agentsRequest ??= agents(t3, store, pendingInputs.view()).then(data => { agentsCache = data; notify(['agents']); return data; }).finally(() => { agentsRequest = null; });
+  return agentsRequest;
 }
 function json(res, status, value) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
 async function body(req) {
@@ -143,9 +141,27 @@ const server = createServer(async (req, res) => {
           modelTitle: model.label ?? input.modelId, options: modelOptions(model, requested), runtimeMode });
         notify(); return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/message') return json(res, 202, await engine.submit(input.text, input.id, input.photos ?? [], input.replyTo ?? input.replyToMessageId ?? null));
+      if (url.pathname === '/api/message') {
+        goalCorrection(store, t3, input.id, input.goalWorkId);
+        workArea.bind(input.id, input.clientToken, access);
+        const work = await engine.submit(input.text, input.id, input.photos ?? [], input.replyTo ?? input.replyToMessageId ?? null);
+        if (input.goalWorkId) {
+          const goal = goalView(store, store.all('work', 'id=?', input.goalWorkId)[0]);
+          ensureGoal(store, work.id, goal.projectId, input.goalWorkId);
+        }
+        return json(res, 202, work);
+      }
+      if (url.pathname === '/api/work/progress') { const receipt = await updateGoal(store, t3, input); notify(['work']); return json(res, 200, receipt); }
+      if (url.pathname === '/api/workbench/client') return json(res, 200, workArea.register(input, access));
+      if (url.pathname === '/api/workbench/action') return json(res, 202, await workArea.open(input));
+      if (url.pathname === '/api/workbench/action/check') { const record = workArea.check(input, access); await coordinatorSourceForAction(record); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/workbench/action/ack') { const record = workArea.check(input, access); await coordinatorSourceForAction(record); return json(res, 200, workArea.acknowledge(input, access)); }
       if (url.pathname === '/api/steer') { await engine.steer(input.workId, input.text, input.id); return json(res, 202, { ok: true }); }
+      if (url.pathname === '/api/workbench/preview') return json(res, 202, await previewRequests.open(input));
+      if (url.pathname === '/api/workbench/preview/ack') return json(res, 200, previewRequests.acknowledge(input, access));
       if (url.pathname === '/api/work/reference') { const worker = await registerWorkerReference(store, t3, input); engine.recover(); notify(); return json(res, 200, worker); }
+      if (url.pathname === '/api/work/owner/reconcile') { const { owner, thread } = await projectOwner(store, t3, input.workId, input.threadId); notify(['work']); return json(res, 200, { workId: input.workId, owner, threadId: thread.threadId, runId: owner.runId, status: thread.status }); }
+      if (url.pathname === '/api/work/route/reconcile') return json(res, 200, await projectRouter.reconcileRejection(input));
       if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
       if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); notify(); return json(res, 200, release); }
       if (url.pathname === '/api/reconcile') { engine.recover(); return json(res, 202, { ok: true }); }
@@ -161,18 +177,38 @@ const server = createServer(async (req, res) => {
     }
     if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed.' });
     if (url.pathname === '/api/work/route') return json(res, 200, store.get(`project-route:${url.searchParams.get('workId')}:${url.searchParams.get('routeId')}`));
-    if (url.pathname === '/api/state') return json(res, 200, state());
+    if (url.pathname === '/api/workbench/action') return json(res, 200, workArea.read(url.searchParams.get('requestId')));
+    if (url.pathname === '/api/workbench/actions') return json(res, 200, workArea.pending(req.headers['x-tot-client'], access));
+    if (url.pathname === '/api/workbench/thread') return json(res, 200, await workArea.target({ kind: 'worker', threadId: url.searchParams.get('threadId') }));
+    if (url.pathname === '/api/coordinator/activity') {
+      const position = key => { const n = Number(url.searchParams.get(key)); if (!Number.isSafeInteger(n) || n < 0) throw new Error('Invalid activity position.'); return n; };
+      return json(res, 200, await workArea.activity(url.searchParams.get('workId'), url.searchParams.has('beforePosition') ? { beforePosition: position('beforePosition') } : url.searchParams.has('afterPosition') ? { afterPosition: position('afterPosition') } : { recent: true }));
+    }
+    if (url.pathname === '/api/runtime/instructions') return json(res, 200, engine.instructions());
+    if (url.pathname === '/api/state') return json(res, 200, state(pageLimit(url.searchParams.get('messages'))));
+    if (url.pathname === '/api/state/delta') return json(res, 200, stateFeed.delta(Number(url.searchParams.get('since')), url.searchParams.get('patches') === '1'));
+    if (url.pathname === '/api/messages') return json(res, 200, projector.messages(pageLimit(url.searchParams.get('limit'), 50), url.searchParams.get('before')));
+    if (url.pathname.startsWith('/api/work/')) {
+      const work = engine.work(decodeURIComponent(url.pathname.slice('/api/work/'.length)));
+      if (!work) return json(res, 404, { error: 'This assignment is unavailable.' });
+      return json(res, 200, projector.work(work, undefined, true));
+    }
     if (url.pathname === '/api/workbench/capabilities') {
       const discovery = store.get('discovery'), environmentId = t3.connection()?.environmentId ?? null;
-      return json(res, 200, { ...workbenchCapabilities, environmentId, authorizedProjectIds: environmentId && discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : [] });
+      return json(res, 200, { ...workbenchCapabilities, instanceId: pairing.instanceId, environmentId, authorizedProjectIds: environmentId && discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : [] });
     }
     if (url.pathname.startsWith('/api/workbench/')) {
       const projectId = url.searchParams.get('projectId'), path = url.searchParams.get('path') ?? '';
-      if (url.pathname === '/api/workbench/files') return json(res, 200, await projectFiles(store, projectId, path));
-      if (url.pathname === '/api/workbench/file') return json(res, 200, await projectFile(store, projectId, path));
-      if (url.pathname === '/api/workbench/changes') return json(res, 200, await projectChanges(store, projectId, url.searchParams.get('path')));
+      if (url.pathname === '/api/workbench/preview') return json(res, 200, previewRequests.pending(req.headers['x-tot-client'], access));
+      const options = { t3, threadId: url.searchParams.get('threadId'), target: url.searchParams.get('target'), scope: url.searchParams.get('scope') ?? 'working-tree', baseRef: url.searchParams.get('baseRef') };
+      if (url.pathname === '/api/workbench/changelogs') return json(res, 200, await projectChangelogs(store, projectId, options));
+      if (url.pathname === '/api/workbench/targets') return json(res, 200, await projectTargets(store, t3, projectId));
+      if (url.pathname === '/api/workbench/servers') return json(res, 200, await projectServers(store, projectId));
+      if (url.pathname === '/api/workbench/files') return json(res, 200, await projectFiles(store, projectId, path, options));
+      if (url.pathname === '/api/workbench/file') return json(res, 200, await projectFile(store, projectId, path, options));
+      if (url.pathname === '/api/workbench/changes' || url.pathname === '/api/workbench/diff') return json(res, 200, await projectChanges(store, projectId, url.searchParams.get('path'), options));
       if (url.pathname === '/api/workbench/content') {
-        const file = await projectContent(store, projectId, path);
+        const file = await projectContent(store, projectId, path, options);
         res.setHeader('content-type', file.mimeType);
         res.setHeader('content-security-policy', "default-src 'none'; sandbox");
         return res.end(file.bytes);
@@ -241,8 +277,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/agents') {
       if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 4000) {
-        agentsRequest ??= agents(t3, store).then(data => { agentsCache = data; return data; }).finally(() => { agentsRequest = null; });
-        await agentsRequest;
+        await refreshAgents();
       }
       return json(res, 200, agentsCache);
     }
@@ -264,13 +299,6 @@ const server = createServer(async (req, res) => {
       await readPublishedArtifacts(store, t3, `thread:${threadId}`, threadId, data.items);
       data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
       return json(res, 200, data);
-    }
-    if (url.pathname === '/api/overview') {
-      if (!overviewCache || Date.now() - Date.parse(overviewCache.checkedAt) > 60000 || url.searchParams.has('refresh')) {
-        overviewRequest ??= overview(t3, store).then(data => { overviewCache = data; return data; }).finally(() => { overviewRequest = null; });
-        await overviewRequest;
-      }
-      return json(res, 200, overviewCache);
     }
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write('data: {}\n\n');
@@ -297,7 +325,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); void pendingInputs.refresh(); }, 5000);
+const recovery = setInterval(() => { engine.recover(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;
@@ -315,5 +343,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { engine.stopped = true; pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { stateFeed.close(); engine.stopped = true; pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

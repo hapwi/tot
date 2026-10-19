@@ -16,10 +16,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { usePreferences } from '@/components/preferences'
+import { useMeta } from '@/state/selectors'
 import { allowedRuntimeModes, runtimeModeConfig, runtimeModeLabel } from '@/lib/runtime-modes'
 
 type ComposerSettingsProps = {
-  state: TotState
   /** Why model options cannot change right now, or null when they can. */
   locked: string | null
   /** Offers Reconcile when there is live or failed work to compare against T3. */
@@ -67,8 +67,9 @@ function effectiveValue(option: ModelOption, saved: ModelOptionValues | undefine
   return policyValue(option) ?? option.currentValue ?? option.options.find((c) => c.isDefault)?.id
 }
 
-export function ComposerSettings({ state, locked, canReconcile, onError, onChanged }: ComposerSettingsProps) {
+export function ComposerSettings({ locked, canReconcile, onError, onChanged }: ComposerSettingsProps) {
   const { saved } = usePreferences()
+  const state = useMeta()
   const [busy, setBusy] = useState<string | null>(null)
   const selection = state.selection
   const provider = state.discovery?.providers.find((p) => p.providerInstanceId === selection?.providerId)

@@ -49,7 +49,7 @@ export function agentRows(items: ThreadItem[], artifacts: VisualArtifact[] = [])
   const artifactByItem = new Map<string | undefined, VisualArtifact>()
   for (const artifact of artifacts) if (!artifactByItem.has(artifact.itemId)) artifactByItem.set(artifact.itemId, artifact)
   for (const item of items) {
-    if (item.type === 'reasoning' && !item.text?.trim()) continue
+    if (item.type === 'reasoning') continue
     const key = item.itemId ?? `position:${item.position}`
     const artifact = artifactByItem.get(item.itemId)
     if (artifact) rows.push({ key, kind: 'visual', artifact })

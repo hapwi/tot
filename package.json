@@ -1,6 +1,6 @@
 {
   "name": "tot-companion",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "A persistent local head developer, powered by T3 Code.",
@@ -15,6 +15,7 @@
     "test:milestone": "node --test test/milestone.test.js",
     "desktop": "env -u ELECTRON_RUN_AS_NODE electron desktop",
     "desktop:build": "node scripts/desktop-build.mjs",
+    "desktop:build:mac": "node scripts/desktop-build.mjs darwin-arm64",
     "desktop:install": "node scripts/desktop-install.mjs"
   },
   "devDependencies": {
@@ -33,6 +34,7 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@legendapp/list": "3.3.5",
     "@modelcontextprotocol/client": "2.3.1",
+    "@pierre/diffs": "1.5.2",
     "@shadcn/react": "^0.3.1",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",

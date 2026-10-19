@@ -1,12 +1,15 @@
 const httpProtocols = new Set(['http:', 'https:']);
 export function serviceOrigin(value) {
   const url = new URL(value);
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('The desktop shell requires an exact loopback Tot service origin.');
+  if (!(url.protocol === 'https:' || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error('Use one exact HTTPS Tot service origin, or loopback HTTP, without credentials, a path, query or fragment.');
   return url.origin;
 }
 export function browserUrl(value, blockedOrigin) {
+  if (value === 'about:blank') return value;
   if (typeof value !== 'string' || value.length > 8192) throw new Error('Enter an HTTP or HTTPS preview URL.');
   const url = new URL(value.includes('://') ? value : `http://${value}`);
+  const host = url.hostname.replace(/\.$/, '');
+  if (blockedOrigin?.startsWith('https:') && (host === 'localhost' || host.endsWith('.localhost') || /^127\./.test(host) || /^\[::ffff:7f[0-9a-f]{2}:/.test(host) || ['[::1]', '0.0.0.0', '[::]'].includes(host))) throw new Error('This app connects to a remote Tot host. Its loopback previews are unavailable here. Enter an already reachable authorized private preview URL. No ports are forwarded.');
   if (!httpProtocols.has(url.protocol) || url.username || url.password || (blockedOrigin && (url.origin === blockedOrigin || (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.port === new URL(blockedOrigin).port)))) throw new Error('Use an HTTP(S) project preview, without credentials. The Tot shell cannot be embedded.');
   return url.href;
 }

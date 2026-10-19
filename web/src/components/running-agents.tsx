@@ -1,19 +1,23 @@
 // Inset, attached utility surface adapted from T3 Code ComposerBanner/ComposerTasksBadge
 // (MIT, see vendor/t3/LICENSE): one-line header with count and chevron above the composer.
 import { useRef, useState } from 'react'
-import { ChevronDownIcon, LayersIcon, PlayIcon, SquareIcon, TelescopeIcon } from 'lucide-react'
+import { probe } from '@/lib/profile-probe'
+import { ChevronDownIcon, LayersIcon, MessageCircleQuestionIcon, PlayIcon, SquareIcon, TelescopeIcon } from 'lucide-react'
 
 import { post, type Agent, type Project } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { orderAgents } from '../../../src/agent-order'
 import { AgentElapsed, ProjectFavicon } from '@/components/agent-task'
+import { usePreferences } from '@/components/preferences'
 import { ProviderIcon } from '@/components/provider-icon'
 import { providerLabel } from '@/lib/provider-label'
 import { isScratch } from '@/lib/scratch-project'
 import { Spinner } from '@/components/ui/spinner'
 import { confirmedStop, preserveEditorFocus } from '@/lib/confirmed-stop'
+import { useAgentList, useAgentsError, useAgentsSummary, type AgentsSummary } from '@/state/selectors'
+import { requestQuestionFocus, toggleAgentBar, useUiState } from '@/state/ui-store'
 
-const DEFAULT_ROWS = 3
+const MAX_ICONS = 3
 const runKey = (agent: Agent) => `${agent.threadId}:${agent.runId ?? ''}`
 
 /** The start T3 reported for each exact run is kept when a later partial read omits it. */
@@ -29,20 +33,83 @@ function useStableStarts(agents: Agent[]) {
   }))
 }
 
-export function RunningAgents({ agents: unordered, projects, error, onOpen, onChanged }: { agents: Agent[]; projects: Project[]; error?: string | null; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown> }) {
-  const agents = useStableStarts(unordered)
+function barLabel(summary: AgentsSummary, open: boolean) {
+  const needs = summary.questions ? `${summary.questions} ${summary.questions === 1 ? 'needs' : 'need'} your answer` : ''
+
+  return `Running agents: ${summary.count} ${summary.count === 1 ? 'agent' : 'agents'}${needs ? `, ${needs}` : ''}. ${open ? 'Hide' : 'Show'} list`
+}
+
+function LiveDot({ live }: { live: boolean }) {
+  const { animate } = usePreferences()
+  return <span aria-hidden data-motion={live && animate ? 'on' : 'off'} className={cn('tot-agent-dot size-1.5 shrink-0 rounded-full', live ? 'bg-primary' : 'bg-muted-foreground/60')} />
+}
+
+function ProviderMarks({ providers }: { providers: string[] }) {
+  const shown = providers.slice(0, MAX_ICONS)
+  const extra = providers.length - shown.length
+  return (
+    <span className="flex items-center gap-1.5" aria-hidden>
+      {shown.map(driver => <ProviderIcon key={driver} driverKind={driver === 'unknown' ? null : driver} className="size-3.5" />)}
+      {extra > 0 && <span className="tabular-nums">+{extra}</span>}
+    </span>
+  )
+}
+
+/**
+ * Attention is its own control. It moves focus to the waiting question in the questions panel and
+ * never touches the bar's open state. Approvals stay in T3, so only questions get a chip.
+ */
+function AttentionChip({ summary }: { summary: AgentsSummary }) {
+  if (!summary.questions) return null
+  const label = summary.questions === 1 ? 'Answer' : `${summary.questions} to answer`
+  const name = summary.questions === 1 ? `Answer the question from ${summary.questionTitle ?? 'an agent'}` : `Go to ${summary.questions} questions that need your answer`
+  return (
+    <button type="button" aria-label={name} title={name} onPointerDown={preserveEditorFocus}
+      onClick={() => { if (summary.questionKey) requestQuestionFocus(summary.questionKey) }}
+      className="relative z-10 flex h-6 shrink-0 items-center gap-1 rounded-full bg-(--tot-waiting)/15 px-2 text-xs font-medium text-(--tot-waiting) outline-none hover:bg-(--tot-waiting)/25 focus-visible:ring-2 focus-visible:ring-ring/60">
+      <MessageCircleQuestionIcon aria-hidden className="size-3" />{label}
+    </button>
+  )
+}
+
+export function RunningAgents({ projects, onOpen, onChanged }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown> }) {
+  probe('RunningAgents', 'agents-bar')
+  const summary = useAgentsSummary()
+  const open = useUiState(state => state.agentBarOpen)
+  const error = useAgentsError()
+  if (!summary.count) return null
+
+  const providers = summary.providers.split(',').filter(Boolean)
+  const countText = `${summary.count} ${summary.count === 1 ? 'agent' : 'agents'}`
+  return (
+    <section aria-label="Running agents" data-slot="agents-dock" data-open={open || undefined} className="pointer-events-auto mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 pt-0.5 pb-0.5 text-xs sm:mx-7">
+      <div className="relative flex h-8 items-center">
+        <button type="button" aria-expanded={open} aria-controls="agents-dock-rows" aria-label={barLabel(summary, open)} onClick={toggleAgentBar} onPointerDown={preserveEditorFocus}
+          className="flex h-full w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">
+          <LiveDot live={summary.live > 0} />
+          <span className="font-medium tabular-nums">{countText}</span>
+          <ProviderMarks providers={providers} />
+          <ChevronDownIcon aria-hidden className={cn('ml-auto size-3.5 transition-transform motion-reduce:transition-none', !open && 'rotate-180')} />
+        </button>
+        {/* Sits over the empty part of the toggle, before the chevron; it is not inside the toggle button. */}
+        <div className="absolute inset-y-0 right-7 flex items-center">
+          <AttentionChip summary={summary} />
+        </div>
+      </div>
+      <div id="agents-dock-rows" hidden={!open}>
+        {open && <AgentRows projects={projects} onOpen={onOpen} onChanged={onChanged} />}
+      </div>
+      {error && <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={error}>{error}</p>}
+    </section>
+  )
+}
+
+/** Mounted only while the bar is open, so a closed bar owns no rows and no timers. */
+function AgentRows({ projects, onOpen, onChanged }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown> }) {
+  const agents = useStableStarts(useAgentList())
   const [pending, setPending] = useState(new Set<string>())
   const pendingRef = useRef(new Set<string>())
   const [actionError, setActionError] = useState('')
-  const [collapsed, setCollapsed] = useState(false)
-  const [showAll, setShowAll] = useState(false)
-  if (!agents.length) return null
-
-  const hidden = agents.length - DEFAULT_ROWS
-  const visible = showAll ? agents : agents.slice(0, DEFAULT_ROWS)
-  const count = `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}`
-  // Each actual provider once, in the dock's oldest-first order.
-  const providers = [...new Set(agents.map(agent => agent.driverKind ?? 'unknown'))]
 
   async function act(agent: Agent) {
     const key = runKey(agent)
@@ -60,34 +127,15 @@ export function RunningAgents({ agents: unordered, projects, error, onOpen, onCh
   }
 
   return (
-    <section aria-label="Running agents" data-slot="agents-dock" className="pointer-events-auto mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 pt-1 pb-1 text-xs sm:mx-7">
-      <button type="button" aria-expanded={!collapsed} aria-controls="agents-dock-rows" aria-label={`${count} running${providers.length ? `: ${providers.map(driver => providerLabel(driver === 'unknown' ? null : driver)).join(', ')}` : ''}`} onClick={() => setCollapsed(value => !value)}
-        onPointerDown={event => {
-          // Keep editor blur from moving this target before the pointer is released.
-          if (event.button === 0 && document.activeElement?.id === 'composer') event.preventDefault()
-        }}
-        className="flex h-7 w-full items-center gap-1.5 rounded-md pr-0.5 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">
-        <span className="flex items-center gap-1.5" aria-hidden>
-          {providers.map(driver => <ProviderIcon key={driver} driverKind={driver === 'unknown' ? null : driver} className="size-3.5" />)}
-        </span>
-        {collapsed && <span className="font-medium tabular-nums" aria-hidden>{agents.length}</span>}
-        <ChevronDownIcon aria-hidden className={cn('ml-auto size-3.5 transition-transform motion-reduce:transition-none', collapsed && 'rotate-180')} />
-      </button>
-      {!collapsed && (
-        <div id="agents-dock-rows" className="max-h-[min(15rem,calc(var(--tot-viewport-height,100dvh)*0.26))] overflow-y-auto overscroll-contain">
-          <ul className="flex flex-col">
-            {visible.map(agent => <DockRow key={runKey(agent)} agent={agent} projects={projects} busy={pending.has(runKey(agent))} onOpen={onOpen} onAct={act} />)}
-          </ul>
-          {hidden > 0 && (
-            <button type="button" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}
-              className="ml-7 h-6 rounded px-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60">
-              {showAll ? 'Show less' : `Show ${hidden} more`}
-            </button>
-          )}
-        </div>
-      )}
-      {(actionError || error) && <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={actionError || error || undefined}>{actionError || error}</p>}
-    </section>
+    <>
+      {/* Two rows always fit; more scroll inside this box so the dock never grows past the composer's room. */}
+      <div className="max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.26),15rem)] overflow-y-auto overscroll-contain">
+        <ul className="flex flex-col">
+          {agents.map(agent => <DockRow key={runKey(agent)} agent={agent} projects={projects} busy={pending.has(runKey(agent))} onOpen={onOpen} onAct={act} />)}
+        </ul>
+      </div>
+      {actionError && <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={actionError}>{actionError}</p>}
+    </>
   )
 }
 

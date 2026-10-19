@@ -1,9 +1,16 @@
+import { GoalCard } from '@/components/goal-card'
 import { ResourceLink } from '@/hooks/use-resource-url'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from 'react'
+import { probe } from '@/lib/profile-probe'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
 import { ArrowDownIcon, CornerLeftUpIcon, FlagIcon, PaperclipIcon, ReplyIcon } from 'lucide-react'
 
-import { relativeTime, terminalStatuses, type ChatMessage, type ReleaseEvent, type TotState, type Work } from '@/lib/api'
+import { relativeTime, terminalStatuses, type ChatMessage, type PullRequest, type ReleaseEvent } from '@/lib/api'
+import { useMessage, useMessages, useRequestMessage, useStoreSelector, useWork } from '@/state/selectors'
+import { RETAINED_MESSAGES, useTotStore, type TotClientState } from '@/state/tot-store'
+import { Spinner } from '@/components/ui/spinner'
+import { arrayElementsEqual, shallowEqual } from '@/state/share'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import { cn } from '@/lib/utils'
 import { MAINTAIN_SCROLL_AT_END, MAINTAIN_VISIBLE_CONTENT_POSITION, useTimelineFollow } from '@/hooks/use-timeline-follow'
 import { Button } from '@/components/ui/button'
@@ -16,7 +23,7 @@ import { usePreferences } from '@/components/preferences'
 import { PullRequestCard } from '@/components/pull-request-card'
 import { isShippedRelease, ReleaseCard } from '@/components/release-card'
 import { excerpt } from '@/lib/excerpt'
-import { messageHasContent, replyTarget, responseSegments } from '@/lib/thread-presentation'
+import { messageHasContent, responseSegments } from '@/lib/thread-presentation'
 import { Attachment, AttachmentMedia, AttachmentTrigger } from '@/components/ui/attachment'
 
 function dayLabel(value: string) {
@@ -30,12 +37,14 @@ function dayLabel(value: string) {
 
 type Row =
   | { kind: 'day'; key: string; label: string }
-  | { kind: 'message'; key: string; message: ChatMessage; updates?: ChatMessage[]; showRequest?: boolean }
-  | { kind: 'pr'; key: string; pr: NonNullable<TotState['pullRequests']>[number] }
+  /** `messageId` is the group's first message; `updateIds` lists every message of a grouped response. Content is read by id. */
+  | { kind: 'message'; key: string; messageId: string; updateIds?: readonly string[]; showRequest: boolean; user: boolean; bucket: number }
+  | { kind: 'pr'; key: string; pr: PullRequest }
   | { kind: 'release'; key: string; release: ReleaseEvent }
+  | { kind: 'goal'; key: string; workId: string }
   | { kind: 'activity'; key: string }
 
-type Entry = { key: string; order: number; messages: ChatMessage[]; release?: ReleaseEvent }
+type Entry = { key: string; order: number; messages: ChatMessage[]; release?: ReleaseEvent; goalWorkId?: string; goalAt?: number }
 const time = (value?: string | null) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : undefined }
 
 // One response group per durable request (work_id), across worker returns and coordinator runs.
@@ -44,7 +53,7 @@ const time = (value?: string | null) => { const parsed = Date.parse(value ?? '')
 // LegendList keeps measured sizes, and day markers follow the presented order.
 // A verified release receipt is its own row at its shipped time, keyed by its durable ID,
 // so a reload or reconnect that repeats it never adds a second card.
-function buildRows(messages: ChatMessage[], prs: TotState['pullRequests'], releases: TotState['releases']): Row[] {
+function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: ReleaseEvent[], goals: { workId: string; revisions: { workId: string }[] }[]): Row[] {
   const entries: Entry[] = []
   const groups = new Map<string, Entry>()
   messages.filter(messageHasContent).forEach((message, order) => {
@@ -54,6 +63,10 @@ function buildRows(messages: ChatMessage[], prs: TotState['pullRequests'], relea
     if (!group) { group = { key, order, messages: [] }; groups.set(key, group); entries.push(group) }
     group.messages.push(message)
   })
+  for (const goal of goals) {
+    const anchor = messages.find(message => message.role === 'user' && goal.revisions.some(r => r.workId === message.id))
+    if (anchor) entries.push({ key: `goal:${goal.workId}`, order: messages.indexOf(anchor) + 0.5, messages: [], goalWorkId: goal.workId, goalAt: time(anchor.created_at) ?? 0 })
+  }
   const shipped = new Map<string, ReleaseEvent>()
   for (const release of releases ?? []) if (isShippedRelease(release) && !shipped.has(release.id)) shipped.set(release.id, release)
   for (const release of shipped.values()) entries.push({ key: `release:${release.id}`, order: messages.length + entries.length, messages: [], release })
@@ -61,6 +74,7 @@ function buildRows(messages: ChatMessage[], prs: TotState['pullRequests'], relea
   const messageAt = (entry: Entry) => { const final = position(entry); return Number.isFinite(final) ? final : time(entry.messages[0].created_at) ?? 0 }
   // A receipt sits at its shipped time, but never above the response that reported its work.
   const at = (entry: Entry) => {
+    if (entry.goalWorkId) return entry.goalAt ?? 0
     if (!entry.release) return messageAt(entry)
     const owner = groups.get(`response:${entry.release.workId}`)
     return Math.max(time(entry.release.shippedAt) ?? 0, owner ? messageAt(owner) : -Infinity)
@@ -76,19 +90,61 @@ function buildRows(messages: ChatMessage[], prs: TotState['pullRequests'], relea
     previousDay = day
     const before = previous
     previous = entry
+    if (entry.goalWorkId) { rows.push({ kind: 'goal', key: entry.key, workId: entry.goalWorkId }); continue }
     if (entry.release) { rows.push({ kind: 'release', key: entry.key, release: entry.release }); continue }
     const [message] = entry.messages
     const grouped = message.role === 'assistant' && Boolean(message.work_id)
     // The request is referenced only when it is not the row directly above the response.
-    const showRequest = grouped && before?.messages[0]?.id !== message.work_id
-    rows.push({ kind: 'message', key: entry.key, message, updates: grouped ? entry.messages : undefined, showRequest })
+    const showRequest = Boolean(grouped && before?.messages[0]?.id !== message.work_id)
+    // LegendList averages unmeasured sizes per type: doubling-length buckets keep one long or streaming reply from skewing the rest.
+    const length = entry.messages.reduce((total, item) => total + item.text.length, 0)
+    rows.push({ kind: 'message', key: entry.key, messageId: message.id, updateIds: grouped ? entry.messages.map(item => item.id) : undefined, showRequest, user: message.role === 'user', bucket: Math.max(0, Math.floor(Math.log2(length / 1000))) })
     if (message.role === 'assistant' && message.work_id) for (const pr of prs ?? []) if (pr.workId === message.work_id) rows.push({ kind: 'pr', key: `pr:${pr.id}`, pr })
   }
   return rows
 }
 
+function rowUnchanged(a: Row, b: Row) {
+  if (a.kind !== b.kind || a.key !== b.key) return false
+  switch (a.kind) {
+    case 'day': return a.label === (b as typeof a).label
+    case 'message': {
+      const next = b as typeof a
+      return a.messageId === next.messageId && a.showRequest === next.showRequest && a.bucket === next.bucket && a.user === next.user
+        && (a.updateIds === next.updateIds || (Boolean(a.updateIds && next.updateIds) && arrayElementsEqual(a.updateIds!, next.updateIds!)))
+    }
+    case 'pr': return a.pr === (b as typeof a).pr
+    case 'release': return a.release === (b as typeof a).release
+    case 'goal': return a.workId === (b as typeof a).workId
+    case 'activity': return true
+  }
+}
+
+/** Rows that did not change keep their identity, as T3 `computeStableMessagesTimelineRows`; a streaming update replaces only its own row. */
+function computeStableRows(previous: Row[], next: Row[]) {
+  const byKey = new Map(previous.map(row => [row.key, row]))
+  const stable = next.map(row => { const old = byKey.get(row.key); return old && rowUnchanged(old, row) ? old : row })
+  return arrayElementsEqual(previous, stable) ? previous : stable
+}
+
+/** Timeline rows from the store. The list keeps its identity while only message content changes. */
+function useTimelineRows() {
+  const select = useMemo(() => {
+    let previous: Row[] = []
+    return (state: TotClientState) => {
+      const built = buildRows(state.echoes.length ? [...state.messages, ...state.echoes] : state.messages, state.pullRequests, state.releases, state.work.flatMap(work => work.goal ? [work.goal] : []))
+      previous = computeStableRows(previous, built)
+      return previous
+    }
+  }, [])
+  return useStoreSelector(select, arrayElementsEqual)
+}
+
+const ACTIVITY_ROWS: Row[] = [{ kind: 'activity', key: 'activity' }]
+const rowType = (row: Row) => row.kind === 'message' ? `message:${row.user ? 'user' : 'assistant'}:${row.bucket}` : row.kind
+const rowKey = (row: Row) => row.key
+
 type ConversationProps = {
-  state: TotState
   name: string
   /** True only while real T3 execution runs; the same value moves the header companion. */
   working?: boolean
@@ -102,15 +158,50 @@ type ConversationProps = {
   onOpenWork?: (workId: string) => void
 }
 
-export function Conversation({ state, name, working = false, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
+type RowHandlers = Pick<ChatRowProps, 'onJumpToMessage' | 'onReply' | 'onRetryMessage' | 'onOpenWork'>
+/** Everything a row needs beyond its own data. It changes only with the highlight, the working line or the name. */
+type ListExtra = { handlers: RowHandlers; highlighted: string | null; working: boolean; lastKey: string | undefined; name: string }
+
+const ownsMessage = (row: Extract<Row, { kind: 'message' }>, id: string | null) => id !== null && (row.messageId === id || Boolean(row.updateIds?.includes(id)))
+
+function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
+  const { handlers, highlighted, working, lastKey, name } = extraData
+  const user = item.kind === 'message' && item.user
+  return (
+    // LegendList paints each row inside a `contain: paint` box. The top padding keeps a jump
+    // highlight drawn outside a bubble's or update's edge inside that box instead of clipped flat.
+    <div data-message-id={user ? item.messageId : undefined} tabIndex={user ? -1 : undefined} className={cn('mx-auto w-full max-w-3xl px-5 pt-2 outline-none sm:px-6', user ? 'pb-1' : 'pb-4')}>
+      {item.kind === 'day' ? (
+        <Marker variant="separator" className="text-xs">
+          <MarkerContent>{item.label}</MarkerContent>
+        </Marker>
+      ) : item.kind === 'message' ? (
+        <ChatRow messageId={item.messageId} updateIds={item.updateIds} showRequest={item.showRequest} highlighted={ownsMessage(item, highlighted) ? highlighted : null} name={name} {...handlers} />
+      ) : item.kind === 'goal' ? (
+        <GoalCard workId={item.workId} onOpen={handlers.onOpenWork} />
+      ) : item.kind === 'release' ? (
+        <ReleaseCard release={item.release} />
+      ) : item.kind === 'activity' ? (
+        <WorkingLine name={name} />
+      ) : (
+        <PullRequestCard pr={item.pr} />
+      )}
+      {working && item.kind !== 'activity' && item.key === lastKey && (
+        <div className="mt-2.5"><WorkingLine name={name} /></div>
+      )}
+    </div>
+  )
+}
+
+export function Conversation({ name, working = false, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } = useTimelineFollow('tot-conversation')
-  const workById = useMemo(() => new Map(state.work.map((w) => [w.id, w])), [state.work])
-  const messageById = useMemo(() => new Map(state.messages.map((m) => [m.id, m])), [state.messages])
-  const rows = useMemo(() => {
-    const built = buildRows(state.messages, state.pullRequests, state.releases)
-    return working && !built.length ? [{ kind: 'activity', key: 'activity' } as const] : built
-  }, [state.messages, state.pullRequests, state.releases, working])
+  const built = useTimelineRows()
+  const rows = working && !built.length ? ACTIVITY_ROWS : built
   scrollToEndRef.current = scrollToEnd
+  // Older pages the reader loaded are dropped from the top only once they are back at the end.
+  const store = useTotStore()
+  const retained = useStoreSelector(state => state.messages.length)
+  useEffect(() => { if (following && retained > RETAINED_MESSAGES) store.trimHistory() }, [following, retained, store])
   const previousInset = useRef(composerInset)
   useLayoutEffect(() => {
     if (previousInset.current !== composerInset && following) {
@@ -121,9 +212,10 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
     previousInset.current = composerInset
   }, [composerInset, following, listRef])
   const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null)
-  const rowData = useMemo(() => ({ workById, messageById, highlightedMessage, working }), [workById, messageById, highlightedMessage, working])
   const conversationRef = useRef<HTMLElement | null>(null)
   const jumpSequence = useRef(0)
+  const rowsRef = useRef(rows)
+  useEffect(() => { rowsRef.current = rows }, [rows])
   // LegendList reorders row nodes after scrolling settles; moving a focused node blurs it.
   // While the jump highlight shows, focus returns to the target unless the reader moved it.
   const jumpFocus = useRef<{ id: string; until: number } | null>(null)
@@ -159,8 +251,8 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
   }
 
   // Jumps to one exact message: a user message, or one child of a grouped response.
-  const jumpToMessage = async (id: string) => {
-    const index = rows.findIndex(row => row.kind === 'message' && (row.message.id === id || row.updates?.some(update => update.id === id)))
+  const jumpToMessage = useStableCallback(async (id: string) => {
+    const index = rowsRef.current.findIndex(row => row.kind === 'message' && (row.messageId === id || row.updateIds?.includes(id)))
     if (index < 0 || !listRef.current) return
     const sequence = ++jumpSequence.current
     pauseFollow()
@@ -188,33 +280,11 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
       setHighlightedMessage(target.dataset.messageId ?? id)
       return
     }
-  }
+  })
 
-  const renderItem = ({ item }: { item: Row }) => {
-    const user = item.kind === 'message' && item.message.role === 'user'
-    return (
-      // LegendList paints each row inside a `contain: paint` box. The top padding keeps a jump
-      // highlight drawn outside a bubble's or update's edge inside that box instead of clipped flat.
-      <div data-message-id={user ? item.message.id : undefined} tabIndex={user ? -1 : undefined} className={cn('mx-auto w-full max-w-3xl px-5 pt-2 outline-none sm:px-6', user ? 'pb-1' : 'pb-4')}>
-        {item.kind === 'day' ? (
-          <Marker variant="separator" className="text-xs">
-            <MarkerContent>{item.label}</MarkerContent>
-          </Marker>
-        ) : item.kind === 'message' ? (
-          <ChatRow message={item.message} updates={item.updates} showRequest={item.showRequest} highlighted={highlightedMessage} work={item.message.work_id ? workById.get(item.message.work_id) : undefined} messageById={messageById} state={state} name={name} onJumpToMessage={jumpToMessage} onReply={onReply} onRetryMessage={onRetryMessage} onOpenWork={onOpenWork} />
-        ) : item.kind === 'release' ? (
-          <ReleaseCard release={item.release} />
-        ) : item.kind === 'activity' ? (
-          <WorkingLine name={name} />
-        ) : (
-          <PullRequestCard pr={item.pr} />
-        )}
-        {working && item.kind !== 'activity' && item.key === rows.at(-1)?.key && (
-          <div className="mt-2.5"><WorkingLine name={name} /></div>
-        )}
-      </div>
-    )
-  }
+  const handlers = useMemo<RowHandlers>(() => ({ onJumpToMessage: jumpToMessage, onReply, onRetryMessage, onOpenWork }), [jumpToMessage, onReply, onRetryMessage, onOpenWork])
+  const lastKey = rows.at(-1)?.key
+  const extraData = useMemo<ListExtra>(() => ({ handlers, highlighted: highlightedMessage, working, lastKey, name }), [handlers, highlightedMessage, working, lastKey, name])
 
   return (
     <section ref={conversationRef} onBlur={keepJumpFocus} aria-label={`Conversation with ${name}`} className="relative flex min-h-0 flex-1 flex-col">
@@ -222,9 +292,10 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
       <LegendList<Row>
         ref={listRef}
         data={rows}
-        extraData={rowData}
-        keyExtractor={(row) => row.key}
-        renderItem={renderItem}
+        extraData={extraData}
+        keyExtractor={rowKey}
+        getItemType={rowType}
+        renderItem={renderRow}
         estimatedItemSize={90}
         initialScrollOffset={initialScrollOffset}
         initialScrollAtEnd={initialScrollOffset === undefined}
@@ -233,7 +304,7 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
         maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
         onScroll={onScroll}
         className="h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
-        ListHeaderComponent={<div className="tot-conversation-start" />}
+        ListHeaderComponent={CONVERSATION_START}
         ListFooterComponent={<div style={{ height: composerInset + 16 }} />}
       />
       <Button
@@ -257,6 +328,27 @@ export function Conversation({ state, name, working = false, scrollToEndRef, onR
     </section>
   )
 }
+
+/** The top of the list: the header spacer, and "Load earlier" while the service has older messages. */
+function ConversationStart() {
+  const store = useTotStore()
+  const history = useStoreSelector(state => state.history, shallowEqual)
+  return (
+    <div className="tot-conversation-start flex flex-col justify-end">
+      {(history.hasOlder || history.error) && (
+        <div className="flex items-center justify-center gap-2 px-5 pb-3">
+          <Button variant="ghost" size="sm" disabled={history.loading || !history.hasOlder} onClick={() => void store.loadEarlier()}
+            onPointerDown={event => { if (event.button === 0 && document.activeElement?.id === 'composer') event.preventDefault() }}>
+            {history.loading ? <Spinner data-icon="inline-start" /> : null}
+            {history.loading ? 'Loading earlier messages…' : 'Load earlier messages'}
+          </Button>
+          {history.error && <span role="alert" className="text-ui-xs text-destructive">{history.error}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
+const CONVERSATION_START = <ConversationStart />
 
 function WorkingLine({ name }: { name: string }) {
   const { animate } = usePreferences()
@@ -282,7 +374,7 @@ function ReferenceChip({ target, label, onJump, className }: { target: ChatMessa
   )
 }
 
-type ChatRowProps = { message: ChatMessage; updates?: ChatMessage[]; showRequest?: boolean; highlighted: string | null; work?: Work; messageById: Map<string, ChatMessage>; state: TotState; name: string; onJumpToMessage: (id: string) => void; onReply: (message: ChatMessage, kind?: 'message' | 'group') => void; onRetryMessage?: (id: string) => void; onOpenWork?: (workId: string) => void }
+type ChatRowProps = { messageId: string; updateIds?: readonly string[]; showRequest?: boolean; highlighted: string | null; name: string; onJumpToMessage: (id: string) => void; onReply: (message: ChatMessage, kind?: 'message' | 'group') => void; onRetryMessage?: (id: string) => void; onOpenWork?: (workId: string) => void }
 
 function deliveryLabel(delivery: NonNullable<ChatMessage['localDelivery']>) {
   if (delivery === 'sending') return 'Sending…'
@@ -306,8 +398,8 @@ function replyChipLabel(kind: string | undefined, name: string) {
   return kind === 'group' ? `Replying to ${name}’s whole response` : `Replying to ${name}’s update`
 }
 
-function UserChatRow({ message, highlighted, messageById, name, onJumpToMessage, onRetryMessage }: ChatRowProps) {
-  const repliedTo = message.reply_to_message_id ? messageById.get(message.reply_to_message_id) : undefined
+function UserChatRow({ message, highlighted, name, onJumpToMessage, onRetryMessage }: ChatRowProps & { message: ChatMessage }) {
+  const repliedTo = useMessage(message.reply_to_message_id ?? '')
   const marked = highlighted === message.id
   return (
     <Message align="end">
@@ -394,8 +486,11 @@ function responseParts(children: ChatMessage[], settled: boolean): ResponsePart[
 const proseWidth = 'w-fit max-w-[min(100%,38rem)] self-start'
 const answerWidth = 'w-fit max-w-[min(100%,42rem)] self-start'
 
-function AssistantChatRow({ message, updates, showRequest, highlighted, work, state, name, onJumpToMessage, onReply, onOpenWork }: ChatRowProps) {
-  const original = showRequest ? replyTarget(state.messages, work?.id ?? message.work_id ?? undefined) : undefined
+function AssistantChatRow({ message, updates, showRequest, highlighted, name, onJumpToMessage, onReply, onOpenWork }: ChatRowProps & { message: ChatMessage; updates?: ChatMessage[] }) {
+  const work = useWork(message.work_id)
+  // A request's durable user-message ID is its work ID; it counts only once it has content.
+  const request = useRequestMessage(showRequest ? message.work_id : null)
+  const original = request && messageHasContent(request) ? request : undefined
   const { children, aliases } = responseChildren(message, updates)
   const latest = [...children].reverse().find(child => !child.streaming)
   const parts = responseParts(children, !work || terminalStatuses.has(work.status))
@@ -404,14 +499,14 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, work, st
   const source = (update: ChatMessage) => ({ 'data-message-id': update.id, 'data-message-aliases': aliases.get(update.id)?.join(' '), tabIndex: -1 })
   const updateReply = (update: ChatMessage, label: string, aside = true) => exact && !update.streaming && (
     <button type="button" onClick={() => onReply(update, 'message')} aria-label={`${label}: ${excerpt(update).slice(0, 80)}`} title={label}
-      className={cn('tot-update-action mt-1 -mb-1 flex min-h-6 w-fit shrink-0 items-center gap-1 self-end rounded-md px-1.5 text-[0.6875rem] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 [@media(hover:none)]:min-h-11', aside && 'tot-update-action-aside')}>
+      className={cn('tot-update-action mt-1 -mb-1 flex min-h-6 w-fit shrink-0 items-center gap-1 self-end rounded-md px-1.5 text-ui-2xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 [@media(hover:none)]:min-h-11', aside && 'tot-update-action-aside')}>
       <ReplyIcon className="size-3" aria-hidden /><span className="tot-update-label">Reply to update</span>
     </button>
   )
   return (
     <Message>
       <MessageContent className="tot-response gap-2.5">
-        {original && <ReferenceChip target={original} label="Jump to your request" onJump={onJumpToMessage} className="-mb-1 max-w-[min(100%,38rem)] self-start text-[0.6875rem]" />}
+        {original && <ReferenceChip target={original} label="Jump to your request" onJump={onJumpToMessage} className="-mb-1 max-w-[min(100%,38rem)] self-start text-ui-2xs" />}
         {parts.map(part => part.kind === 'visual' ? (
           <div key={part.key} {...source(part.message)} data-slot="chat-visual" className={cn('tot-response-update flex w-full min-w-0 flex-col outline-none', highlighted === part.message.id && highlightRing)}>
             {part.message.artifacts?.map(artifact => <ArtifactFrame key={artifact.id} artifact={artifact} />)}
@@ -443,10 +538,14 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, work, st
   )
 }
 
-function ChatRow(props: ChatRowProps) {
-  if (props.message.role === 'user') return <UserChatRow {...props} />
-  return <AssistantChatRow {...props} />
-}
+const ChatRow = memo(function ChatRow(props: ChatRowProps) {
+  probe('ChatRow', props.messageId)
+  const messages = useMessages(props.updateIds ?? [props.messageId])
+  const message = messages[0]
+  if (!message) return null
+  if (message.role === 'user') return <UserChatRow {...props} message={message} />
+  return <AssistantChatRow {...props} message={message} updates={props.updateIds ? messages as ChatMessage[] : undefined} />
+})
 
 // Images show as the picture itself at a readable size; the name stays in the accessible label and the
 // expanded view. Other files keep the compact attachment chip.

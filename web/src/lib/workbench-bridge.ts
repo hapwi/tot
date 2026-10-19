@@ -1,11 +1,56 @@
 /** Tot's isolated desktop shell contract. Browser guests never receive this bridge. */
-export type PreviewTab = { id: string; projectId: string | null; url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; error: string | null }
-export type DesktopSnapshot = { platform: string; nativePreview: true; automation: 'manual'; tabs: PreviewTab[]; activeTabId: string | null }
-export type PreviewCommand = { type: 'activate' | 'back' | 'forward' | 'reload' | 'close'; tabId: string } | { type: 'navigate'; tabId: string; url: string }
+
+/** Controls a version-2 desktop shell advertises in `capabilities`. A version-1 shell has none of them. */
+export type BridgeCapability = 'stop' | 'hardReload' | 'zoom' | 'devtools' | 'colorScheme' | 'clearData' | 'capture' | 'openExternal' | 'setProject' | 'totControl' | 'idempotentCreate'
+export type ColorScheme = 'system' | 'light' | 'dark'
+export type PreviewOrigin = 'user' | 'tot' | 'popup'
+
+export type PreviewTab = {
+  id: string
+  projectId: string | null
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  error: string | null
+  /** Version 2 only. */
+  favicon?: string | null
+  zoomFactor?: number
+  colorScheme?: ColorScheme
+  origin?: PreviewOrigin
+  requestId?: string | null
+  creationKey?: string | null
+}
+
+export type DesktopSnapshot = {
+  /** Absent on a version-1 shell, which supports only activate, back, forward, reload, close, navigate, capture and open externally. */
+  version?: 1 | 2
+  revision?: number
+  platform: string
+  nativePreview: true
+  automation?: 'manual'
+  capabilities?: BridgeCapability[]
+  maxTabs?: number
+  tabs: PreviewTab[]
+  activeTabId: string | null
+  /** Only a shell running on the service host may advertise service-host locality. */
+  previewHost?: { instanceId: string; environmentId: string; locality: 'service-host' | 'remote' } | null
+  /** Set while the Tot coordinator is operating the browser, if the shell reports it. */
+  controlledBy?: 'tot' | null
+}
+
+export type PreviewCommand =
+  | { type: 'activate' | 'back' | 'forward' | 'reload' | 'close' | 'stop' | 'hardReload' | 'devtools'; tabId: string }
+  | { type: 'navigate'; tabId: string; url: string }
+  | { type: 'zoom'; tabId: string; value: 'in' | 'out' | 'reset' }
+  | { type: 'colorScheme'; tabId: string; value: ColorScheme }
+  | { type: 'clearData'; tabId: string; data: 'cookies' | 'cache' }
+  | { type: 'setProject'; tabId: string; projectId: string | null }
 export type PreviewBounds = { tabId: string; visible: boolean; bounds: { x: number; y: number; width: number; height: number } }
 export type DesktopBridge = {
   getState(): Promise<DesktopSnapshot>
-  createPreview(input: { url: string; projectId?: string | null }): Promise<DesktopSnapshot>
+  createPreview(input: { url?: string; projectId?: string | null; activate?: boolean; origin?: PreviewOrigin; requestId?: string; creationKey?: string }): Promise<DesktopSnapshot>
   command(input: PreviewCommand): Promise<DesktopSnapshot>
   setPreviewBounds(input: PreviewBounds): Promise<void>
   subscribe(listener: (state: DesktopSnapshot) => void): () => void
@@ -14,8 +59,18 @@ export type DesktopBridge = {
 }
 declare global { interface Window { totDesktop?: DesktopBridge } }
 export const desktopBridge = () => window.totDesktop ?? null
+
+/** Whether the shell advertises a control. A version-1 shell advertises none, so only its original controls work. */
+export const hasCapability = (snapshot: DesktopSnapshot | null, capability: BridgeCapability) =>
+  snapshot?.version === 2 && Boolean(snapshot.capabilities?.includes(capability))
+/** Capture and open-externally shipped with version 1, so they stay available there. */
+export const canCapture = (snapshot: DesktopSnapshot | null) => snapshot !== null && (snapshot.version !== 2 || hasCapability(snapshot, 'capture'))
+export const canOpenExternal = (snapshot: DesktopSnapshot | null) => snapshot !== null && (snapshot.version !== 2 || hasCapability(snapshot, 'openExternal'))
+export type Workspace = { scope: 'project-root' | 'thread-worktree'; projectId: string; threadId?: string; root: string; observedAt: string }
 export type ProjectEntry = { name: string; path: string; kind: 'directory' | 'file' }
-export type ProjectFiles = { projectId: string; path: string; entries: ProjectEntry[]; truncated: boolean }
-export type ProjectFile = { projectId: string; path: string; kind: 'text' | 'image' | 'unsupported'; text?: string; mimeType?: string; url?: string; sizeBytes: number; truncated: boolean }
-export type ProjectChanges = { projectId: string; branch: string; files: { path: string; status: string; previousPath?: string }[]; diff?: string; truncated: boolean }
+export type ProjectFiles = { projectId: string; path: string; entries: ProjectEntry[]; truncated: boolean; workspace?: Workspace }
+export type ProjectFile = { projectId: string; path: string; kind: 'text' | 'image' | 'unsupported'; text?: string; mimeType?: string; url?: string; sizeBytes: number; truncated: boolean; revision?: string; lineCount?: number; workspace?: Workspace }
+export type ChangeFile = { path: string; status: string; previousPath?: string; additions?: number | null; deletions?: number | null }
+export type ProjectChanges = { projectId: string; branch: string; files: ChangeFile[]; diff?: string; binary?: boolean; target?: string; scope?: 'branch' | 'working-tree'; baseRef?: string | null; headRef?: string; generatedAt?: string; truncated: boolean; workspace?: Workspace }
+export type WorkspaceTarget = { id: string; kind: 'checkout' | 'thread'; threadId?: string; title: string; branch: string; baseRef: string | null; dirty: number | null }
 export type WorkbenchCapabilities = { files: 'local-read-only'; changes: 'local-read-only'; terminal: 'unavailable'; preview: 'desktop-only'; previewAutomation: 'not-exposed-by-external-t3'; limits: string }

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { SurfaceHeader } from '@/components/workbench/surface-header'
 import { ProjectFavicon } from '@/components/agent-task'
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -56,9 +57,11 @@ export function Routines({ projects, onClose, embedded = false }: { projects: Pr
 
   const groups = data?.projects.filter(group => group.tasks.length) ?? []
   return (
+    <>
+    {embedded && <SurfaceHeader icon={<CalendarClockIcon />} title="Routines" subtitle="Scheduled tasks in T3" actions={<Button variant="ghost" size="sm" onClick={() => void load(true)} disabled={loading}>{loading ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}Refresh</Button>} />}
     <div className={cn('flex-1 overflow-y-auto', embedded ? 'px-4' : 'px-5 sm:px-6')}>
       <div className={cn('mx-auto flex w-full max-w-3xl flex-col gap-6 pb-8', embedded ? 'pt-4' : 'pt-24')}>
-        <div className="flex flex-wrap items-end justify-between gap-4">
+        {!embedded && <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-col gap-1">
             {embedded ? <h2 className="text-sm font-semibold">Routines</h2> : <h1 className="text-2xl font-semibold tracking-tight">Routines</h1>}
             <p className="text-sm text-muted-foreground">
@@ -76,7 +79,7 @@ export function Routines({ projects, onClose, embedded = false }: { projects: Pr
               Back to conversation
             </Button>}
           </div>
-        </div>
+        </div>}
 
         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
         {data && data.errors.length > 0 && (
@@ -116,6 +119,7 @@ export function Routines({ projects, onClose, embedded = false }: { projects: Pr
         ))}
       </div>
     </div>
+    </>
   )
 }
 

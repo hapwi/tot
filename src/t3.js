@@ -26,6 +26,7 @@ export class T3 {
   constructor(store, { fetchImpl = fetch } = {}) {
     this.store = store; this.fetch = fetchImpl; this.serial = 0;
     this.initializing = null; this.sessionId = null; this.credentialId = null; this.verifiedAt = 0;
+    this.reads = new Map();
   }
   connection() { return this.store.get('connection'); }
   async http(endpoint, path, options = {}) {
@@ -169,15 +170,33 @@ export class T3 {
         }
       } finally { await reader.cancel(); }
     } else data = await response.json();
-    if (!data || data.error) throw new Error(data?.error?.message ?? 'T3 returned no MCP response.');
+    if (!data || data.error) {
+      const error = new Error(data?.error?.message ?? 'T3 returned no MCP response.');
+      // JSON-RPC invalid params is returned before a tool handler is invoked. Transport,
+      // handler and malformed-response errors do not establish nonacceptance.
+      if (method === 'tools/call' && data?.error?.code === -32602) { error.nonAccepted = true; error.rpcCode = -32602; }
+      throw error;
+    }
     return data.result;
   }
   async call(name, args = {}, timeout) {
+    if (['t3_thread_read', 't3_thread_list', 't3_pending_request_list', 't3_worktree_list'].includes(name)) {
+      const key = JSON.stringify([this.connection()?.credentialId, name, args]);
+      if (!this.reads.has(key)) this.reads.set(key, this.invoke(name, args, timeout).finally(() => this.reads.delete(key)));
+      return this.reads.get(key);
+    }
+    return this.invoke(name, args, timeout);
+  }
+  async invoke(name, args, timeout) {
     const result = await this.rpc('tools/call', { name, arguments: args }, timeout);
     const structured = result.structuredContent ?? result.content?.filter(c => c.type === 'text').map(c => {
       try { return JSON.parse(c.text); } catch { return { message: c.text }; }
     })[0];
-    if (result.isError) throw new Error(structured?.message ?? structured?.error?.message ?? `T3 refused ${name}.`);
+    if (result.isError) {
+      const error = new Error(structured?.message ?? structured?.error?.message ?? `T3 refused ${name}.`);
+      if (/^Invalid parameters for tool 't3_thread_launch':/.test(error.message)) error.nonAccepted = true;
+      throw error;
+    }
     return structured;
   }
   async discover() {

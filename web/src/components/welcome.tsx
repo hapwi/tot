@@ -1,4 +1,5 @@
-import { isConnected, type TotState } from '@/lib/api'
+import { isConnected } from '@/lib/api'
+import { useMeta } from '@/state/selectors'
 import { setupStage } from '@/lib/setup-stage'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -11,7 +12,6 @@ import { ConnectForm, IntegrationList, RefreshDiscoveryButton } from '@/componen
 import { ModelPicker } from '@/components/model-picker'
 
 type WelcomeProps = {
-  state: TotState
   name: string
   onError: (message: string) => void
   onChanged: () => void
@@ -20,7 +20,8 @@ type WelcomeProps = {
 
 // The one welcome moment: connect, pick a lead model, then start talking.
 // Tot works across every project T3 authorizes, so nothing here asks for a project.
-export function Welcome({ state, name, onError, onChanged, onSuggest }: WelcomeProps) {
+export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
+  const state = useMeta()
   const stage = setupStage(state)
   const projectCount = state.discovery?.projects.length ?? 0
   const expired = Boolean(state.connection && !isConnected(state))
@@ -77,7 +78,7 @@ export function Welcome({ state, name, onError, onChanged, onSuggest }: WelcomeP
           <div className="flex w-full flex-col gap-4 rounded-2xl border bg-card p-5 shadow-xs">
             <Field>
               <FieldLabel htmlFor="welcome-model">Lead model</FieldLabel>
-              <ModelPicker id="welcome-model" state={state} onError={onError} onChanged={onChanged} size="default" className="w-full" />
+              <ModelPicker id="welcome-model" onError={onError} onChanged={onChanged} size="default" className="w-full" />
               <FieldDescription>Only models T3 reports as ready are listed.</FieldDescription>
             </Field>
             <RefreshDiscoveryButton onError={onError} onDone={onChanged} variant="ghost" />

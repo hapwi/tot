@@ -12,9 +12,10 @@ const isQueued = (item: DraftPhoto) => !item.photo && !item.uploading && !item.e
 
 function fileDetail(item: DraftPhoto) {
   if (item.error) return item.error
-  if (item.uploading) return item.phase
-  if (isQueued(item)) return 'Waiting to upload…'
   const size = item.photo?.sizeBytes ?? item.file?.size
+  const compact = size === undefined ? undefined : formatBytes(size)
+  if (item.uploading) return [compact, item.phase].filter(Boolean).join(' · ')
+  if (isQueued(item)) return [compact, 'Waiting to upload…'].filter(Boolean).join(' · ')
   const extension = /\.([a-z0-9]{1,6})$/i.exec(item.name)?.[1]?.toUpperCase()
   return [extension, size === undefined ? undefined : formatBytes(size)].filter(Boolean).join(' · ')
 }

@@ -18,7 +18,7 @@ Read the [product brief](docs/product-brief.md) before implementation.
 
 ## Status
 
-A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
+A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
 
 ## First build
 
@@ -38,7 +38,7 @@ Open **http://127.0.0.1:4317**. Connect through T3’s own approval screen, choo
 
 Start with a bounded request such as “Read the README and report the next useful step; do not edit files or launch agents.” Progress, permission blockers and results appear in chat. The agents tray opens real work in a separate read-only view. Approve actions or answer blocking questions in T3. “Reconcile saved work” resumes inspection after connection problems. Restarting Tot retains the conversation and work identities.
 
-Settings contain the main model selection, the Hapstack toggle, Tot appearance/color/name/motion and connection renewal. The overview icon opens workspace activity; the same view appears after 15 minutes without interaction. Counts are real metadata with explicit coverage limits.
+Settings contain the main model selection, the Hapstack toggle, Tot appearance/color/name/motion and connection renewal.
 
 Optional environment variables:
 
@@ -61,7 +61,13 @@ Open **Tot** from the application launcher, or run `~/.local/bin/tot-desktop`. F
 
 The installed shell provides sandboxed native project browser tabs. Navigation and capture are manual controls. T3's agent browser automation remains in T3; its external MCP interface cannot register Tot's native guest as an automation host. Phone and web continue to use the same service and show native previews as desktop-only.
 
-The workbench's file browser and Git changes are read-only views of authorized registered project roots on this machine. They do not imply that a remote T3 filesystem or a worker's separate worktree is available. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
+The workbench's Files and Changes are read-only views of an authorized project checkout or an explicitly selected T3 thread's verified local Git worktree. Workspace paths are resolved by the service; stale, missing and remote workspaces report an error. Changes can show uncommitted work or a committed branch range against its base. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
+
+## Apple Silicon Mac client
+
+`npm run desktop:build:mac` packages a native arm64 `Tot.app` ZIP using the installed Electron runtime. On macOS 13 or newer, the app asks for your existing private Linux Tot HTTPS address and connects to that same conversation and runtime over Tailscale. Node and T3 are not required on the Mac. Linux packaging and installation remain separate.
+
+See [desktop installation](docs/desktop-install.md) for private GitHub development snapshots, private review downloads, and signing and preview limitations. Development pushes keep the candidate version at 0.4.0 and identify the exact commit and successful Actions run. They do not create a release. The Mac bundle has no Tot Developer ID signature or notarization, and Mac launch and Gatekeeper acceptance remain unverified.
 
 ## Implementation and verification
 
@@ -84,4 +90,14 @@ Tot now chooses only a main provider/model in onboarding. Its coordinator uses a
 Claude rebuilt the frontend with React, Vite, Tailwind and actual shadcn/ui conversation/message/composer components. Development UI dependencies are local to this project; T3 continues to own execution, sessions, permissions and workspace operations. Generated companion variants with integrated eyes live in `public/assets/tot-*-face.png`; prompts are recorded in [the asset manifest](docs/tot-companion-prompts.json).
 
 
-Chat now supports photo uploads, expandable assistant images, video playback and sandboxed published HTML visuals. Settings → Preferences has reply-detail and progress-update toggles; Settings → Companion contains appearance, color and Light/Dark/System theme. Overview is informational and excludes settled historical PR links. Vite+ can run this existing project via `vp run build` and `vp run dev`; the project is still configured with Vite, so the Vite+ migration warning is expected.
+Chat now supports photo uploads, expandable assistant images, video playback and sandboxed published HTML visuals. Settings → Preferences has reply-detail and progress-update toggles; Settings → Companion contains appearance, color and Light/Dark/System theme. Vite+ can run this existing project via `vp run build` and `vp run dev`; the project is still configured with Vite, so the Vite+ migration warning is expected.
+
+Release history is recorded in [CHANGELOG.md](CHANGELOG.md). Version 0.4.0 remains an Unreleased review candidate. Private development branch pushes and CI snapshots are permitted; an official release requires the user's instruction to ship.
+
+## Local review work-area additions
+
+Tot can request supported navigation inside the originating Tot app. Actions open existing worker chats, assignments, authorized Files and Changes, rendered changelogs, desktop previews, or the main conversation. The app must acknowledge its actual destination before Tot reports it open. Hidden, disconnected, unassociated, or unsupported clients report unavailable. Existing requests from before client association cannot focus another device. T3 remains execution and authentication. Tot activity is a read-only view of public event labels, with the main composer still using the durable request queue.
+
+Compact project goal cards appear inline in the conversation for accepted project work. They retain original requests, related corrections, exact owners, evidence and next steps. Refine goal attaches a correction to the unfinished goal. It does not stop or restart its worker. A worker's completed turn is not delivery, and local review is separate from a verified shipped release.
+
+The work-area add menu includes Changelog for the selected project and workspace. It renders existing conventional changelog Markdown and refreshes the selected visible file. Discovery is bounded and excludes private and build paths. Missing files produce an empty state. No target-project files are created.

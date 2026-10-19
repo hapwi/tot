@@ -1,0 +1,180 @@
+import { goalView } from './goal-progress.js';
+import { workExecution } from './work-execution.ts';
+import { modelOptions } from './model-options.js';
+import { messageArtifacts } from './artifacts.js';
+import { photoView } from './photos.js';
+import { releaseEvents } from './releases.js';
+
+export const MESSAGE_WINDOW = 150;
+const fields = {
+  messages: ['messages', 'history'], work: ['work'], agents: ['agents'], pendingInputs: ['pendingInputs'],
+  pullRequests: ['pullRequests'], releases: ['releases'], knowledge: ['knowledge'], preferences: ['preferences'],
+  connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'local', 't3PublicEndpoint', 'dataDir'],
+  discovery: ['discovery'], hapstack: ['hapstack'],
+};
+const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
+export function pageLimit(value, fallback = MESSAGE_WINDOW) {
+  const limit = value == null ? fallback : Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) fail('Choose a message limit from 1 to 500.');
+  return limit;
+}
+function reader(store) {
+  const settings = new Map();
+  return { ...store, db: store.db, all: store.all.bind(store), get(key, fallback = null) {
+    if (!settings.has(key)) settings.set(key, store.get(key));
+    return settings.get(key) ?? fallback;
+  } };
+}
+export class StateProjector {
+  constructor(options) { Object.assign(this, options); }
+  message(row, store) {
+    const source = store.get(`message-source:${row.id}`);
+    return { ...row, delivery: row.role === 'user' && row.work_id ? store.get(`send-intent:${row.work_id}`) : null,
+      reply_to_message_id: store.get(`message-reply:${row.id}`), reply_to: store.get(`message-reply-target:${row.id}`),
+      response_event_at: store.get(`message-final:${row.id}`)?.eventAt ?? null, run_id: source?.runId ?? null,
+      streaming: source?.streaming ?? row.streaming ?? false, artifacts: messageArtifacts(store, row),
+      photos: store.get(`message-photos:${row.id}`, []).map(id => store.get(`photo:${id}`)).filter(Boolean).map(photoView) };
+  }
+  messages(limit = MESSAGE_WINDOW, before = null, store = reader(this.store)) {
+    let boundary = null;
+    if (before) {
+      try { boundary = JSON.parse(Buffer.from(before, 'base64url').toString()); } catch { fail('Invalid history cursor.'); }
+      if (!Array.isArray(boundary) || typeof boundary[0] !== 'string' || !Number.isSafeInteger(boundary[1]) || boundary[1] < 1) fail('Invalid history cursor.');
+    }
+    const rows = this.store.db.prepare(`SELECT rowid AS position,* FROM messages ${boundary ? 'WHERE (created_at < ? OR (created_at = ? AND rowid < ?))' : ''} ORDER BY created_at DESC,rowid DESC LIMIT ?`)
+      .all(...(boundary ? [boundary[0], boundary[0], boundary[1]] : []), limit + 1);
+    const hasOlder = rows.length > limit;
+    const page = rows.slice(0, limit).reverse();
+    const first = page[0];
+    const cursor = hasOlder && first ? Buffer.from(JSON.stringify([first.created_at, first.position])).toString('base64url') : null;
+    const seen = new Set(page.filter(row => store.get(`message-source:${row.id}`)?.itemId).map(row => `${row.work_id}\0${row.text}`));
+    const messages = page.filter(row => row.id !== `${row.work_id}:result` || !seen.has(`${row.work_id}\0${row.text}`)).map(({ position, ...row }) => this.message(row, store));
+    if (!before) {
+      const answered = new Set(messages.filter(row => row.role === 'assistant').map(row => row.work_id));
+      for (const work of store.all('work', "status NOT IN ('completed','failed','cancelled','interrupted','rolled_back','blocked')")) {
+        const preview = !answered.has(work.id) && store.get(`live-response:${work.id}`);
+        if (preview?.text && !messages.some(row => row.id === `${work.id}:result`)) messages.push(this.message({ id: `${work.id}:result`, project_id: work.project_id, role: 'assistant', text: preview.text, work_id: work.id, created_at: preview.createdAt, streaming: true }, store));
+      }
+      messages.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    }
+    return { messages, hasOlder, cursor };
+  }
+  work(row, store = reader(this.store), full = false) {
+    const { prompt, credential_id, ...work } = row;
+    const workers = store.get(`workers:${row.id}`, []);
+    const activity = JSON.parse(row.activity);
+    return { ...work, goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
+      detailAvailable: true, activity: full ? activity : activity.slice(-8).map(item => ({ ...item, text: item.text?.slice(0, 600) })),
+      execution: workExecution({ ...row, workers }, store.get(`run-state:${row.id}`)),
+      outcome: store.get('queue', []).find(item => item.workId === row.id) ?? null,
+      usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, workers };
+  }
+  read(topics = Object.keys(fields)) {
+    const store = reader(this.store), result = {};
+    for (const topic of topics) {
+      if (topic === 'messages') { const { messages, ...history } = this.messages(MESSAGE_WINDOW, null, store); Object.assign(result, { messages, history }); }
+      if (topic === 'work') result.work = store.all('work', '1 ORDER BY created_at DESC').map(row => this.work(row, store));
+      if (topic === 'agents') result.agents = this.agents();
+      if (topic === 'pendingInputs') result.pendingInputs = this.pendingInputs.view();
+      if (topic === 'pullRequests') result.pullRequests = store.get('pull-request-cards', []);
+      if (topic === 'releases') result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
+      if (topic === 'knowledge') result.knowledge = store.all('knowledge');
+      if (topic === 'preferences') result.preferences = { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, ...store.get('preferences') };
+      if (topic === 'discovery') result.discovery = store.get('discovery');
+      if (topic === 'hapstack') result.hapstack = this.hapstack.view();
+      if (topic === 'connection') {
+        const c = this.t3.connection(), saved = store.get('selection');
+        const { projectId, projectTitle, ...selection } = saved ?? {};
+        const discovery = store.get('discovery');
+        const model = discovery?.providers.find(p => p.providerInstanceId === saved?.providerId)?.models.find(m => m.id === saved?.modelId);
+        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion }, coordinatorPolicy: this.engine.policy(),
+          connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label, version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
+          connectionError: store.get('connectionError'), selection: saved ? { ...selection, options: saved.options ?? (model ? modelOptions(model) : {}), runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null,
+          local: typeof this.local === 'function' ? this.local() : this.local, t3PublicEndpoint: this.t3PublicEndpoint, dataDir: this.dataDir });
+      }
+    }
+    return result;
+  }
+}
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+function entities(before, after, patches = false) {
+  const old = new Map(before.map(row => [row.id, row])), next = new Set(after.map(row => row.id));
+  const upsert = [], textPatches = [];
+  for (const row of after) {
+    const previous = old.get(row.id);
+    if (same(previous, row)) continue;
+    if (patches && previous && typeof row.text === 'string' && typeof previous.text === 'string' && Object.keys(previous).every(key => key in row)) {
+      let prefix = 0;
+      while (prefix < previous.text.length && prefix < row.text.length && previous.text[prefix] === row.text[prefix]) prefix++;
+      if (prefix && prefix < previous.text.length && /[\uD800-\uDBFF]/.test(previous.text[prefix - 1])) prefix--;
+      const patch = { id: row.id, baseLength: prefix, text: row.text.slice(prefix) };
+      for (const [key, value] of Object.entries(row)) if (!['id', 'text'].includes(key) && !same(value, previous[key])) patch[key] = value;
+      textPatches.push(patch);
+    } else upsert.push(row);
+  }
+  return { upsert, remove: before.filter(row => !next.has(row.id)).map(row => row.id), ...(textPatches.length ? { patches: textPatches } : {}) };
+}
+export function changeTopics(table, key = '') {
+  if (table === 'messages') return ['messages'];
+  if (table === 'work') return ['work', 'messages'];
+  if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];
+  if (key === 'connection' || key === 'connectionError' || key === 'selection') return ['connection', 'agents'];
+  if (key === 'discovery') return ['discovery', 'connection', 'agents'];
+  if (key === 'preferences') return ['preferences'];
+  if (/^pending-input/.test(key)) return ['pendingInputs', 'agents'];
+  if (/^release-/.test(key)) return ['releases'];
+  if (key === 'pull-request-cards') return ['pullRequests'];
+  if (/hapstack/.test(key)) return ['hapstack'];
+  if (/^(message-|media-message:|photo:|artifacts:|artifact:|live-response:)/.test(key)) return ['messages'];
+  if (/^(goal:|work-goal:|workers:|run-state:|stop:|send-intent:|queue$|work-)/.test(key)) return ['work', 'messages'];
+  if (/^(paused-agents|agent-run-starts)/.test(key)) return ['agents'];
+  return [];
+}
+export class StateFeed {
+  constructor(projector, publish) {
+    this.projector = projector; this.publish = publish; this.rev = Date.now() * 1000;
+    this.value = projector.read(); this.dirty = new Set(); this.journal = []; this.bytes = 0;
+    this.unsubscribe = projector.store.subscribe((table, key) => this.invalidate(changeTopics(table, key)));
+  }
+  invalidate(topics) {
+    for (const topic of topics) if (topic in fields) this.dirty.add(topic);
+    if (this.dirty.size && !this.timer) this.timer = setTimeout(() => this.flush(), 50);
+  }
+  flush() {
+    clearTimeout(this.timer); this.timer = null;
+    if (!this.dirty.size) return;
+    const requested = [...this.dirty]; this.dirty.clear();
+    const update = this.projector.read(requested), topics = requested.filter(topic => fields[topic].some(key => !same(this.value[key], update[key])));
+    if (!topics.length) return;
+    const before = this.value;
+    this.value = { ...before, ...update };
+    const entry = { from: this.rev, to: ++this.rev, topics, before: {} };
+    for (const topic of topics) for (const key of fields[topic]) entry.before[key] = before[key];
+    entry.bytes = Buffer.byteLength(JSON.stringify(entry.before));
+    this.journal.push(entry); this.bytes += entry.bytes;
+    while (this.journal.length > 100 || this.bytes > 4 * 1024 * 1024) {
+      const removed = this.journal.shift(); this.bytes -= removed.bytes;
+    }
+    this.publish({ rev: this.rev, revision: this.rev, topics, scopes: topics });
+  }
+  snapshot(limit = MESSAGE_WINDOW) {
+    this.flush();
+    if (limit === MESSAGE_WINDOW) return { ...this.value, rev: this.rev, revision: this.rev };
+    const { messages, ...history } = this.projector.messages(limit);
+    return { ...this.value, messages, history, rev: this.rev, revision: this.rev };
+  }
+  delta(since, patches = false) {
+    this.flush();
+    if (!Number.isSafeInteger(since) || since > this.rev || (since !== this.rev && !this.journal.some(entry => entry.from === since))) throw Object.assign(new Error('Refresh the conversation snapshot to resume updates.'), { status: 410 });
+    const entries = this.journal.filter(entry => entry.from >= since), topics = [...new Set(entries.flatMap(entry => entry.topics))];
+    const result = { rev: this.rev, revision: this.rev, topics, scopes: topics };
+    for (const topic of topics) {
+      const first = entries.find(entry => entry.topics.includes(topic));
+      if (topic === 'messages' || topic === 'work') result[topic] = entities(first.before[topic], this.value[topic], patches && topic === 'messages');
+      else for (const key of fields[topic]) result[key] = this.value[key];
+      if (topic === 'messages') result.history = this.value.history;
+    }
+    return result;
+  }
+  close() { clearTimeout(this.timer); this.unsubscribe(); }
+}

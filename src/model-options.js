@@ -20,3 +20,24 @@ export function modelOptions(model, requested = {}) {
 }
 
 export const optionSelections = options => Object.entries(options).map(([id, value]) => ({ id, value }));
+
+/** Normalize the public route aliases to T3's wire schema, against its current catalog. */
+export function normalizeModelSelection(selection, catalog) {
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw new Error('modelSelection must be an object.');
+  const names = ['instanceId', 'providerInstanceId', 'provider'].map(key => selection[key]).filter(value => value !== undefined);
+  const models = ['model', 'modelId'].map(key => selection[key]).filter(value => value !== undefined);
+  if (!names.length || !models.length || [...names, ...models].some(value => typeof value !== 'string' || !value.trim() || value !== value.trim())
+    || new Set(names).size !== 1 || new Set(models).size !== 1) throw new Error('Provide one unambiguous provider instance and model ID from orchestrator_capabilities.');
+  const allowed = new Set(['instanceId', 'providerInstanceId', 'provider', 'model', 'modelId', 'options']);
+  if (Object.keys(selection).some(key => !allowed.has(key))) throw new Error('modelSelection contains an unsupported field.');
+  const provider = catalog?.providers?.find(item => item.providerInstanceId === names[0]);
+  const model = provider?.models?.find(item => item.id === models[0]);
+  if (!provider || !model || provider.enabled === false || model.available === false) throw new Error('The requested provider/model is not currently advertised as available.');
+  let options = selection.options ?? {};
+  if (Array.isArray(options)) {
+    if (options.some(option => !option || typeof option.id !== 'string' || !Object.hasOwn(option, 'value') || Object.keys(option).some(key => !['id', 'value'].includes(key)))
+      || new Set(options.map(option => option.id)).size !== options.length) throw new Error('Model options require unique {id,value} selections.');
+    options = Object.fromEntries(options.map(option => [option.id, option.value]));
+  }
+  return { instanceId: names[0], model: models[0], options: optionSelections(modelOptions(model, options)) };
+}

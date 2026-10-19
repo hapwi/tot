@@ -2,7 +2,8 @@ import { currentMachine } from '@/lib/machines'
 import { useState } from 'react'
 import { ArrowUpRightIcon, RefreshCwIcon } from 'lucide-react'
 
-import { post, type TotState } from '@/lib/api'
+import { post } from '@/lib/api'
+import type { Meta } from '@/state/tot-store'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -18,7 +19,7 @@ const integrations = [
 ]
 
 // Readiness comes from T3's catalog; a local executable alone is not "ready".
-export function IntegrationList({ state }: { state: TotState }) {
+export function IntegrationList({ state }: { state: Meta }) {
   return (
     <ItemGroup className="gap-1">
       {integrations.map(({ label, driver }) => {
@@ -48,12 +49,12 @@ export function IntegrationList({ state }: { state: TotState }) {
   )
 }
 
-function defaultEndpoint(state: TotState) {
+function defaultEndpoint(state: Meta) {
   const remote = !['127.0.0.1', 'localhost'].includes(location.hostname)
   return (remote ? state.t3PublicEndpoint : null) ?? state.connection?.endpoint ?? 'http://127.0.0.1:3773'
 }
 
-export function ConnectForm({ state, onError }: { state: TotState; onError: (message: string) => void }) {
+export function ConnectForm({ state, onError }: { state: Meta; onError: (message: string) => void }) {
   const [endpoint, setEndpoint] = useState(() => defaultEndpoint(state))
   const [busy, setBusy] = useState(false)
   const [leaving, setLeaving] = useState(false)

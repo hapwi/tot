@@ -5,6 +5,9 @@ import { migratePersonalMemory } from './personal-memory.js';
 
 export class Store {
   constructor(directory) {
+    this.statements = new Map();
+    this.listeners = new Set();
+    this.pendingChanges = null;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, 'tot.sqlite'));
     chmodSync(join(directory, 'tot.sqlite'), 0o600);
@@ -25,31 +28,51 @@ export class Store {
       CREATE TABLE IF NOT EXISTS knowledge (
         project_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, created_at);`);
+    this.db.exec('CREATE INDEX IF NOT EXISTS messages_timeline ON messages(created_at)');
     if (!this.db.prepare('PRAGMA table_info(knowledge)').all().some(column => column.name === 'details')) this.db.exec("ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     migratePersonalMemory(this.db);
   }
+  statement(sql) {
+    if (!this.statements.has(sql)) {
+      if (this.statements.size >= 128) this.statements.delete(this.statements.keys().next().value);
+      this.statements.set(sql, this.db.prepare(sql));
+    }
+    return this.statements.get(sql);
+  }
+  subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  changed(table, key) {
+    if (this.pendingChanges) { this.pendingChanges.push([table, key]); return; }
+    for (const listener of this.listeners) listener(table, key);
+  }
   get(key, fallback = null) {
-    const row = this.db.prepare('SELECT value FROM settings WHERE key=?').get(key);
+    const row = this.statement('SELECT value FROM settings WHERE key=?').get(key);
     return row ? JSON.parse(row.value) : fallback;
   }
   set(key, value) {
-    this.db.prepare('INSERT OR REPLACE INTO settings VALUES (?,?)').run(key, JSON.stringify(value));
+    const result = this.statement('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value').run(key, JSON.stringify(value));
+    if (result.changes) this.changed('settings', key);
   }
   all(table, where = '1', ...values) {
     if (!['messages', 'coordinators', 'work', 'knowledge'].includes(table)) throw new Error('Unknown table');
-    return this.db.prepare(`SELECT * FROM ${table} WHERE ${where}`).all(...values);
+    return this.statement(`SELECT * FROM ${table} WHERE ${where}`).all(...values);
   }
   put(table, row) {
     if (!['messages', 'coordinators', 'work', 'knowledge'].includes(table)) throw new Error('Unknown table');
     const keys = Object.keys(row);
-    this.db.prepare(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})
-      ON CONFLICT(${keys[0]}) DO UPDATE SET ${keys.slice(1).map(k => `${k}=excluded.${k}`).join(',')}`)
+    const result = this.statement(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})
+      ON CONFLICT(${keys[0]}) DO UPDATE SET ${keys.slice(1).map(k => `${k}=excluded.${k}`).join(',')} WHERE ${keys.slice(1).map(k => `${k} IS NOT excluded.${k}`).join(' OR ')}`)
       .run(...keys.map(k => row[k] ?? null));
+    if (result.changes) this.changed(table, row[keys[0]]);
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
-    try { const value = fn(); this.db.exec('COMMIT'); return value; }
-    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    this.pendingChanges = [];
+    try {
+      const value = fn(); this.db.exec('COMMIT');
+      const changes = this.pendingChanges; this.pendingChanges = null;
+      for (const [table, key] of changes) this.changed(table, key);
+      return value;
+    } catch (error) { this.pendingChanges = null; this.db.exec('ROLLBACK'); throw error; }
   }
   close() { this.db.close(); }
 }
