@@ -18,10 +18,10 @@ function fixture(t) {
   store.put('work', work); store.set('work-environment:ship-request', 'env');
   store.set('queue', [{ workId: work.id, kind: 'request', status: 'completed' }]);
   store.set('worker-event:coordinator:ui:ui-run:completed', { sent: true });
-  store.set('workers:ship-request', [{ threadId: 'ui', runId: 'ui-run', status: 'completed', projectId: 'project' }]);
+  store.set('workers:ship-request', [{ threadId: 'ui', runId: 'ui-run', status: 'completed', projectId: 'project', environmentId: 'env' }]);
   const calls = []; let status = 'running', sent = false, outcome = '', loseSend = false;
   const handoff = { itemId: 'handoff', type: 'dynamic_tool', runId: 'followup', text: JSON.stringify({ toolName: 'functions.exec', output: { result: { toolName: 't3-code.t3_thread_send', output: { threadId: 'release', runId: 'release-run' } } } }) };
-  const t3 = { connection: () => ({ environmentId: 'env' }), async call(name, args) {
+  const t3 = { connection: () => ({ environmentId: 'env' }), catalog: () => store.get('discovery'), async call(name, args) {
     calls.push({ name, args });
     if (name === 't3_thread_send') { sent = true; if (loseSend) { loseSend = false; throw new Error('Accepted response lost'); } return { runId: 'delivery', status: 'running', messageId: 'delivered' }; }
     if (name === 'list_thread_pull_requests') return { pullRequests: [] };
@@ -125,6 +125,7 @@ test('a shared completion run leaves the ship work unfinished while independentl
   f.store.put('work', { ...f.work, id: 'ui-request', result: null, status: 'running', run_id: 'delivery' });
   f.store.put('work', { ...f.work, result: null, status: 'running', run_id: 'delivery' });
   f.store.set('queue', [{ workId: 'ui-request', kind: 'request', status: 'running' }, { workId: 'ship-request', kind: 'request', status: 'running' }]);
+  f.store.set('work-environment:ui-request', 'env');
   f.store.set('workers:ui-request', f.store.get('workers:ship-request'));
   f.answer('<tot-outcome work-id="ui-request" status="completed">UI integrated</tot-outcome><tot-outcome work-id="ship-request" status="blocked">Release stage remains</tot-outcome> UI done; ship unfinished.');
   await f.t3.call('t3_thread_send', {});

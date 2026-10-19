@@ -15,6 +15,8 @@ export async function checkQuestionComposerBoundary() {
   const mainDraft = composer.textContent
   const initialCount = count()
   assert(!document.querySelector('form form'), 'question and composer forms are siblings')
+  const combine = document.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  if (combine?.checked) { combine.click(); await tick() }
   const answer = find<HTMLTextAreaElement>('textarea')
   answer.scrollIntoView({ block: 'center' })
   const tap = new PointerEvent('pointerdown', { bubbles: true, cancelable: true })
