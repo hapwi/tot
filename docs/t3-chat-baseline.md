@@ -20,7 +20,7 @@ The current local T3 source used for the client comparison is commit
 | Submit, queue and steer | `apps/web/src/components/ChatView.tsx`, `packages/contracts/src/orchestrationV2.ts` | Native `message.dispatch` with `start_immediately`, `queue_after_active` for worker notifications, and native steering for active user follow-ups. Tot keeps ownership/idempotency receipts. |
 | Live thread and reconnect | `orchestration.subscribeThread` and its native snapshot/events | Pass public in-flight run/reply/activity frames to the browser before Tot's durable projection. Hydration makes the live thread authoritative for activity; older saved state cannot revive a completed run. |
 | Working timer | `orchestrationV2RunWorkStartedAt` in `packages/contracts/src/orchestrationV2.ts` | `workStartedAt ?? startedAt ?? requestedAt` from the native run, never the saved Tot request's creation time. |
-| Timeline anchoring | `apps/web/src/components/chat/timelineScrollAnchoring.ts`, `ChatView.tsx`, `MessagesTimeline.tsx` | LegendList anchored space, explicit anchor positioning, and release when its native run settles. Release before Jump to latest measures the end. Working is a separate row. |
+| Timeline anchoring | `apps/web/src/components/chat/timelineScrollAnchoring.ts`, `ChatView.tsx`, `MessagesTimeline.tsx` | Use LegendList end-follow on actual content, preserving manual scroll position. Do not reserve a viewport or force a new user message to the top. Working is a separate compact row without a divider; the composer owns submission feedback. |
 | Stop, permission and error state | Native run/runtime-request projection and dispatch commands | Tot retains exact source identities and blocking gates. A disconnected or uncertain submission is not silently retried. |
 | Attachments and replies | Native attachment upload and message dispatch | Existing native uploads and persistent Tot attachment/reply identities remain; this alignment does not replace them. |
 | Message presentation | `MessagesTimeline.tsx`, `ChatMarkdown.tsx`, `ComposerPrimaryActions.tsx`, `apps/web/src/index.css` | Use T3's 46rem chat column, neutral 80% user bubbles, inline assistant Markdown, copy/timestamp metadata and separate working row. Remove per-update Reply links/chips and the floating companion over messages. |
@@ -34,8 +34,9 @@ The current local T3 source used for the client comparison is commit
 - A saved-session fallback could keep Working and Stop active after the native
   run ended. The hydrated live thread now owns those activity controls.
 - The timer used request creation time, producing unrelated elapsed durations.
-- The first anchor adaptation omitted T3's settled-run cleanup, leaving phantom
-  scroll range after short replies.
+- The turn-anchor adaptation reserved a viewport while running, moving short
+  replies above a large blank area. Remove the reservation and forced top scroll;
+  follow the content end during streaming as well as after completion.
 - The fork's local provider settings disabled Cursor/Grok even when connected T3
   reported them ready. Provider configuration now originates from connected T3.
 - Original-run-only worker reads hid later activity after a provider switch.

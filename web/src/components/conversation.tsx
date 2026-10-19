@@ -149,8 +149,6 @@ function useTimelineRows() {
 }
 
 const ACTIVITY_ROWS: Row[] = [{ kind: 'activity', key: 'activity' }]
-/** How far below the header an anchored new turn settles, as T3's CHAT_TIMELINE_ANCHOR_OFFSET. */
-const ANCHOR_OFFSET = 24
 const rowType = (row: Row) => row.kind === 'message' ? `message:${row.user ? 'user' : 'assistant'}:${row.bucket}` : row.kind
 const rowKey = (row: Row) => row.key
 
@@ -205,37 +203,13 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
 export function Conversation({ name, working = false, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } = useTimelineFollow('tot-conversation')
   const built = useTimelineRows()
-  const activity = useStoreSelector(state => chatActivityPhase(working, state.echoes, state.work))
+  const phase = useStoreSelector(state => chatActivityPhase(working, state.echoes, state.work))
+  // Submission is already visible in the composer; only execution or a real queue gets a timeline row.
+  const activity = phase === 'working' || phase === 'queued' ? phase : null
   // The working line is its own row after the turn, as in T3, so it never resizes a message row.
   const rows = useMemo(() => activity ? [...built, ...ACTIVITY_ROWS] : built, [activity, built])
-  // T3's new-turn anchor: when a run starts for the reader's message, that message settles under the
-  // header and the list reserves the space below it. The reply streams into that space, and rows that
-  // come and go beneath it (the working line, activity) change the reserved space, not the scroll position.
   const conversationRef = useRef<HTMLElement | null>(null)
-  const liveRun = useStoreSelector(state => state.thread.runs.at(-1))
-  const [anchor, setAnchor] = useState<{ runId: string; messageId: string; offset: number } | null>(null)
-  const anchorActive = useStoreSelector(state => !anchor || state.thread.runs.some(run => run.id === anchor.runId))
-  // T3 releases anchored end space as soon as its run settles; retaining it leaves
-  // phantom scroll range below short replies.
-  if (anchor && !anchorActive) setAnchor(null)
-  const observedRun = useRef<string | null>(null)
-  useEffect(() => {
-    if (!liveRun || liveRun.status === 'queued' || liveRun.id === observedRun.current) return
-    observedRun.current = liveRun.id
-    if (!following || !liveRun.userMessageId || liveRun.restored) return
-    const header = conversationRef.current?.querySelector<HTMLElement>('.tot-conversation-start')?.offsetHeight ?? 0
-    setAnchor({ runId: liveRun.id, messageId: liveRun.userMessageId, offset: header + ANCHOR_OFFSET })
-  }, [liveRun, following])
-  const anchorIndex = anchor ? rows.findIndex(row => row.kind === 'message' && row.user && row.messageId === anchor.messageId) : -1
-  const positionedAnchor = useRef<string | null>(null)
-  const positionAnchor = useStableCallback(({ anchorIndex: index }: { anchorIndex: number | undefined }) => {
-    if (!anchor || !following || index === undefined || positionedAnchor.current === anchor.messageId) return
-    positionedAnchor.current = anchor.messageId
-    void listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: anchor.offset })
-  })
-  const anchoredEndSpace = useMemo(() => anchor && anchorIndex >= 0 ? { anchorIndex, anchorOffset: anchor.offset, onReady: positionAnchor } : undefined, [anchor, anchorIndex, positionAnchor])
-  const followEnd = useStableCallback((animated?: boolean) => { setAnchor(null); scrollToEnd(animated) })
-  scrollToEndRef.current = followEnd
+  scrollToEndRef.current = scrollToEnd
   // Older pages the reader loaded are dropped from the top only once they are back at the end.
   const store = useTotStore()
   const retained = useStoreSelector(state => state.messages.length)
@@ -336,8 +310,7 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
         estimatedItemSize={90}
         initialScrollOffset={initialScrollOffset}
         initialScrollAtEnd={initialScrollOffset === undefined}
-        maintainScrollAtEnd={following && !anchoredEndSpace ? MAINTAIN_SCROLL_AT_END : false}
-        {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
+        maintainScrollAtEnd={following ? MAINTAIN_SCROLL_AT_END : false}
         maintainScrollAtEndThreshold={1}
         maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
         onScroll={onScroll}
@@ -349,7 +322,7 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
         style={{ bottom: composerInset + 12 }}
         variant="secondary"
         size="sm"
-        onClick={() => followEnd(true)}
+        onClick={() => scrollToEnd(true)}
         onPointerDown={event => { if (event.button === 0 && document.activeElement?.id === 'composer') event.preventDefault() }}
         tabIndex={showJump ? 0 : -1}
         aria-hidden={!showJump}
@@ -389,8 +362,8 @@ function ConversationStart() {
 const CONVERSATION_START = <ConversationStart />
 
 function WorkingLine({ phase, since }: { phase: ChatActivityPhase; since: string | null }) {
-  const label = phase === 'queued' ? 'Waiting to start…' : phase === 'sending' ? 'Sending…' : phase === 'starting' ? 'Starting…' : since ? <>Working for <WorkingTimer since={since} /></> : 'Working…'
-  return <div className="border-b border-border/60 pb-2 pt-1"><p role="status" className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">{label}</p></div>
+  const label = phase === 'queued' ? 'Waiting to start…' : since ? <>Working for <WorkingTimer since={since} /></> : 'Working…'
+  return <div className="pt-1"><p role="status" className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">{label}</p></div>
 }
 
 /** T3's working timer: whole seconds since the turn started, updated in place once a second. */
