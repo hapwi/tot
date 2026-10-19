@@ -20,11 +20,11 @@ test('Tot browser tools use the native session, retain live-source checks and re
   let live = true, sent = 0;
   const bridge = new NativeMcp({ source: () => ({ verify: async () => { if (!live) throw Error('stopped'); }, assertCurrent: () => { if (!live) throw Error('stopped'); } }) });
   bridge.client = () => ({ rpc: async (method, input) => {
-    if (method === 'tools/list') return { tools: [{ name: 'preview_open' }, { name: 't3_thread_launch' }] };
+    if (method === 'tools/list') return { tools: [{ name: 'preview_open' }, { name: 'html_preview' }, { name: 'html_render' }, { name: 't3_thread_launch' }] };
     sent++; return input;
   } });
   const claims = { nativeAuthorizationHeader: 'private' };
-  assert.deepEqual((await bridge.tools(claims)).map(tool => tool.name), ['preview_open']);
+  assert.deepEqual((await bridge.tools(claims)).map(tool => tool.name), ['preview_open', 'html_preview', 'html_render']);
   await assert.rejects(bridge.call({}, claims, 't3_thread_launch', {}), /does not advertise/);
   assert.equal(sent, 0);
   const result = await bridge.call({}, claims, 'preview_open', { url: 'http://localhost:5173' });
@@ -81,6 +81,8 @@ test('all provider compatibility artifacts are generated from one backend policy
   ];
   for (const [request, expected] of representatives) assert.match(policy.text, expected, request);
   assert.match(policy.text, /Hapstack is OFF/);
+  assert.match(policy.text, /native html_preview/);
+  assert.match(policy.text, /html_render to publish it inline/);
   assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   settings.set('preferences', { hapstack: true });

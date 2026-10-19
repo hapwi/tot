@@ -604,7 +604,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       let result;
       if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot-chat', version: '0.4.0' } };
       else if (body.method === 'ping') result = {};
-      else if (body.method === 'tools/list') result = { tools: [...(await this.workerMcp.tools()).filter(tool => !claims.nativeAuthorizationHeader || !isNativeUiTool(tool.name)), ...await this.nativeMcp.tools(claims), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
+      else if (body.method === 'tools/list') result = { tools: [...(await this.workerMcp.tools()).filter(tool => !isNativeUiTool(tool.name)), ...await this.nativeMcp.tools(claims), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
       else if (body.method === 'tools/call') {
         const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
         if (this.store?.get('chat-native-client-since')) {
@@ -624,7 +624,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
           const input = this.store.get(`provider-input:${this.session().activeInputId}`), work = input && this.work(input.workId);
           if (!work) throw new Error('No accepted native Tot input owns this tool call.');
           const binding = { workId: input.assignmentWorkId ?? work.id, sourceWorkId: work.id, coordinatorRunId: run.id };
-          result = isNativeUiTool(body.params.name) && claims.nativeAuthorizationHeader
+          result = isNativeUiTool(body.params.name)
             ? await this.nativeMcp.call(binding, claims, body.params.name, body.params.arguments ?? {})
             : await this.workerMcp.call(binding, body.params.name, body.params.arguments ?? {});
         }
