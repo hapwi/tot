@@ -25,7 +25,7 @@ export class RuntimeTransition {
     const cursors = [], sources = [], workers = new Map();
     for (const source of record.from) {
       const client = this.roles.forEnvironment(source.environmentId);
-      const data = await client.call('t3_thread_read', { threadId: source.threadId, limit: 1, runLimit: 100, maxCharsPerItem: 1 });
+      const data = await client.call('t3_thread_read', { threadId: source.threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
       if (data.thread.threadId !== source.threadId || data.thread.projectId !== source.projectId) throw new Error('The original coordinator identity changed.');
       if (data.thread.activeRunId || data.thread.pendingRequestCount || !terminal.has(data.thread.status)) throw new Error(`The original coordinator ${source.threadId} still has active work or a pending decision.`);
       const pending = await client.call('t3_pending_request_list', { threadId: source.threadId });
@@ -60,7 +60,7 @@ export class RuntimeTransition {
     const projectRows = new Map();
     for (const worker of workers.values()) {
       const client = this.roles.forEnvironment(worker.environmentId);
-      const data = await client.call('t3_thread_read', { threadId: worker.threadId, limit: 1, runLimit: 100, maxCharsPerItem: 1 });
+      const data = await client.call('t3_thread_read', { threadId: worker.threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
       if (data.thread.threadId !== worker.threadId || data.thread.projectId !== worker.projectId || !worker.runId) throw new Error('An accepted worker identity is incomplete.');
       const run = data.recentRuns?.find(run => run.runId === worker.runId) ?? await client.call('t3_thread_wait', { threadId: worker.threadId, runId: worker.runId, timeoutMs: 1 });
       if (data.thread.activeRunId || data.thread.pendingRequestCount || !terminal.has(run?.status)) throw new Error(`Accepted worker ${worker.threadId} is still active or waiting.`);
