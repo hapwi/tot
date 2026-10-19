@@ -562,7 +562,7 @@ export class ProviderCoordinator {
     if (name === 'tot_worker_activity') {
       const worker = this.store.get(`workers:${args.workId}`, []).find(w => w.threadId === args.threadId && w.runId === args.runId && w.environmentId === this.worker.connection()?.environmentId);
       if (!worker || this.store.get(`work-worker-environment:${args.workId}`) !== worker.environmentId) throw new Error('Choose an exact accepted worker reference.');
-      const page = await this.worker.call('t3_thread_read', { threadId: worker.threadId, runId: worker.runId, view: 'activity', afterPosition: args.afterPosition ?? 0, limit: 5, runLimit: 1, maxCharsPerItem: 1200 });
+      const page = await this.worker.call('t3_thread_read', { threadId: worker.threadId, view: 'activity', afterPosition: args.afterPosition ?? 0, limit: 5, runLimit: 1, maxCharsPerItem: 1200 });
       if (page.thread.projectId !== worker.projectId) throw new Error('The worker project changed.');
       return { environmentId: worker.environmentId, threadId: worker.threadId, runId: worker.runId, items: page.items.filter(i => i.runId === worker.runId && ['assistant_message', 'plan'].includes(i.type)).map(i => ({ itemId: i.itemId, runId: i.runId, type: i.type, status: i.status, text: i.text })), nextPosition: page.nextPosition, hasMore: page.hasMore };
     }

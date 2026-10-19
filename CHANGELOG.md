@@ -2,6 +2,8 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Read worker activity with T3’s supported thread-read arguments and filter the returned items to the accepted run, instead of sending an unsupported runId argument.
+
 - Keep ordinary chat turns out of assignment links, lists and project activity. Show assignments only for recorded project goals or accepted worker work, with related corrections grouped under their existing goal.
 
 - Queue worker notifications using the supported Tot Chat dispatch mode and include their event context in the provider input. Surface provider startup failures from public error events. Reconcile the exact rejected notification receipt before retrying with a corrected command, preserving uncertain deliveries and conversation history. Follow T3’s inline error work-log pattern instead of keeping historical failures above the composer as connection warnings.
