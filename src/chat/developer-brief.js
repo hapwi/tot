@@ -1,3 +1,4 @@
+import { requestWorkflow, withWorkflowContext } from '../hapstack-context.js';
 import { createHash } from 'node:crypto';
 
 const bounded = (value, max) => typeof value === 'string' && value.trim() && value.length <= max;
@@ -16,8 +17,9 @@ export function prepareDeveloperBrief(store, source, input) {
     || ids.some(id => !feedback.some(work => work.id === id))) throw new Error('Brief feedback must belong to this exact accepted Tot turn, including the current request.');
   const missing = feedback.filter(work => !ids.includes(work.id));
   if (missing.length) throw new Error(`Combine the related feedback before routing. Missing request IDs: ${missing.map(work => work.id).join(', ')}`);
-  const message = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}\n\nAcceptance criteria\n${input.acceptanceCriteria.map(item => `- ${item.trim()}`).join('\n')}`;
-  const record = { sourceWorkId: source.id, runId: source.run_id, feedbackIds: ids, message, fingerprint: createHash('sha256').update(message).digest('hex') };
+  const content = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}\n\nAcceptance criteria\n${input.acceptanceCriteria.map(item => `- ${item.trim()}`).join('\n')}`;
+  const message = withWorkflowContext(content, requestWorkflow(store, source.id));
+  const record = { sourceWorkId: source.id, content, runId: source.run_id, feedbackIds: ids, message, fingerprint: createHash('sha256').update(message).digest('hex') };
   store.set(`developer-brief:${source.id}`, record);
   return record;
 }

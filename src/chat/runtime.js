@@ -1,3 +1,4 @@
+import { HapstackUpdates } from '../hapstack-updates.js';
 import { writeSessionInstructions } from './session-instructions.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -54,6 +55,7 @@ export class TotChatRuntime {
     try { key = (await readFile(secretFile, 'utf8')).trim(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (!key) { key = randomBytes(32).toString('base64url'); await writeFile(secretFile, key + '\n', { flag: 'wx', mode: 0o600 }); }
     if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error('The existing Tot Chat gateway key was preserved but is invalid.');
+    new HapstackUpdates(this.store, this.directory);
     const policy = providerInstructions(this.store);
     await writeSessionInstructions({ instructionsFile, workspace }, policy);
     const installedDistribution = join(owned, 'runtimes', artifact.distributionSha256);

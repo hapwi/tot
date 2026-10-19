@@ -1,3 +1,4 @@
+import { requestWorkflow, withWorkflowContext } from '../hapstack-context.js';
 import { createHash } from 'node:crypto';
 import { rememberNativePullRequests } from './result-cards.js';
 import { ensureGoal } from '../goal-progress.js';
@@ -32,11 +33,12 @@ export class WorkerMcp {
     let args = { ...input };
     const launch = name === 't3_thread_launch';
     const send = name === 't3_thread_send';
+    const requestKey = `native-mcp:${binding.sourceWorkId}:${hash([name, input])}`;
     const notification = store.get(`work-kind:${binding.sourceWorkId}`) === 'provider-control';
     if (notification && ['t3_thread_launch', 'create_threads', 'delegate_task'].includes(name)) throw new Error('A worker notification cannot start independent work. Continue only its accepted assignment.');
     let owner, target;
     if (send) {
-      const receipt = store.get(`native-mcp:${binding.sourceWorkId}:${hash([name, args])}`);
+      const receipt = store.get(requestKey);
       if (receipt?.phase === 'accepted' && receipt.environmentId === environmentId) return receipt.result;
       const ownerIds = new Set();
       for (const work of store.all('work')) for (const worker of store.get(`workers:${work.id}`, [])) {
@@ -56,6 +58,12 @@ export class WorkerMcp {
           || store.get(`stopped-run:${target.latestRunId}`)) throw new Error('The target is unavailable, stopped or a delegated child. Inspect the exact thread before continuing.');
       }
     }
+    if ((launch || send) && typeof args.message === 'string') {
+      const brief = store.get(`developer-brief:${binding.sourceWorkId}`);
+      const content = brief?.message === args.message && typeof brief.content === 'string' ? brief.content : args.message;
+      const workflowWorkId = owner?.id ?? binding.sourceWorkId;
+      args.message = withWorkflowContext(content, requestWorkflow(store, workflowWorkId, () => chat.engine?.bundleFor(workflowWorkId)));
+    }
     if (launch) {
       const catalog = await worker.call('orchestrator_capabilities');
       const session = chat.session();
@@ -65,7 +73,7 @@ export class WorkerMcp {
       if (!modes.includes(args.runtimeMode) || !modes.includes(ceiling) || modes.indexOf(args.runtimeMode) > modes.indexOf(ceiling)
         || modes.indexOf(args.runtimeMode) > modes.indexOf(verified.thread.runtimeMode)) throw new Error('The requested runtime mode exceeds the current caller or worker grant.');
     }
-    const key = `native-mcp:${binding.sourceWorkId}:${hash([name, args])}`;
+    const key = requestKey;
     const slot = `native-mcp-pending:${binding.sourceWorkId}:${args.projectId ?? args.threadId ?? name}`;
     if (launch || send) {
       const previous = store.get(key);
@@ -74,7 +82,7 @@ export class WorkerMcp {
       const pending = store.get(slot);
       if (this.pending.has(slot) || pending && store.get(pending)?.phase === 'uncertain') throw new Error('T3 acceptance is uncertain. Inspect the saved native receipt and exact thread before retrying.');
       this.pending.add(slot);
-      store.set(key, { phase: 'uncertain', environmentId, source: verified.provenance, tool: name, assignmentWorkId: owner?.id ?? binding.workId, threadId: args.threadId, projectId: target?.projectId ?? args.projectId, brief: store.get(`developer-brief:${binding.sourceWorkId}`)?.message === args.message ? `developer-brief:${binding.sourceWorkId}` : undefined, createdAt: new Date().toISOString() });
+      store.set(key, { phase: 'uncertain', environmentId, source: verified.provenance, tool: name, assignmentWorkId: owner?.id ?? binding.workId, threadId: args.threadId, projectId: target?.projectId ?? args.projectId, workflow: store.get('preferences', {})?.hapstack === false ? { enabled: false } : store.get(`work-hapstack-state:${owner?.id ?? binding.sourceWorkId}`), brief: store.get(`developer-brief:${binding.sourceWorkId}`) ? `developer-brief:${binding.sourceWorkId}` : undefined, createdAt: new Date().toISOString() });
       store.set(slot, key);
     }
     try {

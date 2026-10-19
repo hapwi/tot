@@ -158,6 +158,8 @@ export class PendingInputs {
     const questions = checkedQuestions(await this.t3.call('t3_pending_request_read', args), record.requestId);
     if (digest(questions) !== schemaHash || schemaHash !== record.schemaHash) { await this.refresh(); throw new Error('The questions changed. Review the current version before sending.'); }
     const validated = validateAnswers(questions, answers);
+    const previous = this.store.get(`pending-input-attempt:${key}`);
+    if (previous && ['sending', 'unconfirmed'].includes(previous.status)) throw new Error('An earlier answer is not confirmed. Its native request must be reconciled before another answer can be sent.');
     // Recheck ownership after asynchronous reads, immediately before the write.
     if (this.environment() !== environmentId || !this.targets().some(t => t.threadId === record.threadId && t.projectId === target.projectId)) throw new Error('The connection or assignment changed. Your answer was not sent.');
     this.store.set(`pending-input-attempt:${key}`, { answers: validated, schemaHash, status: 'sending', startedAt: stamp() });

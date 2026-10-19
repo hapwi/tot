@@ -135,6 +135,7 @@ export class WorkerStream {
     if (sequence <= cursor && item.kind !== 'snapshot') return;
     if (item.kind === 'snapshot' && (item.projection?.thread?.id !== target.threadId || item.projection?.thread?.projectId !== target.projectId)) throw new Error('Worker snapshot identity mismatch.');
     const changes = item.kind === 'snapshot' ? (item.projection?.runs ?? []) : item.event?.type === 'run.updated' ? [item.event.payload?.run ?? item.event.payload] : [];
+    const activity = item.kind !== 'snapshot' && ['runtime-request.updated', 'turn-item.updated', 'message.updated'].includes(item.event?.type) ? item.event.payload : null;
     this.store.transaction(() => {
       for (const run of changes) for (const owner of this.targets().get(target.key).runs) if (run?.threadId === target.threadId && run.id === owner.runId) {
         const status = run.status;
@@ -146,28 +147,88 @@ export class WorkerStream {
         const key = `worker-wake:${hash([target.environmentId, target.threadId, owner.runId, sequence])}`;
         this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status, observedAt: now(), phase: 'pending' });
       }
+      // Public results and questions can change without a run-status transition.
+      if (activity?.runId && (item.event.type === 'runtime-request.updated' || activity.type === 'assistant_message' && activity.streaming === false || activity.role === 'assistant' && activity.streaming === false)) {
+        for (const owner of this.targets().get(target.key)?.runs ?? []) if (owner.runId === activity.runId) {
+          const key = `worker-wake:${hash([target.environmentId, target.threadId, owner.runId, sequence])}`;
+          this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status: 'activity', observedAt: now(), phase: 'pending' });
+        }
+      }
       this.store.set(`worker-stream-cursor:${target.key}`, Math.max(sequence, cursor));
     });
     this.notify(); void this.wake();
   }
-  async wake() {
+  wake() { return this.waking ??= this.flush().finally(() => { this.waking = null; }); }
+  async inspect(event) {
+    if (['preparing', 'queued', 'starting', 'running'].includes(event.status)) return null;
+    const page = await this.worker.call('t3_thread_read', { threadId: event.threadId, view: 'activity', limit: 1, maxCharsPerItem: 1, runLimit: 50 });
+    const accepted = this.store.get(`workers:${event.workId}`, []).find(worker => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
+    if (!accepted || page.thread.threadId !== event.threadId || page.thread.projectId !== accepted.projectId || this.worker.connection()?.environmentId !== event.environmentId) throw new Error('The worker notification no longer matches its accepted source.');
+    const run = page.recentRuns?.find(run => run.runId === event.runId);
+    if (!run || this.store.get(`stopped-run:${run.runId}`) || ['cancelled', 'interrupted', 'rolled_back'].includes(run.status)) return null;
+    if (page.thread.pendingRequestCount && this.pendingInputs) {
+      await this.pendingInputs.refresh();
+      const questions = this.pendingInputs.view().filter(request => request.environmentId === event.environmentId && request.threadId === event.threadId && request.status === 'pending');
+      if (questions.length) return { kind: 'question', state: hash(questions.map(request => [request.requestId, request.schemaHash])), questions: questions.map(({ key, requestId, schemaHash, questions }) => ({ key, requestId, schemaHash, questions })) };
+    }
+    if (['completed', 'failed'].includes(run.status)) return { kind: run.status, state: run.status };
+    // Waiting alone is neither completion nor a question. Do not spend a model
+    // turn (or reserve a timer row) to rediscover that nothing needs reporting.
+    if (run.status === 'waiting' || event.status !== 'activity') return null;
+    if (Date.now() - Date.parse(event.observedAt) < 3000) return { defer: true };
+    const recent = await this.worker.call('t3_thread_read', { threadId: event.threadId, view: 'messages', afterPosition: Math.max(0, page.thread.itemCount - 20) - 1, limit: 20, maxCharsPerItem: 1200, runLimit: 1 });
+    const result = recent.items?.filter(item => item.runId === event.runId && item.sourceThreadId === event.threadId && item.visibility === 'local' && item.type === 'assistant_message' && item.status === 'completed' && item.text?.trim()).at(-1);
+    return result && { kind: 'progress', state: hash([result.itemId, result.text]), itemId: result.itemId };
+  }
+  async flush() {
     const session = this.coordinator.session();
     if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().some(request => request.blocking !== false)) return;
-    const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND json_extract(settings.value,'$.phase')='pending' AND work.status IN ('running','waiting','waiting_for_workers','recovering') ORDER BY settings.key LIMIT 8").all();
+    // Message-mode questions can outlive a terminal provider turn. The native
+    // pending-request poll remains authoritative even after its stream closes.
+    for (const request of this.pendingInputs?.view() ?? []) if (request.status === 'pending' && request.environmentId === this.worker.connection()?.environmentId) {
+      for (const owner of this.store.all('work').filter(work => ['running', 'waiting', 'waiting_for_workers', 'recovering'].includes(work.status) && !this.store.get(`stop:${work.id}`))) {
+        const accepted = this.store.get(`workers:${owner.id}`, []).find(worker => worker.environmentId === request.environmentId && worker.threadId === request.threadId);
+        if (!accepted?.runId) continue;
+        const key = `worker-wake:${hash(['question', request.environmentId, request.threadId, accepted.runId, request.requestId, request.schemaHash])}`;
+        if (!this.store.get(key)) this.store.set(key, { key, environmentId: request.environmentId, threadId: request.threadId, runId: accepted.runId, workId: owner.id, status: 'activity', sequence: 0, observedAt: now(), phase: 'pending' });
+      }
+    }
+    // Recover a crash after dispatch using its durable receipt, never by issuing
+    // a fresh command for an uncertain notification.
+    for (const row of this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase') IN ('dispatching','uncertain')").all()) {
+      const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`);
+      if (['accepted', 'terminal'].includes(input?.phase)) this.store.set(row.key, { ...wake, phase: 'accepted' });
+      else if (!input && wake.phase === 'dispatching') this.store.set(row.key, { ...wake, phase: 'pending' });
+    }
+    const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND json_extract(settings.value,'$.phase')='pending' AND work.status IN ('running','waiting','waiting_for_workers','recovering') ORDER BY settings.rowid LIMIT 32").all();
     for (const row of rows) {
       const saved = JSON.parse(row.value);
       const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
-      const event = { key, environmentId, threadId, runId, workId, sequence, status, observedAt }; let work = this.coordinator.work(event.workId);
+      let event = saved.event ?? { key, environmentId, threadId, runId, workId, sequence, status, observedAt }, work = this.coordinator.work(event.workId);
       if (!work || this.store.get(`stop:${work.id}`) || this.store.get(`stopped-run:${event.runId}`) || ['interrupted', 'cancelled'].includes(event.status)) continue;
-      if (!this.coordinator.owns(work)) {
-        try { work = this.coordinator.retainedEventWork(event); } catch { continue; }
-      }
+      try {
+        if (!saved.event) {
+          const update = await this.inspect(event);
+          if (update?.defer) continue;
+          if (!update) { this.store.set(row.key, { ...saved, phase: 'observed' }); continue; }
+          const reportKey = `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}`;
+          const earlier = this.store.get(reportKey);
+          if (earlier && earlier.key !== key) { this.store.set(row.key, { ...saved, phase: 'coalesced', reportKey, coalescedInto: earlier.key }); continue; }
+          event = { ...event, update, reportKey };
+        }
+        // Every wake has a separate system control, including same-session work.
+        // A monitoring turn must not overwrite the original user request/run.
+        work = this.coordinator.retainedEventWork(event);
+      } catch (error) { this.store.set(row.key, { ...saved, error: error.message }); continue; }
       const source = this.store.get(`work-source:${work.id}`);
       if (source.sessionId !== session.id || source.epoch !== session.epoch) continue;
       const inputId = `worker:${hash([event])}`;
-      this.store.set(row.key, { ...event, inputId, phase: 'dispatching' });
-      try { await this.coordinator.dispatch(work, [event]); this.store.set(row.key, { ...event, inputId, phase: 'accepted' }); }
-      catch (error) { this.store.set(row.key, { ...event, inputId, phase: error.nonAccepted ? 'pending' : 'uncertain' }); }
+      this.store.transaction(() => {
+        this.store.set(row.key, { ...event, event, inputId, phase: 'dispatching' });
+        if (event.reportKey) this.store.set(event.reportKey, { key, inputId, event, observedAt: now() });
+      });
+      try { await this.coordinator.dispatch(work, [event]); this.store.set(row.key, { ...event, event, inputId, phase: 'accepted' }); }
+      catch (error) { this.store.set(row.key, { ...event, event, inputId, phase: error.nonAccepted ? 'pending' : 'uncertain', error: error.message }); }
       return;
     }
   }

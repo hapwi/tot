@@ -1,3 +1,4 @@
+import { requestWorkflow } from '../hapstack-context.js';
 import { writeSessionInstructions } from './session-instructions.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile, realpath, writeFile } from 'node:fs/promises';
@@ -14,6 +15,7 @@ import { stopRun } from '../run-stop.js';
 import { publicChatActivity } from './activity.js';
 import { LiveThread } from './live.js';
 import { resultCardDisplays } from './result-cards.js';
+import { resultPreviews } from './result-previews.js';
 import { WorkerMcp } from './worker-mcp.js';
 import { NativeMcp, isNativeUiTool } from './native-mcp.js';
 
@@ -29,6 +31,10 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.rpc = new T3ChatClient(store);
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
+    this.instructionUnsubscribe = store.subscribe((table, key) => {
+      if (table !== 'settings' || !['preferences', 'hapstack-effective'].includes(key) || !this.active() || this.session()?.state !== 'idle') return;
+      queueMicrotask(() => { if (!this.closed && this.session()?.state === 'idle') void this.refreshInstructions().catch(error => { store.set('chat-instruction-error', error.message); this.notify(['connection']); }); });
+    });
     this.nativeMcp = new NativeMcp(this);
   }
   active() { return this.store.get('coordinator-backend') === 'tot-t3'; }
@@ -126,7 +132,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       if (session.activeInputId || session.state !== 'idle' || this.blockingPending().length) throw new Error('Tot Chat identity refresh waits for an idle conversation boundary.');
       await writeSessionInstructions(runtime, policy);
       // Native intake can arrive while files are written: retain its live state.
-      this.saveSession({ ...this.session(session.id), instructionHash: policy.hash, instructionVersion: policy.version });
+      this.saveSession({ ...this.session(session.id), instructionHash: policy.hash, instructionVersion: policy.version, workflow: policy.workflow });
       this.store.set('chat-instruction-error', null);
     })().finally(() => { this.instructionRefresh = null; });
     return this.instructionRefresh;
@@ -247,8 +253,10 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     const input = { ...(retry ? { rejectedAttempt: previous } : {}), backend: 'tot-t3', id, workId: work.id, assignmentWorkId: this.store.get(`work-source:${work.id}`)?.assignmentWorkId, sessionId: session.id, messageId, commandId, phase: 'dispatching', kind: eventBatch ? 'tool-result' : 'user', createdAt: now() };
     this.store.transaction(() => { this.store.set(`provider-input:${id}`, input); this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id); this.store.set(`chat-message-input:${session.id}:${messageId}`, id); this.saveSession({ ...session, activeInputId: id, state: 'sending' }); this.update(work.id, { status: 'sending', error: null }); });
     try {
-      const command = { type: 'message.dispatch', commandId, threadId: session.threadId, messageId, text: eventBatch ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(eventBatch)}` : work.request, attachments, dispatchMode: { type: 'start_immediately' }, ...actor };
-      if (eventBatch) Object.assign(command, { dispatchMode: { type: 'queue_after_active' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(eventBatch) } });
+      const command = { type: 'message.dispatch', commandId, threadId: session.threadId, messageId, text: eventBatch ? `Internal worker update. Inspect the exact result or pending questions before reporting. Report only a useful new milestone, failure, result or decision; remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}` : work.request, attachments, dispatchMode: { type: 'start_immediately' }, ...actor };
+      if (eventBatch) Object.assign(command, { dispatchMode: { type: 'queue_after_active' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Project work update', detail: JSON.stringify(eventBatch) } });
+      // Persist the exact command for recovery, including future payload versions.
+      if (eventBatch) this.store.set(`provider-input:${id}`, { ...this.store.get(`provider-input:${id}`), command });
       const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${id}`);
       if (current.phase === 'dispatching') this.store.set(`provider-input:${id}`, { ...current, phase: 'accepted', commandSequence: receipt.sequence });
@@ -349,6 +357,9 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     const steering = run && run.userMessageId !== message.id;
     const work = { id: message.id, project_id: '__workspace__', coordinator_id: `tot-t3:${session.id}`, request: message.text, prompt: '', status: 'queued', thread_id: session.threadId, run_id: message.runId ?? null, message_id: message.id, credential_id: null, result: null, error: null, activity: '[]', created_at: message.createdAt, updated_at: message.updatedAt ?? message.createdAt };
     this.store.put('work', work);
+    const workflow = session.workflow ?? requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));
+    this.store.set(`work-hapstack-state:${work.id}`, workflow);
+    if (workflow.enabled) this.store.set(`work-hapstack:${work.id}`, workflow.bundle);
     this.store.put('messages', { id: work.id, project_id: work.project_id, role: 'user', text: work.request, work_id: work.id, created_at: work.created_at });
     this.store.set(`work-source:${work.id}`, { backend: 'tot-t3', sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, runId: message.runId, messageId: message.id, primaryMessageId: run?.userMessageId ?? message.id });
     this.store.set(`work-environment:${work.id}`, session.environmentId);
@@ -501,12 +512,12 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!row) return;
     const saved = JSON.parse(row.value);
     const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
-    const events = [{ key, environmentId, threadId, runId, workId, sequence, status, observedAt }];
+    const events = saved.event ? [saved.event] : [{ key, environmentId, threadId, runId, workId, sequence, status, observedAt }];
     if (input.id !== `worker:${hash(events)}` || !input.commandId.startsWith(`tot-chat:${input.messageId}`)) return;
     // Replay the exact original command ID/payload to read T3's durable receipt.
     // Only a confirmed rejection permits a corrected command with a new ID.
     try {
-      const receipt = await this.command({ type: 'message.dispatch', commandId: input.commandId, threadId: session.threadId, messageId: input.messageId, text: input.messageId.endsWith(':content-v1') ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(events)}` : '', attachments: [], dispatchMode: { type: input.messageId.endsWith(':content-v1') ? 'queue_after_active' : 'start_immediately' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(events) } });
+      const receipt = await this.command(input.command ?? { type: 'message.dispatch', commandId: input.commandId, threadId: session.threadId, messageId: input.messageId, text: input.messageId.endsWith(':content-v1') ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(events)}` : '', attachments: [], dispatchMode: { type: input.messageId.endsWith(':content-v1') ? 'queue_after_active' : 'start_immediately' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(events) } });
       this.store.set(`provider-input:${input.id}`, { ...input, phase: 'accepted', commandSequence: receipt.sequence });
     } catch (error) {
       if (error.publicTag !== 'OrchestrationV2DispatchCommandError' || !error.message.startsWith(`Command ${input.commandId} was previously rejected:`)) throw error;
@@ -519,18 +530,21 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   retainedEventWork(event) {
     const original = this.work(event.workId), session = this.session(), transfer = this.store.get(`runtime-handoff:${original?.coordinator_id}:tot-t3:${session?.id}`);
-    if (!original || !session || transfer?.phase !== 'active' || transfer.epoch !== session.epoch || !transfer.workIds.includes(original.id) || this.store.get(`stop:${original.id}`) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(original.status)) throw new Error('This worker event has no live acknowledged Tot Chat ownership transfer.');
+    const source = original && this.store.get(`work-source:${original.id}`);
+    const current = source?.backend === 'tot-t3' && source.sessionId === session?.id && source.epoch === session?.epoch;
+    if (!original || !session || !current && (transfer?.phase !== 'active' || transfer.epoch !== session.epoch || !transfer.workIds.includes(original.id)) || this.store.get(`stop:${original.id}`) || this.store.get(`stopped-run:${event.runId}`) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(original.status)) throw new Error('This worker event has no live acknowledged Tot Chat ownership transfer.');
     // Cutover preserves historical notifications without reviving old backlog. Only a
     // route accepted by this new source can wake a retained assignment automatically.
     const worker = this.store.get(`workers:${original.id}`, []).find(worker => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
     const route = worker?.routingReceipt && this.store.get(worker.routingReceipt);
     const routeSource = route?.source?.workId && this.store.get(`work-source:${route.source.workId}`);
-    if (route?.phase !== 'accepted' || routeSource?.backend !== 'tot-t3' || routeSource.sessionId !== session.id || routeSource.epoch !== session.epoch || route.source.environmentId !== session.environmentId || route.source.threadId !== session.threadId) throw new Error('This retained notification remains historical until genuine new work adopts the assignment through Tot Chat.');
+    if (!worker || !current && (route?.phase !== 'accepted' || routeSource?.backend !== 'tot-t3' || routeSource.sessionId !== session.id || routeSource.epoch !== session.epoch || route.source.environmentId !== session.environmentId || route.source.threadId !== session.threadId)) throw new Error('This retained notification remains historical until genuine new work adopts the assignment through Tot Chat.');
     const id = `control-${hash([session.epoch, event.key]).slice(0, 48)}`, existing = this.work(id);
     if (existing) return existing;
     const work = { id, project_id: original.project_id, coordinator_id: `tot-t3:${session.id}`, request: '', prompt: '', status: 'queued', thread_id: session.threadId, run_id: null, message_id: null, credential_id: null, result: null, error: null, activity: '[]', created_at: now(), updated_at: now() };
     this.store.transaction(() => {
       this.store.put('work', work); this.store.set(`work-kind:${id}`, 'provider-control');
+      this.store.set(`worker-control:${id}`, { workId: original.id, environmentId: event.environmentId, threadId: event.threadId, runId: event.runId, eventKey: event.key });
       this.store.set(`work-source:${id}`, { backend: 'tot-t3', sessionId: session.id, epoch: session.epoch, assignmentWorkId: original.id, environmentId: session.environmentId, threadId: session.threadId });
       this.store.set(`work-environment:${id}`, session.environmentId);
       this.store.set(`work-worker-environment:${id}`, this.store.get(`work-worker-environment:${original.id}`));
@@ -577,7 +591,11 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       if (!source || !target || !this.active() || binding?.backend !== 'tot-t3' || hash(current) !== hash(binding) || session?.environmentId !== binding.environmentId || session.threadId !== binding.threadId || session.activeRunId !== coordinatorRunId || binding.runId !== coordinatorRunId || session.state !== 'running' || session.nativeChildGate || !this.synchronized || this.store.get(`stop:${workId}`) || this.store.get(`stop:${sourceWorkId}`) || this.store.get(`stopped-run:${coordinatorRunId}`)) throw new Error('The Tot Chat source is no longer the exact active environment/thread/run.');
       if (workId !== sourceWorkId) {
         const transfer = this.store.get(`runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`);
-        if (transfer?.phase !== 'active' || transfer.to?.sessionId !== session.id || !transfer.workIds.includes(workId) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(target.status)) throw new Error('This retained outcome has no current Tot Chat ownership transfer.');
+        const original = this.store.get(`work-source:${workId}`), event = this.store.get(`worker-control:${sourceWorkId}`);
+        const sameSessionControl = this.store.get(`work-kind:${sourceWorkId}`) === 'provider-control' && binding.assignmentWorkId === workId && original?.backend === 'tot-t3' && original.sessionId === session.id && original.epoch === session.epoch
+          && event?.workId === workId && event.environmentId === this.worker.connection()?.environmentId && !this.store.get(`stopped-run:${event.runId}`)
+          && this.store.get(`workers:${workId}`, []).some(worker => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
+        if (!sameSessionControl && (transfer?.phase !== 'active' || transfer.to?.sessionId !== session.id || !transfer.workIds.includes(workId)) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(target.status)) throw new Error('This retained outcome has no current Tot Chat ownership transfer.');
       }
     };
     assertCurrent();
@@ -638,7 +656,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   view() {
     const session = this.session();
-    return { backend: 'tot-t3', nativeClient: this.store.get('chat-native-client-ready', false), resultCardDisplays: resultCardDisplays(this.store), providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
+    return { backend: 'tot-t3', nativeClient: this.store.get('chat-native-client-ready', false), resultPreviews: resultPreviews(this.store, this.worker.connection()?.environmentId), resultCardDisplays: resultCardDisplays(this.store), providerAccess: this.store.get('chat-catalog')?.providers.map(provider => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion, workflow: session.workflow } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
   }
-  close() { this.closed = true; this.rpc.close(); }
+  close() { this.instructionUnsubscribe?.(); this.closed = true; this.rpc.close(); }
 }

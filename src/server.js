@@ -15,6 +15,7 @@ import { join, extname, resolve, sep } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { workbenchCapabilities, changedProjects, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
+import { readResultPreview } from './chat/result-previews.js';
 import { StateProjector, StateFeed, pageLimit } from './state-feed.js';
 import { PreviewRequests } from './preview-requests.js';
 import { WorkArea } from './work-area.js';
@@ -25,6 +26,7 @@ import { Pairing } from './pairing.js';
 import { registerWorkerReference } from './work-references.js';
 import { ProjectRouter, projectOwner } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
+import { ShipmentSettlement } from './shipment-settlement.js';
 import { localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
@@ -66,12 +68,18 @@ const notify = topics => {
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
 const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
 const pendingInputs = new PendingInputConnections(store, connections, notify);
+const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
+workerStream.pendingInputs = pendingInputs;
+nativeProvider.pendingInputs = pendingInputs;
+chatProvider.pendingInputs = pendingInputs;
+nativeProvider.shipmentSettlement = shipmentSettlement;
+chatProvider.shipmentSettlement = shipmentSettlement;
 const providerHandoff = new ProviderHandoff(store, connections, nativeProvider, workerStream, notify);
 const chatRuntime = new TotChatRuntime(store, dataDir, fileURLToPath(new URL('../', import.meta.url)));
 const chatHandoff = new TotChatHandoff(store, connections, nativeProvider, chatProvider, chatRuntime, notify);
@@ -222,7 +230,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/work/owner/reconcile') { const { owner, thread } = await projectOwner(store, t3, input.workId, input.threadId); notify(['work']); return json(res, 200, { workId: input.workId, owner, threadId: thread.threadId, runId: owner.runId, status: thread.status }); }
       if (url.pathname === '/api/work/route/reconcile') return json(res, 200, await projectRouter.reconcileRejection(input));
       if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
-      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); notify(); return json(res, 200, release); }
+      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); const settlement = await shipmentSettlement.reconcile(release.id); notify(); return json(res, 200, { ...release, settlement }); }
       if (url.pathname === '/api/reconcile') {
         if (chatProvider.active() && chatProvider.session()) await chatProvider.reconcile(chatProvider.session().id);
         engine.recover(); return json(res, 202, { ok: true });
@@ -294,6 +302,7 @@ const server = createServer(async (req, res) => {
       agentsCache = null; notify(); return json(res, 200, result);
     }
     if (url.pathname === '/api/pending-input') { await pendingInputs.refresh(); return json(res, 200, { requests: pendingInputs.view() }); }
+    if (url.pathname === '/api/workbench/result-preview') return json(res, 200, await readResultPreview(store, t3, url.searchParams.get('id')));
     if (url.pathname === '/api/routines') {
       if (!routinesCache || Date.now() - Date.parse(routinesCache.checkedAt) > 60000 || url.searchParams.has('refresh')) {
         routinesRequest ??= routines(t3, store).then(data => { routinesCache = data; return data; }).finally(() => { routinesRequest = null; });
@@ -418,7 +427,7 @@ server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`
 const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) response.write(text); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
+const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void shipmentSettlement.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;

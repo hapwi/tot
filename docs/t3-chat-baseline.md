@@ -60,3 +60,48 @@ Steering, originating-window association, exact worker ownership, stop/permissio
 The top-right project change inventory reads authorized local project checkouts and omits zero/zero line totals. It does not aggregate every registered worktree or remote checkout. Worker Files, Changes and Changelog retain their workspace selector. Terminal availability still depends on the selected runtime/workspace; the neutral Tot coordinator terminal is not presented as a regular project worker terminal.
 
 Native visualization verification uses `node scripts/verify-native-visual.mjs` after building the pinned backend. It invokes the real native `html_preview` and `html_render` registrations against an isolated caller/test store, verifies the Codex/Claude reference parser, and saves the prepared HTML and reference in a temporary directory. It never adds a message to the live Tot thread. The published sample was also mounted in T3's actual `HtmlRenderDocument`, clicked on desktop and at 390 px, and reloaded successfully with its sandbox intact. This is a controlled producer/renderer check, not a live model-provider generation test. Formatting acceptance cases are checked against the backend policy; provider compliance with every wording remains a live-use check.
+
+## App-managed Hapstack runtime delivery
+
+The older Engine prompt path already included the pinned bundle entry. The native client bypassed that path: its provider policy only advertised `kind=workflow`, and normal MCP worker dispatch carried no workflow pin. Installed local skills did not repair that missing delivery.
+
+`HapstackUpdates` now publishes the bundle it actually verified as `hapstack-effective`, including fallback after integrity failure. The single backend provider policy includes that bundle's exact source/version/commit and entry, with automatic applicability guidance for engineering tasks and no workflow lookup for ordinary chat. Generated files and the shared Codex/Claude/ACP instruction channel use that same policy. Native intake records the policy's pin, and normal native worker launch/send calls carry the accepted assignment's workflow context. Brief compilation retains the user content and criteria; adding workflow context does not grant agents or authority.
+
+Off suppresses the scoped workflow tool and workflow context on subsequent worker sends immediately. It does not cancel an already running workflow or retract instructions already delivered to a provider. Provider instruction changes and new managed versions apply at an idle boundary. In-flight task pins remain unchanged. Re-enabling uses the current verified bundle for new tasks. The automatic bundle checker still runs while Off.
+
+The checker runs at service startup and every six hours, and Settings can request another check. It resolves the official main branch, verifies exact Git objects, manifests, references and file integrity, and atomically activates compatible updates. Offline, incompatible or corrupt candidates retain a verified prior/bundled version and expose failure. `lastSuccessfulAt` and `stale` distinguish freshness from the timestamp of a failed attempt. The live installation was observed on app-managed 0.5.0 at bf9a79eea221d967fec3850fedf77cda7722afe9; that is distinct from the code commit currently installed in its backend.
+
+`test/hapstack-runtime.test.js` exercises real instruction-file generation, native intake, native worker tool arguments, idempotent receipts across a toggle, deferred active-session refresh, automatic idle refresh on bundle advancement, retained task pins and offline freshness behavior in an isolated store. No live preference is toggled and no live message is sent for that check.
+
+### Worker updates and result review
+
+Worker transport records remain in the durable wake outbox and native server-created
+notification history. They do not become Tot user messages. Before dispatch, Tot
+reads the accepted run's actual state, skips bare waiting/start transitions and
+coalesces duplicate terminal results by environment/thread/run/result state.
+Monitoring uses its own exact assignment-bound system control; it cannot replace
+user request/run provenance or launch independent work. Uncertain acceptance is
+retained and reconciled from saved receipts. The main native timeline excludes
+these transport rows and monitoring duration folds before virtualization, while
+keeping useful assistant replies, failures, native input and real-work durations.
+The main Tot minimap is omitted.
+
+Actual native pending questions appear above the native composer. Tot can answer
+routine questions from existing context through the same validated request/schema
+and response path as a direct user answer. Permission requests keep their separate
+gates. A lost answer acknowledgement cannot trigger an automatic second response.
+
+`tot_show_preview` connects an inspected worker result to the existing Tot Files
+surface, rendering Markdown with bounded relative image reads. It pins the worker
+thread, environment, project and verified workspace identity; unavailable or
+changed worktrees cannot fall back to the project root. The compact entry persists
+with its Tot reply. Regular-T3 attachment IDs are never treated as Tot-native IDs.
+PR/shipment cards, Changes, Changelog and native HTML visuals remain independent.
+
+Verified shipment receipts are separate from settlement receipts. After a complete
+accepted result and GitHub/default-branch/version verification, settlement also
+requires a completed assignment, no unfinished goal parts or queued work, the
+same latest terminal worker run, no pending native request and an empty native
+queue. Tot uses `t3_thread_organize` and confirms the acknowledged settled thread.
+Native T3 atomically guards active runs, blocking requests and queued user messages.
+Failed or uncertain settlement retains the shipped receipt and does no cleanup.

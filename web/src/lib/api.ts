@@ -270,6 +270,7 @@ export type TotState = {
 export type CoordinatorStatus = {
   nativeClient?: boolean
   resultCardDisplays?: { workId: string; pullRequests: string[]; releases: string[] }[]
+  resultPreviews?: { id: string; displayWorkId: string; title: string }[]
   backend: 'legacy-t3' | 'tot-provider' | 'tot-t3' | 'paused'
   providerAccess?: { instanceId: string; name: string; enabled: boolean; installed: boolean; version: string | null; status: string; auth: string }[]
   composerCatalog?: Discovery | null

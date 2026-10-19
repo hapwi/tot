@@ -10,11 +10,11 @@ const questions = [
 ];
 const answers = { 'choice id': ' one ', many: [' A ', 'B'], text: '  exact initial\n' };
 function fixture() {
-  const values = new Map([['connection', { environmentId: 'env', credentialId: 'credential' }], ['discovery', { projects: [{ id: 'project', title: 'Tot' }] }], ['workers:work', [{ threadId: 'worker', projectId: 'project', title: 'Existing work', status: 'completed' }]]]);
+  const values = new Map([['connection', { environmentId: 'env', credentialId: 'credential' }], ['discovery', { projects: [{ id: 'project', title: 'Tot' }] }], ['work-worker-environment:work', 'env'], ['workers:work', [{ environmentId: 'env', threadId: 'worker', projectId: 'project', title: 'Existing work', status: 'completed' }]]]);
   const tables = { work: [{ id: 'work', credential_id: 'credential', coordinator_id: 'coordinator', status: 'completed' }], coordinators: [{ id: 'coordinator', thread_id: 'conversation', project_id: 'project' }], messages: [] };
   const store = { get: (k, fallback = null) => structuredClone(values.has(k) ? values.get(k) : fallback), set: (k, v) => values.set(k, structuredClone(v)), all: table => tables[table] };
   let open = ['request']; let schema = structuredClone(questions); let failed = null; let readFailed = false; let listFailed = false; let beforeRespond; const calls = [];
-  const t3 = { connection: () => store.get('connection'), call: async (name, input) => {
+  const t3 = { connection: () => store.get('connection'), catalog: () => store.get('discovery'), call: async (name, input) => {
     calls.push({ name, input });
     if (name === 't3_thread_read') return { thread: { projectId: 'project', title: 'Existing work', status: 'running' } };
     if (name === 't3_pending_request_list') { if (listFailed) throw Error('Offline'); return { requestIds: input.threadId === 'worker' ? [...open] : [] }; }
@@ -67,7 +67,9 @@ test('read/list failures retain unverified questions; failed answer and retry pr
   const input = { key: request.key, schemaHash: request.schemaHash, answers };
   f.setFailure('Interrupted'); await assert.rejects(f.pending.respond(input), /Interrupted/);
   assert.equal(f.store.get(`pending-input-attempt:${request.key}`).status, 'unconfirmed');
-  f.setFailure(null); assert.equal((await f.pending.respond(input)).sequence, 42);
+  f.setFailure(null); await assert.rejects(f.pending.respond(input), /earlier answer is not confirmed/);
+  assert.equal(f.calls.filter(call => call.name === 't3_pending_request_respond').length, 1);
+  f.setOpen([]); assert.equal((await f.pending.respond(input)).status, 'resolved');
 });
 test('concurrent retries send once and reject different answers while acknowledgement is pending', async () => {
   const f = fixture(); await f.pending.refresh(); const [request] = f.pending.view(); const input = { key: request.key, schemaHash: request.schemaHash, answers };

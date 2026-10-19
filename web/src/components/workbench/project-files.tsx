@@ -9,6 +9,7 @@ import type { Project } from '@/lib/api'
 import type { ProjectEntry, ProjectFile, ProjectFiles } from '@/lib/workbench-bridge'
 import { ResourceImage } from '@/hooks/use-resource-url'
 import { Button } from '@/components/ui/button'
+import { Markdown } from '@/components/markdown'
 import { formatBytes, LoadError, Loading, Notice, ReferenceButton, RovingList, SourceView, useWorkbenchJson } from './code-view'
 
 const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60'
@@ -94,6 +95,7 @@ function Listing({ project, path, onNavigate, listing, onOpenFile }: {
 function Preview({ project, file, data, target = CHECKOUT, revealLine }: { project: Project; file: string; data: ProjectFile; target?: ChangeTarget; revealLine?: number | null }) {
   const name = baseName(file)
   if (data.kind === 'text') {
+    if (/\.(md|markdown|mdown)$/i.test(file) && revealLine == null) return <div className="min-h-0 flex-1 overflow-auto p-4" aria-label={`Rendered ${name}`}><Markdown text={data.text ?? ''} documentContext={{ projectId: project.id, path: file, ...(target.kind === 'thread' ? { threadId: target.threadId } : {}) }} />{data.truncated && <Notice>This document exceeds the preview limit. Only the beginning is shown.</Notice>}</div>
     return (
       <>
         {data.truncated ? <Notice>This file is large, so only the beginning is shown.</Notice> : null}

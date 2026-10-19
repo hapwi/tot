@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSS
 import { flushSync } from 'react-dom'
 import { PanelRightOpenIcon, Settings2Icon, XIcon } from 'lucide-react'
 
-import type { Agent, ChatMessage } from '@/lib/api'
+import { getJson, type Agent, type ChatMessage } from '@/lib/api'
 import { activeSurface, loadWorkbench, saveWorkbench, surfaces, workbenchReducer, type Surface, type WorkbenchState } from '@/lib/workbench'
 import { useCreateTotStore } from '@/hooks/use-tot-state'
 import { useAgentsPolling } from '@/hooks/use-agents'
@@ -249,6 +249,10 @@ function Shell() {
   const actionEnvironment = useStoreSelector(state => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ''}`)
   useWorkAreaActions(bench, actionEnvironment, open, returnConversation, showNotice)
   const navigation = useMemo(() => ({
+    preview: async (id: string) => {
+      const target = await getJson<{ projectId: string; path: string; workspace: { kind: 'thread'; threadId: string } }>(`/api/workbench/result-preview?id=${encodeURIComponent(id)}`)
+      open(surfaces.file(target.projectId, target.path, target.workspace))
+    },
     thread: (threadId: string) => { void resolveLocalThread(threadId).then(target => { if (target.kind === 'conversation') returnConversation(); else if (target.kind !== 'preview') open(surfaceForTarget(target)) }).catch(error => showNotice(error.message)) },
     activity: (workId: string) => open(surfaces.coordinator(workId)),
     refine: (workId: string, title: string) => { const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId }; setReplyTo(next); localStorage.setItem(REPLY_KEY, JSON.stringify(next)); returnConversation() },

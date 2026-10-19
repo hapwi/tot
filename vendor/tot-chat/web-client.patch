@@ -382,15 +382,25 @@
  import { TotResultCards } from "../../tot/TotResultCards";
  import { ThreadFindTimelineContext } from "./ThreadFindProvider";
  import { shallow } from "zustand/vanilla/shallow";
-@@ -849,7 +850,11 @@
+@@ -849,7 +850,21 @@
      supportsConversationRollback,
      worktreeSetup,
    });
 -  const rows = useStableRows(rawRows, listIdentityKey);
 +  // Exclude the transient timer before virtualization: a null renderer still
 +  // reserves an estimated row and moves the conversation when it disappears.
++  const internalWorkerRuns = new Set(timelineEntries.flatMap(entry => {
++    const item = entry.kind === "work" ? entry.entry.projectedItem?.item : null;
++    return item?.type === "notification" && item.id.startsWith("turn-item:message:tot-event%3A") && item.runId ? [item.runId] : [];
++  }));
 +  const visibleRows = import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")
-+    ? rawRows.filter(row => row.kind !== "working") : rawRows;
++    ? rawRows.filter(row => {
++      if (row.kind === "working") return false;
++      if ((row.kind === "turn-fold" || row.kind === "attempt-fold" || row.kind === "work-toggle") && row.runId && internalWorkerRuns.has(row.runId)) return false;
++      if (row.kind === "work") return !row.groupedEntries.every(entry => entry.itemType === "notification" && entry.projectedItem?.item.id.startsWith("turn-item:message:tot-event%3A"));
++      if (row.kind === "event") return !(row.projectedItem.item.type === "notification" && row.projectedItem.item.id.startsWith("turn-item:message:tot-event%3A"));
++      return true;
++    }) : rawRows;
 +  const rows = useStableRows(visibleRows, listIdentityKey);
    // Run status/timestamps churn on every stream event; the shared row context
    // must not change with them or every timeline row re-renders per event.
@@ -519,3 +529,19 @@
            selection?.removeAllRanges();
            if (!captured) return;
            const selector = captured.selector.text.length > 8000 ? createAssistantTextSelector(captured.selector.text, 0, 8000) : captured.selector;
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -1480,4 +1480,4 @@
+             />
+-            <TimelineMinimap
++            {!(import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")) && <TimelineMinimap
+               items={minimapItems}
+               hasPersistentGutter={minimapHasPersistentGutter}
+@@ -1494,6 +1494,6 @@
+                 });
+               }}
+-            />
++            />}
+           </TooltipScrollDismissArea>
+         </TimelineRowActivityCtx>
+       </TimelineRowCtx>
