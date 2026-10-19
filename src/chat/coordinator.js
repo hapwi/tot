@@ -266,6 +266,12 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   retainedEventWork(event) {
     const original = this.work(event.workId), session = this.session(), transfer = this.store.get(`runtime-handoff:${original?.coordinator_id}:tot-t3:${session?.id}`);
     if (!original || !session || transfer?.phase !== 'active' || transfer.epoch !== session.epoch || !transfer.workIds.includes(original.id) || this.store.get(`stop:${original.id}`) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(original.status)) throw new Error('This worker event has no live acknowledged Tot Chat ownership transfer.');
+    // Cutover preserves historical notifications without reviving old backlog. Only a
+    // route accepted by this new source can wake a retained assignment automatically.
+    const worker = this.store.get(`workers:${original.id}`, []).find(worker => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
+    const route = worker?.routingReceipt && this.store.get(worker.routingReceipt);
+    const routeSource = route?.source?.workId && this.store.get(`work-source:${route.source.workId}`);
+    if (route?.phase !== 'accepted' || routeSource?.backend !== 'tot-t3' || routeSource.sessionId !== session.id || routeSource.epoch !== session.epoch || route.source.environmentId !== session.environmentId || route.source.threadId !== session.threadId) throw new Error('This retained notification remains historical until genuine new work adopts the assignment through Tot Chat.');
     const id = `control-${hash([session.epoch, event.key]).slice(0, 48)}`, existing = this.work(id);
     if (existing) return existing;
     const work = { id, project_id: original.project_id, coordinator_id: `tot-t3:${session.id}`, request: '', prompt: '', status: 'queued', thread_id: session.threadId, run_id: null, message_id: null, credential_id: null, result: null, error: null, activity: '[]', created_at: now(), updated_at: now() };

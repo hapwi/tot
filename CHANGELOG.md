@@ -4,6 +4,7 @@
 
 - Added Connections host/device controls showing the Linux execution host and its private HTTPS address. Kept remote clients on the same Linux conversation; host-only invitations and revocation reuse existing scoped device pairing without exposing backend listeners.
 
+- Retained old worker notifications as history across cutover, without waking historical backlog. New Tot Chat routes keep their direct worker completion notifications.
 - Added Tot Chat as a pinned, MIT-attributed fork of T3's actual backend, with its own isolated service, provider catalog, native conversation and streaming. Kept normal T3 Code separate for projects and workers, so disconnected project access does not disable chat.
 - Sent genuine user text directly through T3 message dispatch with compact Tot Bot instructions, on-demand scoped context and sanitized event delivery. Added explicit legacy/native/Tot-Chat namespaces, exact-source offline handoff, retained history/cursors and guarded migration controls.
 
