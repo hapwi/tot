@@ -36,7 +36,7 @@ export class LiveThread {
   }
   run(run, workFor, emit = true) {
     if (run?.threadId !== this.threadId || typeof run.id !== 'string') return;
-    const known = this.runs.get(run.id), next = { id: run.id, userMessageId: run.userMessageId ?? null, workId: workFor(run.userMessageId) ?? null, status: run.status, ...(known?.activityWorkId ? { activityWorkId: known.activityWorkId } : {}) };
+    const known = this.runs.get(run.id), next = { id: run.id, userMessageId: run.userMessageId ?? null, workId: workFor(run.userMessageId) ?? null, status: run.status, startedAt: run.workStartedAt ?? run.startedAt ?? run.requestedAt ?? known?.startedAt ?? null, ...(known?.activityWorkId ? { activityWorkId: known.activityWorkId } : {}) };
     if (terminal.has(run.status)) {
       this.runs.delete(run.id);
       for (const [id, reply] of this.replies) if (reply.runId === run.id) this.replies.delete(id);

@@ -192,6 +192,12 @@ function LegacyModelPicker({ onError, onChanged, locked, size = 'sm', className,
     if (next) {
       setQuery('')
       setRailProvider(null)
+      if (state.coordinator?.backend === 'tot-t3') {
+        void post<{ sourceError?: string }>('/api/chat/catalog', {}).then(catalog => {
+          onChanged()
+          if (catalog.sourceError) onError(catalog.sourceError)
+        }).catch(error => onError(error instanceof Error ? error.message : 'Could not refresh T3 providers.'))
+      }
     }
   }
 

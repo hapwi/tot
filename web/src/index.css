@@ -244,28 +244,7 @@
     height: var(--tot-viewport-height, 100dvh);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  .tot-conversation-start { height: calc(7rem + var(--tot-safe-top)); }
-  .tot-response-action { opacity: 1; }
-  /* Reply affordances reveal by opacity only, so hovering never reflows the reading column. */
-  @media (hover: hover) and (pointer: fine) {
-    .tot-response-action, .tot-update-action { transition: opacity 120ms ease; }
-    .tot-response-action { opacity: 0; }
-    .tot-response:hover .tot-response-action,
-    .tot-response:focus-within .tot-response-action { opacity: 1; }
-    .tot-update-action { opacity: 0; }
-    .tot-response-update:hover .tot-update-action,
-    .tot-response-update:focus-within .tot-update-action { opacity: 1; }
-  }
-  @media (prefers-reduced-motion: reduce) { .tot-response-action, .tot-update-action { transition: none; } }
-  /* With a fine pointer and room beside the bounded reading column, the exact-update reply sits
-     next to its update as an icon instead of reserving a row under every update. */
-  .tot-response { container-type: inline-size; }
-  @media (hover: hover) and (pointer: fine) {
-    @container (min-width: 44rem) {
-      .tot-update-action-aside { position: absolute; left: 100%; bottom: 0; margin: 0 0 0 0.375rem; min-height: 1.75rem; padding-inline: 0.375rem; }
-      .tot-update-action-aside .tot-update-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    }
-  }
+  .tot-conversation-start { height: calc(3.5rem + var(--tot-safe-top)); }
   /* The chat's working line appears with the header companion's dots (same .15s delay) and stays
      still whenever companion motion is off or reduced motion is requested. */
   .tot-working-text { color: var(--muted-foreground); }
@@ -447,3 +426,27 @@
 @keyframes tot-bench-in { from { opacity: 0; translate: 12px 0; } }
 @keyframes tot-bench-cover { from { opacity: 0; translate: 0 8px; } }
 @keyframes tot-station-pulse { 50% { box-shadow: inset 0 0 0 2px var(--primary), 0 0 0 7px color-mix(in oklab, var(--primary) 8%, transparent); } }
+
+/* T3 default chat surfaces (apps/web/src/index.css, 1451e7cb2, MIT).
+   Companion colors belong to Tot's shell, not native message bubbles. */
+.tot-chat-surface {
+  --background: var(--color-zinc-25, #fcfcfc);
+  --foreground: var(--color-zinc-800);
+  --card: white;
+  --muted: var(--color-zinc-50);
+  --muted-foreground: var(--color-zinc-500);
+  --accent: var(--color-zinc-100);
+  --border: var(--color-zinc-200);
+  --primary: oklch(0.488 0.217 264);
+  --message-surface: var(--accent);
+}
+.dark .tot-chat-surface {
+  --background: var(--color-neutral-950);
+  --foreground: var(--color-neutral-100);
+  --card: color-mix(in srgb, var(--background) 97%, white);
+  --muted: rgb(255 255 255 / 3%);
+  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, white);
+  --accent: rgb(255 255 255 / 4%);
+  --border: rgb(255 255 255 / 6%);
+  --primary: oklch(0.571 0.21 264);
+}

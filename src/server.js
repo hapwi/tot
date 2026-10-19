@@ -388,6 +388,7 @@ const server = createServer(async (req, res) => {
 try {
   await chatRuntime.start();
   if (store.get('chat-t3-runtime')?.phase === 'ready') await chatProvider.rpc.provisionAuthorization();
+  if (chatProvider.active()) await chatProvider.discover();
 } catch (error) { store.set('chat-connection-error', error.message); }
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 // Tot's own thread events go to every open client as they arrive, separate from state changes.

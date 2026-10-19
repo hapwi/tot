@@ -382,6 +382,8 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
 
   const clearReplyRef = useRef(onClearReply)
   useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
+  // Ordinary threads use T3's composer without Tot's old per-update reply mode.
+  useEffect(() => { if (replyTo && !replyTo.goalWorkId) clearReplyRef.current?.() }, [replyTo])
   const confirmSubmission = useStableCallback(() => {
     const { messages, echoes, work, thread } = store.getState()
     if (typeof submitting.current === 'string' && chatSubmissionAcknowledged(submitting.current, work, echoes, thread)) submitting.current = false
@@ -494,7 +496,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           'has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card data-dragging:border-primary/60! data-dragging:bg-accent/40',
         )}
       >
-        <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+        {replyTo?.goalWorkId && <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />}
         <ComposerAttachments photos={photos} sending={sending} onRemove={removePhoto} onRetry={retry} onOpen={setViewing} />
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}

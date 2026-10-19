@@ -32,7 +32,7 @@ const tools = [
   { name: 'tot_open', description: 'Open the associated Tot work area through an acknowledged UI action. Does not launch work.', inputSchema: schema({ requestId: string, target: { type: 'object' } }, ['requestId', 'target']) },
   { name: 'tot_open_receipt', description: 'Read the actual client acknowledgement of an exact Tot UI action.', inputSchema: schema({ requestId: string }, ['requestId']) },
   { name: 'tot_progress', description: 'Record evidence-linked goal progress. Does not complete work or authorize shipping.', inputSchema: schema({ requestId: string, goalWorkId: string, projectId: string, version: { type: 'integer' }, title: string, summary: string, stage: string, done: { type: 'array' }, next: { type: 'array' }, parts: { type: 'array' } }, ['requestId', 'goalWorkId', 'projectId', 'version', 'title', 'summary', 'stage', 'done', 'next']) },
-  { name: 'tot_worker_activity', description: 'Read public activity from an exact accepted worker run. Private reasoning is excluded.', inputSchema: schema({ workId: string, threadId: string, runId: string, afterPosition: { type: 'integer', minimum: 0 } }, ['workId', 'threadId', 'runId']) },
+  { name: 'tot_worker_activity', description: 'Read an accepted worker through T3 thread-read. Default scope run keeps exact accepted-run evidence. Use scope thread with recent true to inspect the same worker thread after a model/provider switch or later user continuation. The accepted runId remains the ownership anchor; returned latest/active run IDs and item run IDs describe current activity. Paginate with afterPosition; read truncated items with itemId and textOffset. Private reasoning is excluded.', inputSchema: schema({ workId: string, threadId: string, runId: string, scope: { enum: ['run', 'thread'] }, recent: { type: 'boolean' }, afterPosition: { type: 'integer', minimum: 0 }, itemId: string, textOffset: { type: 'integer', minimum: 0 } }, ['workId', 'threadId', 'runId']) },
   { name: 'tot_outcome', description: 'Assess routed project work after inspecting its exact accepted worker result. Not for ordinary conversation. Completion needs accepted terminal worker evidence; never marks a shipment delivered without its verified receipt.', inputSchema: schema({ status: { enum: ['completed', 'blocked', 'failed'] }, evidence: string, workId: string }, ['status', 'evidence']) },
   { name: 'tot_remember', description: 'Save durable facts the user stated in this turn. envelope: <tot-facts>[{"key":"stable.lowercase-key","category":"preference|decision|commitment|profile|project","value":"the fact","evidence":"exact quote from the user message","projectId":"optional authorized project id"}]</tot-facts>. Never save secrets, greetings or moods.', inputSchema: schema({ envelope: string }, ['envelope']) },
 ];
@@ -565,9 +565,19 @@ export class ProviderCoordinator {
     if (name === 'tot_worker_activity') {
       const worker = this.store.get(`workers:${args.workId}`, []).find(w => w.threadId === args.threadId && w.runId === args.runId && w.environmentId === this.worker.connection()?.environmentId);
       if (!worker || this.store.get(`work-worker-environment:${args.workId}`) !== worker.environmentId) throw new Error('Choose an exact accepted worker reference.');
-      const page = await this.worker.call('t3_thread_read', { threadId: worker.threadId, view: 'activity', afterPosition: args.afterPosition ?? 0, limit: 5, runLimit: 1, maxCharsPerItem: 1200 });
+      const wholeThread = args.scope === 'thread';
+      const read = { threadId: worker.threadId, view: 'activity', limit: wholeThread ? 20 : 5, runLimit: wholeThread ? 20 : 1, maxCharsPerItem: wholeThread ? 4000 : 1200 };
+      if (args.itemId) Object.assign(read, { itemId: args.itemId, textOffset: args.textOffset ?? 0 });
+      else if (Number.isSafeInteger(args.afterPosition) && args.afterPosition >= 0) read.afterPosition = args.afterPosition;
+      else if (wholeThread && args.recent) {
+        const metadata = await this.worker.call('t3_thread_read', { ...read, limit: 1, maxCharsPerItem: 1 });
+        const count = metadata.thread?.itemCount;
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error('T3 did not return a valid worker thread item count.');
+        if (count > read.limit) read.afterPosition = count - read.limit - 1;
+      }
+      const page = await this.worker.call('t3_thread_read', read);
       if (page.thread.projectId !== worker.projectId) throw new Error('The worker project changed.');
-      return { environmentId: worker.environmentId, threadId: worker.threadId, runId: worker.runId, items: page.items.filter(i => i.runId === worker.runId && ['assistant_message', 'plan'].includes(i.type)).map(i => ({ itemId: i.itemId, runId: i.runId, type: i.type, status: i.status, text: i.text })), nextPosition: page.nextPosition, hasMore: page.hasMore };
+      return { environmentId: worker.environmentId, threadId: worker.threadId, runId: worker.runId, scope: wholeThread ? 'thread' : 'run', latestRunId: page.thread.latestRunId, activeRunId: page.thread.activeRunId, recentRuns: wholeThread ? page.recentRuns : undefined, items: page.items.filter(i => (wholeThread || i.runId === worker.runId) && ['assistant_message', 'user_message', 'plan', 'proposed_plan'].includes(i.type)).map(i => ({ itemId: i.itemId, position: i.position, runId: i.runId, type: i.type, status: i.status, text: i.text, textTruncated: i.textTruncated, nextTextOffset: i.nextTextOffset })), nextPosition: page.nextPosition, hasMore: page.hasMore };
     }
     if (name === 'tot_remember') {
       // Steering messages join the active run; each fact must quote one exact user message from it.

@@ -4,6 +4,8 @@
 
 Tot is an employee who reports to the user: their main project lead and head developer. The user delegates outcomes to Tot. Tot handles planning, assigning work, tracking progress, and following through. It brings the user decisions that actually require their judgment.
 
+Tot is a wrapper around T3's existing implementation with a custom project-lead harness. Use T3's provider configuration, models, thread lifecycle, message dispatch, streaming, activity, scrolling and controls as the baseline, rather than maintaining parallel behavior or asking for duplicate provider setup. See [the source trace and current boundaries](t3-chat-baseline.md).
+
 The intended experience is a persistent assistant like Grok Bot or OpenAI dot, built around T3 Code’s actual thread, composer, tool activity and notification behavior. Ordinary messages are conversation turns; only accepted project goals become assignments. Tot’s orchestrator controls the separately connected normal T3 app for project work.
 
 Tot is its own custom application with Tot Chat, a pinned fork of T3's actual backend, persistent chat, provider selection and native sessions. Ordinary conversation and local attachments work independently of T3 Code. T3 is an optional connection for projects and worker agents; when unavailable, report project access as unavailable while keeping Tot chat usable.

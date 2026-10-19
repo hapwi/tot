@@ -2,6 +2,11 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Match T3's neutral message bubbles, full-width assistant prose, compact copy/timestamp controls and working row. Use a compact thread header instead of the floating companion over messages. Remove Tot's per-update Reply links and ordinary reply chips while retaining project-goal refinement and saved messages.
+- Deliver Tot's bounded identity through T3's shared runtime-instruction path for Cursor and ACP providers as well as the existing Codex/Claude paths, without replacing provider base policy.
+- Let Tot inspect newer runs in an accepted worker thread after provider switches through T3's paginated thread reader. Keep original-run ownership and completion evidence distinct, and clarify Tot's own conversation versus its worker threads in its persistent instructions.
+- Use connected T3 provider instance settings when refreshing Tot's native catalog, including Cursor, Grok and custom models, without a second setup or changing the chosen model. Keep existing CLI logins and defer provider configuration changes until Tot is idle.
+- Clear live working/Stop state when the native run ends, release T3's reserved turn space after completion, and measure elapsed work from the native run start instead of an old request's creation time.
 - Give the working indicator its own row and reserve space beneath a new turn, following T3's timeline behavior, so streaming and the indicator disappearing keep the conversation steady. Show elapsed working time and display steered activity once while live updates hand off to saved history.
 - Run Tot's chat on its own backend's thread stream, the way T3's web app runs a thread. Run starts, streaming replies and Thinking/tool activity go from Tot's backend straight to the browser with no database write or state rebuild in between. The send button turns into Stop as soon as the backend starts the run. Stream bookkeeping no longer rebuilds the whole state on every event, and state updates skip the unused saved-prompt column.
 - Show Tot's thinking as soon as the model starts, as T3 does. The Tot Chat fork had turned off Codex reasoning summaries, so nothing appeared until the reply arrived. Reasoning text still never reaches Tot's feed. Apply a new work item from the live delta instead of re-reading the full state snapshot after each send.

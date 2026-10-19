@@ -109,7 +109,7 @@ const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'ro
 
 /** One value drives both the header companion and the chat's working line. */
 export const useTotWorking = () => useStoreSelector(state => state.meta?.coordinator?.backend === 'tot-t3'
-  ? state.thread.runs.some(run => run.status !== 'waiting') || state.meta.coordinator.session?.state === 'running' && Boolean(state.meta.coordinator.session.activeRunId)
+  ? state.thread.runs.some(run => run.status !== 'waiting') || !state.thread.ready && state.meta.coordinator.session?.state === 'running' && Boolean(state.meta.coordinator.session.activeRunId)
   : (state.meta?.coordinator?.backend === 'tot-provider' || state.connected) && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
 
 /** What the composer needs from the store, as primitives: nothing in a streaming reply touches it. */
@@ -118,7 +118,12 @@ export function useComposerGate() {
     const frame = state.meta ? setupStage({ ...state.meta, connection: state.connected ? state.meta.connection : null }) : 'connect'
     // Tot Chat gates come only from its own native session; worker runs never drive Stop or the model lock.
     const native = state.meta?.coordinator?.backend === 'tot-t3'
-    const chat = native ? state.meta?.coordinator?.session ?? null : null
+    const savedChat = native ? state.meta?.coordinator?.session ?? null : null
+    // Once hydrated, the native stream owns run activity. A slower saved-state update
+    // must not resurrect Stop or the model lock after the live run has finished.
+    const chat = native && state.thread.ready && !state.thread.runs.length && savedChat?.state === 'running'
+      ? { ...savedChat, state: 'idle', activeWorkId: null, activeRunId: null }
+      : savedChat
     const activeWork = native ? chat && state.work.find(work => work.id === chat.activeWorkId || Boolean(chat.activeRunId && work.run_id === chat.activeRunId)) : state.work.find(hasLiveExecution)
     const agent = native ? undefined : state.agents?.agents.find(item => item.ownedByTot && item.runId)
     // The live thread stream reports a run the moment Tot's backend starts it, before durable state catches up.

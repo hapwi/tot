@@ -323,15 +323,12 @@ function ShellHeader({ name, working, bench, onShowWorkArea, onSettings }: {
   // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
   const disconnected = stage === 'connect'
   return (
-    <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
+    <header className="tot-chat-surface pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex h-12 items-center gap-2 border-b border-border/60 bg-background px-3">
       {!disconnected && <SidebarTrigger variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" />}
-      <h1 className="sr-only">Conversation with {name}</h1>
-      {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
-      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
-        <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
-        <Companion className="size-16" mood={working ? 'working' : 'idle'} />
-        <span className="-mt-0.5 text-xs font-medium tracking-tight">{name}</span>
-      </div>
+      <h1 className="flex min-w-0 items-center gap-2 text-sm font-medium">
+        {!showWelcome && <Companion className="size-6" mood={working ? 'working' : 'idle'} />}
+        <span className="truncate">{name}</span>
+      </h1>
       <div className="ml-auto flex items-center gap-2">
         {disconnected && (
           <Tooltip>
@@ -413,7 +410,7 @@ function ShellComposerDock({ composerOverlay, notice, onDismissNotice, name, sho
   return (
     // One composer node for every surface: the draft, caret, attachments and reply target never remount.
     <div ref={composerOverlay} data-chat-composer-overlay className="tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]">
-      <div className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
+      <div className="tot-chat-surface tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2">
         <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
         {notice && (
           <Alert variant="destructive" role="alert" className="pointer-events-auto max-h-32 min-h-0 overflow-y-auto">

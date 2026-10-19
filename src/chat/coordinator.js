@@ -31,9 +31,41 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   saveSession(session) { this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() }); }
   configuration() { return this.store.get('chat-config'); }
   async discover() {
-    const config = await this.rpc.config();
-    const catalog = { environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers: config.providers };
-    this.store.set('chat-catalog', catalog); this.notify(['connection']); return catalog;
+    if (this.discovery) return this.discovery;
+    this.discovery = (async () => {
+      let config = await this.rpc.config();
+      let sourceError = null;
+      // T3 is the provider-settings source. Reuse its public instance configuration
+      // and native settings mutation, rather than asking for another Tot setup.
+      // Provider logins stay in their existing CLI homes; redacted secrets cannot
+      // be transferred through this public interface.
+      if (this.stream?.view().authenticated) try {
+        const source = await this.stream.providerConfig();
+        const supported = new Set(config.providers.map(provider => provider.driver));
+        const unavailable = [];
+        for (const [instanceId, instance] of Object.entries(source.settings?.providerInstances ?? {})) {
+          if (!supported.has(instance.driver)) { if (instance.enabled !== false) unavailable.push(instanceId); continue; }
+          const redacted = value => value && typeof value === 'object' && Object.entries(value).some(([key, item]) => (/redacted$/i.test(key) && item === true) || redacted(item));
+          if (redacted(instance)) { if (instance.enabled !== false) unavailable.push(instanceId); continue; }
+          if (JSON.stringify(config.settings?.providerInstances?.[instanceId]) === JSON.stringify(instance)) continue;
+          const session = this.session();
+          // Provider settings affect the running native session: defer changes to
+          // its idle boundary, without switching its selected model or effort.
+          if (session && (session.activeInputId || session.activeRunId || session.state !== 'idle') || this.blockingPending().length) continue;
+          await this.rpc.request('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: 'upsert', instanceId, instance } }, { mutation: true });
+        }
+        config = await this.rpc.config();
+        this.store.set('chat-provider-source', { environmentId: source.environment.environmentId, checkedAt: now(), unavailable });
+        if (unavailable.length) sourceError = `T3 provider settings could not be reused for: ${unavailable.join(', ')}. Their driver or redacted credentials are unavailable to this runtime.`;
+      } catch (error) {
+        // The worker connection must not disable Tot's already configured chat.
+        // Return the actual native catalog and surface the source refresh failure.
+        sourceError = `Could not refresh T3 provider settings: ${error.message}`;
+      }
+      const catalog = { environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers: config.providers, sourceError };
+      this.store.set('chat-catalog', catalog); this.notify(['connection']); return catalog;
+    })().finally(() => { this.discovery = null; });
+    return this.discovery;
   }
   async select(input) {
     const session = this.session();

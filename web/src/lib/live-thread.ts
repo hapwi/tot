@@ -1,7 +1,7 @@
 import type { Activity, ChatMessage, Work } from '@/lib/api'
 
 /** A run of Tot's own thread that has not finished. */
-export type LiveRun = { id: string; userMessageId: string | null; workId: string | null; status: string; activityWorkId?: string; restored?: boolean }
+export type LiveRun = { id: string; userMessageId: string | null; workId: string | null; status: string; startedAt?: string | null; activityWorkId?: string; restored?: boolean }
 export type LiveReply = { id: string; runId: string; workId: string | null; text: string; streaming: boolean; createdAt: string }
 export type LiveActivity = Activity & { itemId: string; runId: string; workId: string | null }
 
@@ -18,8 +18,8 @@ export type ThreadFrame =
  * The in-flight turn, as T3's client keeps it: active runs, streaming replies and activity.
  * `acks` holds message ids a run has accepted, which retires the composer's send state.
  */
-export type LiveThread = { runs: LiveRun[]; replies: LiveReply[]; activity: LiveActivity[]; acks: string[] }
-export const EMPTY_LIVE_THREAD: LiveThread = { runs: [], replies: [], activity: [], acks: [] }
+export type LiveThread = { ready: boolean; runs: LiveRun[]; replies: LiveReply[]; activity: LiveActivity[]; acks: string[] }
+export const EMPTY_LIVE_THREAD: LiveThread = { ready: false, runs: [], replies: [], activity: [], acks: [] }
 
 const terminal = new Set(['completed', 'failed', 'interrupted', 'cancelled'])
 const upsert = <T,>(list: T[], item: T, same: (entry: T) => boolean) => list.some(same) ? list.map(entry => same(entry) ? item : entry) : [...list, item]
@@ -29,7 +29,7 @@ export function applyThreadFrame(state: LiveThread, frame: ThreadFrame): LiveThr
   switch (frame.type) {
     case 'snapshot':
       // Runs already under way when this view connected: shown, but never treated as a turn starting now.
-      return { runs: frame.runs.map(run => ({ ...run, restored: true })), replies: frame.replies, activity: frame.activity, acks: frame.runs.reduce((acks, run) => ack(acks, run.userMessageId), [] as string[]) }
+      return { ready: frame.threadId !== null, runs: frame.runs.map(run => ({ ...run, restored: true })), replies: frame.replies, activity: frame.activity, acks: frame.runs.reduce((acks, run) => ack(acks, run.userMessageId), [] as string[]) }
     case 'run': {
       const acks = ack(state.acks, frame.run.userMessageId)
       // A finished run's reply and activity stay until their durable copies arrive.

@@ -27,7 +27,7 @@ export class WorkerStream {
     this.store.set('worker-stream-auth', { environmentId: connection.environmentId, endpoint: connection.endpoint, accessToken: result.access_token, expiresAt: Date.now() + result.expires_in * 1000, grantId: hash([connection.environmentId, now()]) });
     this.store.set('worker-stream-state', { phase: 'authorized', observedAt: now() }); this.notify(['connection']); void this.recover(); return this.view();
   }
-  async providerProfile(providerInstanceId) {
+  async providerConfig() {
     const auth = this.store.get('worker-stream-auth'), connection = this.worker.connection();
     if (!this.view().authenticated || auth.endpoint !== connection?.endpoint) throw new Error('Comparing public T3 provider settings needs the separate orchestration:read pairing. Existing CLI authentication is unchanged.');
     const descriptor = await this.worker.descriptor(auth.endpoint);
@@ -51,17 +51,21 @@ export class WorkerStream {
           if (frame.exit?._tag !== 'Success') throw new Error('The read grant could not read public provider settings.');
           const value = frame.exit.value;
           if (value.environment?.environmentId !== auth.environmentId) throw new Error('Public provider settings belong to another environment.');
-          const provider = value.providers?.find(p => p.instanceId === providerInstanceId);
-          const configured = value.settings?.providerInstances?.[providerInstanceId];
-          const instance = configured ?? (providerInstanceId === 'codex' ? { driver: 'codex', config: {} } : null);
-          if (!provider || provider.driver !== 'codex' || !provider.enabled || !instance || instance.driver !== 'codex' || instance.enabled === false) throw new Error('The exact selected T3 provider instance is not an enabled Codex instance.');
-          const config = instance.config ?? {};
-          finish(null, { environmentId: auth.environmentId, providerInstanceId, settingsMode: configured ? 'configured' : 'implicit-default', providerVersion: provider.version, models: provider.models, binaryPath: config.binaryPath || 'codex', homePath: config.homePath || provider.runtimePaths?.homePath || '', launchArgs: config.launchArgs || '', customModels: config.customModels ?? [], shadowHome: Boolean(config.shadowHomePath?.trim() || provider.runtimePaths?.shadowHomePath), environmentOverrides: Boolean(instance.environment?.length) });
+          finish(null, value);
         } catch (error) { finish(error); }
       });
       socket.addEventListener('error', () => finish(new Error('The public provider settings connection failed.')));
       socket.addEventListener('close', () => { clearTimeout(timer); reject(new Error('The public provider settings connection closed before confirmation.')); });
     });
+  }
+  async providerProfile(providerInstanceId) {
+    const value = await this.providerConfig();
+    const provider = value.providers?.find(p => p.instanceId === providerInstanceId);
+    const configured = value.settings?.providerInstances?.[providerInstanceId];
+    const instance = configured ?? (providerInstanceId === 'codex' ? { driver: 'codex', config: {} } : null);
+    if (!provider || provider.driver !== 'codex' || !provider.enabled || !instance || instance.driver !== 'codex' || instance.enabled === false) throw new Error('The exact selected T3 provider instance is not an enabled Codex instance.');
+    const config = instance.config ?? {};
+    return { environmentId: value.environment.environmentId, providerInstanceId, settingsMode: configured ? 'configured' : 'implicit-default', providerVersion: provider.version, models: provider.models, binaryPath: config.binaryPath || 'codex', homePath: config.homePath || provider.runtimePaths?.homePath || '', launchArgs: config.launchArgs || '', customModels: config.customModels ?? [], shadowHome: Boolean(config.shadowHomePath?.trim() || provider.runtimePaths?.shadowHomePath), environmentOverrides: Boolean(instance.environment?.length) };
   }
   targets() {
     const targets = new Map(), environmentId = this.worker.connection()?.environmentId;
