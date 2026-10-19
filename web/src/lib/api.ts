@@ -88,6 +88,7 @@ export type ChatMessage = {
 export type Photo = { id: string; type?: 'image' | 'file'; name: string; mimeType: string; sizeBytes: number; url: string }
 export type Worker = { threadId: string; title: string; status: string; providerInstanceId?: string; driverKind?: string; model?: string; projectId?: string; projectTitle?: string; startedAt?: string | null; completedAt?: string | null; runId?: string | null }
 export type Agent = {
+  targetVersion?: string | null
   resumable?: boolean
   /** T3's thread role (for example 'research'), only when T3 reports one. */
   role?: string | null

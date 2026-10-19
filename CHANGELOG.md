@@ -2,17 +2,12 @@
 
 ## Unreleased
 
-- Planned alpha.4 correction. Support HEAD requests for public PWA pages, manifests and Tot icons without changing API or OAuth method gates. The iPhone Add to Home Screen monogram cause remains unconfirmed; this corrects the observed HTTP 405 response only.
 - Keep Tot's composer compact with a one-line editor that grows with longer drafts, smaller touch controls and less bottom spacing. The collapsed action can stop a running response, send a draft or resume the conversation using the existing action guards. Show current mode and access in desktop composer settings and mark nondefault settings on phones.
-- Let worker questions accept typed answers, choices or selected choices with an explanation when custom text is allowed. Keep the same native answer format and save unsent drafts through connection errors.
-
-- Keep worker-question forms outside the native composer form so answer taps retain focus and question controls cannot submit the main draft.
-- Remove the redundant "Answer sent" notice after a confirmed worker-question answer. Keep native answer evidence, sending state, resolved-elsewhere notices and error recovery.
-- Make worker questions easier to answer on phones with readable wrapping, larger choice targets, full-width actions and question focus/scroll handling when navigating or resizing for the keyboard. Keep desktop controls and native request identities.
-- Planned for 0.4.0-alpha.4. Persist ordered tasks, deferred scope, finish requirements and continuation gates in Tot's existing durable store. Verify prerequisites against accepted worker runs and shipment receipts before delivering one next-step action. Continue authorized work without extra approval; ask once for readiness while preserving explicit stops and held tasks. Reuse the authoritative instruction generator and native notification receipts across turns and restarts. Local implementation only; no release or live activation.
-- Keep interleaved requests independently owned across projects, including earlier accepted feedback in the same live turn. Retain unassessed assignments after coordinator completion and follow the exact accepted worker instead of a goal's latest revision.
-- Persist pending result/question reports until their complete visible output is saved. Reconcile saved replies before retrying terminal notifications; keep uncertain sends, historical reads, mutations, stops and shipment gates protected. Use concise project/task/kind/status updates through the existing chat, with reviews remaining recommendations and routine activity kept quiet.
-- Share an explicitly known task/project release target between generated thread titles and agent labels, including related reviews and refreshes. Preserve explicit title versions, avoid duplicate prefixes and leave unknown targets unset. Titles never change historical shipment identity. 0.4.0-alpha.4 remains local and unshipped.
+- Make worker questions readable on phones with wrapping choices, fixed actions and independent question scrolling. Accept typed answers, choices or choices with an explanation when custom text is allowed. Preserve draft answers after errors and keep question forms separate from the main draft. Remove the redundant success notice while retaining sending, error and resolved-elsewhere status.
+- Keep interleaved project requests independently owned. Persist task order, deferred scope, finish requirements and continuation gates. Verify prerequisites against accepted worker results and shipment receipts before continuing authorized work or asking once whether to proceed. Preserve explicit stops and approval gates.
+- Keep pending review, input, result and progress reports until their complete visible reply is saved. Reconcile saved replies after restart and keep reviews as recommendations.
+- Use an explicitly known release target in worker thread titles and agent labels, including the opened thread view. Preserve explicit versions and avoid duplicate prefixes or invented targets.
+- Support HEAD requests for public PWA pages, manifests and Tot icons while preserving API and OAuth method gates. This corrects an observed HTTP 405 response; the iPhone Add to Home Screen monogram cause remains unconfirmed.
 
 ## 0.4.0-alpha.3 - 2026-10-19
 
