@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { visualViewportBounds } from '../web/src/lib/visual-viewport.ts';
+
+test('standalone restored height plus retained pan cannot push the composer below the viewport', () => {
+  assert.deepEqual(visualViewportBounds(844, 844, 34), { top: 34, height: 810, keyboard: false });
+  assert.deepEqual(visualViewportBounds(844, 500, 34), { top: 34, height: 500, keyboard: true });
+  assert.deepEqual(visualViewportBounds(844, 844, 0), { top: 0, height: 844, keyboard: false });
+});
+
+test('mobile browser chrome and desktop retain their actual visual bounds', () => {
+  assert.deepEqual(visualViewportBounds(844, 760, 0), { top: 0, height: 760, keyboard: false });
+  assert.deepEqual(visualViewportBounds(844, 500, 0), { top: 0, height: 500, keyboard: true });
+  assert.deepEqual(visualViewportBounds(900, 900, 0), { top: 0, height: 900, keyboard: false });
+});

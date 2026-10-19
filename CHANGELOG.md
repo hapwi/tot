@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep the mobile composer and Send/Stop controls within the visible viewport when keyboard transitions leave a pan offset. Share the shell’s effective home-indicator inset with the embedded conversation.
+- Retain post-shipment cleanup as required work with exact implementation owners, separate branch outcomes, and persistent blockers. Report a missing scoped managed-cleanup capability without substituting a global sweep or deleting shared history.
+- Retry deferred shipment-thread settlement when the accepted assignment finishes, including completion during an earlier verification. Preserve pins, keep-active controls, pending input and background work, and report settlement separately from delivery and cleanup.
+
 ## 0.4.0-alpha.5 - 2026-10-19
 
 - Keep the agent dock visible above the composer on desktop and phone layouts, with full-width native connection banners.

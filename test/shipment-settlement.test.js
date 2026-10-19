@@ -24,7 +24,10 @@ function fixture(t) {
     if (name === 't3_thread_organize') { settlements++; thread.settled = true; thread.settledAt = '2026-10-19T12:00:00Z'; if (lose) throw Error('Acknowledgement lost'); return { sequence: 17 }; }
     throw Error(name);
   } };
-  return { store, release, thread, t3, settlement: new ShipmentSettlement(store, t3), count: () => settlements, pending: () => { pending = ['question'] }, queue: () => { queue = [{ queuedRunId: 'follow-up' }] }, lose: () => { lose = true } };
+  store.set('discovery', { projects: [{ id: 'project' }] });
+  const controls = { id: 'worker', projectId: 'project', pinnedAt: null, autoSettleDisabledAt: null, settledOverride: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [], activeRunId: null, latestRunId: 'shipped-run' };
+  const create = () => { const settlement = new ShipmentSettlement(store, t3); settlement.readControls = async () => ({ thread: controls, providerThreads: [{ pendingBackgroundTasks: controls.pendingBackgroundTasks }], subagents: [] }); return settlement; };
+  return { store, release, thread, controls, t3, settlement: create(), create, count: () => settlements, pending: () => { pending = ['question'] }, queue: () => { queue = [{ queuedRunId: 'follow-up' }] }, lose: () => { lose = true } };
 }
 
 test('verified shipment settles once, records acknowledgement and preserves delivery', async t => {
@@ -54,4 +57,35 @@ test('lost settlement acknowledgement recovers through native state without anot
   assert.equal(f.store.get('release-events')[0].status, 'shipped');
   assert.equal((await new ShipmentSettlement(f.store, f.t3).settle(f.release)).status, 'settled');
   assert.equal(f.count(), 1);
+});
+
+test('native pins, explicit keep-active and background work preserve the thread', async t => {
+  for (const patch of [{ pinnedAt: 'today' }, { autoSettleDisabledAt: 'today' }, { settledOverride: 'unsettled' }, { settledOverride: 'active' }, { pendingBackgroundTasks: ['task'] }]) {
+    const f = fixture(t); Object.assign(f.controls, patch);
+    assert.equal((await f.settlement.settle(f.release)).status, 'deferred'); assert.equal(f.count(), 0);
+  }
+});
+
+test('a deferred shipment settles on the exact assignment completion event without polling or another run', async t => {
+  const f = fixture(t), work = f.store.all('work')[0];
+  f.store.put('work', { ...work, status: 'running' });
+  f.settlement.start(); t.after(() => f.settlement.close());
+  await f.settlement.flush(); assert.equal(f.store.get('shipment-settlement:release').status, 'deferred');
+  f.store.set('assessment-source:owner', { workId: 'followup-control' });
+  f.store.put('work', { ...work, status: 'completed' });
+  await f.settlement.flush();
+  assert.equal(f.store.get('shipment-settlement:release').status, 'settled');
+  assert.equal(f.store.get('shipment-settlement:release').reason, null); assert.equal(f.count(), 1);
+  const recovered = f.create(); recovered.start(); t.after(() => recovered.close()); await recovered.flush(); assert.equal(f.count(), 1);
+});
+
+test('a completion arriving during an in-flight deferral is not lost', async t => {
+  const f = fixture(t), work = f.store.all('work')[0], service = f.settlement;
+  f.store.put('work', { ...work, status: 'running' });
+  const original = service.perform.bind(service); let resume;
+  service.perform = async release => { const result = await original(release); if (result.status === 'deferred' && !resume) await new Promise(resolve => { resume = resolve; }); return result; };
+  service.start(); t.after(() => service.close());
+  await new Promise(resolve => setImmediate(resolve));
+  f.store.put('work', { ...work, status: 'completed' }); resume(); await service.flush();
+  assert.equal(f.store.get('shipment-settlement:release').status, 'settled'); assert.equal(f.count(), 1);
 });

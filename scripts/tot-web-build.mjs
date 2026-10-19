@@ -7,10 +7,15 @@ const exec = promisify(execFile), root = resolve(import.meta.dirname, '..'), ven
 const hash = value => createHash('sha256').update(value).digest('hex');
 const pin = JSON.parse(await readFile(join(vendor, 'SOURCE.json'), 'utf8'));
 const sourceCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
-const sourceDirty = Boolean((await exec('git', ['status', '--porcelain'], { cwd: root })).stdout.trim());
+const sourceChanges = (await exec('git', ['status', '--porcelain'], { cwd: root })).stdout.trimEnd();
+const sourceDirty = Boolean(sourceChanges);
+const heldReadmeSha256 = sourceChanges === ' M README.md' ? hash(await readFile(join(root, 'README.md'))) : null;
 if (process.argv.includes('--activate')) {
   const artifact = JSON.parse(await readFile(join(root, 'out/tot-web-artifact.json'), 'utf8'));
-  if (sourceDirty || artifact.sourceDirty || artifact.sourceCommit !== sourceCommit || artifact.upstreamCommit !== pin.commit) throw new Error('Activate only the exact clean native client build.');
+  const heldIndex = process.argv.indexOf('--held-readme-sha256');
+  const expectedReadme = heldIndex < 0 ? null : process.argv[heldIndex + 1];
+  const heldReadmeOnly = /^[a-f0-9]{64}$/.test(expectedReadme ?? '') && sourceChanges === ' M README.md' && heldReadmeSha256 === expectedReadme && artifact.sourceChanges === sourceChanges && artifact.heldReadmeSha256 === expectedReadme;
+  if ((sourceDirty || artifact.sourceDirty) && !heldReadmeOnly || artifact.sourceCommit !== sourceCommit || artifact.upstreamCommit !== pin.commit) throw new Error('Activate only the exact clean native client build, or the explicitly fingerprinted held README exception.');
   for (const [name, digest] of Object.entries(artifact.files)) if (hash(await readFile(join(artifact.distribution, name))) !== digest) throw new Error('The native client package changed.');
   const target = join(root, 'out/tot-native-web'), next = `${target}.next-${process.pid}`;
   await symlink(artifact.distribution, next);
@@ -57,5 +62,5 @@ try { await lstat(distribution); throw new Error('Preserve the existing immutabl
 await cp(join(directory, 'apps/web/dist'), distribution, { recursive: true });
 const files = {};
 for (const name of (await readdir(distribution, { recursive: true })).sort()) if ((await lstat(join(distribution, name))).isFile()) files[name] = hash(await readFile(join(distribution, name)));
-await writeFile(join(root, 'out/tot-web-artifact.json'), JSON.stringify({ sourceCommit, sourceDirty, upstreamCommit: pin.commit, webArchiveSha256: pin.webSha256, revision, distribution, files }, null, 2) + '\n');
+await writeFile(join(root, 'out/tot-web-artifact.json'), JSON.stringify({ sourceCommit, sourceDirty, sourceChanges, heldReadmeSha256, upstreamCommit: pin.commit, webArchiveSha256: pin.webSha256, revision, distribution, files }, null, 2) + '\n');
 console.log(`Native T3 web client packaged from ${pin.commit}; source ${sourceCommit}${sourceDirty ? ' (local changes)' : ''}.`);
