@@ -1,44 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import { subscribeChanges } from '@/lib/machines'
-import { getJson, type TotState } from '@/lib/api'
-import { useOutgoingMessages } from '@/hooks/use-outgoing-messages'
+import { TotStore } from '@/state/tot-store'
 
-// Read and subscribe through the same selected-machine authorization.
-export function useTotState() {
-  const [state, setState] = useState<TotState | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [live, setLive] = useState(false)
-  const inflight = useRef<Promise<void> | null>(null)
-  const again = useRef(false)
-  const outgoing = useOutgoingMessages(state)
-
-  const refresh = useCallback(async () => {
-    if (inflight.current) {
-      again.current = true
-      return inflight.current
-    }
-    inflight.current = (async () => {
-      do {
-        again.current = false
-        try {
-          setState(await getJson<TotState>('/api/state'))
-          setError(null)
-        } catch (e) {
-          setError(e instanceof Error ? e.message : 'Tot is not reachable.')
-        }
-      } while (again.current)
-    })().finally(() => {
-      inflight.current = null
-    })
-    return inflight.current
-  }, [])
-
+/** Creates the client store for this machine and keeps its refresh loop and event stream running. */
+export function useCreateTotStore() {
+  const [store] = useState(() => new TotStore())
   useEffect(() => {
-    void refresh()
-    return subscribeChanges(() => void refresh(), setLive)
-  }, [refresh])
-
-  const visible = state && outgoing.messages.length ? { ...state, messages: [...state.messages, ...outgoing.messages] } : state
-  return { state: visible, error, live, refresh, sendMessage: outgoing.send, retryMessage: outgoing.retry }
+    store.start()
+    return () => store.stop()
+  }, [store])
+  return store
 }

@@ -1,0 +1,22 @@
+{
+  "version": "0.163.0",
+  "platform": "linux-x64",
+  "executableSha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+  "protocol": {
+    "ThreadStartParams": "e9c6d3cc18d049bfbc0249add3808fb8e5a27e1a0b5a423767aafbc3859a9428",
+    "ThreadResumeParams": "8dceca415b2c16693b55658ea629cba5ffc82ac300dcd403db0ba7455e491496",
+    "TurnStartParams": "835e0d4ca1a0ddc4fb6db1e2b3249dd67f07c50ac2506092ba81543efc92829b",
+    "ThreadReadParams": "dfe040c6ac71d30795b8be3f3ff232e66f362a37f883b491e5d1ea367f470db4",
+    "ModelListParams": "de29a536c00a5b8f46f34dba417dabd93365305571a8ed200e33bea85db68b5a"
+  },
+  "requiredTurnFields": [
+    "clientUserMessageId",
+    "input",
+    "toolOutput",
+    "threadId"
+  ],
+  "requiredThreadFields": [
+    "developerInstructions",
+    "config"
+  ]
+}

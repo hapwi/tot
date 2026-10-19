@@ -1,3 +1,4 @@
+import type { ThreadFrame } from '@/lib/live-thread'
 export type Machine = { protocol?: string; instanceId: string; endpoint: string; origin: string; label: string; deviceLabel: string; deviceId: string; accessToken: string; scopes: string[]; expiresAt: number }
 declare const __TOT_HOSTED__: boolean
 export const hosted = typeof __TOT_HOSTED__ !== 'undefined' && __TOT_HOSTED__
@@ -11,6 +12,7 @@ export function savedMachines(): Machine[] {
 }
 let selected: Machine | null = typeof window === 'undefined' ? null : savedMachines().find(record => record.deviceId === localStorage.getItem(SELECTED_KEY)) ?? null
 export const currentMachine = () => selected
+export const canUseNativeClient = () => !selected || selected.endpoint === location.origin && selected.scopes.includes('work:manage')
 export const machineEpoch = () => epoch
 export const subscribeMachines = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 export const machineStorageKey = (key: string) => selected ? `${key}:machine:${selected.instanceId}@${selected.endpoint}` : key
@@ -63,15 +65,40 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
   if (target.machine && response.ok && response.headers.get('x-tot-instance') !== target.machine.instanceId) throw new Error('The response came from a different Tot instance.')
   return response
 }
-export function subscribeChanges(onChange: () => void, onLive: (live: boolean) => void) {
+/** What an SSE `change` frame says changed. An empty event (`{}`) means "everything": refetch the full snapshot. */
+export type ChangeEvent = { revision?: number; scopes?: string[]; workIds?: string[]; threadIds?: string[] }
+
+function parseThread(frame: string): ThreadFrame | null {
+  const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+  try {
+    const value = JSON.parse(data)
+    return value && typeof value === 'object' && typeof value.type === 'string' ? value as ThreadFrame : null
+  } catch { return null }
+}
+function parseChange(frame: string): ChangeEvent {
+  const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+  if (!data) return {}
+  try {
+    const value = JSON.parse(data)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string') : undefined
+    return {
+      // The service sends both spellings: {rev, topics} and the aliases {revision, scopes}.
+      revision: [value.rev, value.revision].find((item): item is number => typeof item === 'number' && Number.isFinite(item)),
+      scopes: strings(value.topics) ?? strings(value.scopes), workIds: strings(value.workIds), threadIds: strings(value.threadIds),
+    }
+  } catch { return {} }
+}
+
+export function subscribeChanges(onChange: (event: ChangeEvent) => void, onLive: (live: boolean) => void, onThread: (frame: ThreadFrame) => void = () => {}, native = false) {
   const abort = new AbortController()
   let retry: ReturnType<typeof setTimeout>
   const run = async () => {
     try {
-      const response = await apiFetch('/api/events', { signal: abort.signal, headers: { Accept: 'text/event-stream' } })
+      const response = await apiFetch(native ? '/api/events?native=1' : '/api/events', { signal: abort.signal, headers: { Accept: 'text/event-stream' } })
       if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error('Event connection refused.')
       const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-      onLive(true); onChange()
+      onLive(true)
       let buffer = ''
       while (!abort.signal.aborted) {
         const { value, done } = await reader.read(); if (done) break
@@ -79,9 +106,11 @@ export function subscribeChanges(onChange: () => void, onLive: (live: boolean) =
         let end
         while ((end = buffer.indexOf('\n\n')) >= 0) {
           const event = buffer.slice(0, end); buffer = buffer.slice(end + 2)
-          if (event.split('\n').some(line => line.startsWith('data:'))) onChange()
+          if (event.split('\n').some(line => line === 'event: thread')) { const frame = parseThread(event); if (frame) onThread(frame) }
+          else if (event.split('\n').some(line => line.startsWith('data:'))) onChange(parseChange(event))
         }
-        if (buffer.length > 65536) throw new Error('Event frame too large.')
+        // A thread snapshot can carry an in-progress reply, so allow more than a change notice.
+        if (buffer.length > 4 * 1024 * 1024) throw new Error('Event frame too large.')
       }
     } catch { /* Reconnect through the same authenticated machine after a transient disconnect. */ }
     onLive(false)

@@ -1,0 +1,40 @@
+{
+  "upstream": "https://github.com/pingdotgg/t3code",
+  "commit": "16918b57d6754d6f145e9b6367c825aa31a740da",
+  "license": "MIT",
+  "archive": "upstream-source.tar.gz",
+  "sha256": "51c2540e488574cc7f8f0f69ac0e49cd443fe55a72d8ad018f4ea228f89f5f56",
+  "paths": [
+    "apps/server",
+    "apps/web",
+    "packages",
+    "scripts",
+    "patches",
+    "native",
+    "assets",
+    "apps/desktop/package.json",
+    "apps/marketing/package.json",
+    "apps/mobile/package.json",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "LICENSE",
+    "tsconfig.base.json",
+    "vite.config.ts",
+    "t3.json",
+    "third-party-licenses.config.json"
+  ],
+  "purpose": "Tot Code fork of the matching T3 backend and web client. Tot adds its persistent project-lead harness; normal T3 remains the project-worker environment reached through MCP.",
+  "upstreamUserProfilesCopied": false,
+  "normalT3Modified": false,
+  "patchDirectory": "patches",
+  "status": "pinned fork source; see installed artifact and migration receipts for activation",
+  "customizations": [
+    "Tot Chat CLI/service identity",
+    "Bounded Tot developer instructions separate from genuine user messages",
+    "Per-thread signed Tot tool gateway with explicit T3 environment/thread/provider-session identity",
+    "Upstream provider base policy, model discovery, native sessions and streaming retained"
+  ],
+  "webArchive": "upstream-web-source.tar.gz",
+  "webSha256": "1486843baa438fe3b0b9420217ddcb3eeb7eaecabf0b0e96be5bb77c7206fc97"
+}

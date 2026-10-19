@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { SurfaceHeader } from '@/components/workbench/surface-header'
+import { useSurfaceActive } from '@/components/workbench/surface-active'
+import { share } from '@/state/share'
+import { probe } from '@/lib/profile-probe'
 import { LegendList } from '@legendapp/list/react'
 import { AlertCircleIcon, ArrowDownIcon, ArrowLeftIcon, ChevronRightIcon, TerminalIcon, FilePenLineIcon, BrainIcon, WrenchIcon } from 'lucide-react'
 import { getJson, type Agent, type AgentThreadResponse, type ThreadItem, type VisualArtifact } from '@/lib/api'
@@ -19,6 +23,7 @@ import { AgentElapsed } from '@/components/agent-task'
 import { ProviderIcon } from '@/components/provider-icon'
 import { providerLabel } from '@/lib/provider-label'
 import { cachedThread, cacheThread, threadCacheKey } from '@/lib/agent-thread-cache'
+import { useStoreSelector } from '@/state/selectors'
 
 const threadDisclosures = new Map<string, Set<string>>()
 const POLL_MS = 5000
@@ -36,6 +41,7 @@ function threadChrome(snapshot: AgentThreadResponse | null, agent: Agent) {
 }
 
 function AgentThreadHeader({ agent, title, onBack, embedded }: { agent: Agent; title: string; onBack: () => void; embedded?: boolean }) {
+  if (embedded) return <SurfaceHeader title={title} />
   return (
     <div className={cn('flex shrink-0 items-center gap-2 text-sm', embedded ? 'border-b border-border/70 px-4 py-2.5' : 'px-5 pt-16 pb-4 sm:px-6')}>
       {!embedded && <Button variant="ghost" size="icon-sm" onClick={onBack} aria-label="Back to Tot"><ArrowLeftIcon /></Button>}
@@ -45,9 +51,22 @@ function AgentThreadHeader({ agent, title, onBack, embedded }: { agent: Agent; t
   )
 }
 
+/** Provider, model and project from the live agents list while the worker runs, else from when it was opened. */
+function AgentThreadContext({ agent }: { agent: Agent }) {
+  const live = useStoreSelector(state => state.agents?.agents.find(item => item.threadId === agent.threadId) ?? state.agents?.paused.find(item => item.threadId === agent.threadId))
+  const { driverKind, providerInstanceId, model, projectTitle } = live ?? agent
+  const provider = driverKind ? providerLabel(driverKind) : providerInstanceId
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {driverKind && <ProviderIcon driverKind={driverKind} className="size-3.5 shrink-0" />}
+      {[provider, model, projectTitle].filter(Boolean).map((part, index) => <span key={index} className={cn('truncate', index > 0 && "before:me-1.5 before:text-muted-foreground/50 before:content-['·']")}>{part}</span>)}
+    </div>
+  )
+}
+
 function AgentThreadError({ error, onRetry }: { error: string | null; onRetry: () => void }) {
   if (!error) return null
-  return <Alert variant="destructive" className="mx-auto mb-2 w-[calc(100%-2.5rem)] max-w-3xl"><AlertDescription>{error} <Button variant="ghost" size="xs" onClick={onRetry}>Retry</Button></AlertDescription></Alert>
+  return <Alert data-work-area-error variant="destructive" className="mx-auto mb-2 w-[calc(100%-2.5rem)] max-w-3xl"><AlertDescription>{error} <Button variant="ghost" size="xs" onClick={onRetry}>Retry</Button></AlertDescription></Alert>
 }
 
 function AgentThreadHistory({ subagent, historyBefore, readingOlder, empty, onLoad }: { subagent: boolean; historyBefore: number | null; readingOlder: boolean; empty: boolean; onLoad: () => void }) {
@@ -71,6 +90,8 @@ function AgentThreadJump({ showJump, onJump }: { showJump: boolean; onJump: () =
 
 /** T3 turn folds + supported recent-window reads. This view never sends to a worker. */
 export function AgentThreadView({ agent, onBack, environmentKey, embedded = false }: { agent: Agent; onBack: () => void; environmentKey: string; embedded?: boolean }) {
+  probe('AgentThreadView', agent.threadId)
+  const surfaceActive = useSurfaceActive()
   const cacheKey = threadCacheKey(environmentKey, agent.threadId)
   const cached = useMemo(() => cachedThread(cacheKey), [cacheKey])
   const [expanded, setExpanded] = useState(() => threadDisclosures.get(cacheKey) ?? new Set<string>())
@@ -110,16 +131,16 @@ export function AgentThreadView({ agent, onBack, environmentKey, embedded = fals
       for (const item of res.items) {
         const previous = byKey.get(itemKey(item))
         const keepExpanded = previous?.text && typeof item.nextTextOffset === 'number' && previous.text.length > (item.text?.length ?? 0) && previous.text.startsWith(item.text ?? '')
-        byKey.set(itemKey(item), keepExpanded ? { ...previous, ...item, text: previous.text, nextTextOffset: previous.nextTextOffset } : { ...previous, ...item })
+        byKey.set(itemKey(item), share(previous, keepExpanded ? { ...previous, ...item, text: previous.text, nextTextOffset: previous.nextTextOffset } : { ...previous, ...item }))
       }
-      itemsRef.current = [...byKey.values()].sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+      itemsRef.current = share(itemsRef.current, [...byKey.values()].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)))
       setItems(itemsRef.current)
       if (older || cursor.current === null) {
         historyRef.current = res.historyBefore ?? null
         setHistoryBefore(historyRef.current)
       }
       if (!older && res.items.length) cursor.current = Math.max(0, (res.items.at(-1)?.position ?? 1) - 1)
-      setSnapshot(res)
+      setSnapshot(previous => share(previous, res))
       cacheThread(cacheKey, { ...res, items: itemsRef.current, afterPosition: cursor.current, historyBefore: historyRef.current })
       setLoaded(true)
       setError(null)
@@ -129,6 +150,7 @@ export function AgentThreadView({ agent, onBack, environmentKey, embedded = fals
   }, [agent.threadId, cacheKey])
   useEffect(() => {
     disposed.current = false
+    if (!surfaceActive) return () => { disposed.current = true }
     const refresh = () => {
       if (disposed.current || document.hidden) return
       void read()
@@ -141,7 +163,22 @@ export function AgentThreadView({ agent, onBack, environmentKey, embedded = fals
       clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [read])
+  }, [read, surfaceActive])
+  // Bound mounted history only after the reader returns to the end; older content remains pageable.
+  useEffect(() => {
+    if (!following || items.length < 2) return
+    let bytes = items.reduce((sum, item) => sum + (item.text?.length ?? 0) * 2 + 512, 0), from = 0
+    while (from < items.length - 1 && (items.length - from > 600 || bytes > 3_000_000)) {
+      bytes -= (items[from].text?.length ?? 0) * 2 + 512
+      from++
+    }
+    if (!from) return
+    const kept = items.slice(from)
+    itemsRef.current = kept
+    historyRef.current = kept[0]?.position ?? null
+    setHistoryBefore(historyRef.current)
+    setItems(kept)
+  }, [items, following])
   const { thread, activeId, status, title, artifacts, startedAt, completedAt } = threadChrome(snapshot, agent)
   const rows = useMemo(() => agentTurns(items, snapshot?.artifacts ?? [], snapshot?.recentRuns, activeId), [items, snapshot, activeId])
   function expand(next: ThreadItem) {
@@ -163,7 +200,7 @@ export function AgentThreadView({ agent, onBack, environmentKey, embedded = fals
     </Collapsible> : row.kind === 'visual' ? <ArtifactFrame artifact={row.artifact} /> : <ThreadItemRow item={row.item} threadId={agent.threadId} onExpanded={expand} open={expanded.has(row.key)} onToggle={() => toggle(row.key)} />}
   </div>
   const historyEmpty = items.length === 0 && !error
-  return <section aria-label={`Viewing agent: ${title}`} className="relative flex min-h-0 flex-1 flex-col">
+  return <section data-work-area-ready={Boolean(loaded && !error)} aria-label={`Viewing agent: ${title}`} className="relative flex min-h-0 flex-1 flex-col">
     <AgentThreadHeader agent={agent} title={title} onBack={onBack} embedded={embedded} />
     <AgentThreadError error={error} onRetry={() => void read()} />
     <div className="relative min-h-0 flex-1">
@@ -177,8 +214,9 @@ export function AgentThreadView({ agent, onBack, environmentKey, embedded = fals
       <AgentThreadJump showJump={showJump} onJump={() => scrollToEnd(true)} />
     </div>
     <div className="mx-auto flex min-h-10 w-full max-w-3xl shrink-0 items-center gap-2 border-t border-border/50 px-5 pt-2 pb-[max(0.5rem,var(--tot-safe-bottom))] text-xs text-muted-foreground sm:px-6">
-      <ProviderIcon driverKind={agent.driverKind} label={providerLabel(agent.driverKind)} className="size-3.5" /><span className="capitalize">{status}</span>
-      <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} /><span className="ml-auto">Read-only</span>
+      <AgentThreadContext agent={agent} />
+      <span className="ml-auto shrink-0 capitalize">{status}</span>
+      <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} /><span className="shrink-0">Read-only</span>
     </div>
   </section>
 }
@@ -259,6 +297,7 @@ function ActivityThreadItem({ item, threadId, onExpanded, open, onToggle }: Thre
 }
 
 function ThreadItemRow(props: ThreadItemProps) {
+  probe('ThreadItemRow', `${props.threadId}:${props.item.itemId ?? props.item.position}`)
   if (isUser(props.item)) return <UserThreadItem {...props} />
   if (isAssistant(props.item)) return <AssistantThreadItem {...props} />
   return <ActivityThreadItem {...props} />

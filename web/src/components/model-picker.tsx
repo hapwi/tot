@@ -1,7 +1,9 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { CheckIcon, ChevronDownIcon, StarIcon } from 'lucide-react'
 
 import { post, providerName, type Provider, type TotState } from '@/lib/api'
+import { useMeta, useChatModelMeta } from '@/state/selectors'
+import type { Meta } from '@/state/tot-store'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
@@ -44,7 +46,6 @@ function score(entry: Entry, query: string): number | null {
 }
 
 type ModelPickerProps = {
-  state: TotState
   onError: (message: string) => void
   onChanged: () => void
   locked?: string | null
@@ -53,7 +54,7 @@ type ModelPickerProps = {
   id?: string
 }
 
-function modelPickerSources(state: TotState, railProvider: string | null) {
+function modelPickerSources(state: Pick<Meta, 'discovery' | 'selection'>, railProvider: string | null) {
   const providers = state.discovery?.providers ?? []
   const selection = state.selection
   const ready = providers.filter(isReady)
@@ -80,9 +81,9 @@ function savedFavorites(models: { providerId: string; modelId: string }[] | null
   return models ?? []
 }
 
-function ModelPickerButton({ id, size, className, disabled, saving, known, driverKind, label }: { id?: string; size: 'sm' | 'default'; className?: string; disabled: boolean; saving: boolean; known: boolean; driverKind?: string | null; label: string }) {
+function ModelPickerButton({ id, size, className, disabled, saving, known, driverKind, label, ...triggerProps }: ComponentProps<typeof Button> & { size: 'sm' | 'default'; saving: boolean; known: boolean; driverKind?: string | null; label: string }) {
   return (
-    <Button type="button" id={id} variant="ghost" size={size} disabled={disabled} aria-label={`Model that leads Tot: ${label}`} className={cn('min-w-0 justify-start gap-1.5', className)}>
+    <Button {...triggerProps} type="button" id={id} variant="ghost" size={size} disabled={disabled} aria-label={`Model that leads Tot: ${label}`} className={cn('min-w-0 justify-start gap-1.5', className)}>
       {saving ? <Spinner /> : known && <ProviderIcon driverKind={driverKind} className="size-3.5" />}
       <span className="truncate">{label}</span>
       <ChevronDownIcon className="ml-auto opacity-60" />
@@ -122,8 +123,19 @@ function ModelPickerResults({ results, shownProviderId, favoriteEntries, shownPr
   )
 }
 
-export function ModelPicker({ state, onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
+export function ModelPicker(props: ModelPickerProps) {
+  const state = useMeta()
+  if (state.coordinator?.backend === 'tot-provider' || state.coordinator?.backend === 'paused') {
+    const selection = state.coordinator.selection
+    const label = state.coordinator.backend === 'paused' ? 'Coordinator paused' : selection ? `${selection.modelId} · ${selection.effort} · ${selection.serviceTier}` : 'Coordinator choice required'
+    return <Button id={props.id} type="button" variant="ghost" size={props.size ?? 'sm'} disabled aria-label={`Model that leads your Tot Bot: ${label}`} title="Coordinator setup is in Settings, Connection" className={cn('min-w-0 justify-start', props.className)}><span className="truncate">{label}</span></Button>
+  }
+  return <LegacyModelPicker {...props} />
+}
+
+function LegacyModelPicker({ onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
   const { saved } = usePreferences()
+  const state = useChatModelMeta()
   const [open, setOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [favoriting, setFavoriting] = useState(false)
@@ -154,7 +166,7 @@ export function ModelPicker({ state, onError, onChanged, locked, size = 'sm', cl
     setSaving(true)
     try {
       // Options are omitted so the backend applies the new model's own advertised defaults.
-      await post('/api/selection', { providerId: entry.provider.providerInstanceId, modelId: entry.id })
+      await post(state.coordinator?.backend === 'tot-t3' ? '/api/chat/selection' : '/api/selection', { providerId: entry.provider.providerInstanceId, modelId: entry.id })
       onChanged()
     } catch (e) {
       onError(e instanceof Error ? e.message : 'Could not change the model.')
@@ -180,6 +192,12 @@ export function ModelPicker({ state, onError, onChanged, locked, size = 'sm', cl
     if (next) {
       setQuery('')
       setRailProvider(null)
+      if (state.coordinator?.backend === 'tot-t3') {
+        void post<{ sourceError?: string }>('/api/chat/catalog', {}).then(catalog => {
+          onChanged()
+          if (catalog.sourceError) onError(catalog.sourceError)
+        }).catch(error => onError(error instanceof Error ? error.message : 'Could not refresh T3 providers.'))
+      }
     }
   }
 
@@ -219,7 +237,8 @@ export function ModelPicker({ state, onError, onChanged, locked, size = 'sm', cl
   }
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    // A turn that starts while the list is open locks the model, so the list closes with it.
+    <Popover open={open && !locked} onOpenChange={onOpenChange}>
       <ModelPickerTrigger locked={locked} trigger={trigger} />
       <PopoverContent
         align="start"

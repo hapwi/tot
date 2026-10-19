@@ -1,6 +1,16 @@
-import type { ChatMessage, ThreadItem, VisualArtifact } from './api'
+import type { Activity, ChatMessage, ThreadItem, VisualArtifact } from './api'
 
 export const messageHasContent = (message: ChatMessage) => Boolean(message.text?.trim() || message.photos?.length || message.artifacts?.length)
+
+type ResponseTimelineEntry = { kind: 'message'; message: ChatMessage } | { kind: 'activity'; activity: Activity }
+export function responseTimeline(messages: ChatMessage[], activity: Activity[]): ResponseTimelineEntry[] {
+  const entries: ResponseTimelineEntry[] = [
+    ...messages.map(message => ({ kind: 'message' as const, message })),
+    ...activity.map(item => ({ kind: 'activity' as const, activity: item })),
+  ]
+  const at = (entry: ResponseTimelineEntry) => Date.parse((entry.kind === 'message' ? entry.message.created_at : entry.activity.createdAt) ?? '') || 0
+  return entries.sort((a, b) => at(a) - at(b))
+}
 
 // A Tot request's durable user-message ID is its work ID. Never infer replies from adjacency.
 export const replyTarget = (messages: ChatMessage[], workId?: string) => workId ? messages.find(message => message.role === 'user' && message.id === workId && messageHasContent(message)) : undefined
@@ -49,7 +59,7 @@ export function agentRows(items: ThreadItem[], artifacts: VisualArtifact[] = [])
   const artifactByItem = new Map<string | undefined, VisualArtifact>()
   for (const artifact of artifacts) if (!artifactByItem.has(artifact.itemId)) artifactByItem.set(artifact.itemId, artifact)
   for (const item of items) {
-    if (item.type === 'reasoning' && !item.text?.trim()) continue
+    if (item.type === 'reasoning') continue
     const key = item.itemId ?? `position:${item.position}`
     const artifact = artifactByItem.get(item.itemId)
     if (artifact) rows.push({ key, kind: 'visual', artifact })

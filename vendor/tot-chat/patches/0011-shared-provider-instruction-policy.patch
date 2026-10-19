@@ -1,0 +1,47 @@
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -1112,7 +1112,7 @@
+         } as ClaudeSdkSettings);
+   const options: ClaudeAgentSdkQueryOptions = {
+     model: compiledSelection.apiModelId,
+-    tools: process.env.TOT_CHAT_GATEWAY_URL ? ["Read", "Glob", "Grep", "WebSearch", "WebFetch"] : claudeAgentSdkQueryToolsForSdk(selectedTools),
++    tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
+     permissionMode:
+       (launchArgPermissionMode as PermissionMode | null | undefined) ??
+       (launchArgSkipPermissions === null || launchArgSkipPermissions === "true"
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -1158,7 +1158,7 @@
+     systemPrompt: {
+       type: "preset" as const,
+       preset: "claude_code" as const,
+-      append: process.env.TOT_CHAT_GATEWAY_URL ? totChatDeveloperInstructions(undefined) :
++      append:
+         buildRuntimeInstructions({ harness: "Claude Code" }) +
+         (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
+     },
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -1224,10 +1224,6 @@
+   if (session === undefined) {
+     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
+   }
+-  if (process.env.TOT_CHAT_GATEWAY_URL) return {
+-    allowedTools: ["mcp__tot__*"],
+-    mcpServers: { tot: { type: "http", url: session.endpoint, headers: { Authorization: session.authorizationHeader }, timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS } },
+-  };
+   const mcpAllowedTools = input.readOnlySandbox
+     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+--- a/apps/server/src/totChat.ts
++++ b/apps/server/src/totChat.ts
+@@ -2,7 +2,8 @@
+ 
+ // Tot customizes application instructions, never the provider's base policy.
+ export function totChatDeveloperInstructions(upstream: string | undefined): string {
+-  return [upstream, totChatApplicationInstructions()].filter(Boolean).join("\n\n");
++  const core = totChatApplicationInstructions();
++  return upstream?.includes(core) ? upstream : [upstream, core].filter(Boolean).join("\n\n");
+ }
+ 
+ // Application entries survive catalog-owned collaboration modes on newer Codex models.

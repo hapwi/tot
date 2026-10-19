@@ -1,9 +1,10 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, LoaderCircleIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { getJson, post, type PendingInput } from '@/lib/api'
 import { buildAnswers, resolveAnswer, selectOption, type QuestionDrafts } from '@/lib/pending-input'
+import { useUiState } from '@/state/ui-store'
 
 const draftKey = (request: PendingInput) => `tot:question:${request.key}:${request.schemaHash ?? 'unverified'}`
 function loadDraft(request: PendingInput): QuestionDrafts {
@@ -37,8 +38,27 @@ export function PendingInputPanel({ requests, onChanged }: { requests: PendingIn
   const open = requests.filter(request => request.requestId)
   const current = open.find(request => request.key === selected) ?? open[0]
   const position = current ? open.findIndex(request => request.key === current.key) : -1
+
+  // The agent bar's attention chip asks for one question by key: select it, then focus its card.
+  const section = useRef<HTMLElement>(null)
+  const focusRequest = useUiState(state => state.focusQuestion)
+  const handledFocus = useRef(focusRequest?.nonce ?? 0)
+  const wantFocus = useRef<string | null>(null)
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocus.current) return
+    handledFocus.current = focusRequest.nonce
+    if (!requests.some(request => request.key === focusRequest.key && request.requestId)) return
+    wantFocus.current = focusRequest.key
+    setSelected(focusRequest.key)
+  }, [focusRequest, requests])
+  useEffect(() => {
+    if (!wantFocus.current || current?.key !== wantFocus.current) return
+    wantFocus.current = null
+    section.current?.querySelector<HTMLElement>('[data-question-card]')?.focus()
+  })
+
   if (!current && !notice) return null
-  return <section aria-label="Questions from your work" className="pointer-events-auto overflow-hidden rounded-xl border border-border/80 bg-background shadow-sm">
+  return <section ref={section} aria-label="Questions from your work" className="pointer-events-auto flex min-h-0 flex-col overflow-hidden rounded-xl border border-border/80 bg-background shadow-sm">
     {notice && <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground"><span className="flex-1">{notice}</span><Button variant="ghost" size="icon-sm" aria-label="Dismiss answer status" onClick={() => setNotice(null)}><XIcon /></Button></div>}
     {current && open.length > 1 && <div className="flex items-center gap-1 border-b px-2 py-1">
       <Button variant="ghost" size="icon-sm" aria-label="Previous question" disabled={position <= 0} onClick={() => setSelected(open[position - 1].key)}><ChevronLeftIcon /></Button>
@@ -79,7 +99,7 @@ function QuestionCard({ request, onChanged, onAnswered }: { request: PendingInpu
   }
   // The card is bounded by the visible viewport (keyboard included): header and actions stay put and
   // only the question body scrolls, so Send answer is never pushed out of view.
-  return <div className="flex max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))] min-h-0 flex-col">
+  return <div data-question-card role="group" tabIndex={-1} aria-label={`Question: ${request.title}`} className="flex max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))] min-h-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">
     <QuestionHeader request={request} index={index} collapsed={collapsed} onToggle={() => setCollapsed(!collapsed)} />
     {!collapsed && <QuestionBody request={request} question={question} answer={answer} error={error} index={index} blocked={blocked} checking={checking} submitting={submitting} complete={complete} onCheck={() => void check()} onChange={change} onBack={() => setIndex(index - 1)} onAdvance={() => { if (index < request.questions.length - 1) setIndex(index + 1); else void submit() }} />}
   </div>

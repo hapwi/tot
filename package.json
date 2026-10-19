@@ -1,6 +1,6 @@
 {
   "name": "tot-companion",
-  "version": "0.3.3",
+  "version": "0.4.0-alpha.1",
   "private": true,
   "type": "module",
   "description": "A persistent local head developer, powered by T3 Code.",
@@ -9,13 +9,19 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env.local src/server.js",
+    "runtime": "node --env-file-if-exists=.env.local scripts/runtime.mjs",
     "dev": "vite",
     "dev:server": "node --env-file-if-exists=.env.local --watch src/server.js",
     "build": "vite build",
     "test:milestone": "node --test test/milestone.test.js",
     "desktop": "env -u ELECTRON_RUN_AS_NODE electron desktop",
     "desktop:build": "node scripts/desktop-build.mjs",
-    "desktop:install": "node scripts/desktop-install.mjs"
+    "desktop:build:mac": "node scripts/desktop-build.mjs darwin-arm64",
+    "desktop:install": "node scripts/desktop-install.mjs",
+    "chat:build": "node scripts/tot-chat-build.mjs",
+    "chat:web:build": "node scripts/tot-web-build.mjs",
+    "chat:web:activate": "node scripts/tot-web-build.mjs --activate",
+    "chat": "node --env-file-if-exists=.env.local scripts/chat.mjs"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
@@ -33,6 +39,7 @@
     "@fontsource-variable/geist": "^5.3.0",
     "@legendapp/list": "3.3.5",
     "@modelcontextprotocol/client": "2.3.1",
+    "@pierre/diffs": "1.5.2",
     "@shadcn/react": "^0.3.1",
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",

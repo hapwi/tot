@@ -1,0 +1,45 @@
+--- a/packages/provider-core/src/server/runtimeInstructions.ts
++++ b/packages/provider-core/src/server/runtimeInstructions.ts
+@@ -1,6 +1,16 @@
++import { readFileSync } from "node:fs";
++
+ const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
+ When the t3-code MCP server exposes link_pull_request, you must use it to register every pull request you create or work on for this thread. Call link_pull_request with the full PR URL immediately after creating a PR or starting work on an existing PR. For a stack, call it for every layer, not just the current branch or the top PR. This applies when creating or updating PRs through gh, gh stack, another CLI, or the host API: those operations do not register the PRs with this thread. Linking an already-linked PR is safe. Before finishing PR work, call list_thread_pull_requests and link any PR from your work that is missing. Do not link unrelated PRs mentioned only as background. If a linking call fails, report that failure instead of claiming the PR is linked. When asked to monitor, watch, or babysit a PR and watch_pull_request is available, call it and end your turn: T3 Code wakes you when checks finish, someone else comments, or the branch conflicts, so do not poll or run your own watcher. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.
+ </pull_request_linking>`;
++
++export function totChatApplicationInstructions(): string {
++  const path = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
++  if (!path) throw new Error("Tot Chat requires its bounded identity instructions.");
++  const text = readFileSync(path, "utf8");
++  if (!text.trim() || Buffer.byteLength(text) > 12000) throw new Error("Tot Chat instructions exceed their supported bound.");
++  return text;
++}
+ 
+ /**
+  * Shared runtime context; omit model and effort when the harness manages them dynamically.
+@@ -11,6 +21,8 @@
+   readonly modelName?: string | undefined;
+   readonly reasoningEffort?: string | undefined;
+ }): string {
++  // The wrapper supplies application context through T3's existing runtime-instruction path.
++  if (process.env.TOT_CHAT_GATEWAY_URL) return totChatApplicationInstructions();
+   const harness = toSingleLine(runtime.harness);
+   const model = toSingleLine(runtime.model ?? "");
+   const modelName = toSingleLine(runtime.modelName ?? "");
+--- a/apps/server/src/totChat.ts
++++ b/apps/server/src/totChat.ts
+@@ -1,12 +1,8 @@
+-import { readFileSync } from "node:fs";
++import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+ 
+ // Tot customizes application instructions, never the provider's base policy.
+ export function totChatDeveloperInstructions(_upstream: string | undefined): string {
+-  const path = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+-  if (!path) throw new Error("Tot Chat requires its bounded identity instructions.");
+-  const text = readFileSync(path, "utf8");
+-  if (!text.trim() || Buffer.byteLength(text) > 12000) throw new Error("Tot Chat instructions exceed their supported bound.");
+-  return text;
++  return totChatApplicationInstructions();
+ }
+ 
+ // Application entries survive catalog-owned collaboration modes on newer Codex models.

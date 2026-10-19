@@ -47,7 +47,7 @@ export async function prepareDesktopService({ root, home, environment = process.
   const file = parseEnv(await optionalFile(envFile) ?? '');
   const config = effective(environment, file, root, home);
   const origin = serviceOrigin(environment.TOT_DESKTOP_SERVICE ?? `http://127.0.0.1:${config.port}`);
-  if (new URL(origin).hostname === '[::1]' || Number(new URL(origin).port || 80) !== config.port) throw new Error('TOT_DESKTOP_SERVICE must match this checkout service port on 127.0.0.1 or localhost. The service binds IPv4 loopback; no listener configuration was changed.');
+  if (new URL(origin).protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(new URL(origin).hostname) || Number(new URL(origin).port || 80) !== config.port) throw new Error('TOT_DESKTOP_SERVICE must match this checkout service port on 127.0.0.1 or localhost. The service binds IPv4 loopback; no listener configuration was changed.');
   const configHome = environment.XDG_CONFIG_HOME ?? join(home, '.config');
   const unitPath = join(configHome, 'systemd/user', unit);
   const assigned = ['HOME', 'PATH', ...settings.filter(key => environment[key] !== undefined)];
@@ -98,7 +98,7 @@ export async function prepareDesktopService({ root, home, environment = process.
   const text = `${marker}\n[Unit]\nDescription=Tot local companion service\n\n[Service]\nType=simple\nWorkingDirectory=${root.replaceAll('%', '%%')}\n${assigned.map(key => `Environment=${quote(`${key}=${values[key]}`)}`).join('\n')}\nUnsetEnvironment=${settings.filter(key => environment[key] === undefined).join(' ')}\nExecStart=${[node, `--env-file-if-exists=${envFile}`, join(root, 'src/server.js')].map((value, index) => quote(value, index > 0)).join(' ')}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
   await checkFile();
   return {
-    origin, unitPath, envFile, root, node,
+    origin, unitPath, envFile, root, node, dataDir: config.data,
     async apply() {
       await mkdir(join(configHome, 'systemd/user'), { recursive: true });
       if (!await checkFile()) {

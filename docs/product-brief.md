@@ -4,7 +4,13 @@
 
 Tot is an employee who reports to the user: their main project lead and head developer. The user delegates outcomes to Tot. Tot handles planning, assigning work, tracking progress, and following through. It brings the user decisions that actually require their judgment.
 
-Tot is installed separately from T3 Code and builds on top of its Orchestrator V2. T3 remains the place where worker agents run and where users can inspect detailed development work.
+Tot is a wrapper around T3's existing implementation with a custom project-lead harness. Use T3's provider configuration, models, thread lifecycle, message dispatch, streaming, activity, scrolling and controls as the baseline, rather than maintaining parallel behavior or asking for duplicate provider setup. See [the source trace and current boundaries](t3-chat-baseline.md).
+
+The intended experience is a persistent assistant like Grok Bot or OpenAI dot, built around T3 Code’s actual thread, composer, tool activity and notification behavior. Ordinary messages are conversation turns; only accepted project goals become assignments. Tot’s orchestrator controls the separately connected normal T3 app for project work.
+
+Tot Code is its own instance of the matching pinned T3 backend and web client, wrapped in Tot's companion shell and persistent project-lead harness. The regular T3 Code application remains separate and is controlled through its normal MCP interface. Ordinary conversation and local attachments work independently of that connection. Keep the centered companion with localized blur and Tot's coordinated charcoal/light palette.
+
+Tot's chat is the coordinator. The actual T3 client submits messages, steers active turns and renders replies. Tot observes accepted inputs for its durable harness without a second intake or dispatch. Native provider tools follow the selected T3 runtime/approval policy. Project implementation remains in regular T3 workers, controlled through that instance's supported MCP tools and grant. Tot's memory, goal ownership and verified PR/shipment cards supplement those tools. Stops, blocking decisions and uncertain deliveries retain their exact identities and gates.
 
 ## Primary experience
 
@@ -47,7 +53,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 ## Architecture direction to validate
 
 - A separately installed Tot companion service owns persistent knowledge, goals, assignments, and recovery state.
-- A T3-managed coordinator runs Tot's reasoning and uses supported orchestration operations.
+- Tot Chat's separate T3 backend owns the ongoing conversation, native provider session and event streaming independently of normal T3 Code. A connected T3 supplies supported project and worker operations.
 - T3 runs coding agents and owns their threads, workspaces, and execution lifecycle.
 - Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and desktop previews. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.
@@ -79,10 +85,9 @@ Use this complete loop to guide framework and storage choices. No application st
 - Tot ships with the MIT Hapstack 0.4.4 workflow bundle, pinned to its source revision. It is a workflow library, not another agent runtime. Users and workers do not need a separate installation or special skill commands. Tot reads only relevant guidance and translates it into compact outcome/scope/constraint/method/evidence briefs. Reuse compatible existing provider discovery; otherwise use explicit app-managed file context. Native plugin discovery is provider-dependent. No global installations, personal-settings rewrites, upgrades or dormant automation activation.
 - Hapstack is on by default and can be disabled in secondary settings for future requests. Preserve project-over-global configuration, existing role/model preferences, repository policy and action-specific gates. Shipping playbooks do not authorize shipping, and delegation remains subject to user/repository permissions.
 - Stable app-owned coordinator instructions establish Tot's role, T3 tool use, authority, knowledge scope, recovery and choice between direct work and permitted worker delegation. The current external launch API has no independent system-message field; these instructions bootstrap a compatible coordinator conversation, alongside T3's own provider-session instructions. Ordinary follow-ups send new requests and changed context; changing role/preferences refreshes the brief without creating another thread.
-- An overview can be opened manually and appears after 15 minutes without typing, clicking, scrolling or touching the chat. It reads T3 projects/thread state and local Git status without starting a model. Linked PR counts are identified as T3-recorded links, not a complete remote PR inventory. Project-root Git status does not imply worktree cleanliness elsewhere.
 - A small animated Tot companion replaces the letter icon. Knot, Pebble and Loop appearances, four colors, a nickname and a motion toggle personalize it. Reduced-motion preferences are respected. The static app icon is a still of the default Knot; the browser favicon reflects the selected appearance.
 
-The first implementation retains individual assignments as goals with status, results and work references. Hierarchical goals, autonomous reprioritization across projects and full PR management are later work; the overview does not pretend to implement them.
+The first implementation retains individual assignments as goals with status, results and work references. Hierarchical goals, autonomous reprioritization across projects and full PR management are later work.
 
 ## Workspace-wide chat correction
 
@@ -93,4 +98,17 @@ The replacement frontend must use actual shadcn/ui components in a React/Vite/Ta
 
 ## Current interface refinements
 
-Overview is informational: project activity, waiting work, local changes and known PR links, with no Tot goals list. Personal preferences remain optional and small: detailed replies, progress updates and additional guidance; Tot's role stays built in. Chat supports actual photos and published visual artifacts. Running-agent inspection is a separate read-only view using T3's compact thread/work-log patterns, with a clear return to the ongoing conversation. Tot speaks as a warm, confident project lead, acts on authorized requests, and checks current sources before competitor comparisons.
+Personal preferences remain optional and small: detailed replies, progress updates and additional guidance; Tot's role stays built in. Chat supports actual photos and published visual artifacts. Running-agent inspection is a separate read-only view using T3's compact thread/work-log patterns, with a clear return to the ongoing conversation. Tot speaks as a warm, confident project lead, acts on authorized requests, and checks current sources before competitor comparisons.
+
+
+## Tot-owned coordinator correction
+
+The coordinator belongs to Tot's Node service and resumable native provider session. Reuse focused MIT T3 transport, protocol and public-event machinery without its full application/Effect graph. Preserve provider base policy. Stable bounded developer identity is separate from genuine user messages. Retrieve relevant history, memory and work through scoped bounded tools. Direct sanitized coordinator events feed Tot's journal/SSE. Normal-T3 workers retain separate authenticated routes and event pairing. Native provider IDs never replace old T3 environment/thread/run identities. The unmodified dedicated T3 service is foundation only, and its ordinary-thread activation path is superseded.
+
+Each instance has one user-editable personal Bot name, default Tot, stored through the existing nickname preference. This names the assistant as a Tot Bot, distinct from the user, projects and application brand. Treat the bounded single-line value as data. Apply saved names at a safe instruction-refresh boundary with a matching instruction hash, without interrupting work or replaying history. Existing messages and source IDs remain unchanged.
+
+Source completion does not establish authenticated model readiness, acknowledged cutover or application acceptance. The current final installation/restart is held until all newest requested changes, including the independently owned recent-project/Changelog contribution, are integrated. Keep all original unfinished outcomes and their approval evidence open until their own finish criteria are met.
+
+## Identity and routing contract
+
+Tot's generated instructions say who it is: the user's Tot Bot, head developer and project lead. They describe its job and its own Tot Chat thread, and they name the provider and model selected for that thread. A model change takes effect when Tot refreshes its instructions at the next idle turn. Ordinary messages get direct replies with no tool calls and never become assignments. Only accepted regular-T3 project work with a confirmed worker thread and run becomes a goal. Native MCP tools own current routing; saved legacy `tot_route` receipts remain historical evidence. Completing an outcome requires accepted worker evidence. Server-created worker notifications are labelled as coming from Tot, not the user. A durable preference stated in a steering message is saved with that exact message as its source.

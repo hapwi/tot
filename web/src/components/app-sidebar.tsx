@@ -1,6 +1,9 @@
-import { CalendarClockIcon, GlobeIcon, LayoutDashboardIcon, MessageSquareTextIcon, Settings2Icon } from 'lucide-react'
+import { memo } from 'react'
+import { CalendarClockIcon, GlobeIcon, MessageSquareTextIcon, Settings2Icon } from 'lucide-react'
+import { probe } from '@/lib/profile-probe'
 
-import { isConnected, terminalStatuses, type Agent, type TotState, type Work } from '@/lib/api'
+import { terminalStatuses, type Work } from '@/lib/api'
+import { useStoreSelector, useConnected, useDiscoveryProjects, useAssignments } from '@/state/selectors'
 import { activeSurface, surfaces, type Surface, type WorkbenchState } from '@/lib/workbench'
 import { cn } from '@/lib/utils'
 import { Companion } from '@/components/companion'
@@ -20,17 +23,15 @@ import {
 } from '@/components/ui/sidebar'
 
 type AppSidebarProps = {
-  state: TotState
   name: string
   bench: WorkbenchState
   /** False while a work-area surface covers the conversation. */
   conversationShown: boolean
-  live: boolean
-  /** The shared T3 agents snapshot; without it only Tot's own active workers show. */
-  agents?: Agent[]
   onConversation: () => void
   onOpen: (surface: Surface) => void
   onToggle: (surface: Surface) => void
+  /** Shows the latest browser tab, or a new-tab page when none is open. */
+  onBrowser: () => void
   onSettings: () => void
 }
 
@@ -50,15 +51,19 @@ function assignmentTone(work: Work) {
   return ['failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'].includes(work.status) ? 'failed' : 'done'
 }
 
-export function AppSidebar({ state, name, bench, conversationShown, agents, onConversation, onOpen, onToggle, onSettings }: AppSidebarProps) {
+export const AppSidebar = memo(function AppSidebar({ name, bench, conversationShown, onConversation, onOpen, onToggle, onBrowser, onSettings }: AppSidebarProps) {
+  probe('AppSidebar', 'sidebar')
   const { isMobile, setOpenMobile } = useSidebar()
-  const connected = isConnected(state)
-  const projects = state.discovery?.projects ?? []
-  const activity = useProjectActivity(agents, state.work)
-  const runningTotal = [...activity.values()].reduce((sum, a) => sum + a.running + a.waiting, 0)
+  const connected = useConnected()
+  const projects = useDiscoveryProjects()
+  const work = useAssignments()
+  const runningAgents = useStoreSelector(state => state.agents?.agents)
+  const serviceVersion = useStoreSelector(state => state.meta?.service?.version)
+  const activity = useProjectActivity(runningAgents, work)
   const current = bench.open ? activeSurface(bench) : null
   const selectedProjectId = current?.kind === 'project' ? current.projectId : undefined
-  const assignments = sidebarAssignments(state.work)
+  const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
+  const assignments = sidebarAssignments(work)
 
   // The drawer gets out of the way once a choice is made; the desktop sidebar stays put.
   const choose = (action: () => void) => () => {
@@ -92,24 +97,6 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={current?.kind === 'overview'}
-                  aria-pressed={current?.kind === 'overview'}
-                  onClick={choose(() => onToggle(surfaces.overview()))}
-                  disabled={!connected}
-                  className="max-md:h-10"
-                >
-                  <LayoutDashboardIcon />
-                  <span>Overview</span>
-                  {runningTotal > 0 && (
-                    <span className="ml-auto text-[11px] font-normal text-sidebar-foreground/60 tabular-nums">
-                      {runningTotal}
-                      <span className="sr-only"> live {runningTotal === 1 ? 'agent' : 'agents'}</span>
-                    </span>
-                  )}
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
                   isActive={current?.kind === 'routines'}
                   aria-pressed={current?.kind === 'routines'}
                   onClick={choose(() => onToggle(surfaces.routines()))}
@@ -122,13 +109,13 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={current?.kind === 'preview'}
-                  aria-pressed={current?.kind === 'preview'}
-                  onClick={choose(() => onToggle(surfaces.preview()))}
+                  isActive={current?.kind === 'browser'}
+                  aria-pressed={current?.kind === 'browser'}
+                  onClick={choose(onBrowser)}
                   className="max-md:h-10"
                 >
                   <GlobeIcon />
-                  <span>Preview</span>
+                  <span>Browser</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -138,8 +125,10 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
       <div aria-hidden className="mx-3.5 h-px shrink-0 bg-sidebar-border" />
       <SidebarContent
         aria-label="Projects"
+        aria-busy={harnessPending}
         className="scroll-fade-y gap-0 overscroll-contain px-2 pb-3 [--scroll-fade-reveal:12px] [--scroll-fade-size:28px]"
       >
+        {harnessPending && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading projects and assignments…</p>}
         {assignments.length > 0 && (
           <SidebarGroup className="p-0 pt-3">
             <SidebarGroupLabel className="h-7 px-2 text-xs font-medium text-sidebar-foreground/60">Assignments</SidebarGroupLabel>
@@ -151,9 +140,9 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
                   return (
                     <SidebarMenuItem key={work.id}>
                       <SidebarMenuButton isActive={selected} aria-current={selected ? 'true' : undefined} onClick={choose(() => onOpen(surfaces.work(work.id)))}
-                        aria-label={`${work.request.split('\n')[0]}, ${work.status.replaceAll('_', ' ')}`} title={work.request} className="max-md:h-10 [&>span]:min-w-0">
+                        aria-label={`${work.goal?.title ?? work.request.split('\n')[0]}, ${work.status.replaceAll('_', ' ')}`} title={work.request} className="max-md:h-10 [&>span]:min-w-0">
                         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center"><span className={cn('tot-assignment-mark size-2 rounded-full', `tot-assignment-mark-${tone}`)} /></span>
-                        <span className={cn('truncate', tone === 'done' && 'text-sidebar-foreground/65')}>{work.request.split('\n')[0]}</span>
+                        <span className={cn('truncate', tone === 'done' && 'text-sidebar-foreground/65')}>{work.goal?.title ?? work.request.split('\n')[0]}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   )
@@ -165,7 +154,7 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
         {projects.length ? (
           <SidebarProjects projects={projects} activity={activity} selectedProjectId={selectedProjectId} onSelect={(project) => choose(() => onOpen(surfaces.project(project.id)))()} />
         ) : (
-          <p className="px-2 py-4 text-[13px] leading-relaxed text-muted-foreground">
+          <p className="px-2 py-4 text-ui leading-relaxed text-muted-foreground">
             {connected ? 'No projects authorized yet. Projects you allow in T3 appear here.' : 'Connect T3 to see your projects.'}
           </p>
         )}
@@ -176,11 +165,11 @@ export function AppSidebar({ state, name, bench, conversationShown, agents, onCo
             <SidebarMenuButton onClick={choose(onSettings)} className="h-auto gap-2.5 py-2">
               <Settings2Icon />
               <span>Settings</span>
-              {state.service?.version && <span className="ml-auto font-mono text-[11px] text-sidebar-foreground/55 tabular-nums" title={`Running Tot ${state.service.version}`}><span className="sr-only">, running Tot </span>v{state.service.version}</span>}
+              {serviceVersion && <span className="ml-auto font-mono text-ui-2xs text-sidebar-foreground/55 tabular-nums" title={`Running Tot ${serviceVersion}`}><span className="sr-only">, running Tot </span>v{serviceVersion}</span>}
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
   )
-}
+})

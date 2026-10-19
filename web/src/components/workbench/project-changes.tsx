@@ -1,5 +1,9 @@
+import { useEffect, useRef } from 'react'
 import { ArrowLeft, GitBranch, RefreshCw } from 'lucide-react'
-import { cn } from 'cn'
+import { cn } from '@/lib/utils'
+import type { ChangeTarget, ChangeScope } from '@/lib/workbench'
+import { workspaceQuery } from './workspace-target'
+import { Segmented } from './segmented'
 import type { Project } from '@/lib/api'
 import type { ProjectChanges } from '@/lib/workbench-bridge'
 import { Button } from '@/components/ui/button'
@@ -45,27 +49,42 @@ function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => 
   )
 }
 
-export function ProjectChangesView({ project, file, onSelect, onOpenFile, onReference }: {
+export function ProjectChangesView({ project, file, onSelect, onOpenFile, onReference, target, scope, onScope }: {
   project: Project
+  target: ChangeTarget
+  scope: ChangeScope
+  onScope: (scope: ChangeScope) => void
   file: string | null
   onSelect: (file: string | null) => void
   onOpenFile: (path: string) => void
   onReference: (text: string) => void
 }) {
-  const url = `/api/workbench/changes?projectId=${encodeURIComponent(project.id)}`
+  const url = `/api/workbench/changes?${workspaceQuery(project.id, target)}&scope=${scope}`
   const list = useWorkbenchJson<ProjectChanges>(file === null ? url : null)
   const detail = useWorkbenchJson<ProjectChanges>(file !== null ? `${url}&path=${encodeURIComponent(file)}` : null)
+
+  const fallback = useRef(new Set<string>())
+  const targetStamp = `${project.id}:${target.kind === 'thread' ? target.threadId : 'checkout'}`
+  useEffect(() => {
+    // An initial thread Changes entry can refer to committed branch work. Make that
+    // one-time fallback visible in the scope selector; never fall back on errors.
+    if (target.kind === 'thread' && scope === 'working-tree' && list.data?.files.length === 0 && !fallback.current.has(targetStamp)) {
+      fallback.current.add(targetStamp)
+      onScope('branch')
+    }
+  }, [target.kind, targetStamp, scope, list.data, onScope])
+  const scopeControl = <Segmented value={scope} label="Changes scope" options={[{ value: 'working-tree', label: 'Uncommitted' }, { value: 'branch', label: 'Branch' }]} onChange={value => { fallback.current.add(targetStamp); onScope(value) }} />
 
   if (file !== null) {
     const status = detail.data?.files.find((entry) => entry.path === file)?.status
     return (
-      <div className="flex h-full min-h-0 min-w-0 flex-col text-[13px]">
+      <div data-work-area-ready={Boolean(detail.data && !detail.error)} className="flex h-full min-h-0 min-w-0 flex-col text-ui">
         <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-2">
-          <Button variant="ghost" size="sm" className={cn('text-[13px]', focusRing)} onClick={() => onSelect(null)}>
+          <Button variant="ghost" size="sm" className={cn('text-ui', focusRing)} onClick={() => onSelect(null)}>
             <ArrowLeft data-icon="inline-start" />
             All changes
           </Button>
-          <span className="ml-auto" />
+          <span className="ml-auto" />{scopeControl}
           <RefreshButton loading={detail.loading} onClick={detail.reload} />
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-0.5 px-2 py-1.5">
@@ -73,7 +92,7 @@ export function ProjectChangesView({ project, file, onSelect, onOpenFile, onRefe
             {status ? <Glyph status={status} /> : null}
             <PathLabel path={file} />
           </span>
-          <Button variant="ghost" size="sm" className={cn('text-[13px]', focusRing)} disabled={status === 'deleted'} onClick={() => onOpenFile(file)}>Open file</Button>
+          <Button variant="ghost" size="sm" className={cn('text-ui', focusRing)} disabled={status === 'deleted'} onClick={() => onOpenFile(file)}>Open file</Button>
           <ReferenceButton onClick={() => onReference(`\`${file}\` in ${project.title}`)} />
         </div>
         {detail.error !== undefined ? <LoadError message={detail.error} onRetry={detail.reload} />
@@ -81,8 +100,8 @@ export function ProjectChangesView({ project, file, onSelect, onOpenFile, onRefe
           : (
             <>
               {detail.data.truncated ? <Notice>This diff is large, so it is shortened.</Notice> : null}
-              {detail.data.diff
-                ? <DiffView diff={detail.data.diff} label={`Changes to ${file}`} />
+              {detail.data.binary ? <Notice>Binary file changes. Open Files to inspect the current file.</Notice> : detail.data.diff
+                ? <DiffView path={file} diff={detail.data.diff} label={`Changes to ${file}`} />
                 : <Notice>{status ? 'There is no textual diff for this file.' : 'This file no longer has local changes.'}</Notice>}
             </>
           )}
@@ -92,16 +111,16 @@ export function ProjectChangesView({ project, file, onSelect, onOpenFile, onRefe
 
   const data = list.data
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col text-[13px]">
+    <div data-work-area-ready={Boolean(list.data && !list.error)} className="flex h-full min-h-0 min-w-0 flex-col text-ui">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-3">
         <GitBranch aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         {data ? (
           <>
             <span className="min-w-0 truncate font-medium">{data.branch || 'This checkout'}</span>
-            <span className="shrink-0 text-muted-foreground">{data.files.length} {data.files.length === 1 ? 'file' : 'files'}</span>
+            <span title={data.generatedAt ? `${scope === 'branch' ? `${data.baseRef ?? 'Base'} → ${data.headRef ?? 'HEAD'}` : 'Staged, unstaged and untracked'} · Updated ${new Date(data.generatedAt).toLocaleTimeString()}` : undefined} className="shrink-0 text-muted-foreground">{data.files.length} {data.files.length === 1 ? 'file' : 'files'}</span>
           </>
         ) : <span className="text-muted-foreground">Changes</span>}
-        <span className="ml-auto" />
+        <span className="ml-auto" />{scopeControl}
         <RefreshButton loading={list.loading} onClick={list.reload} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -110,8 +129,8 @@ export function ProjectChangesView({ project, file, onSelect, onOpenFile, onRefe
           : !data.files.length ? (
             <Empty>
               <EmptyHeader>
-                <EmptyTitle>No local changes</EmptyTitle>
-                <EmptyDescription>No local changes on {data.branch || 'this checkout'}.</EmptyDescription>
+                <EmptyTitle>{scope === 'branch' ? 'No branch changes' : 'No uncommitted changes'}</EmptyTitle>
+                <EmptyDescription>{scope === 'branch' ? 'No committed changes from the selected base' : 'No uncommitted changes'} on {data.branch || 'this checkout'}.</EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
@@ -124,6 +143,7 @@ export function ProjectChangesView({ project, file, onSelect, onOpenFile, onRefe
                   <button type="button" {...row} className={cn('flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-accent', focusRing)} onClick={() => onSelect(entry.path)}>
                     <Glyph status={entry.status} />
                     <PathLabel path={entry.path} />
+                    <span className="ml-auto shrink-0 font-mono text-xs tabular-nums"><span className="text-emerald-600 dark:text-emerald-400">{entry.additions == null ? '' : `+${entry.additions}`}</span> <span className="text-destructive">{entry.deletions == null ? '' : `−${entry.deletions}`}</span></span>
                     {entry.previousPath ? <span className="min-w-0 shrink-[3] truncate text-muted-foreground">from {entry.previousPath}</span> : null}
                   </button>
                 )}

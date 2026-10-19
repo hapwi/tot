@@ -23,7 +23,7 @@ const liveStatuses = new Set(['preparing', 'queued', 'starting', 'running', 'wai
 export type ProjectActivity = { running: number; waiting: number }
 
 /** Live T3 threads per project from the shared agents snapshot, plus Tot's own active workers so new delegation shows at once. */
-export function useProjectActivity(agents: Agent[] | undefined, work: Work[]) {
+export function useProjectActivity(agents: readonly Agent[] | undefined, work: readonly Work[]) {
   return useMemo(() => {
     const byProject = new Map<string, ProjectActivity>()
     const seen = new Set<string>()
@@ -75,7 +75,7 @@ function ActivityMark({ activity, compact }: { activity: ProjectActivity | undef
   if (!activity) return null
   const total = activity.running + activity.waiting
   return (
-    <span aria-hidden className="ml-auto flex shrink-0 items-center gap-1.5 overflow-visible! pl-1 text-[11px] font-medium text-sidebar-foreground/70 tabular-nums">
+    <span aria-hidden className="ml-auto flex shrink-0 items-center gap-1.5 overflow-visible! pl-1 text-ui-2xs font-medium text-sidebar-foreground/70 tabular-nums">
       {!compact && total > 0 && <span>{total}</span>}
       <span className="relative flex size-2">
         {activity.running > 0 && !activity.waiting && (
@@ -121,17 +121,16 @@ type SidebarProjectsProps = {
   onSelect: (project: Project) => void
 }
 
-/** Every authorized project in T3's order, with live work raised into its own group. Selection opens context only. */
+/** Authorized projects in shared recent-work order. Selection opens context only. */
 export function SidebarProjects({ projects, activity, selectedProjectId, onSelect }: SidebarProjectsProps) {
   const [open, setOpen] = useState(true)
   const [query, setQuery] = useState('')
   const list = useRef<HTMLDivElement>(null)
 
-  const ordered = useMemo(() => [...projects.filter((p) => !isScratch(p)), ...projects.filter(isScratch)], [projects])
   const needle = query.trim().toLowerCase()
   const matches = needle
-    ? ordered.filter((p) => p.title.toLowerCase().includes(needle) || p.workspaceRoot?.toLowerCase().includes(needle))
-    : ordered
+    ? projects.filter((p) => p.title.toLowerCase().includes(needle) || p.workspaceRoot?.toLowerCase().includes(needle))
+    : projects
 
   function onFilterKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === 'Escape' && query) {
@@ -182,7 +181,7 @@ export function SidebarProjects({ projects, activity, selectedProjectId, onSelec
                     aria-label="Filter projects"
                     autoComplete="off"
                     spellCheck={false}
-                    className="h-8 rounded-lg border-sidebar-border bg-background/70 pr-8 pl-8 text-[13px] max-md:h-10 max-md:text-base"
+                    className="h-8 rounded-lg border-sidebar-border bg-background/70 pr-8 pl-8 text-ui max-md:h-10 max-md:text-base"
                   />
                   {query && (
                     <button
@@ -211,7 +210,7 @@ export function SidebarProjects({ projects, activity, selectedProjectId, onSelec
                     ))}
                   </SidebarMenu>
                 ) : (
-                  <p role="status" className="px-2 py-3 text-[13px] text-muted-foreground">
+                  <p role="status" className="px-2 py-3 text-ui text-muted-foreground">
                     No projects match “{query.trim()}”.
                   </p>
                 )}

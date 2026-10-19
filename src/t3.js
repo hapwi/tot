@@ -1,4 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto';
+import { version } from './version.js';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 
@@ -23,11 +24,19 @@ export function validateEndpoint(input, allowedPublicEndpoint = process.env.TOT_
 }
 
 export class T3 {
-  constructor(store, { fetchImpl = fetch } = {}) {
+  constructor(store, { fetchImpl = fetch, role = 'worker' } = {}) {
+    if (!['worker', 'managed'].includes(role)) throw new Error('Unknown T3 connection role.');
+    this.role = role;
+    this.connectionKey = role === 'worker' ? 'connection' : 'connection:managed';
+    this.discoveryKey = role === 'worker' ? 'discovery' : 'discovery:managed';
+    this.pendingAuthKey = role === 'worker' ? 'pendingAuth' : 'pendingAuth:managed';
+    this.selectionKey = role === 'worker' ? 'selection' : 'selection:managed';
     this.store = store; this.fetch = fetchImpl; this.serial = 0;
     this.initializing = null; this.sessionId = null; this.credentialId = null; this.verifiedAt = 0;
+    this.reads = new Map();
   }
-  connection() { return this.store.get('connection'); }
+  connection() { return this.store.get(this.connectionKey); }
+  catalog() { return this.store.get(this.discoveryKey); }
   async http(endpoint, path, options = {}) {
     let response;
     try { response = await this.fetch(new URL(path, endpoint), { ...options, redirect: 'error', signal: AbortSignal.timeout(options.timeout ?? 15000) }); }
@@ -51,18 +60,22 @@ export class T3 {
       this.descriptor(endpoint),
       this.http(endpoint, '/.well-known/oauth-authorization-server'),
     ]);
+    const old = this.connection();
+    if (old && old.environmentId !== descriptor.environmentId) throw new Error('This connection belongs to another T3 environment. Its saved work was preserved.');
+    const managed = this.store.get('managed-runtime');
+    if (this.role === 'managed' && (!managed || managed.endpoint !== endpoint || managed.environmentId !== descriptor.environmentId || managed.version !== descriptor.serverVersion)) throw new Error('Authorize only the verified Tot-managed coordinator runtime.');
     // Do not follow an environment's discovery to a different service.
     for (const key of ['issuer', 'registration_endpoint', 'authorization_endpoint', 'token_endpoint']) {
       if (new URL(metadata[key]).origin !== endpoint) throw new Error('T3 OAuth metadata points outside the selected local environment.');
     }
     const registration = await this.http(endpoint, new URL(metadata.registration_endpoint).pathname, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ client_name: 'Tot local companion', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' }),
+      body: JSON.stringify({ client_name: this.role === 'managed' ? 'Tot managed coordinator' : 'Tot project workers', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' }),
     });
     const verifier = nonce();
     const pending = { endpoint, descriptor, metadata, clientId: registration.client_id, redirectUri,
       verifier, state: nonce(), createdAt: Date.now() };
-    this.store.set('pendingAuth', pending);
+    this.store.set(this.pendingAuthKey, pending);
     const url = new URL(metadata.authorization_endpoint);
     url.search = new URLSearchParams({ client_id: pending.clientId, response_type: 'code', redirect_uri: redirectUri,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
@@ -70,7 +83,7 @@ export class T3 {
     return { url: url.href };
   }
   async finishAuth(query) {
-    const p = this.store.get('pendingAuth');
+    const p = this.store.get(this.pendingAuthKey);
     if (!p || query.get('state') !== p.state || Date.now() - p.createdAt > 600000) throw new Error('This connection request expired. Start again in Tot.');
     if (query.get('iss') !== p.metadata.issuer) throw new Error('T3 authorization issuer did not match.');
     if (query.get('error')) throw new Error('T3 connection was declined. You can connect again from Tot.');
@@ -87,9 +100,9 @@ export class T3 {
     if (descriptor.environmentId !== p.descriptor.environmentId) throw new Error('The T3 environment changed during connection.');
     const old = this.connection();
     if (old && old.environmentId !== descriptor.environmentId) throw new Error('This Tot store is bound to another T3 environment. Use a separate TOT_DATA_DIR.');
-    this.store.set('connection', { endpoint: p.endpoint, token: token.access_token, expiresAt: Date.now() + token.expires_in * 1000,
+    this.store.set(this.connectionKey, { endpoint: p.endpoint, token: token.access_token, expiresAt: Date.now() + token.expires_in * 1000,
       scope: token.scope, credentialId: nonce(), environmentId: descriptor.environmentId, version: descriptor.serverVersion, label: descriptor.label });
-    this.store.set('pendingAuth', null);
+    this.store.set(this.pendingAuthKey, null);
   }
   async rpc(method, params = {}, timeout = 20000) {
     const c = this.connection();
@@ -113,7 +126,7 @@ export class T3 {
   async openSession() {
     // A T3 restart drops the in-memory MCP session. The OAuth credential is still valid.
     this.sessionId = null;
-    const result = await this.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tot', version: '0.1.0' } }, 15000);
+    const result = await this.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tot', version } }, 15000);
     await this.notify('notifications/initialized');
     return result;
   }
@@ -169,15 +182,33 @@ export class T3 {
         }
       } finally { await reader.cancel(); }
     } else data = await response.json();
-    if (!data || data.error) throw new Error(data?.error?.message ?? 'T3 returned no MCP response.');
+    if (!data || data.error) {
+      const error = new Error(data?.error?.message ?? 'T3 returned no MCP response.');
+      // JSON-RPC invalid params is returned before a tool handler is invoked. Transport,
+      // handler and malformed-response errors do not establish nonacceptance.
+      if (method === 'tools/call' && data?.error?.code === -32602) { error.nonAccepted = true; error.rpcCode = -32602; }
+      throw error;
+    }
     return data.result;
   }
   async call(name, args = {}, timeout) {
+    if (['t3_thread_read', 't3_thread_list', 't3_pending_request_list', 't3_worktree_list'].includes(name)) {
+      const key = JSON.stringify([this.connection()?.credentialId, name, args]);
+      if (!this.reads.has(key)) this.reads.set(key, this.invoke(name, args, timeout).finally(() => this.reads.delete(key)));
+      return this.reads.get(key);
+    }
+    return this.invoke(name, args, timeout);
+  }
+  async invoke(name, args, timeout) {
     const result = await this.rpc('tools/call', { name, arguments: args }, timeout);
     const structured = result.structuredContent ?? result.content?.filter(c => c.type === 'text').map(c => {
       try { return JSON.parse(c.text); } catch { return { message: c.text }; }
     })[0];
-    if (result.isError) throw new Error(structured?.message ?? structured?.error?.message ?? `T3 refused ${name}.`);
+    if (result.isError) {
+      const error = new Error(structured?.message ?? structured?.error?.message ?? `T3 refused ${name}.`);
+      if (name === 't3_thread_launch' && (/^Invalid parameters for tool 't3_thread_launch':/.test(error.message) || error.message === 'Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.')) error.nonAccepted = true;
+      throw error;
+    }
     return structured;
   }
   async discover() {
@@ -192,8 +223,8 @@ export class T3 {
     const [catalog, projects] = await Promise.all([
       this.call('orchestrator_capabilities'), listProjects(),
     ]);
-    this.store.set('discovery', { ...catalog, projects, projectsNextCursor: null,
+    this.store.set(this.discoveryKey, { ...catalog, projects, projectsNextCursor: null,
       checkedAt: new Date().toISOString(), environmentId: this.connection().environmentId });
-    return this.store.get('discovery');
+    return this.catalog();
   }
 }

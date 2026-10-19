@@ -1,0 +1,66 @@
+--- a/packages/provider-core/src/server/McpProviderSessions.ts
++++ b/packages/provider-core/src/server/McpProviderSessions.ts
+@@ -11,7 +11,7 @@
+ export class McpProviderSessions extends Context.Service<
+   McpProviderSessions,
+   {
+-    readonly set: (config: McpProviderSessionConfig) => Effect.Effect<void>;
++    readonly set: (config: McpProviderSessionConfig, runtimeProviderSessionId?: string) => Effect.Effect<void>;
+     readonly read: (threadId: ThreadId) => Effect.Effect<McpProviderSessionConfig | undefined>;
+     readonly clear: (threadId: ThreadId) => Effect.Effect<void>;
+   }
+@@ -20,7 +20,7 @@
+ const make = Effect.gen(function* () {
+   const sessions = yield* Ref.make(new Map<ThreadId, McpProviderSessionConfig>());
+   return McpProviderSessions.of({
+-    set: (config) =>
++    set: (config, runtimeProviderSessionId) =>
+       Ref.update(sessions, (current) => {
+         const endpoint = process.env.TOT_CHAT_GATEWAY_URL;
+         const secretFile = process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
+@@ -29,7 +29,8 @@
+         if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/chat/mcp" || url.search || url.hash || url.username || url.password) throw new Error("Invalid Tot Chat tool gateway.");
+         const secret = readFileSync(secretFile, "utf8").trim();
+         if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) throw new Error("Invalid Tot Chat gateway key.");
+-        const claims = Buffer.from(JSON.stringify({ environmentId: config.environmentId, threadId: config.threadId, providerSessionId: config.providerSessionId, providerInstanceId: config.providerInstanceId })).toString("base64url");
++        if (!runtimeProviderSessionId) throw new Error("Tot Chat requires its exact runtime provider session.");
++        const claims = Buffer.from(JSON.stringify({ environmentId: config.environmentId, threadId: config.threadId, mcpCredentialId: config.providerSessionId, runtimeProviderSessionId, providerInstanceId: config.providerInstanceId })).toString("base64url");
+         const signature = createHmac("sha256", secret).update(claims).digest("base64url");
+         return new Map(current).set(config.threadId, { ...config, endpoint: url.href, authorizationHeader: `Bearer ${claims}.${signature}`, browserToolsAvailable: false, capabilities: new Set() });
+       }),
+--- a/apps/server/src/orchestration-v2/ProviderSessionManager.ts
++++ b/apps/server/src/orchestration-v2/ProviderSessionManager.ts
+@@ -435,6 +435,7 @@
+       const prepareMcpSession = (
+         threadId: ThreadId,
+         providerInstanceId: ProviderInstanceId,
++        runtimeProviderSessionId: ProviderSessionId,
+       ): Effect.Effect<PreparedMcpCredential> =>
+         options.configureMcp === false
+           ? mcpSessions
+@@ -491,7 +492,7 @@
+                   browserToolsAvailable,
+                   capabilities,
+                 });
+-                yield* mcpSessions.set(credential.config);
++                yield* mcpSessions.set(credential.config, runtimeProviderSessionId);
+                 reserveMcpCredential(threadId, credential.config.providerSessionId);
+                 return { mcpCredentialId: credential.config.providerSessionId, issued: true };
+               }),
+@@ -1362,7 +1363,7 @@
+               Effect.uninterruptible,
+             );
+             if (attached !== undefined) {
+-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
++              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId, input.providerSessionId);
+               preparedForCleanup = prepared;
+               if (prepared.mcpCredentialId !== undefined) {
+                 const mcpCredentialId = prepared.mcpCredentialId;
+@@ -2115,6 +2116,7 @@
+               const prepared = yield* prepareMcpSession(
+                 input.threadId,
+                 input.modelSelection.instanceId,
++                input.providerSessionId,
+               );
+               const mcpCredentialId = prepared.mcpCredentialId;
+               let reservationDropped = mcpCredentialId === undefined;

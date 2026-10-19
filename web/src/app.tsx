@@ -1,12 +1,18 @@
+import { NativeWorkAreaContext } from '@/components/workbench/native-work-area'
+import { ProjectChangesMenu } from '@/components/workbench/project-changes-menu'
+import { NativeConversation, canEmbedNativeChat } from '@/components/native-conversation'
 import { machineStorageKey } from '@/lib/machines'
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type Dispatch, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
-import { CalendarClockIcon, FlagIcon, GlobeIcon, LayoutGridIcon, PanelRightOpenIcon, RefreshCwIcon, XIcon } from 'lucide-react'
+import { PanelRightOpenIcon, Settings2Icon, XIcon } from 'lucide-react'
 
-import { getJson, isConnected, terminalStatuses, type Agent, type AgentsResponse, type ChatMessage, type Overview as OverviewData } from '@/lib/api'
-import { activeSurface, loadWorkbench, saveWorkbench, surfaces, workbenchReducer, type Surface, type WorkbenchAction, type WorkbenchState } from '@/lib/workbench'
-import { useTotState } from '@/hooks/use-tot-state'
-import { useAgents } from '@/hooks/use-agents'
+import { getJson, type Agent, type ChatMessage } from '@/lib/api'
+import { activeSurface, loadWorkbench, saveWorkbench, surfaces, workbenchReducer, type Surface, type WorkbenchState } from '@/lib/workbench'
+import { useCreateTotStore } from '@/hooks/use-tot-state'
+import { useAgentsPolling } from '@/hooks/use-agents'
+import { useStableCallback } from '@/hooks/use-stable-callback'
+import { TotStoreContext, useTotStore } from '@/state/tot-store'
+import { useAgentList, useAgentsData, useAgentsError, useConnected, useDiscoveryProjects, useLoaded, usePendingInputs, useSavedPreferences, useShellFrame, useStateError, useStoreSelector, useTotWorking, useWork, useWorkSignature } from '@/state/selectors'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useVisualViewport } from '@/hooks/use-visual-viewport'
 import { useWorkbenchCapabilities } from '@/hooks/use-workbench-capabilities'
@@ -14,10 +20,8 @@ import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { AgentThreadView } from '@/components/agent-thread'
-import { ProjectFavicon } from '@/components/agent-task'
 import { RunningAgents } from '@/components/running-agents'
 import { Companion } from '@/components/companion'
 import { AppSidebar } from '@/components/app-sidebar'
@@ -25,50 +29,39 @@ import { Composer, type ReplyTarget } from '@/components/composer'
 import { Conversation } from '@/components/conversation'
 import { excerpt } from '@/lib/excerpt'
 import { PendingInputPanel } from '@/components/pending-input'
-import { Overview } from '@/components/overview'
-import { ProviderIcon } from '@/components/provider-icon'
 import { Routines } from '@/components/routines'
 import { PreferencesProvider, usePreferences } from '@/components/preferences'
 import { SettingsDialog, type SettingsTab } from '@/components/settings-dialog'
 import { Welcome } from '@/components/welcome'
-import { NativePreview } from '@/components/workbench/native-preview'
+import { BrowserSurfaceView } from '@/components/workbench/browser-surface'
+import { closePendingBrowsers } from '@/components/workbench/browser-opening'
+import { desktopBridge } from '@/lib/workbench-bridge'
+import { Launcher } from '@/components/workbench/launcher'
+import { CoordinatorActivity } from '@/components/workbench/coordinator-activity'
+import { ChangelogSurface } from '@/components/workbench/changelog-surface'
+import { LocalNavigationContext, resolveLocalThread } from '@/components/workbench/local-navigation'
+import { useWorkAreaActions, surfaceForTarget } from '@/components/workbench/use-work-area-actions'
+import { useOpenedPreviews } from '@/components/workbench/use-opened-previews'
+import type { AddContext } from '@/components/workbench/add-surface-menu'
+import { desktopAvailable, runDesktop } from '@/state/desktop-store'
+import { requestAddMenu } from '@/state/ui-store'
 import { ProjectSurfaceView } from '@/components/workbench/project-surface'
+import { FileSurfaceView } from '@/components/workbench/project-files'
 import { WorkAssignment } from '@/components/workbench/work-assignment'
-import { WorkbenchPanel, type SurfaceLabel } from '@/components/workbench/workbench-panel'
-import { setupStage } from '@/lib/setup-stage'
-import { WorkNotice } from '@/components/work-status'
+import { WorkbenchPanel } from '@/components/workbench/workbench-panel'
 import { cn } from '@/lib/utils'
 
-import { hasLiveExecution, isAgentExecuting, isTotWorking } from '../../src/work-execution'
-
-const IDLE_MS = 15 * 60 * 1000
-// Every floating header control shares one size and icon size on both sides.
-const FLOATING_CONTROL = 'pointer-events-auto h-9 min-w-9 rounded-xl border border-border/50 bg-card/90 shadow-sm backdrop-blur-md [&_svg]:size-[18px]!'
-
-type ShellState = NonNullable<ReturnType<typeof useTotState>['state']>
-
-function shellFrame(state: ShellState, nickname: string) {
-  const name = nickname.trim() || 'Tot'
-  const stage = setupStage(state)
-  const activeWork = state.work.find(hasLiveExecution)
-  const latestWork = activeWork ?? state.work.find((work) => !terminalStatuses.has(work.status) || (work.error && !work.result))
-  const blocked = stage === 'connect' ? 'Connect T3 to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null
-  const showWelcome = stage !== 'ready' || state.messages.length === 0
-  return { name, stage, activeWork, latestWork, blocked, showWelcome }
-}
-
-function listedAgents(data: AgentsResponse | null | undefined) {
-  return [...data?.agents ?? [], ...data?.paused ?? []]
-}
-
-function discoveredProjects(state: ShellState) {
-  return state.discovery?.projects ?? []
-}
-
 export function App() {
-  const { state, error, live, refresh, sendMessage, retryMessage } = useTotState()
+  const store = useCreateTotStore()
+  return <TotStoreContext.Provider value={store}><AppGate /></TotStoreContext.Provider>
+}
 
-  if (!state) {
+function AppGate() {
+  const loaded = useLoaded()
+  const error = useStateError()
+  const preferences = useSavedPreferences()
+
+  if (!loaded) {
     return (
       <div className="flex h-dvh items-center justify-center p-6">
         {error ? (
@@ -87,9 +80,9 @@ export function App() {
   }
 
   return (
-    <PreferencesProvider saved={state.preferences}>
+    <PreferencesProvider saved={preferences}>
       <TooltipProvider delayDuration={400}>
-        <Shell state={state} live={live} refresh={refresh} sendMessage={sendMessage} retryMessage={retryMessage} />
+        <Shell />
       </TooltipProvider>
     </PreferencesProvider>
   )
@@ -97,7 +90,7 @@ export function App() {
 
 /** Inserts text at the composer caret through the native setter, so the draft saves as if typed. */
 function insertIntoComposer(input: HTMLTextAreaElement | null, text: string, replace = false) {
-  if (!input) return
+  if (!input) { window.dispatchEvent(new CustomEvent('tot-composer-insert', { detail: { text, replace } })); return }
   const start = replace ? 0 : input.selectionStart, end = replace ? input.value.length : input.selectionEnd
   const before = input.value.slice(0, start)
   const spaced = !replace && before && !/\s$/.test(before) ? ` ${text}` : text
@@ -108,19 +101,18 @@ function insertIntoComposer(input: HTMLTextAreaElement | null, text: string, rep
   input.setSelectionRange(caret, caret)
 }
 
-function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: ShellState; live: boolean; refresh: () => Promise<void>; sendMessage: ReturnType<typeof useTotState>['sendMessage']; retryMessage: ReturnType<typeof useTotState>['retryMessage'] }) {
+function Shell() {
+  const store = useTotStore()
+  const nativeChat = useStoreSelector(state => Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId)) && canEmbedNativeChat()
   useVisualViewport()
   const { prefs } = usePreferences()
   const narrow = useMediaQuery('(max-width: 1023px)')
   const WORKBENCH_KEY = machineStorageKey('tot:workbench:v1')
   const [bench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench)
   useEffect(() => saveWorkbench(WORKBENCH_KEY, bench), [WORKBENCH_KEY, bench])
-  const overlay = bench.open && (narrow || bench.maximized)
+  const overlay = !nativeChat && bench.open && (narrow || bench.maximized)
   const current = bench.open ? activeSurface(bench) : null
 
-  const [overview, setOverview] = useState<OverviewData | null>(null)
-  const [overviewLoading, setOverviewLoading] = useState(false)
-  const [overviewError, setOverviewError] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('tot')
   const composerOverlay = useRef<HTMLDivElement>(null)
@@ -135,27 +127,33 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: She
     observer.observe(node); measure()
     return () => observer.disconnect()
   }, [])
+  const [nativePanelOpen, setNativePanelOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const attachRef = useRef<((files: File[]) => void) | null>(null)
   // A reply target persists like the draft, independently of its text and files.
   const REPLY_KEY = machineStorageKey('tot:replyTo')
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(() => { try { return JSON.parse(localStorage.getItem(REPLY_KEY) ?? 'null') } catch { return null } })
-  const reply = (message: ChatMessage, kind: 'message' | 'group' = 'message') => {
-    const next: ReplyTarget = { id: message.id, text: excerpt(kind === 'group' ? state.messages.find(item => item.id === message.work_id) ?? message : message).slice(0, 240), kind, workId: message.work_id ?? undefined }
+  const reply = useStableCallback((message: ChatMessage, kind: 'message' | 'group' = 'message') => {
+    const source = kind === 'group' ? store.getState().messageById.get(message.work_id ?? '') ?? message : message
+    const next: ReplyTarget = { id: message.id, text: excerpt(source).slice(0, 240), kind, workId: message.work_id ?? undefined }
     setReplyTo(next)
     localStorage.setItem(REPLY_KEY, JSON.stringify(next))
     // On a phone the work area covers the chat; replying returns to it.
     if (overlay) dispatch({ type: 'hide' })
     composerRef.current?.focus()
-  }
+  })
   const clearReply = useCallback(() => { setReplyTo(null); localStorage.removeItem(REPLY_KEY) }, [])
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null)
 
-  const connected = isConnected(state)
-  const agentSnapshot = useAgents(connected, state.work.map(work => `${work.id}:${work.status}`).join('|'))
-  const { capabilities, refresh: refreshCapabilities } = useWorkbenchCapabilities(connected ? `${state.connection?.endpoint}:${state.connection?.environmentId ?? ''}` : null)
-  const { name, stage, activeWork, latestWork, blocked, showWelcome } = shellFrame(state, prefs.nickname)
+  const connected = useConnected()
+  const workSignature = useWorkSignature()
+  const topicFeed = useStoreSelector(state => state.topicFeed)
+  const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
+  useAgentsPolling(connected && !harnessPending, topicFeed, topicFeed ? '' : workSignature)
+  const connectionKey = useStoreSelector(state => connected && !state.meta?.harnessPending && state.meta?.connection ? `${state.meta.connection.endpoint}:${state.meta.connection.environmentId ?? ''}` : null)
+  const { capabilities, refresh: refreshCapabilities } = useWorkbenchCapabilities(connectionKey)
+  const name = prefs.nickname.trim() || 'Tot'
 
   const showNotice = useCallback((message: string) => setNotice(message), [])
   useEffect(() => {
@@ -171,147 +169,153 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: She
     if (location.search) history.replaceState(null, '', '/')
   }, [])
 
-  const loadOverview = useCallback(async (force = false) => {
-    setOverviewLoading(true)
-    setOverviewError(null)
-    try {
-      setOverview(await getJson<OverviewData>(`/api/overview${force ? '?refresh=1' : ''}`))
-    } catch (e) {
-      setOverviewError(e instanceof Error ? e.message : 'The overview could not be read from T3.')
-    } finally {
-      setOverviewLoading(false)
-    }
-  }, [])
-  const overviewShown = current?.kind === 'overview'
-  useEffect(() => { if (overviewShown) void loadOverview() }, [overviewShown, loadOverview])
-
-  const open = useCallback((surface: Surface, auto = false) => dispatch({ type: 'open', surface, auto }), [])
+  const open = useCallback((surface: Surface) => dispatch({ type: 'open', surface }), [])
   const returnToComposer = useCallback(() => composerRef.current?.focus({ preventScroll: true }), [])
 
-  // Overview appears after 15 minutes without typing, clicking, scrolling or touching, unless the
-  // user is already looking at something in the work area or a dialog.
-  const idleBlocked = settingsOpen || bench.open || !connected
-  const idleBlockedRef = useRef(idleBlocked)
-  useEffect(() => { idleBlockedRef.current = idleBlocked }, [idleBlocked])
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    const arm = () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (!idleBlockedRef.current && !document.querySelector('[role="dialog"]')) open(surfaces.overview(), true)
-      }, IDLE_MS)
-    }
-    const events = ['pointerdown', 'keydown', 'input', 'wheel', 'touchstart'] as const
-    for (const event of events) document.addEventListener(event, arm, { passive: true, capture: true })
-    arm()
-    return () => {
-      clearTimeout(timer)
-      for (const event of events) document.removeEventListener(event, arm, { capture: true })
-    }
-  }, [open])
-
   // Mod+J shows or hides the work area, wherever focus is.
+  useEffect(() => {
+    const shortcut = (event: Event) => { if ((event as CustomEvent).detail === 'work-area.toggle') { if (nativeChat) window.dispatchEvent(new Event('tot-toggle-native-panel')); else dispatch({ type: benchRef.current.open ? 'hide' : 'show' }) } }
+    window.addEventListener('tot-shell-shortcut', shortcut)
+    return () => window.removeEventListener('tot-shell-shortcut', shortcut)
+  }, [nativeChat])
   const benchRef = useRef(bench)
   useEffect(() => { benchRef.current = bench }, [bench])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== 'j' || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) return
-      event.preventDefault()
+      const key = event.key.toLowerCase()
+      if (event.altKey || !(event.metaKey || event.ctrlKey)) return
       const now = benchRef.current
-      if (now.open) { dispatch({ type: 'hide' }); composerRef.current?.focus({ preventScroll: true }) }
-      else if (now.activeId) dispatch({ type: 'show' })
-      else open(surfaces.overview())
+      if (key === 'j' && !event.shiftKey) {
+        if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
+        event.preventDefault()
+        if (nativeChat) { window.dispatchEvent(new Event('tot-toggle-native-panel')); return }
+        if (now.open) { dispatch({ type: 'hide' }); composerRef.current?.focus({ preventScroll: true }) }
+        else if (now.activeId) dispatch({ type: 'show' })
+        else open(surfaces.launcher())
+      } else if (key === 't' && event.shiftKey) {
+        // Not while typing: the composer and every field keep their own shortcuts.
+        const target = event.target as HTMLElement | null
+        if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+        event.preventDefault()
+        if (now.open && now.activeId) requestAddMenu()
+        else open(surfaces.launcher())
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, nativeChat])
 
   function openSettings(tab: SettingsTab = 'tot') {
     setSettingsTab(tab)
     setSettingsOpen(true)
   }
 
-  function suggest(text: string) {
-    insertIntoComposer(composerRef.current, text, true)
-  }
-
-  const agents = listedAgents(agentSnapshot.data)
+  const suggest = useCallback((text: string) => insertIntoComposer(composerRef.current, text, true), [])
   // One derived activity value drives both the header companion and the chat's working line.
-  const working = connected && isTotWorking(state.work, agentSnapshot.data?.agents)
-  const projects = discoveredProjects(state)
-  const openWork = (workId: string) => open(surfaces.work(workId))
+  const working = useTotWorking()
+  const projects = useDiscoveryProjects()
+  const openWork = useCallback((workId: string) => open(surfaces.work(workId)), [open])
+  const openAgent = useCallback((agent: Agent) => open(surfaces.agent(agent)), [open])
+  const retryMessage = useCallback((id: string) => void store.retryMessage(id).catch(error => showNotice(error.message)), [store, showNotice])
+  const onConversation = useStableCallback(() => { if (overlay) dispatch({ type: 'hide' }); returnToComposer() })
+  const onToggle = useStableCallback((surface: Surface) => current?.id === surface.id ? dispatch({ type: 'hide' }) : open(surface))
+  const onBrowser = useStableCallback(() => {
+    const projectId = current && 'projectId' in current ? current.projectId : null
+    const existing = [...benchRef.current.surfaces].reverse().find(surface => surface.kind === 'browser' && (!projectId || surface.projectId === projectId))
+    if (!existing) newBrowser(projectId)
+    else if (benchRef.current.open && benchRef.current.activeId === existing.id) dispatch({ type: 'hide' })
+    else open(existing)
+  })
+  const onSettings = useCallback(() => openSettings(), [])
+  const onSidebarOpen = useCallback((surface: Surface) => open(surface), [open])
+  const onSubmitted = useCallback(() => scrollToEndRef.current?.(), [])
 
-  const describe = (surface: Surface): SurfaceLabel => {
-    switch (surface.kind) {
-      case 'overview': return { label: 'Overview', icon: <LayoutGridIcon /> }
-      case 'routines': return { label: 'Routines', icon: <CalendarClockIcon /> }
-      case 'preview': return { label: 'Preview', icon: <GlobeIcon /> }
-      case 'work': {
-        const work = state.work.find(item => item.id === surface.workId)
-        return { label: work ? work.request.split('\n')[0] : 'Assignment', icon: <FlagIcon />, live: Boolean(work && hasLiveExecution(work)) }
-      }
-      case 'agent': {
-        const agent = agents.find(item => item.threadId === surface.agent.threadId) ?? surface.agent
-        return { label: agent.title, icon: <ProviderIcon driverKind={agent.driverKind} className="size-3.5" />, live: isAgentExecuting(agent) }
-      }
-      case 'project': {
-        const project = projects.find(item => item.id === surface.projectId)
-        return { label: project?.title ?? 'Project', icon: <ProjectFavicon project={project} className="size-3.5" /> }
-      }
-    }
-  }
+  const closeSurface = useCallback((surface: Surface) => {
+    // Closing a browser tab closes the native tab it shows; a new-tab page owns nothing yet.
+    if (surface.kind === 'browser' && !surface.pending) void runDesktop(bridge => bridge.command({ type: 'close', tabId: surface.tabId }))
+    dispatch({ type: 'close', id: surface.id })
+  }, [])
+  const newBrowser = useCallback((projectId: string | null) => {
+    if (nativeChat && !desktopAvailable()) { dispatch({ type: 'hide' }); window.dispatchEvent(new Event('tot-open-native-browser')); return }
+    open(surfaces.browser(`new-${crypto.randomUUID()}`, true, projectId))
+  }, [open, nativeChat])
+  useEffect(() => { closePendingBrowsers(new Set(bench.surfaces.filter(surface => surface.kind === 'browser' && surface.pending).map(surface => surface.id)), desktopBridge()) }, [bench.surfaces])
+  const filesReason = useStoreSelector(state => !state.connected ? 'Connect T3 to browse projects.' : null) ?? (capabilities.status === 'ready' ? null : capabilities.status === 'loading' ? 'Checking what this Tot service can show…' : capabilities.reason)
+  const lastProject = useRef<{ projectId: string; workspace?: import('@/lib/workbench').ChangeTarget } | null>(null)
+  if (current && 'projectId' in current && current.projectId) lastProject.current = { projectId: current.projectId, workspace: 'target' in current ? current.target : undefined }
+  else if (current?.kind === 'agent' && current.agent.projectId) lastProject.current = { projectId: current.agent.projectId, workspace: { kind: 'thread', threadId: current.agent.threadId } }
+  const selectedProject = projects.some(project => project.id === lastProject.current?.projectId) ? lastProject.current!.projectId : projects.length === 1 ? projects[0].id : null
+  const selectedWorkspace = lastProject.current?.projectId === selectedProject ? lastProject.current?.workspace : undefined
+  const add = useMemo<AddContext>(() => ({ projectId: selectedProject, workspace: selectedWorkspace, open: surface => open(surface), newBrowser, desktop: desktopAvailable() || nativeChat, connected, filesReason }), [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat])
+  const returnConversation = useStableCallback(() => { dispatch({ type: 'hide' }); if (nativeChat) window.dispatchEvent(new Event('tot-close-native-panel')); returnToComposer() })
+  const actionEnvironment = useStoreSelector(state => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ''}`)
+  useWorkAreaActions(bench, actionEnvironment, open, returnConversation, showNotice, !harnessPending)
+  const navigation = useMemo(() => ({
+    preview: async (id: string) => {
+      const target = await getJson<{ projectId: string; path: string; workspace: { kind: 'thread'; threadId: string } }>(`/api/workbench/result-preview?id=${encodeURIComponent(id)}`)
+      open(surfaces.file(target.projectId, target.path, target.workspace))
+    },
+    thread: (threadId: string) => { void resolveLocalThread(threadId).then(target => { if (target.kind === 'conversation') returnConversation(); else if (target.kind !== 'preview') open(surfaceForTarget(target)) }).catch(error => showNotice(error.message)) },
+    activity: (workId: string) => open(surfaces.coordinator(workId)),
+    refine: (workId: string, title: string) => { const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId }; setReplyTo(next); localStorage.setItem(REPLY_KEY, JSON.stringify(next)); returnConversation() },
+  }), [open, returnConversation, showNotice, REPLY_KEY])
+  useOpenedPreviews(dispatch)
 
   const surfaceBody = (surface: Surface) => {
     switch (surface.kind) {
-      case 'overview': return <OverviewSurface data={overview} loading={overviewLoading} error={overviewError} auto={bench.auto} onRefresh={() => void loadOverview(true)} />
+      case 'coordinator': return <CoordinatorActivity workId={surface.workId} onConversation={returnConversation} />
+      case 'changelog': return <ChangelogSurface surface={surface} project={projects.find(item => item.id === surface.projectId)} />
       case 'routines': return <div className="flex h-full min-h-0"><Routines embedded projects={projects} onClose={() => dispatch({ type: 'close', id: surface.id })} /></div>
-      case 'preview': return <NativePreview active projects={projects} defaultProjectId={projectScope(bench)} onCapture={file => attachRef.current?.([file])} />
-      case 'work': {
-        const work = state.work.find(item => item.id === surface.workId)
-        if (!work) return <p className="px-4 py-4 text-[13px] text-muted-foreground">This assignment is no longer in {name}’s records.</p>
-        return <WorkAssignment work={work} state={state} agents={agents} name={name} onError={showNotice}
-          onOpenAgent={agent => open(surfaces.agent(agent))} onOpenProject={projectId => open(surfaces.project(projectId, 'changes'))} />
-      }
-      case 'agent':
-        return <div className="flex h-full min-h-0 flex-col"><AgentThreadView embedded key={`${state.connection?.environmentId ?? state.connection?.endpoint}:${surface.agent.threadId}`} environmentKey={`${state.connection?.endpoint}:${state.connection?.environmentId ?? ''}`} agent={surface.agent} onBack={() => dispatch({ type: 'close', id: surface.id })} /></div>
+      case 'launcher': return <Launcher context={add} />
+      case 'browser': return <BrowserSurfaceView surface={surface} projects={projects} onRebind={next => dispatch({ type: 'rebind', id: surface.id, surface: next })} onClose={() => closeSurface(surface)} onCapture={file => attachRef.current?.([file])} />
+      case 'file':
+        return <FileSurfaceView surface={surface} project={projects.find(item => item.id === surface.projectId)} onReference={text => { if (overlay) dispatch({ type: 'hide' }); insertIntoComposer(composerRef.current, text) }} onClose={() => closeSurface(surface)} />
+      case 'work': return <WorkSurface workId={surface.workId} name={name} onError={showNotice} onOpenAgent={openAgent} onOpenProject={(projectId, threadId) => open(surfaces.project(projectId, 'changes', '', null, threadId ? { kind: 'thread', threadId } : { kind: 'checkout' }))} />
+      case 'agent': return <AgentSurface agent={surface.agent} onBack={() => dispatch({ type: 'close', id: surface.id })} />
       case 'project':
-        return <ProjectSurfaceView surface={surface} project={projects.find(item => item.id === surface.projectId)} state={state} name={name}
+        return <ProjectSurfaceView surface={surface} project={projects.find(item => item.id === surface.projectId)} name={name}
           capabilities={capabilities} onRetryCapabilities={refreshCapabilities}
           onNavigate={patch => dispatch({ type: 'navigate', id: surface.id, patch })}
+          onOpenFile={(path, target) => open(surfaces.file(surface.projectId, path, target))}
           onReference={text => { if (overlay) dispatch({ type: 'hide' }); insertIntoComposer(composerRef.current, text) }}
           onOpenWork={openWork} />
     }
   }
 
+  const nativeVisibility = useCallback((visible: boolean, id: string | null) => {
+    setNativePanelOpen(visible)
+    if (!visible) dispatch({ type: 'hide' })
+    else if (id && benchRef.current.surfaces.some(surface => surface.id === id)) dispatch({ type: 'activate', id: id as Surface['id'] })
+  }, [])
+  // Closing a tab removes only that view; T3 already chose which tab stays selected.
+  const nativeClosed = useCallback((ids: string[], activeId: string | null) => {
+    for (const id of ids) { const surface = benchRef.current.surfaces.find(item => item.id === id); if (surface) closeSurface(surface) }
+    if (activeId && benchRef.current.surfaces.some(surface => surface.id === activeId)) dispatch({ type: 'activate', id: activeId as Surface['id'] })
+    else dispatch({ type: 'hide' })
+  }, [closeSurface])
   return (
-    <SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
+    <NativeWorkAreaContext.Provider value={{ bench, add, render: surfaceBody, visibility: nativeVisibility, closed: nativeClosed }}><LocalNavigationContext.Provider value={navigation}><SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
       <AppSidebar
-        state={state}
         name={name}
         bench={bench}
         conversationShown={!overlay}
-        agents={agentSnapshot.data?.agents}
-        live={live}
-        onConversation={() => { if (overlay) dispatch({ type: 'hide' }); returnToComposer() }}
-        onOpen={surface => open(surface)}
-        onToggle={surface => current?.id === surface.id ? dispatch({ type: 'hide' }) : open(surface)}
-        onSettings={() => openSettings()}
+        onConversation={onConversation}
+        onOpen={onSidebarOpen}
+        onToggle={onToggle}
+        onBrowser={onBrowser}
+        onSettings={onSettings}
       />
       <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <ShellHeader name={name} showWelcome={showWelcome} working={working} connected={connected} bench={bench} dispatch={dispatch} onOverview={() => open(surfaces.overview())} />
-          <ShellStage covered={overlay} showWelcome={showWelcome} state={state} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} refresh={refresh} suggest={suggest} onOpenWork={openWork} />
-          <ShellComposerDock composerOverlay={composerOverlay} state={state} notice={notice} onDismissNotice={() => setNotice(null)} latestWork={latestWork} stage={stage} name={name} showNotice={showNotice} refresh={refresh} agentSnapshot={agentSnapshot} onOpenAgent={agent => open(surfaces.agent(agent))} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} activeWork={activeWork} blocked={blocked} sendMessage={sendMessage} onSubmitted={() => scrollToEndRef.current?.()} replyTo={replyTo} onClearReply={clearReply} />
+          <ShellHeader nativePanelOpen={nativeChat && nativePanelOpen} onOpenChanges={projectId => open(surfaces.project(projectId, 'changes'))} name={name} working={working} bench={bench} onShowWorkArea={() => nativeChat ? window.dispatchEvent(new Event('tot-toggle-native-panel')) : bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
+          <ShellStage nativeChat={nativeChat} covered={overlay} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} suggest={suggest} onOpenWork={openWork} />
+          {!nativeChat && <ShellComposerDock composerOverlay={composerOverlay} notice={notice} onDismissNotice={() => setNotice(null)} name={name} showNotice={showNotice} onOpenAgent={openAgent} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} onSubmitted={onSubmitted} replyTo={replyTo} onClearReply={clearReply} />}
           {overlay && current && (
-            <WorkbenchPanel state={bench} dispatch={dispatch} overlay narrow={narrow} composerInset={composerInset} describe={describe} onReturnToComposer={returnToComposer}>
-              {surfaceBody(current)}
-            </WorkbenchPanel>
+            <WorkbenchPanel state={bench} dispatch={dispatch} overlay narrow={narrow} composerInset={composerInset} add={add} renderSurface={surfaceBody} onCloseSurface={closeSurface} onReturnToComposer={returnToComposer} />
           )}
         </div>
-        {!overlay && current && (
-          <WorkbenchPanel state={bench} dispatch={dispatch} overlay={false} narrow={narrow} composerInset={composerInset} describe={describe} onReturnToComposer={returnToComposer}>
-            {surfaceBody(current)}
-          </WorkbenchPanel>
+        {!nativeChat && !overlay && current && (
+          <WorkbenchPanel state={bench} dispatch={dispatch} overlay={false} narrow={narrow} composerInset={composerInset} add={add} renderSurface={surfaceBody} onCloseSurface={closeSurface} onReturnToComposer={returnToComposer} />
         )}
       </SidebarInset>
 
@@ -320,69 +324,63 @@ function Shell({ state, live, refresh, sendMessage, retryMessage }: { state: She
         onOpenChange={setSettingsOpen}
         tab={settingsTab}
         onTabChange={setSettingsTab}
-        state={state}
-        activeWork={Boolean(activeWork)}
         onError={showNotice}
-        refresh={refresh}
+        refresh={store.refresh}
       />
-    </SidebarProvider>
+    </SidebarProvider></LocalNavigationContext.Provider></NativeWorkAreaContext.Provider>
   )
 }
 
-/** Newly opened previews belong to the project whose tab was used most recently, if any. */
-function projectScope(bench: WorkbenchState) {
-  const project = [...bench.surfaces].reverse().find(surface => surface.kind === 'project')
-  return project?.kind === 'project' ? project.projectId : null
+function WorkSurface({ workId, name, onError, onOpenAgent, onOpenProject }: { workId: string; name: string; onError: (message: string) => void; onOpenAgent: (agent: Agent) => void; onOpenProject: (projectId: string, threadId?: string) => void }) {
+  const work = useWork(workId)
+  if (!work) return <p className="px-4 py-4 text-ui text-muted-foreground">This assignment is no longer in {name}’s records.</p>
+  return <div data-work-area-ready="true" className="h-full min-h-0"><WorkAssignment work={work} name={name} onError={onError} onOpenAgent={onOpenAgent} onOpenProject={onOpenProject} /></div>
 }
 
-function OverviewSurface({ data, loading, error, auto, onRefresh }: { data: OverviewData | null; loading: boolean; error: string | null; auto: boolean; onRefresh: () => void }) {
-  return (
-    <section aria-labelledby="overview-title" className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-border/70 px-4 py-2.5">
-        <h2 id="overview-title" className="mr-auto text-sm font-semibold">Overview</h2>
-        <Button variant="ghost" size="sm" onClick={onRefresh} disabled={loading}>
-          {loading ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
-          Refresh
-        </Button>
-      </div>
-      <Overview data={data} loading={loading} error={error} auto={auto} />
-    </section>
-  )
+function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
+  const environmentKey = useStoreSelector(state => `${state.meta?.connection?.endpoint}:${state.meta?.connection?.environmentId ?? ''}`)
+  const environment = useStoreSelector(state => state.meta?.connection?.environmentId ?? state.meta?.connection?.endpoint)
+  return <div className="flex h-full min-h-0 flex-col"><AgentThreadView embedded key={`${environment}:${agent.threadId}`} environmentKey={environmentKey} agent={agent} onBack={onBack} /></div>
 }
 
-function ShellHeader({ name, showWelcome, working, connected, bench, dispatch, onOverview }: {
+function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, onSettings, onOpenChanges }: {
+  nativePanelOpen: boolean
   name: string
-  showWelcome: boolean
   working: boolean
-  connected: boolean
   bench: WorkbenchState
-  dispatch: Dispatch<WorkbenchAction>
-  onOverview: () => void
+  onShowWorkArea: () => void
+  onOpenChanges: (projectId: string) => void
+  onSettings: () => void
 }) {
-  const hasTabs = bench.surfaces.length > 0
+  const { showWelcome, stage } = useShellFrame()
+  // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
+  const disconnected = stage === 'connect'
   return (
     <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
-      <SidebarTrigger className={cn(FLOATING_CONTROL, 'size-9')} />
+      {!disconnected && <SidebarTrigger variant="floating" size="floating" />}
       <h1 className="sr-only">Conversation with {name}</h1>
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
-      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
+      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
         <Companion className="size-16" mood={working ? 'working' : 'idle'} />
-        <span className="-mt-0.5 text-xs font-medium tracking-tight">{name}</span>
+        <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
-      <div className="ml-auto flex items-center gap-2">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-lg" className={FLOATING_CONTROL} disabled={!connected} onClick={onOverview} aria-label="Open overview">
-              <LayoutGridIcon />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Overview</TooltipContent>
-        </Tooltip>
-        {hasTabs && !bench.open && (
+      <div className={cn("ml-auto flex items-center gap-2", nativePanelOpen && "mr-20")}>
+        {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
+        {disconnected && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-lg" className={FLOATING_CONTROL} onClick={() => dispatch({ type: 'show' })} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
+              <Button variant="floating" size="floating" onClick={onSettings} aria-label="Settings">
+                <Settings2Icon />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Settings</TooltipContent>
+          </Tooltip>
+        )}
+        {!disconnected && !bench.open && !nativePanelOpen && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="floating" size="floating" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
                 <PanelRightOpenIcon />
               </Button>
             </TooltipTrigger>
@@ -394,72 +392,66 @@ function ShellHeader({ name, showWelcome, working, connected, bench, dispatch, o
   )
 }
 
-function ShellStage({ covered, showWelcome, state, name, working, scrollToEndRef, reply, retryMessage, showNotice, composerInset, refresh, suggest, onOpenWork }: {
+function ShellStage({ nativeChat, covered, name, working, scrollToEndRef, reply, retryMessage, showNotice, composerInset, suggest, onOpenWork }: {
+  nativeChat: boolean
   covered: boolean
-  showWelcome: boolean
-  state: ShellState
   name: string
   working: boolean
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>
   reply: (message: ChatMessage, kind?: 'message' | 'group') => void
-  retryMessage: ReturnType<typeof useTotState>['retryMessage']
+  retryMessage: (id: string) => void
   showNotice: (message: string) => void
   composerInset: number
-  refresh: () => Promise<void>
   suggest: (text: string) => void
   onOpenWork: (workId: string) => void
 }) {
+  const store = useTotStore()
+  const { showWelcome } = useShellFrame()
   return (
-    // The conversation never unmounts for the work area: a covering surface only makes it inert,
-    // so its scroll position, follow state and highlighted target survive.
-    <div className="relative flex min-h-0 flex-1" aria-hidden={covered || undefined} inert={covered}>
-      {showWelcome ? (
-        <div className="flex min-h-0 flex-1 overflow-y-auto">
-          <Welcome state={state} name={name} onError={showNotice} onChanged={() => void refresh()} onSuggest={suggest} />
+    // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
+    <div className={cn('relative flex min-h-0 flex-1 overflow-hidden', covered && 'invisible')} aria-hidden={covered || undefined} inert={covered}>
+      {nativeChat ? <NativeConversation onOpenWork={onOpenWork} /> : showWelcome ? (
+        // Reserve the dock's measured footprint so the centered welcome never sits under it.
+        <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
+          <Welcome name={name} onError={showNotice} onChanged={() => void store.refresh()} onSuggest={suggest} />
         </div>
       ) : (
         <div className="absolute inset-0 flex min-h-0 flex-col">
-          <Conversation state={state} name={name} working={working} scrollToEndRef={scrollToEndRef} onReply={reply} onOpenWork={onOpenWork} onRetryMessage={id => void retryMessage(id).catch(error => showNotice(error.message))} composerInset={composerInset} />
+          <Conversation name={name} working={working} scrollToEndRef={scrollToEndRef} onReply={reply} onOpenWork={onOpenWork} onRetryMessage={retryMessage} composerInset={composerInset} />
         </div>
       )}
     </div>
   )
 }
 
-function pendingPanelKey(state: ShellState) {
-  return state.connection?.environmentId ?? 'disconnected'
-}
-
-function ShellComposerDock({ composerOverlay, state, notice, onDismissNotice, latestWork, stage, name, showNotice, refresh, agentSnapshot, onOpenAgent, onOpenWork, composerRef, attachRef, activeWork, blocked, sendMessage, onSubmitted, replyTo, onClearReply }: {
+function ShellComposerDock({ composerOverlay, notice, onDismissNotice, name, showNotice, onOpenAgent, onOpenWork, composerRef, attachRef, onSubmitted, replyTo, onClearReply }: {
   composerOverlay: RefObject<HTMLDivElement | null>
-  state: ShellState
   notice: string | null
   onDismissNotice: () => void
-  latestWork: ShellState['work'][number] | undefined
-  stage: ReturnType<typeof setupStage>
   name: string
   showNotice: (message: string) => void
-  refresh: () => Promise<void>
-  agentSnapshot: ReturnType<typeof useAgents>
   onOpenAgent: (agent: Agent) => void
   onOpenWork: (workId: string) => void
   composerRef: RefObject<HTMLTextAreaElement | null>
   attachRef: RefObject<((files: File[]) => void) | null>
-  activeWork: ShellState['work'][number] | undefined
-  blocked: string | null
-  sendMessage: ReturnType<typeof useTotState>['sendMessage']
   onSubmitted: () => void
   replyTo: ReplyTarget | null
   onClearReply: () => void
 }) {
-  const showWork = Boolean(latestWork) && stage === 'ready'
+  const store = useTotStore()
+  const { stage } = useShellFrame()
+  const environmentId = useStoreSelector(state => state.meta?.connection?.environmentId ?? 'disconnected')
+  const pendingInputs = usePendingInputs()
+  const projects = useDiscoveryProjects()
+  const onAgentsChanged = useCallback(async () => { await Promise.all([store.loadAgents(), store.refresh()]) }, [store])
+  const onSent = useCallback(() => void store.refresh(), [store])
   return (
     // One composer node for every surface: the draft, caret, attachments and reply target never remount.
-    <div ref={composerOverlay} data-chat-composer-overlay className="pointer-events-none absolute inset-x-0 bottom-0 z-30 px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]">
-      <div className="tot-composer-shell mx-auto flex w-full max-w-3xl flex-col gap-2">
-        <PendingInputPanel key={pendingPanelKey(state)} requests={state.pendingInputs ?? []} onChanged={refresh} />
+    <div ref={composerOverlay} data-chat-composer-overlay className="tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]">
+      <div className="tot-chat-surface tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2">
+        <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
         {notice && (
-          <Alert variant="destructive" role="alert" className="pointer-events-auto">
+          <Alert variant="destructive" role="alert" className="pointer-events-auto max-h-32 min-h-0 overflow-y-auto">
             <AlertDescription>{notice}</AlertDescription>
             <AlertAction>
               <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismissNotice}>
@@ -468,21 +460,17 @@ function ShellComposerDock({ composerOverlay, state, notice, onDismissNotice, la
             </AlertAction>
           </Alert>
         )}
-        {showWork && latestWork && <WorkNotice key={latestWork.id} work={latestWork} name={name} onError={showNotice} onOpen={() => onOpenWork(latestWork.id)} />}
-        {/* The dock sits on the composer's straight top edge: a shared seam, no overlap. */}
-        <div className="flex min-h-0 flex-col">
-          <RunningAgents agents={listedAgents(agentSnapshot.data)} error={agentSnapshot.error} projects={discoveredProjects(state)} onOpen={onOpenAgent} onChanged={async () => { await Promise.all([agentSnapshot.load(), refresh()]) }} />
+        {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
+            Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
+        <div className={cn('flex shrink-0 flex-col', stage === 'connect' && 'hidden')}>
+          <RunningAgents projects={projects} onOpen={onOpenAgent} onChanged={onAgentsChanged} />
           <Composer
             ref={composerRef}
             attachRef={attachRef}
-            state={state}
             name={name}
-            activeWork={activeWork}
-            runningAgent={agentSnapshot.data?.agents.find(agent => agent.ownedByTot && agent.runId)}
-            blocked={blocked}
             onError={showNotice}
-            onSent={() => void refresh()}
-            sendMessage={sendMessage}
+            onSent={onSent}
+            sendMessage={store.send}
             onSubmitted={onSubmitted}
             replyTo={replyTo}
             onClearReply={onClearReply}

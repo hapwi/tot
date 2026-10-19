@@ -1,7 +1,12 @@
+import { HostConnections } from '@/components/host-connections'
+import { TotChatSettings } from '@/components/tot-chat-settings'
+import { ProviderCoordinatorSettings } from '@/components/provider-coordinator-settings'
 import { useEffect, useRef, useState } from 'react'
 import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react'
 
-import { post, relativeTime, type HapstackInfo, type Preferences, type Theme, type TotState } from '@/lib/api'
+import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from '@/lib/api'
+import { useHasActiveWork, useMeta } from '@/state/selectors'
+import type { Meta } from '@/state/tot-store'
 import { appearances, colors, companionArt, companionColors } from '@/lib/companion'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -32,13 +37,13 @@ type SettingsDialogProps = {
   onOpenChange: (open: boolean) => void
   tab: SettingsTab
   onTabChange: (tab: SettingsTab) => void
-  state: TotState
-  activeWork: boolean
   onError: (message: string) => void
   refresh: () => Promise<void>
 }
 
-export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, activeWork, onError, refresh }: SettingsDialogProps) {
+export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, refresh }: SettingsDialogProps) {
+  const state = useMeta()
+  const activeWork = useHasActiveWork()
   const { saved, setPreview } = usePreferences()
   // The draft is captured when the dialog opens, so later saved-state refreshes
   // never overwrite choices the user has not saved yet.
@@ -61,7 +66,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
 
   const appearanceKeys = ['hapstack', 'appearance', 'color', 'nickname', 'motion', 'theme'] as const
   const dirty = appearanceKeys.some(key => draft[key] !== saved[key])
-  const nameValid = draft.nickname.trim().length > 0 && draft.nickname.length <= 32
+  const nameValid = draft.nickname === draft.nickname.trim() && draft.nickname.length >= 1 && draft.nickname.length <= 32 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(draft.nickname)
 
   async function save(event: React.FormEvent) {
     event.preventDefault()
@@ -69,7 +74,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
     setSaving(true)
     try {
       // Instructions save separately, so always send the latest saved text rather than the draft's copy.
-      await post('/api/preferences', { ...draft, nickname: draft.nickname.trim(), customInstructions: saved.customInstructions, detailedReplies: saved.detailedReplies, progressUpdates: saved.progressUpdates, favoriteModels: saved.favoriteModels })
+      await post('/api/preferences', { ...draft, nickname: draft.nickname, customInstructions: saved.customInstructions, detailedReplies: saved.detailedReplies, progressUpdates: saved.progressUpdates, favoriteModels: saved.favoriteModels })
       await refresh()
       setPreview(null)
       setDraft((d) => ({ ...d, nickname: d.nickname.trim() }))
@@ -92,7 +97,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
             <TabsTrigger value="tot">Companion</TabsTrigger>
             <TabsTrigger value="instructions">Preferences</TabsTrigger>
             <TabsTrigger value="model">Model</TabsTrigger>
-            <TabsTrigger value="connection">Connection</TabsTrigger>
+            <TabsTrigger value="connection">Connections</TabsTrigger>
           </TabsList>
           <TabsContent value="tot" className="flex min-h-0 flex-col">
             <PreferencesForm draft={draft} change={change} save={save} nameValid={nameValid} hapstack={state.hapstack} onError={onError} />
@@ -118,7 +123,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor="settings-model">Lead model</FieldLabel>
-                <ModelPicker id="settings-model" state={state} onError={onError} onChanged={() => void refresh()} size="default" className="w-full" locked={activeWork ? 'Finish or reconcile the current work first.' : null} />
+                <ModelPicker id="settings-model" onError={onError} onChanged={() => void refresh()} size="default" className="w-full" locked={activeWork ? 'Finish or reconcile the current work first.' : null} />
                 <FieldDescription>
                   {activeWork
                     ? 'Finish or reconcile the current work before changing the model.'
@@ -143,8 +148,15 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
           </TabsContent>
           <TabsContent value="connection" className="overflow-y-auto px-6 py-5">
             <FieldGroup>
+              <HostConnections onError={onError} />
+              <Separator />
+              <TotChatSettings onError={onError} refresh={refresh} />
+              <Separator />
+              <FieldLegend variant="label">T3 Code project workers</FieldLegend>
+              <FieldDescription>Optional. Tot Chat keeps working when this project connection is unavailable.</FieldDescription>
               <ConnectionSummary state={state} />
               <ConnectForm state={state} onError={onError} />
+              <ProviderCoordinatorSettings status={state.coordinator} onError={onError} refresh={refresh} />
               <Separator />
               <FieldSet>
                 <FieldLegend variant="label">Integrations</FieldLegend>
@@ -166,9 +178,9 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, state, ac
   )
 }
 
-function ConnectionSummary({ state }: { state: TotState }) {
+function ConnectionSummary({ state }: { state: Meta }) {
   const c = state.connection
-  if (!c) return <Alert><AlertDescription>T3 is not connected.</AlertDescription></Alert>
+  if (!c) return <Alert><AlertDescription>Project workers are disconnected. Tot Chat is independent.</AlertDescription></Alert>
   const expired = c.expiresAt < Date.now()
   return (
     <Alert variant={expired ? 'destructive' : 'default'}>
@@ -181,12 +193,6 @@ function ConnectionSummary({ state }: { state: TotState }) {
   )
 }
 
-type PreferencesFormProps = {
-  draft: Preferences
-  change: (next: Partial<Preferences>) => void
-  save: (event: React.FormEvent) => void
-  nameValid: boolean
-}
 
 function PreferencesForm({ draft, change, save, nameValid, hapstack, onError }: PreferencesFormProps & { hapstack?: HapstackInfo; onError: (message: string) => void }) {
   const { reducedMotion, saved } = usePreferences()
@@ -260,7 +266,8 @@ function PreferencesForm({ draft, change, save, nameValid, hapstack, onError }: 
         </FieldSet>
 
         <Field data-invalid={!nameValid || undefined}>
-          <FieldLabel htmlFor="nickname">Name</FieldLabel>
+          <FieldLabel htmlFor="nickname">Bot name</FieldLabel>
+          <FieldDescription>Your assistant's personal name, distinct from your name and project names. The default is Tot. Use 1–32 characters on one line, without leading or trailing spaces.</FieldDescription>
           <Input id="nickname" maxLength={32} value={draft.nickname} aria-invalid={!nameValid || undefined} onChange={(e) => change({ nickname: e.target.value })} />
           {!nameValid && <FieldDescription>Use a name of 1 to 32 characters.</FieldDescription>}
         </Field>

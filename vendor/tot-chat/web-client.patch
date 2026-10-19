@@ -1,0 +1,932 @@
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -6,9 +6,9 @@
+       name="viewport"
+       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+     />
+-    <meta name="theme-color" content="#0a0a0a" />
+-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
++    <meta name="theme-color" content="#18191c" />
++    <link rel="icon" type="image/png" href="/tot-icon.png" />
++    <link rel="apple-touch-icon" href="/tot-icon.png" />
+     <link rel="manifest" href="/manifest.webmanifest" />
+     <script>
+       (() => {
+@@ -411,14 +411,14 @@
+       }
+ 
+       body {
+-        background: #ffffff;
+-        color: #262626;
++        background: var(--boot-background, #f7f9fc);
++        color: var(--boot-foreground, #1d2840);
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+       }
+ 
+       html.dark body {
+-        background: #0a0a0a;
+-        color: #f5f5f5;
++        background: var(--boot-background, #18191c);
++        color: var(--boot-foreground, #ecedef);
+       }
+ 
+       #boot-shell {
+@@ -477,13 +477,13 @@
+         cursor: pointer;
+       }
+     </style>
+-    <title>T3 Code (Beta)</title>
++    <title>Tot</title>
+   </head>
+   <body>
+     <div id="root">
+       <div id="boot-shell">
+-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
++        <div id="boot-shell-card" aria-label="Tot is loading">
++          <span role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">Loading conversation</span>
+         </div>
+       </div>
+     </div>
+--- a/apps/web/src/AppRoot.tsx
++++ b/apps/web/src/AppRoot.tsx
+@@ -1,3 +1,4 @@
++import { TotClientBridge } from "./tot/TotResultCards";
+ import { RouterProvider } from "@tanstack/react-router";
+ 
+ import { BrowserProfileReporter } from "./browser/BrowserProfileReporter";
+@@ -14,6 +15,7 @@
+ export function AppRoot({ router }: { readonly router: AppRouter }) {
+   return (
+     <AppAtomRegistryProvider>
++      {import.meta.env.VITE_TOT_CHAT === "1" ? <TotClientBridge /> : null}
+       <RouterProvider router={router} />
+       <ElectronBrowserHost />
+       <BrowserProfileReporter />
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -314,6 +314,8 @@
+       unsubscribe?.();
+     };
+   }, [navigate, pathname]);
++
++  if (import.meta.env.VITE_TOT_CHAT === "1") return <SidebarProvider defaultOpen={false} className="h-dvh! min-h-0!">{children}</SidebarProvider>;
+ 
+   return (
+     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -1,3 +1,5 @@
++import { nativeDispatchReference } from "@tot/lib/native-input-link";
++import { formatAssistantCitationForComposer } from "../composer-logic";
+ import { ThreadFind, ThreadFindCanvas, type ThreadFindControls } from "./chat/ThreadFindProvider";
+ import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
+ import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+@@ -906,6 +908,14 @@
+     threadError: input.threadError,
+   });
+   const activeLocalDispatch = serverAcknowledgedLocalDispatch ? null : localDispatch;
++  // Acknowledgment is re-derived on every render, and a later preparing/starting phase reads as
++  // unacknowledged. Tot starts worker-update turns on its own, so retire an acknowledged send
++  // rather than let the next such turn mark it busy again.
++  const acknowledgedLocalDispatch = serverAcknowledgedLocalDispatch ? localDispatch : null;
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1" || acknowledgedLocalDispatch === null) return;
++    setLocalDispatch((current) => (current === acknowledgedLocalDispatch ? null : current));
++  }, [acknowledgedLocalDispatch]);
+   const beginLocalDispatch = (options?: {
+     preparingWorktree?: boolean;
+     submissionIntent?: ComposerSubmissionIntent;
+@@ -1064,9 +1074,15 @@
+   const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
+     reportFailure: false,
+   });
+-  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
++  const startNativeThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+     reportFailure: false,
+   });
++  const startThreadTurn = useCallback<typeof startNativeThreadTurn>(async (input) => {
++    const result = await startNativeThreadTurn(input);
++    const reference = nativeDispatchReference(input);
++    if (import.meta.env.VITE_TOT_CHAT === "1" && reference) window.parent.postMessage({ type: "tot-native-input", ...reference }, location.origin);
++    return result;
++  }, [startNativeThreadTurn]);
+   const resumeThreadQueue = useOrchestrationCommand(threadEnvironment.resumeThreadQueue, {
+     reportFailure: false,
+   });
+@@ -1130,6 +1146,19 @@
+     composerRef,
+   });
+   const composerDraftTarget = queuedRunEdit.draftTarget;
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1") return;
++    const insert = (event: MessageEvent) => {
++      const data = event.data;
++      if (event.source !== window.parent || event.origin !== location.origin || data?.type !== "tot-composer-insert"
++        || data.environmentId !== environmentId || data.threadId !== threadId || typeof data.text !== "string") return;
++      if (data.replace) useComposerDraftStore.getState().setPrompt(composerDraftTarget, data.text);
++      else composerRef.current?.insertTextAtEnd(data.text, { ensureLeadingBoundary: true });
++      composerRef.current?.focusAtEnd();
++    };
++    window.addEventListener("message", insert);
++    return () => window.removeEventListener("message", insert);
++  }, [composerDraftTarget, composerRef, environmentId, threadId]);
+   const reportedModelSelection = serverProjection
+     ? deriveReportedModelSelection(serverProjection)
+     : null;
+@@ -1267,6 +1296,17 @@
+     return inserted;
+   };
+   const citeAssistantTextStable = useStableCallback(citeAssistantText);
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1") return;
++    const reply = (event: Event) => {
++      const citation = (event as CustomEvent<AssistantCitation>).detail;
++      if (citation?.environmentId !== environmentId || citation.threadId !== threadId) return;
++      composerRef.current?.insertTextAtEnd(formatAssistantCitationForComposer(citation), { ensureLeadingBoundary: true });
++      composerRef.current?.focusAtEnd();
++    };
++    window.addEventListener("tot-reply", reply);
++    return () => window.removeEventListener("tot-reply", reply);
++  }, [environmentId, threadId]);
+   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+   const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
+   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
+@@ -3704,6 +3744,24 @@
+     }
+   };
+   const closePreviewPanelStable = useStableCallback(closePreviewPanel);
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1") return;
++    const receive = (event: MessageEvent) => {
++      if (event.source !== window.parent || event.origin !== location.origin) return;
++      if (event.data?.type === "tot-open-browser") createBrowserSurfaceStable();
++      if (event.data?.type === "tot-close-native-panel") closePreviewPanelStable();
++      if (event.data?.type === "tot-toggle-workarea" && activeThreadRef) useRightPanelStore.getState().toggleVisibility(activeThreadRef);
++      if (event.data?.type === "tot-open-workarea" && activeThreadRef) {
++        if (event.data.id === "launcher") useRightPanelStore.getState().show(activeThreadRef);
++        else if (typeof event.data.id === "string" && event.data.id.length <= 2000 && typeof event.data.title === "string") useRightPanelStore.getState().openTot(activeThreadRef, event.data.id, event.data.title.slice(0, 160));
++      }
++    };
++    window.addEventListener("message", receive);
++    return () => window.removeEventListener("message", receive);
++  }, [createBrowserSurfaceStable, closePreviewPanelStable, activeThreadRef]);
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT === "1") window.parent.postMessage({ type: "tot-native-panel-state", open: rightPanelOpen, id: activeRightPanelSurface?.kind === "tot" ? activeRightPanelSurface.resourceId : null }, location.origin);
++  }, [rightPanelOpen, activeRightPanelSurface]);
+   const togglePreviewPanel = () => {
+     if (!activeThreadRef || !browserAvailable) return;
+     if (previewPanelOpen) {
+@@ -5524,7 +5582,7 @@
+       "rightPanel.toggleMaximized": ({ event }) => {
+         if (!event.repeat) toggleRightPanelMaximizedStable();
+       },
+-      "threadPanel.toggle": () => toggleThreadPanelStable(),
++      "threadPanel.toggle": () => { if (!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))) toggleThreadPanelStable(); },
+       "rightPanel.close": ({ event }) => {
+         if (!activeRightPanelSurface) return false;
+         if (!event.repeat) closeRightPanelSurfaceStable(activeRightPanelSurface);
+@@ -5925,6 +5983,7 @@
+     },
+   ) => {
+     e?.preventDefault();
++    if (import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") && phase === "running" && !isCompacting && dispatchMode === "auto") dispatchMode = "steer";
+     if (
+       usageLimitsOffered &&
+       usageLimitsKey !== null &&
+@@ -7663,6 +7722,8 @@
+     return <NoActiveThreadState />;
+   }
+ 
++  const totMainWorkArea = import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:");
++  const totPickWorkArea = (view: string) => window.parent.postMessage({ type: "tot-pick-workarea", view }, location.origin);
+   const rightPanelContent = activeThreadRef ? (
+     <RightPanelSurfaceContent
+       surface={renderedRightPanelSurface}
+@@ -7732,26 +7793,29 @@
+   const panelToggleControls = (
+     <PanelLayoutControls
+       {...panelToggleControlProps}
+-      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
++      showTerminalControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))}
++      showThreadPanelControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:")) && !inlineRightPanelOwnsTitleBar}
+     />
+   );
+-  const threadPanelHeaderControl = (
++  const threadPanelHeaderControl = import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") ? null : (
+     <div
+       className="absolute top-[var(--workspace-controls-top)] right-[calc(env(safe-area-inset-right)+0.75rem)] z-50 flex h-[var(--workspace-topbar-height)] items-center [-webkit-app-region:no-drag]"
+       data-workspace-titlebar-controls
+     >
+       <PanelLayoutControls
+         {...panelToggleControlProps}
++        showThreadPanelControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))}
+         showTerminalControl={false}
+         showRightPanelControl={false}
+       />
+     </div>
+   );
+-  const panelLayoutControls = (
++  const panelLayoutControls = totMainWorkArea && !rightPanelOpen ? null : (
+     <div
+       className={cn(
+         "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
+       )}
++      style={import.meta.env.VITE_TOT_CHAT === "1" ? { right: "0.75rem" } : undefined}
+       data-workspace-titlebar-controls
+     >
+       {!shouldUsePlanSidebarSheet ? (
+@@ -7814,6 +7878,7 @@
+                 )
+               : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
+             COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
++            totMainWorkArea && "absolute inset-x-0 top-0 z-10 bg-transparent",
+           )}
+         >
+           {isElectron && rightPanelControlsAtRoot ? (
+@@ -8013,7 +8078,7 @@
+                 onManualNavigation={cancelTimelineLiveFollowForUserNavigationStable}
+                 cancelPositionRestoreRef={cancelPositionRestoreRef}
+                 hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+-                topFadeEnabled={!hasTimelineTopBanner}
++                topFadeEnabled={!totMainWorkArea && !hasTimelineTopBanner}
+                 {...(paintOnlyDisplayedTimeline || threadHistoryControls === undefined
+                   ? {}
+                   : { historyControls: threadHistoryControls })}
+@@ -8290,7 +8355,7 @@
+                           data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
+                           className="relative z-0"
+                         >
+-                          {mountComposerModelStrip ? (
++                          {mountComposerModelStrip && !totMainWorkArea ? (
+                             <ComposerSurface.ContextStrip
+                               data-composer-model-strip="true"
+                               aria-hidden={showComposerModelStrip ? undefined : true}
+@@ -8383,7 +8448,7 @@
+               onConfirm={handleSwitchCheckoutToThreadStable}
+             />
+ 
+-            <ThreadDetailsPanel
++            {!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:")) && <ThreadDetailsPanel
+               anchor={threadPanelPopoverAnchorRef}
+               handle={threadPanelPopoverHandle}
+               onPresentationChange={setThreadPanelPresentation}
+@@ -8434,7 +8499,7 @@
+               onAddProjectScript={saveProjectScriptStable}
+               onUpdateProjectScript={updateProjectScriptStable}
+               onDeleteProjectScript={deleteProjectScriptStable}
+-            />
++            />}
+ 
+             <PullRequestThreadDialogHost
+               threadKey={activeThreadKey}
+@@ -8496,17 +8561,19 @@
+           onAddBrowser={() => createBrowserSurface()}
+           onAddBrowserInProfile={createBrowserSurfaceStable}
+           onAddTerminal={addTerminalSurfaceStable}
+-          onAddDiff={addDiffSurfaceStable}
+-          onAddFiles={addFilesSurfaceStable}
+-          onAddPullRequest={addPullRequestSurfaceStable}
+-          onAddPullRequests={addPullRequestsSurfaceStable}
++          onAddDiff={totMainWorkArea ? () => totPickWorkArea("changes") : addDiffSurfaceStable}
++          onAddFiles={totMainWorkArea ? () => totPickWorkArea("files") : addFilesSurfaceStable}
++          onAddPullRequest={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestSurfaceStable}
++          onAddPullRequests={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestsSurfaceStable}
+           onAddDevice={addDeviceSurfaceStable}
++          totMain={totMainWorkArea}
++          onAddChangelog={() => totPickWorkArea("changelog")}
+           browserAvailable={canOperatePreview && browserAvailable}
+-          terminalAvailable={activeProject !== null && canOperateTerminal}
+-          diffAvailable={isServerThread && isGitRepo}
+-          filesAvailable={activeProject !== null}
+-          pullRequestAvailable={pullRequestSurfaceAvailable}
+-          pullRequestsAvailable={pullRequestsSurfaceAvailable}
++          terminalAvailable={!totMainWorkArea && activeProject !== null && canOperateTerminal}
++          diffAvailable={totMainWorkArea || isServerThread && isGitRepo}
++          filesAvailable={totMainWorkArea || activeProject !== null}
++          pullRequestAvailable={totMainWorkArea || pullRequestSurfaceAvailable}
++          pullRequestsAvailable={totMainWorkArea || pullRequestsSurfaceAvailable}
+           deviceAvailable={activeThreadRef !== null}
+         >
+           {rightPanelContent}
+@@ -8551,17 +8618,19 @@
+             onAddBrowser={() => createBrowserSurface()}
+             onAddBrowserInProfile={createBrowserSurfaceStable}
+             onAddTerminal={addTerminalSurfaceStable}
+-            onAddDiff={addDiffSurfaceStable}
+-            onAddFiles={addFilesSurfaceStable}
+-            onAddPullRequest={addPullRequestSurfaceStable}
+-            onAddPullRequests={addPullRequestsSurfaceStable}
++            onAddDiff={totMainWorkArea ? () => totPickWorkArea("changes") : addDiffSurfaceStable}
++            onAddFiles={totMainWorkArea ? () => totPickWorkArea("files") : addFilesSurfaceStable}
++            onAddPullRequest={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestSurfaceStable}
++            onAddPullRequests={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestsSurfaceStable}
+             onAddDevice={addDeviceSurfaceStable}
++          totMain={totMainWorkArea}
++          onAddChangelog={() => totPickWorkArea("changelog")}
+             browserAvailable={canOperatePreview && browserAvailable}
+-            terminalAvailable={activeProject !== null && canOperateTerminal}
+-            diffAvailable={isServerThread && isGitRepo}
+-            filesAvailable={activeProject !== null}
+-            pullRequestAvailable={pullRequestSurfaceAvailable}
+-            pullRequestsAvailable={pullRequestsSurfaceAvailable}
++            terminalAvailable={!totMainWorkArea && activeProject !== null && canOperateTerminal}
++            diffAvailable={totMainWorkArea || isServerThread && isGitRepo}
++            filesAvailable={totMainWorkArea || activeProject !== null}
++            pullRequestAvailable={totMainWorkArea || pullRequestSurfaceAvailable}
++            pullRequestsAvailable={totMainWorkArea || pullRequestsSurfaceAvailable}
+             deviceAvailable={activeThreadRef !== null}
+           >
+             {rightPanelContent}
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -137,6 +137,8 @@
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
++  onAddChangelog?: () => void;
++  totMain?: boolean;
+   browserAvailable: boolean;
+   terminalAvailable: boolean;
+   diffAvailable: boolean;
+@@ -314,6 +316,8 @@
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
++  onAddChangelog?: () => void;
++  totMain?: boolean;
+   browserAvailable: boolean;
+   terminalAvailable: boolean;
+   diffAvailable: boolean;
+@@ -338,7 +342,7 @@
+       icon: TerminalSquare,
+       shortcut: "T",
+       available: props.terminalAvailable,
+-      disabledReason: SURFACE_UNAVAILABLE_HINTS.terminal,
++      disabledReason: props.totMain ? "Worker terminals are not connected to this surface yet." : SURFACE_UNAVAILABLE_HINTS.terminal,
+       onClick: props.onAddTerminal,
+     },
+     {
+@@ -374,13 +378,13 @@
+       onClick: props.onAddPullRequests,
+     },
+     {
+-      label: "Device",
+-      description: "Watch an iOS Simulator or Android Emulator.",
+-      icon: Smartphone,
+-      shortcut: "M",
+-      available: props.deviceAvailable,
++      label: props.totMain ? "Changelog" : "Device",
++      description: props.totMain ? "Read a connected project’s changelog." : "Watch an iOS Simulator or Android Emulator.",
++      icon: props.totMain ? Files : Smartphone,
++      shortcut: props.totMain ? "C" : "M",
++      available: props.totMain ? true : props.deviceAvailable,
+       disabledReason: SURFACE_UNAVAILABLE_HINTS.device,
+-      onClick: props.onAddDevice,
++      onClick: props.totMain ? props.onAddChangelog! : props.onAddDevice,
+     },
+   ] as const;
+ 
+@@ -549,6 +553,8 @@
+   switch (surface.kind) {
+     case "diff":
+       return "Diff";
++    case "tot":
++      return surface.title;
+     case "files":
+       return "Files";
+     case "file":
+@@ -629,6 +635,8 @@
+   switch (surface.kind) {
+     case "preview":
+       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
++    case "tot":
++      return <Files className="size-3 shrink-0" />;
+     case "diff":
+       return <FileDiff className="size-3 shrink-0" />;
+     case "files":
+@@ -1038,7 +1046,7 @@
+       icon: TerminalSquare,
+       shortcut: "T",
+       available: props.terminalAvailable,
+-      disabledReason: SURFACE_DISABLED_REASONS.terminal,
++      disabledReason: props.totMain ? "Worker terminals are not connected to this surface yet." : SURFACE_DISABLED_REASONS.terminal,
+       onClick: props.onAddTerminal,
+     },
+     {
+@@ -1074,12 +1082,12 @@
+       onClick: props.onAddPullRequests,
+     },
+     {
+-      label: "Device",
+-      icon: Smartphone,
+-      shortcut: "M",
+-      available: props.deviceAvailable,
++      label: props.totMain ? "Changelog" : "Device",
++      icon: props.totMain ? Files : Smartphone,
++      shortcut: props.totMain ? "C" : "M",
++      available: props.totMain ? true : props.deviceAvailable,
+       disabledReason: SURFACE_DISABLED_REASONS.device,
+-      onClick: props.onAddDevice,
++      onClick: props.totMain ? props.onAddChangelog! : props.onAddDevice,
+     },
+   ] as const;
+ 
+@@ -1454,6 +1462,8 @@
+             onAddPullRequest={props.onAddPullRequest}
+             onAddPullRequests={props.onAddPullRequests}
+             onAddDevice={props.onAddDevice}
++            onAddChangelog={props.onAddChangelog}
++            totMain={props.totMain}
+             browserAvailable={props.browserAvailable}
+             terminalAvailable={props.terminalAvailable}
+             diffAvailable={props.diffAvailable}
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -1,3 +1,5 @@
++import { TotAgentDock } from "../../tot/TotResultCards";
++import { nativeFollowUpDefault } from "@tot/lib/native-input-link";
+ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+ import { useComposerTypingGuard } from "./useComposerTypingGuard";
+ import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
+@@ -3935,6 +3937,7 @@
+     return showPlanFollowUpPrompt || composerSendState.hasSendableContent;
+   };
+ 
++  const totActiveTurnDefault = import.meta.env.VITE_TOT_CHAT === "1" ? nativeFollowUpDefault(activeThreadId ?? undefined, settings.followUpBehavior) : settings.followUpBehavior;
+   const submitComposer = (
+     event?: { preventDefault: () => void },
+     dispatchMode?: ComposerDispatchMode,
+@@ -3981,7 +3984,7 @@
+             resolveComposerDispatchMode({
+               running: phase === "running",
+               alternateModifier: false,
+-              activeTurnDefault: settings.followUpBehavior,
++              activeTurnDefault: totActiveTurnDefault,
+               canSteer: !isCompacting,
+             }),
+           submissionIntent,
+@@ -4004,7 +4007,7 @@
+       resolveComposerDispatchMode({
+         running: phase === "running",
+         alternateModifier: event.metaKey || event.ctrlKey,
+-        activeTurnDefault: settings.followUpBehavior,
++        activeTurnDefault: totActiveTurnDefault,
+         canSteer: !isCompacting,
+       }),
+     );
+@@ -4016,7 +4019,7 @@
+       resolveComposerDispatchMode({
+         running: phase === "running",
+         alternateModifier: false,
+-        activeTurnDefault: settings.followUpBehavior,
++        activeTurnDefault: totActiveTurnDefault,
+         canSteer: !isCompacting,
+       }),
+     );
+@@ -4059,10 +4062,17 @@
+       window.cancelAnimationFrame(mobileComposerExpandReleaseFrameRef.current);
+     }
+     mobileComposerExpandInFlightRef.current = true;
+-    setIsComposerFocused(true);
++    if (import.meta.env.VITE_TOT_CHAT === "1") {
++      flushSync(() => setIsComposerFocused(true));
++      composerEditorRef.current?.focusAtEnd();
++    } else {
++      setIsComposerFocused(true);
++    }
+     mobileComposerExpandFrameRef.current = window.requestAnimationFrame(() => {
+       mobileComposerExpandFrameRef.current = null;
+-      composerEditorRef.current?.focusAtEnd();
++      if (import.meta.env.VITE_TOT_CHAT !== "1") {
++        composerEditorRef.current?.focusAtEnd();
++      }
+       mobileComposerExpandReleaseFrameRef.current = window.requestAnimationFrame(() => {
+         mobileComposerExpandReleaseFrameRef.current = null;
+         mobileComposerExpandInFlightRef.current = false;
+@@ -4180,7 +4190,7 @@
+         resolveComposerDispatchMode({
+           running: phase === "running",
+           alternateModifier: submissionIntent === "alternate",
+-          activeTurnDefault: settings.followUpBehavior,
++          activeTurnDefault: totActiveTurnDefault,
+           canSteer: !isCompacting,
+         }),
+         submissionIntent,
+@@ -4801,10 +4811,11 @@
+     ? standaloneComposerImages.filter((image) => pendingSnapShotIdSet.has(image.id))
+     : standaloneComposerImages;
+   const composerControlsCollapsed = isComposerResting || isComposerCollapsedMobile;
+-  const showInlineRestingControls = composerControlsCollapsed && restingControlsHost === null;
++  const hideTotCompactControls = import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:");
++  const showInlineRestingControls = !hideTotCompactControls && composerControlsCollapsed && restingControlsHost === null;
+   const composerControlsVisibleInStrip =
+-    composerControlsCollapsed && restingControlsHost !== null && restingControlsVisible;
+-  const composerControlsHidden = composerControlsCollapsed && !restingControlsVisible;
++    !hideTotCompactControls && composerControlsCollapsed && restingControlsHost !== null && restingControlsVisible;
++  const composerControlsHidden = composerControlsCollapsed && (hideTotCompactControls || !restingControlsVisible);
+   if (composerControlsHidden && isComposerModelPickerOpen) {
+     setIsComposerModelPickerOpen(false);
+   }
+@@ -5014,7 +5025,7 @@
+     setIsComposerScrollCollapsed,
+   ]);
+ 
+-  const restingHiddenBlockCount = composerControlsCollapsed
++  const restingHiddenBlockCount = import.meta.env.VITE_TOT_CHAT === "1" ? (providerTraitsPicker ? 2 : 1) : composerControlsCollapsed
+     ? restingControlsHiddenBlockCount
+     : expandedControlsHiddenBlockCount;
+   const iconOnlyBlockCount = composerControlsCollapsed
+@@ -6298,8 +6309,14 @@
+         setIsComposerScrollCollapsed(false);
+         if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
+           event.preventDefault();
+-          setIsComposerFocused(true);
+-          scheduleComposerFocus();
++          if (import.meta.env.VITE_TOT_CHAT === "1") {
++            // iOS permits the keyboard only while the original tap is active.
++            flushSync(() => { setIsComposerScrollCollapsed(false); setIsComposerFocused(true); });
++            composerEditorRef.current?.focusAtEnd();
++          } else {
++            setIsComposerFocused(true);
++            scheduleComposerFocus();
++          }
+         }
+       }}
+       onFocusCapture={(event) => {
+@@ -6354,7 +6371,7 @@
+       data-chat-composer-form="true"
+       {...threadContextDropTargetProps()}
+     >
+-      {composerControlsCollapsed && restingControlsHost
++      {!hideTotCompactControls && composerControlsCollapsed && restingControlsHost
+         ? createPortal(
+             <div
+               ref={attachRestingComposerControls}
+@@ -6377,7 +6394,7 @@
+             key={activeThreadId}
+             className="relative z-0"
+             items={bannerStackItems}
+-            attachedAbove={props.queuedRunsControl}
++            attachedAbove={import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? <><TotAgentDock />{props.queuedRunsControl}</> : props.queuedRunsControl}
+           />
+           {!activityStackItem && (shownSyncPhase || inlineTasksBadge) ? (
+             <ComposerBanner.Attachment>
+@@ -6599,7 +6616,7 @@
+                     : prompt.trim() ||
+                       (showProviderUnavailable
+                         ? "Enable a provider in Settings"
+-                        : "Ask anything...")}
++                        : import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? "Ask Tot anything" : "Ask anything...")}
+                 </button>
+                 {collapsedComposerImagePreviews}
+                 <button
+@@ -7158,7 +7175,7 @@
+                                 ? "Enable a provider in Settings to send a message"
+                                 : phase === "disconnected"
+                                   ? DISCONNECTED_COMPOSER_PLACEHOLDER
+-                                  : "Ask anything, @tag files/folders, $use skills, or / for commands"
++                                  : import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? "Ask Tot anything" : "Ask anything, @tag files/folders, $use skills, or / for commands"
+                     }
+                     disabled={
+                       isConnecting ||
+@@ -7291,7 +7308,7 @@
+                     pendingAction={pendingPrimaryAction}
+                     isRunning={phase === "running"}
+                     canInterrupt={canInterrupt}
+-                    followUpBehavior={settings.followUpBehavior}
++                    followUpBehavior={totActiveTurnDefault}
+                     canSteer={!isCompacting}
+                     alternateShortcutLabel={shortcutLabelForCommand(
+                       keybindings,
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -264,6 +264,7 @@
+       setRenaming(null);
+     }
+   };
++  if (import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId.startsWith("tot-chat:")) return null;
+   return (
+     <div
+       ref={breadcrumbContainerRef}
+--- a/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
++++ b/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
+@@ -1,6 +1,7 @@
++import { TotHapstackControl } from "../../tot/TotResultCards";
+ import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
+ import { memo, type ReactNode } from "react";
+-import { EllipsisIcon } from "lucide-react";
++import { EllipsisIcon, Settings2Icon } from "lucide-react";
+ import {
+   Menu,
+   MenuPopup,
+@@ -43,14 +44,14 @@
+           <ComposerControl
+             size={size}
+             className="shrink-0"
+-            aria-label="More composer controls"
++            aria-label={import.meta.env.VITE_TOT_CHAT === "1" ? "Composer settings" : "More composer controls"}
+             data-composer-shortcut={
+               props.traitsMenuContent ? "composer.mode composer.effort" : "composer.mode"
+             }
+           />
+         }
+       >
+-        <ComposerControlIcon icon={EllipsisIcon} size={size} />
++        <ComposerControlIcon icon={import.meta.env.VITE_TOT_CHAT === "1" ? Settings2Icon : EllipsisIcon} size={size} />
+       </MenuTrigger>
+       <MenuPopup align="start" {...composerFloatingLayerProps}>
+         {props.traitsMenuContent ? (
+@@ -89,6 +90,7 @@
+             </MenuRadioItem>
+           ))}
+         </MenuRadioGroup>
++        {import.meta.env.VITE_TOT_CHAT === "1" ? <><MenuDivider /><TotHapstackControl /></> : null}
+       </MenuPopup>
+     </Menu>
+   );
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -1,3 +1,6 @@
++import { ReplyIcon } from "lucide-react";
++import { captureAssistantTextSelection, createAssistantTextSelector } from "../../lib/assistantTextSelection";
++import { TotResultCards } from "../../tot/TotResultCards";
+ import { ThreadFindTimelineContext } from "./ThreadFindProvider";
+ import { shallow } from "zustand/vanilla/shallow";
+ import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
+@@ -848,7 +851,27 @@
+     supportsConversationRollback,
+     worktreeSetup,
+   });
+-  const rows = useStableRows(rawRows, listIdentityKey);
++  // Exclude the transient timer before virtualization: a null renderer still
++  // reserves an estimated row and moves the conversation when it disappears.
++  const internalWorkerRuns = new Set(timelineEntries.flatMap(entry => {
++    const item = entry.kind === "work" ? entry.entry.projectedItem?.item : null;
++    return item?.type === "notification" && item.id.startsWith("turn-item:message:tot-event%3A") && item.runId ? [item.runId] : [];
++  }));
++  const visibleRows = import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")
++    ? rawRows.filter(row => {
++      if (row.kind === "working") return false;
++      if (
++        (row.kind === "message" || row.kind === "assistant-meta") &&
++        row.message.role === "assistant" && !row.message.streaming &&
++        !row.message.text.trim() && !row.message.attachments?.length &&
++        row.message.runId && internalWorkerRuns.has(row.message.runId)
++      ) return false;
++      if ((row.kind === "turn-fold" || row.kind === "attempt-fold" || row.kind === "work-toggle") && row.runId && internalWorkerRuns.has(row.runId)) return false;
++      if (row.kind === "work") return !row.groupedEntries.every(entry => entry.itemType === "notification" && entry.projectedItem?.item.id.startsWith("turn-item:message:tot-event%3A"));
++      if (row.kind === "event") return !(row.projectedItem.item.type === "notification" && row.projectedItem.item.id.startsWith("turn-item:message:tot-event%3A"));
++      return true;
++    }) : rawRows;
++  const rows = useStableRows(visibleRows, listIdentityKey);
+   // Run status/timestamps churn on every stream event; the shared row context
+   // must not change with them or every timeline row re-renders per event.
+   const runs = useStableHandoffRuns(runsProp);
+@@ -1262,7 +1285,9 @@
+     latestRunId: latestRun?.runId ?? null,
+   };
+   const listHeaderLeadingContent =
+-    parentThreadLink === null ? (
++    import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? (
++      <div className="h-26" />
++    ) : parentThreadLink === null ? (
+       topFadeEnabled ? (
+         TIMELINE_LIST_FADE_HEADER
+       ) : (
+@@ -1471,7 +1496,7 @@
+               ListHeaderComponent={listHeader}
+               ListFooterComponent={timelineListFooter}
+             />
+-            <TimelineMinimap
++            {!(import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")) && <TimelineMinimap
+               items={minimapItems}
+               hasPersistentGutter={minimapHasPersistentGutter}
+               hitStripWidth={minimapHitStripWidth}
+@@ -1486,7 +1511,7 @@
+                   viewOffset: 24,
+                 });
+               }}
+-            />
++            />}
+           </TooltipScrollDismissArea>
+         </TimelineRowActivityCtx>
+       </TimelineRowCtx>
+@@ -2232,7 +2257,7 @@
+           )}
+         </p>
+       ) : null}
+-      {row.message.inputIntent && row.message.inputIntent !== "turn_start" ? (
++      {row.message.inputIntent && row.message.inputIntent !== "turn_start" && !(import.meta.env.VITE_TOT_CHAT === "1" && ctx.threadRef?.threadId.startsWith("tot-chat:") && row.message.inputIntent !== "queued_turn") ? (
+         <UserMessageIntentMarker intent={row.message.inputIntent} />
+       ) : null}
+       <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-message-foreground">
+@@ -2383,7 +2408,7 @@
+                 variant="ghost"
+               />
+             )}
+-            {promptLink !== null && (
++            {promptLink !== null && !(import.meta.env.VITE_TOT_CHAT === "1" && ctx.threadRef?.threadId.startsWith("tot-chat:")) && (
+               <MessageCopyButton
+                 text={promptLink}
+                 label="Copy prompt link"
+@@ -2531,7 +2556,7 @@
+   const ctx = use(TimelineRowCtx);
+ 
+   return (
+-    <div className="group/timeline-row relative flex items-center gap-1 border-b border-border/60 pb-2 pe-0.5 pt-1">
++    <div className={cn("group/timeline-row relative flex items-center gap-1 pb-2 pe-0.5 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
+       <button
+         type="button"
+         aria-expanded={row.expanded}
+@@ -2580,7 +2605,7 @@
+   return (
+     <>
+       <div className="relative min-w-0 px-1 py-0.5">
+-        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
++        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
+         <div data-thread-find-text="true">
+           <AssistantCitationSource
+             messageId={row.message.id}
+@@ -2603,6 +2628,7 @@
+             />
+           </AssistantCitationSource>
+         </div>
++        {import.meta.env.VITE_TOT_CHAT === "1" ? <><TotResultCards messageId={row.message.id} /><div data-tot-message-id={row.message.id} /></> : null}
+         <AssistantChangedFilesSection
+           turnSummary={row.assistantTurnDiffSummary}
+           routeThreadKey={ctx.routeThreadKey}
+@@ -2640,7 +2666,7 @@
+     capabilities: support.providerSession?.capabilities,
+   });
+ 
+-  if (!canFork || projectedItem.item.runId === null) return null;
++  if (!canFork || projectedItem.item.runId === null || import.meta.env.VITE_TOT_CHAT === "1" && projectedItem.sourceThreadId.startsWith("tot-chat:")) return null;
+   const runId = projectedItem.item.runId;
+ 
+   return (
+@@ -2725,6 +2751,20 @@
+         showCopyButton={showCopyButton}
+         streaming={copyStreaming}
+       />
++      {import.meta.env.VITE_TOT_CHAT === "1" && ctx.threadRef?.threadId.startsWith("tot-chat:") && !message.streaming && message.text?.trim() ? (
++        <Tooltip><TooltipTrigger render={<Button type="button" size="xs" className="size-6 p-0" variant="ghost" aria-label="Reply to this response" onClick={() => {
++          const source = [...document.querySelectorAll<HTMLElement>("[data-assistant-citation-source]")].find(element => element.dataset.assistantCitationSource === message.id);
++          const viewport = source?.closest<HTMLElement>("[data-assistant-citation-viewport]");
++          if (!source || !viewport || !ctx.threadRef) return;
++          const range = document.createRange(); range.selectNodeContents(source);
++          const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
++          const captured = captureAssistantTextSelection(viewport, selection);
++          selection?.removeAllRanges();
++          if (!captured) return;
++          const selector = captured.selector.text.length > 8000 ? createAssistantTextSelector(captured.selector.text, 0, 8000) : captured.selector;
++          if (selector) window.dispatchEvent(new CustomEvent("tot-reply", { detail: { version: 1, ...ctx.threadRef, messageId: message.id, ...selector } }));
++        }} />}><ReplyIcon className="size-3" /></TooltipTrigger><TooltipPopup side="top">Reply</TooltipPopup></Tooltip>
++      ) : null}
+       {projectedItem?.item.type === "assistant_message" ? (
+         <AssistantForkButton projectedItem={projectedItem} />
+       ) : null}
+@@ -3518,7 +3558,7 @@
+     "Working..."
+   );
+   return (
+-    <div className="border-b border-border/60 pb-2 pt-1">
++    <div className={cn("pb-2 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
+       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+         <span
+           ref={shimmer ? observeVisibleAnimation : undefined}
+--- a/apps/web/src/components/chat/ProviderModelPicker.tsx
++++ b/apps/web/src/components/chat/ProviderModelPicker.tsx
+@@ -276,7 +276,8 @@
+       <PopoverPopup
+         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
+         align="start"
+-        className="before:hidden"
++        side={props.isComposerOwned ? "top" : "bottom"}
++        className={cn("before:hidden", import.meta.env.VITE_TOT_CHAT === "1" && "transition-none data-starting-style:scale-100 data-ending-style:scale-100")}
+         padding="none"
+       >
+         <ModelPickerContent
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -80,7 +80,10 @@
+ }) {
+   const { surface, threadRef, visible } = props;
+   if (surface === null) return null;
++  if (import.meta.env.VITE_TOT_CHAT === "1" && threadRef.threadId.startsWith("tot-chat:") && surface.kind !== "preview" && surface.kind !== "tot" && !(surface.kind === "file" && surface.attachment)) return <p className="p-4 text-sm text-muted-foreground">Choose a connected project from the + menu to open its work area.</p>;
+   switch (surface.kind) {
++    case "tot":
++      return <div className="flex min-h-0 flex-1 flex-col" data-tot-workarea-slot={surface.resourceId} />;
+     case "preview":
+       return (
+         <Suspense fallback={null}>
+--- a/apps/web/src/components/chat/composerProviderState.tsx
++++ b/apps/web/src/components/chat/composerProviderState.tsx
+@@ -100,7 +100,12 @@
+   selections: ReadonlyArray<ProviderOptionSelection> | undefined;
+ } {
+   const caps = getProviderModelCapabilities(models, model, provider, planModeEnabled);
+-  return { caps, selections: withImplicitFastModeDefault(caps, modelOptions) };
++  let selections = withImplicitFastModeDefault(caps, modelOptions);
++  if (import.meta.env.VITE_TOT_CHAT === "1") {
++    const reasoning = caps.optionDescriptors?.find(descriptor => descriptor.type === "select" && /reason|effort/i.test(descriptor.id) && descriptor.options.some(option => option.id === "high"));
++    if (reasoning && !selections?.some(selection => selection.id === reasoning.id)) selections = [...(selections ?? []), { id: reasoning.id, value: "high" }];
++  }
++  return { caps, selections };
+ }
+ 
+ export function getComposerProviderState(input: ComposerProviderStateInput): ComposerProviderState {
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -32,6 +32,7 @@
+ }
+ 
+ export type RightPanelSurface =
++  | { id: `tot:${string}`; kind: "tot"; resourceId: string; title: string }
+   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
+   | { id: "browser:new"; kind: "preview"; resourceId: null }
+   | { id: "device" | `device:${string}`; kind: "device"; target?: DeviceTabTarget; title?: string }
+@@ -127,6 +128,7 @@
+   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
+   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
+   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
++  openTot: (ref: ScopedThreadRef, resourceId: string, title: string) => void;
+   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
+   /**
+    * Moves the folder browser in `surfaceId` to `relativePath` in place, so walking
+@@ -449,6 +451,7 @@
+                 ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
+                     const kind = (surface as { kind?: string }).kind;
+                     if (kind === "plan" || kind === "agents") return [];
++                    if (surface.kind === "tot") return typeof surface.resourceId === "string" && surface.id === `tot:${surface.resourceId}` && typeof surface.title === "string" ? [surface] : [];
+                     if (
+                       (surface.kind === "file" || surface.kind === "files") &&
+                       "folderTrail" in surface &&
+@@ -683,6 +686,8 @@
+               : next;
+           }),
+         ),
++      openTot: (ref, resourceId, title) =>
++        set((state) => userAction(state, scopedThreadKey(ref), (current) => upsertSurface(current, { id: `tot:${resourceId}`, kind: "tot", resourceId, title }))),
+       openFile: (ref, requestedPath, line) =>
+         set((state) =>
+           userAction(state, scopedThreadKey(ref), (current) => {
+--- a/apps/web/src/router.ts
++++ b/apps/web/src/router.ts
+@@ -5,6 +5,7 @@
+ export function getRouter(history: RouterHistory) {
+   return createRouter({
+     routeTree,
++    basepath: import.meta.env.VITE_TOT_CHAT === "1" ? "/code" : undefined,
+     history,
+     context: {},
+     defaultPreload: "intent",
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -362,7 +362,7 @@
+   });
+ 
+   useEffect(() => {
+-    document.title = title;
++    document.title = import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : title;
+   }, [title]);
+ 
+   return null;
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -167,6 +167,7 @@
+ 
+ export default defineConfig(() => {
+   return {
++    base: process.env.VITE_TOT_CHAT === "1" ? "/code/" : "/",
+     assetsInclude: ["**/*.wasm"],
+     plugins: [
+       devCompressionPlugin(),
+@@ -219,6 +220,7 @@
+     },
+     resolve: {
+       tsconfigPaths: true,
++      alias: process.env.TOT_APP_SOURCE ? [{ find: "@tot", replacement: process.env.TOT_APP_SOURCE }, { find: /^@\//, replacement: `${process.env.TOT_APP_SOURCE}/` }] : [],
+       dedupe: ["react", "react-dom"],
+     },
+     experimental: {
+--- a/apps/web/src/hooks/useRightPanelSurfaceClose.ts
++++ b/apps/web/src/hooks/useRightPanelSurfaceClose.ts
+@@ -103,6 +103,16 @@
+     if (nextActiveSurface?.kind === "preview" && nextActiveSurface.resourceId) {
+       setActivePreviewTab(threadRef, nextActiveSurface.resourceId);
+     }
++    if (import.meta.env.VITE_TOT_CHAT === "1") {
++      // Tot keeps its own list of the views it opened here; drop them so they are not reopened.
++      const ids = ordered.flatMap((surface) => (surface.kind === "tot" ? [surface.resourceId] : []));
++      if (ids.length > 0) {
++        window.parent.postMessage(
++          { type: "tot-close-workarea", ids, activeId: nextActiveSurface?.kind === "tot" ? nextActiveSurface.resourceId : null },
++          location.origin,
++        );
++      }
++    }
+   };
+   const labelFor = (terminalId: string) =>
+     terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);

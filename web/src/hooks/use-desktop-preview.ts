@@ -1,42 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 
-import { desktopBridge, type DesktopBridge, type DesktopSnapshot } from '@/lib/workbench-bridge'
+import type { DesktopBridge } from '@/lib/workbench-bridge'
+import { useDesktop } from '@/state/desktop-store'
 
-const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The preview action failed.')
-
-export function useDesktopPreview() {
-  const [bridge] = useState<DesktopBridge | null>(desktopBridge)
-  const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!bridge) return
-    let live = true
-    let pushed = false
-    const unsubscribe = bridge.subscribe(next => {
-      pushed = true
-      if (live) setSnapshot(next)
-    })
-    bridge.getState().then(
-      next => { if (live && !pushed) setSnapshot(next) },
-      reason => { if (live) setError(messageOf(reason)) },
-    )
-    return () => { live = false; unsubscribe() }
-  }, [bridge])
-
-  const run = useCallback(async (fn: (bridge: DesktopBridge) => Promise<DesktopSnapshot | void>) => {
-    if (!bridge) return
-    try {
-      const next = await fn(bridge)
-      if (next) setSnapshot(next)
-      setError(null)
-    } catch (reason) {
-      setError(messageOf(reason))
-    }
-  }, [bridge])
-
-  return { bridge, snapshot, error, run }
-}
+/** The shared desktop shell state and its command runner. */
+export const useDesktopPreview = useDesktop
 
 const OVERLAYS = [
   '[role=dialog]',

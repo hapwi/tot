@@ -89,6 +89,7 @@ export class HapstackUpdates {
       try { this.verify(candidate); this.active = candidate; break; }
       catch { this.store.set('hapstack-update', { ...store.get('hapstack-update'), status: 'check_failed', error: 'An installed bundle failed integrity validation; using the last known good bundle.' }); }
     }
+    store.set('hapstack-effective', this.current());
   }
   verify(candidate) {
     if (!/^[a-f0-9]{40}$/.test(candidate.commit) || resolve(candidate.root) !== resolve(this.root, 'versions', candidate.commit) || lstatSync(candidate.root).isSymbolicLink()) throw new Error('Invalid Hapstack activation.');
@@ -107,7 +108,12 @@ export class HapstackUpdates {
     if (source.commit !== candidate.commit || source.version !== candidate.version || manifest.version !== candidate.version) throw new Error('Hapstack activation metadata mismatch.');
   }
   current() { return { ...this.active, entryPath: join(this.active.root, 'skills/hap-mode/SKILL.md') }; }
-  view() { const { root, ...active } = this.active; return { ...active, update: { automatic: true, status: 'unchecked', ...this.store.get('hapstack-update', {}), checkIntervalMs: HAPSTACK_CHECK_MS } }; }
+  view() {
+    const { root, ...active } = this.active, update = this.store.get('hapstack-update', {});
+    const lastSuccessfulAt = update.lastSuccessfulAt ?? (update.status === 'up_to_date' ? update.lastChecked : null);
+    return { ...active, update: { automatic: true, status: 'unchecked', ...update, lastSuccessfulAt,
+      stale: update.status !== 'up_to_date' || !lastSuccessfulAt || Date.now() - Date.parse(lastSuccessfulAt) >= HAPSTACK_CHECK_MS, checkIntervalMs: HAPSTACK_CHECK_MS } };
+  }
   check() {
     if (this.busy) return this.busy;
     this.busy = this.perform().finally(() => { this.busy = null; });
@@ -122,7 +128,7 @@ export class HapstackUpdates {
       if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Official Hapstack main could not be resolved to an exact commit.');
       if (this.active.commit === commit && this.active.source === 'app-managed') {
         this.verify(this.active);
-        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), availableVersion: this.active.version, availableCommit: commit, error: null });
+        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), lastSuccessfulAt: new Date().toISOString(), availableVersion: this.active.version, availableCommit: commit, error: null });
         return this.view();
       }
       const files = this.transport.download ? await this.transport.download(commit) : await downloadBundle(this.root, commit);
@@ -144,11 +150,11 @@ export class HapstackUpdates {
       this.store.transaction(() => {
         this.store.set('hapstack-previous', this.active.source === 'app-managed' ? this.active : null);
         this.store.set('hapstack-active', candidate);
-        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), availableVersion: candidate.version, availableCommit: commit, error: null });
+        this.store.set('hapstack-update', { status: 'up_to_date', lastChecked: new Date().toISOString(), lastSuccessfulAt: new Date().toISOString(), availableVersion: candidate.version, availableCommit: commit, error: null });
       });
       this.active = candidate;
-    } catch (error) { this.store.set('hapstack-update', { ...previous, status: /[Ii]ncompatible|compatibility|contract changed/.test(error.message) ? 'incompatible' : 'check_failed', lastChecked: new Date().toISOString(), error: error.message }); }
-    finally { if (staging) rmSync(staging, { recursive: true }); this.notify(); }
+    } catch (error) { this.store.set('hapstack-update', { ...previous, lastSuccessfulAt: previous.lastSuccessfulAt ?? (previous.status === 'up_to_date' ? previous.lastChecked : null), status: /[Ii]ncompatible|compatibility|contract changed/.test(error.message) ? 'incompatible' : 'check_failed', lastChecked: new Date().toISOString(), error: error.message }); }
+    finally { if (staging) rmSync(staging, { recursive: true }); this.store.set('hapstack-effective', this.current()); this.notify(); }
     return this.view();
   }
 }

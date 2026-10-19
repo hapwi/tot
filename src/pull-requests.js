@@ -1,3 +1,4 @@
+import { sourceClient, assertWorker, isTotSource } from './connections.js';
 // Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
 // list_thread_pull_requests snapshots. Tot persists references, never T3 state.
 import { execFile } from 'node:child_process';
@@ -21,20 +22,20 @@ export async function syncPullRequests(store, t3, work, { readGithub } = {}) {
   if (now - store.get(key, 0) < 30000) return;
   store.set(key, now);
   const cards = store.get('pull-request-cards', []);
-  const threads = new Set([work.thread_id, ...store.get(`workers:${work.id}`, []).map(worker => worker.threadId)].filter(Boolean));
+  const threads = [...(isTotSource(store.get(`work-source:${work.id}`)) ? [] : [{ threadId: work.thread_id, client: sourceClient(store, t3, work) }]), ...store.get(`workers:${work.id}`, []).map(worker => { assertWorker(store, t3, work.id, worker); return { threadId: worker.threadId, client: t3 }; })].filter(reference => reference.threadId);
   // Cards are one shared array, and GitHub reads stay serial so a later card sees the earlier write.
-  for (const threadId of threads) {
+  for (const { threadId, client } of threads) {
     let linked;
     try {
       // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request cards share one array across threads
-      linked = await t3.call('list_thread_pull_requests', { threadId });
+      linked = await client.call('list_thread_pull_requests', { threadId });
     }
     catch { continue; } // Unsupported grants leave existing references intact.
     for (const pr of linked.pullRequests ?? []) {
       let id; try { id = pullRequestIdentity(pr); } catch { continue; }
       const previous = cards.find(card => card.id === id);
       if (previous?.host === 'origin.cursor.com' && pr.host === 'cursor.com') continue;
-      let card = { ...previous, ...pr, id, workId: previous?.workId ?? work.id, linkedThreadId: threadId, checkedAt: new Date(now).toISOString(), source: 't3_snapshot', checks: null, review: null, mergeState: null };
+      let card = { ...previous, ...pr, id, workId: previous?.workId ?? work.id, linkedThreadId: threadId, linkedEnvironmentId: client.connection()?.environmentId, checkedAt: new Date(now).toISOString(), source: 't3_snapshot', checks: null, review: null, mergeState: null };
       if (pr.host.toLowerCase() === 'github.com') {
         try {
           const read = readGithub ?? (async () => JSON.parse((await execute('gh', ['pr', 'view', String(pr.number), '--repo', pr.repository, '--json', 'title,state,isDraft,headRefName,baseRefName,statusCheckRollup,reviewDecision,mergeStateStatus,url'], { timeout: 10000, maxBuffer: 500000 })).stdout));

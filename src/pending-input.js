@@ -1,3 +1,4 @@
+import { workerEnvironment } from './connections.js';
 import { createHash } from 'node:crypto';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -34,6 +35,7 @@ export class PendingInputs {
     this.store = store; this.t3 = t3; this.notify = notify;
     this.polling = null; this.responding = new Map();
     this.verified = false;
+    this.checked = new Map();
   }
   environment() { return this.t3.connection()?.environmentId; }
   targets() {
@@ -46,10 +48,9 @@ export class PendingInputs {
     for (const work of this.store.all('work')) {
       const environment = this.store.get(`work-environment:${work.id}`);
       const proven = environment ? environment === connection.environmentId : work.credential_id === connection.credentialId || messages.some(m => m.work_id === work.id && this.store.get(`message-environment:${m.id}`) === connection.environmentId);
-      if (!proven) continue;
       const coordinator = coordinators.get(work.coordinator_id);
-      if (coordinator?.thread_id) targets.set(coordinator.thread_id, { threadId: coordinator.thread_id, projectId: coordinator.project_id, title: 'Tot conversation', workId: work.id });
-      for (const worker of this.store.get(`workers:${work.id}`, [])) if (worker.threadId) targets.set(worker.threadId, { threadId: worker.threadId, projectId: worker.projectId, title: worker.title ?? 'Project work', workId: work.id });
+      if (proven && coordinator?.thread_id) targets.set(coordinator.thread_id, { threadId: coordinator.thread_id, projectId: coordinator.project_id, title: 'Tot conversation', workId: work.id });
+      for (const worker of this.store.get(`workers:${work.id}`, [])) if (worker.threadId && worker.environmentId === connection.environmentId && workerEnvironment(this.store, work.id) === connection.environmentId) targets.set(worker.threadId, { threadId: worker.threadId, projectId: worker.projectId, title: worker.title ?? 'Project work', workId: work.id });
     }
     return [...targets.values()];
   }
@@ -67,7 +68,8 @@ export class PendingInputs {
   async verifyTarget(target, environmentId) {
     if (this.environment() !== environmentId || !this.targets().some(t => t.threadId === target.threadId && t.projectId === target.projectId)) throw new Error('This question belongs to a different connection or assignment.');
     const { thread } = await this.t3.call('t3_thread_read', { threadId: target.threadId, limit: 1, maxCharsPerItem: 1, runLimit: 1 });
-    const project = this.store.get('discovery')?.projects.find(p => p.id === thread.projectId);
+    const project = this.t3.catalog()?.projects.find(p => p.id === thread.projectId)
+      ?? this.store.all('coordinators').filter(c => this.store.get(`coordinator-environment:${c.id}`) === environmentId && c.thread_id === target.threadId && c.project_id === thread.projectId).map(c => ({ id: c.project_id, title: 'Tot coordinator' }))[0];
     if (!project || (target.projectId && target.projectId !== '__workspace__' && target.projectId !== thread.projectId)) throw new Error('This thread is outside the current project assignment.');
     return { title: thread.title, projectId: project.id, projectTitle: project.title };
   }
@@ -82,6 +84,12 @@ export class PendingInputs {
     // Includes terminal runs: message-mode questions can outlive the provider turn.
     for (const target of this.targets()) {
       if (this.environment() !== environmentId) return;
+      const key = `${environmentId}:${target.threadId}`;
+      const open = this.records().some(record => record.environmentId === environmentId && record.threadId === target.threadId && ['pending', 'unverified'].includes(record.status));
+      const work = this.store.all('work', 'id=?', target.workId)[0];
+      const active = work && !['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back', 'blocked'].includes(work.status);
+      if (!open && !active && Date.now() - (this.checked.get(key) ?? 0) < 120000) continue;
+      this.checked.set(key, Date.now());
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each target updates the shared question records before the next thread is listed
         const { requestIds } = await this.t3.call('t3_pending_request_list', { threadId: target.threadId });
@@ -150,6 +158,8 @@ export class PendingInputs {
     const questions = checkedQuestions(await this.t3.call('t3_pending_request_read', args), record.requestId);
     if (digest(questions) !== schemaHash || schemaHash !== record.schemaHash) { await this.refresh(); throw new Error('The questions changed. Review the current version before sending.'); }
     const validated = validateAnswers(questions, answers);
+    const previous = this.store.get(`pending-input-attempt:${key}`);
+    if (previous && ['sending', 'unconfirmed'].includes(previous.status)) throw new Error('An earlier answer is not confirmed. Its native request must be reconciled before another answer can be sent.');
     // Recheck ownership after asynchronous reads, immediately before the write.
     if (this.environment() !== environmentId || !this.targets().some(t => t.threadId === record.threadId && t.projectId === target.projectId)) throw new Error('The connection or assignment changed. Your answer was not sent.');
     this.store.set(`pending-input-attempt:${key}`, { answers: validated, schemaHash, status: 'sending', startedAt: stamp() });
@@ -164,5 +174,20 @@ export class PendingInputs {
       this.save({ ...record, status: 'unverified', error: 'Answer not confirmed. Check the current question before retrying.' });
       this.notify(); throw error;
     }
+  }
+}
+
+export class PendingInputConnections {
+  constructor(store, roles, notify) {
+    this.store = store;
+    this.inputs = [new PendingInputs(store, roles.worker, notify), new PendingInputs(store, roles.managed, notify)];
+  }
+  view() { return this.inputs.flatMap(input => input.view()); }
+  async refresh() { for (const input of this.inputs) await input.refresh(); }
+  respond(input) {
+    const record = this.store.get('pending-input-records', []).find(record => record.key === input.key);
+    const target = record && this.inputs.find(item => item.environment() === record.environmentId);
+    if (!target) throw new Error('This pending question has no authorized environment.');
+    return target.respond(input);
   }
 }

@@ -9,6 +9,8 @@ const help = `Inspect the existing user service with systemctl --user status ${u
 
 export function serviceConnection({ origin, fetchService = fetch, run = exec, platform = process.platform, timeoutMs = 20000, probeMs = 1000, retryMs = 300 } = {}) {
   origin = serviceOrigin(origin);
+  const local = platform === 'linux' && origin.startsWith('http:');
+  const guidance = local ? help : 'Connect this device to the existing private Tailscale network and check that the Linux Tot service is running. Confirm the exact HTTPS address using Connection settings. This client never starts a remote service or creates another conversation database.';
   const lifetime = new AbortController();
   let pending = null;
 
@@ -29,7 +31,7 @@ export function serviceConnection({ origin, fetchService = fetch, run = exec, pl
       if (signal.aborted) return 'waiting';
     }
     if (!response.ok || capability?.preview !== 'desktop-only' || !Array.isArray(capability.authorizedProjectIds)) {
-      throw new Error(`The response at ${origin} is not a ready Tot workbench. Check TOT_DESKTOP_SERVICE and any process using that address. No service was replaced.`);
+      throw new Error(`The response at ${origin} is not a ready Tot workbench. ${guidance}`);
     }
     return 'ready';
   }
@@ -41,8 +43,7 @@ export function serviceConnection({ origin, fetchService = fetch, run = exec, pl
     while (Date.now() < deadline) {
       const state = await probe(remaining());
       if (state === 'ready') return;
-      if (state === 'absent' && !requested) {
-        if (platform !== 'linux') throw new Error(`Tot is unavailable at ${origin}. Automatic startup requires the existing Linux user service. ${help}`);
+      if (state === 'absent' && !requested && local) {
         requested = true;
         try {
           await run('systemctl', ['--user', 'start', '--no-block', unit], { timeout: Math.max(1, deadline - Date.now()), signal: lifetime.signal, maxBuffer: 16384 });
@@ -54,7 +55,7 @@ export function serviceConnection({ origin, fetchService = fetch, run = exec, pl
       }
       await delay(Math.min(retryMs, Math.max(1, deadline - Date.now())), undefined, { signal: lifetime.signal });
     }
-    throw new Error(`Tot did not become ready at ${origin} within ${Math.ceil(timeoutMs / 1000)} seconds. Check that ${unit}'s configured listen address matches TOT_DESKTOP_SERVICE exactly. ${help}`);
+    throw new Error(`Tot did not become ready at ${origin} within ${Math.ceil(timeoutMs / 1000)} seconds. ${guidance}`);
   }
 
   return {

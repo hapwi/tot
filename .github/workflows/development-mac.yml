@@ -1,0 +1,46 @@
+name: Development Mac snapshot
+run-name: Development Mac arm64 · ${{ github.sha }}
+
+on:
+  push:
+    branches: [feat/tot-0.4.0-local-review]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.repository == 'hapwi/tot' && github.event.repository.private == true
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked packaging dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Package development Mac arm64 client
+        id: package
+        env:
+          TOT_BUILD_CHANNEL: development
+        run: |
+          test "$(uname -m)" = arm64
+          echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+          npm run desktop:build:mac
+          cp scripts/install.sh out/install/darwin-arm64/install.sh
+      - name: Retain private development installer and Mac asset triplet
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tot-development-${{ steps.package.outputs.version }}-darwin-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            out/install/darwin-arm64/install.sh
+            out/install/darwin-arm64/Tot-${{ steps.package.outputs.version }}-darwin-arm64.zip
+            out/install/darwin-arm64/Tot-${{ steps.package.outputs.version }}-darwin-arm64.manifest.json
+            out/install/darwin-arm64/Tot-${{ steps.package.outputs.version }}-darwin-arm64.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

@@ -78,7 +78,7 @@ test('settled completed CRM owner rejects reuse; new bug launches a correctly bo
   assert.deepEqual(launch.args.workspaceStrategy, { type: 'root' });
   assert.equal(launch.args.runtimeMode, 'approval-required');
   assert.doesNotMatch(launch.args.message, /CRM|PR 83/);
-  assert.match(launch.args.message, /Historical PR links.*context only/);
+  assert.equal(launch.args.message, f.input.message);
   assert.equal(f.store.get('workers:current')[0].threadId, 'fresh');
   assert.equal(f.threads.get('owner').settled, true);
 });

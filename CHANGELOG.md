@@ -1,0 +1,231 @@
+# Changelog
+
+## 0.4.0-alpha.1 - Unreleased, local review candidate
+
+- Default future Tot releases to `BASE-alpha.N` until the user changes the policy. Keep package metadata, generated runtime identities and development artifact names aligned, without relabelling historical deliveries or marking this candidate shipped.
+
+- Focus the mobile composer's existing text input during the tap that expands it, allowing immediate typing without a second tap. Preserve draft text, attachments and Send guards.
+
+- Send no longer gets stuck disabled with a spinner after a delivered message when Tot starts a background worker-update turn.
+- Work-area tabs in Tot's conversation panel close properly and are no longer reopened. Closing a tab removes only that view; it never stops the worker or touches project files.
+- Worker threads in the side panel no longer reload and lose their scroll position when new replies or the agent dock appear in the main conversation.
+- The floating corner buttons now match the size of T3's native panel controls.
+- The Tot companion stays centered over the conversation column as the right panel opens, closes or resizes.
+- Side-panel worker threads show just the title at the top, with provider, model and project in the bottom bar. The placeholder "?" icon and "Workspace" label are gone.
+
+- Let messages scroll behind the floating Tot header without a full-width cutoff; omit empty assistant rows produced by internal worker notifications while retaining their activity evidence.
+
+- Keep the centered Tot companion’s blur local and float the corner controls independently, without an opaque full-width chat header.
+
+- Open the persistent native conversation before loading assignments, worker history and project metadata; restore work areas in the background without changing the conversation or provider settings.
+
+- Open native chat from a compact harness snapshot instead of downloading duplicate native chat/setup history. Negotiate gzip for complete JSON and client assets, and use revisioned event-stream handshakes to avoid a second startup snapshot. Preserve full work details, legacy clients and genuine loading/error states.
+- Hide the model/settings strip while Tot’s composer is compact, remove redundant Steer transcript labels, and dismiss Project changes when clicking back into the embedded conversation.
+
+- Use T3’s native work-area panel, tabs and surface chooser in the main conversation, with Changelog in place of Device. Open live previews through its native Browser surface; keep cross-instance project/worktree review bindings. Hide the internal workspace setup menu and show clean non-Git project states.
+- Link accepted native messages using T3’s actual message identifier, validate it before SQLite access, and offer a link-only recovery action on partial failure. Resolve the main conversation’s Steer default before native dispatch, preserving explicit queueing and compaction guards. Use an icon for Reply and avoid counting the native header twice above the transcript.
+- Use “Ask Tot anything” in the main composer and attach the agent tray through T3’s native banner dock only while a regular T3 worker run is executing. Keep pending questions separate and reserve no empty agent row.
+- Keep one companion during reload instead of a second embedded splash logo/spinner, and dock the agent bar above the native composer border. Preserve accessible loading and real connection errors.
+
+- Keep worker wakeups as internal auditable system notifications, coalesce duplicate run results, and skip routine waiting/no-change coordinator turns. Preserve useful assistant updates without raw transport rows, monitoring timer folds or a chat minimap. Show actual worker questions in the native conversation and answer through exact pending-request identities with uncertain-answer holds.
+- Add compact worker-result Markdown previews opening the accepted worker’s verified worktree inside Tot, including relative Markdown/HTML image references and explicit unavailable states. Preserve PR cards, diffs, Changelog and native visualizations.
+- Settle verified shipped workers through T3’s native lifecycle only after terminal-result, pending-input, queue, newer-run and unfinished-scope checks. Record the settlement acknowledgement separately; settlement failure preserves the shipment receipt and never cleans up worktrees or branches.
+
+- Deliver the verified app-managed Hapstack pin and entry automatically through the backend provider policy and native worker briefs. Keep active tasks on their accepted pin, suppress optional workflow context when Off, refresh idle sessions after verified managed updates, and expose the last successful check separately from a failed or stale update attempt.
+
+- Keep T3's completed work durations, while excluding the transient Tot timer before timeline virtualization so ordinary replies do not reserve a disappearing row. Restore first-tap composer focus, High reasoning defaults, the settings gear and an effective Hapstack control; steer active replies by default.
+- Restore the existing agent tray, accepted-goal progress, PR and verified shipment cards in the native conversation. Retain regular worker work areas and Changelog, connect native inputs to their originating window, and route Tot browser/HTML tools through its own native session, with native responsive visualization guidance and persistent T3 HTML attachments. Never forward visual tools to an unbound regular-T3 caller. Preserve sidebar/work-area shortcuts outside editable fields.
+- Reserve space below the centered companion so earlier-turn controls and messages remain readable, with a slightly larger bold name. Hide the main Tot conversation's project breadcrumb, project settings, workspace setup, fork and prompt-link controls while retaining ordinary worker controls. Add Reply through T3's citation context and a project changes menu listing authorized checkouts only when additions or deletions are nonzero.
+- Reconcile unfinished worker ownership through a verified contiguous chain of user-started runs, including provider switches, with original ownership evidence and all stop/environment/settlement guards intact. Keep native send acceptance and idempotency receipts.
+- Generate provider compatibility files from the same backend-owned Tot instructions supplied through native Codex, Claude and ACP runtime channels. Preserve project instruction files and user guidance, refresh at idle boundaries, remove Claude's remaining fixed tool restriction, and add concise synthesized developer briefs plus intent-aware, copyable deliverable formatting.
+
+- Run the conversation in the matching pinned T3 web client: its composer, optimistic messages, dispatch/steering, attachments, stream projection, timeline, activity, model picker and errors. Tot observes accepted native messages for durable ownership without submitting a second copy. Keep the centered Tot companion and localized blur, and restore Tot's charcoal palette across the thread, composer, sidebar and work area instead of forcing only the chat to black.
+- Expose the connected regular T3 instance's actual MCP tools alongside Tot's memory, ownership and result-card tools. Inherit the exact selected model/options for external launches without a project default, retain acceptance receipts and original assignment owners, and preserve source, stop and permission gates. Restore the native provider tools and selected runtime policy in Tot's isolated T3 instance.
+- Restore inline PR and verified shipment cards in the native transcript. Tot can explicitly show recorded cards with `tot_show_results`; native PR reads attach actual returned references. A displayed PR never establishes a shipped release.
+- Deliver Tot's bounded identity through T3's shared runtime-instruction path for Cursor and ACP providers as well as the existing Codex/Claude paths, without replacing provider base policy.
+- Let Tot inspect newer runs in an accepted worker thread after provider switches through T3's paginated thread reader. Keep original-run ownership and completion evidence distinct, and clarify Tot's own conversation versus its worker threads in its persistent instructions.
+- Use connected T3 provider instance settings when refreshing Tot's native catalog, including Cursor, Grok and custom models, without a second setup or changing the chosen model. Keep existing CLI logins and defer provider configuration changes until Tot is idle.
+- Reuse T3's persistent provider-account binding on a verified same-host connection, including Cursor's SDK login, without copying tokens. Keep Tot's server authorization isolated and subscribe to T3's native provider-status stream so completed authentication checks reach the picker.
+- Clear live working/Stop state when the native run ends and measure elapsed work from the native run start instead of an old request's creation time.
+- Keep streaming replies near the composer without moving new turns to the top or reserving an empty viewport. Remove the working-row divider and redundant Sending/Starting transcript labels; retain elapsed working time, real queued state, composer submission feedback and manual scroll position. Display steered activity once while live updates hand off to saved history.
+- Run Tot's chat on its own backend's thread stream, the way T3's web app runs a thread. Run starts, streaming replies and Thinking/tool activity go from Tot's backend straight to the browser with no database write or state rebuild in between. The send button turns into Stop as soon as the backend starts the run. Stream bookkeeping no longer rebuilds the whole state on every event, and state updates skip the unused saved-prompt column.
+- Show Tot's thinking as soon as the model starts, as T3 does. The Tot Chat fork had turned off Codex reasoning summaries, so nothing appeared until the reply arrived. Reasoning text still never reaches Tot's feed. Apply a new work item from the live delta instead of re-reading the full state snapshot after each send.
+- Send delegated work as the brief alone, without the generated assignment/history preamble. Ask Tot to write short, developer-style briefs that do not repeat its persona or policies. Ownership and safety checks still run in the route.
+- Redesign assignment cards: a short task title (from Tot's progress or the worker thread instead of your raw message), a status line, real progress and next steps only when recorded, plus Open worker thread, View assignment and organized details. The sidebar uses the same titles.
+
+- Strengthen Tot's identity, model awareness, project-routing and completion instructions. Deliver bounded application context to newer Codex models, and give Claude the same Tot identity and scoped tools while keeping project execution in regular T3.
+- Preserve durable preferences from steering messages with their exact user-message evidence. Apply verified project outcome assessments when native runs finish, and return bounded, credential-redacted tool failure reasons to Tot.
+
+- Forward the model-picker popup trigger’s click handlers and ref to its real button so the model menu opens. Keep model locks tied to Tot’s own thread state and close the menu when a turn locks selection. Never fall back to project-worker controls while the Tot session is loading.
+
+- Retire the composer’s local send state when that exact message or steer receives a native run acknowledgement, independently of the HTTP response. Keep submission busy through the receipt-to-run gap, and derive working/Stop controls from Tot’s own active thread instead of unrelated worker activity.
+
+- Read worker activity with T3’s supported thread-read arguments and filter the returned items to the accepted run, instead of sending an unsupported runId argument.
+
+- Keep ordinary chat turns out of assignment links, lists and project activity. Show assignments only for recorded project goals or accepted worker work, with related corrections grouped under their existing goal.
+
+- Queue worker notifications using the supported Tot Chat dispatch mode and include their event context in the provider input. Surface provider startup failures from public error events. Reconcile the exact rejected notification receipt before retrying with a corrected command, preserving uncertain deliveries and conversation history. Follow T3’s inline error work-log pattern instead of keeping historical failures above the composer as connection warnings.
+
+- Revalidate browser app files on refresh so the shared HTTPS client loads the current local build.
+
+- End the send-button spinner when submission finishes, and keep one steady working label through startup without the delayed text entrance animation.
+
+- Keep the composer compact when focused and grow its height only as the draft needs more lines.
+
+- Show sending and startup activity immediately in chat and the composer, including the gap after send acceptance and before live run updates. Remove routine Sent receipts while preserving unconfirmed-send warnings. Group consecutive tool activity into expandable compact rows with readable labels and visible failures.
+
+- Fixed Tot Chat rejecting valid context and routing calls by signing and validating the actual provider runtime session separately from the MCP credential ID. Existing failed activity remains historical.
+
+- Fixed the Tot Chat Codex read-only policy rejecting its own validated MCP tools before they reached the gateway. Explicit approval is limited to the existing named Tot tools; source, stop, route and worker permission checks remain enforced.
+- Clarified direct replies for ordinary conversation without turn-start context lookups, and removed the redundant original-request chip from native Tot Chat replies. Kept the selected model/reasoning effort and genuine message history unchanged.
+
+- Sent normal follow-up messages directly into the active Tot Chat turn with native steering, including attachments and durable acceptance identities. Kept late completed-turn handling in T3 and retained stopped or uncertain deliveries without silently replaying them.
+- Matched T3's non-blocking message-question semantics, so an optional question does not block chat or project-routing tools. Preserved actual blocking permission and question gates.
+- Made Tot a project coordinator: implementation uses validated MCP routes to regular T3 Code workers. Disabled shell and native child agents in Tot's own Codex session and applied read-only local execution; worker access and the selected model remain separate.
+- Added an idle, app-validated update path for the existing Tot Chat service that preserves its environment, native conversation, questions, history and stream cursor.
+- Rendered Tot Chat's public tool activity and thinking status inline with assistant replies, using the T3 work-log rows. Removed quote styling from assistant commentary while retaining the existing user-message layout.
+- Restored the no-em-dash writing preference in the instructions generated for Tot Chat and native provider sessions.
+- Added Connections host/device controls showing the Linux execution host and its private HTTPS address. Kept remote clients on the same Linux conversation; host-only invitations and revocation reuse existing scoped device pairing without exposing backend listeners.
+
+- Retained old worker notifications as history across cutover, without waking historical backlog. New Tot Chat routes keep their direct worker completion notifications.
+- Added Tot Chat as a pinned, MIT-attributed fork of T3's actual backend, with its own isolated service, provider catalog, native conversation and streaming. Kept normal T3 Code separate for projects and workers, so disconnected project access does not disable chat.
+- Sent genuine user text directly through T3 message dispatch with compact Tot Bot instructions, on-demand scoped context and sanitized event delivery. Added explicit legacy/native/Tot-Chat namespaces, exact-source offline handoff, retained history/cursors and guarded migration controls.
+
+- Made Tot's ongoing native conversation answer directly without mandatory per-message context fetches. Kept optional project tools separate from ordinary chat and refreshed bounded identity/guidance instructions at the next idle session boundary.
+- Kept configured Tot-owned chat available without T3 connection/discovery, including local attachment upload, saved replies and coordinator activity. T3 project and worker authorization remains separate.
+- Used T3's supported 50-run history limit during coordinator handoff, retaining exact-run lookups and all source/worker quiescence guards.
+- Retained terminal legacy assignments with terminal, unbound worker references as historical handoff records without inventing environments or routing them as live workers. Active or conflicting references still block cutover.
+- Accepted T3's supported 12-character pairing codes for the separately authorized worker event connection.
+- Matched T3's implicit-default Codex instance and existing mise launcher, pinning the already-installed Codex 0.163.0 without installing or updating a provider. Preserved exact model/options and exposed bounded worker-stream disconnect reasons during supported setup.
+- Limited live worker subscriptions to unfinished accepted runs and completion wakes to changed run states on active work, preserving terminal/stopped history and pending records without waking historical backlog.
+- Prepared the empty native coordinator session and recorded its actual model/policy acknowledgement before source-owner handoff, without sending a user turn or activating the new coordinator.
+- Recovered an acknowledged but unpersisted empty provider thread only after its exact native “no rollout” rejection and proof that no input was dispatched. Retained the prior native identity, serialized setup, and preserved uncertain creation instead of retrying it.
+- Matched T3 custom Codex model names, explicit and fallback capabilities, and Standard/default tier handling. Kept exact configured choices separate from native suggestions, authentication and actual provider acceptance; added public execution-settings comparison through the separate worker read connection.
+- Redesigned the pre-connection welcome as a compact Tot Bot introduction: the companion sits beside its greeting, one Connect with T3 Code action leads, and the T3 server address stays secondary with a Change control. Other devices see a plain note when the address is loopback. The disabled composer, sidebar trigger, work-area button and integrations list are hidden until T3 connects; Settings stays available.
+- Ordered sidebar projects and work-area project choices by the latest available T3 thread activity, keeping Workspace last and catalog order for ties or missing dates. Reused existing thread summaries without new history requests.
+- Made Add > Changelog offer a project picker even with a current project. Different project/workspace changelogs retain distinct tabs; choosing the same project preserves its workspace and another project uses its checkout.
+
+- Added the Tot-owned native provider-session path with bounded developer identity, genuine user inputs, scoped context/worker tools, sanitized direct event journaling/SSE, and explicit legacy/Tot-provider source namespaces. Exact profile/model readiness, separately paired worker streaming and acknowledged cutover remain required.
+- Added the explicit Bot name control and validation, using the same persisted personal name in Tot Bot identity instructions and assistant-name surfaces without changing the Tot product brand or historical IDs. Saved names refresh at an idle turn boundary.
+- Superseded ordinary-thread activation of the dedicated T3 foundation service. Preserve its data/process and normal T3 workers; final installation and actual Tot restart/relaunch wait for the combined development batch.
+
+- Added a checksum-pinned Tot-managed headless T3 coordinator service, separate coordinator and normal-worker authorization/catalogs, environment-bound execution routing, and a durable acknowledged cutover/rollback flow. Linux installation provisions the dedicated loopback runtime while preserving normal T3, the conversation, profiles, and old work references. Managed authorization and migration completion remain explicit setup gates.
+
+- Added private GitHub development branch snapshots and an exact-run Mac arm64 artifact installer. New builds retain the candidate version from `package.json`, carry the full source commit and workflow identity, and expire after 14 days. Existing 0.4.0 snapshots keep their original identities. Development pushes do not create tags or releases or mark this candidate shipped.
+
+- Added Apple Silicon macOS arm64 client packaging, Finder connection settings for the existing private Linux HTTPS service, remote preview locality, and isolated platform artifacts with SHA-256 manifests. Prepared a platform-aware private GitHub or private HTTPS installer without publishing a release. Mac signing, launch, and Gatekeeper acceptance remain unverified.
+
+- Browser opens in the selected project, verifies its running local HTTP pages, opens a clear match automatically and offers bounded choices when several match. Manual address input takes priority; desktop host identity prevents remote clients from opening the service host's loopback addresses as their own.
+
+- Added client-bound, acknowledged Tot work-area navigation and local thread links, with safe public coordinator activity beside the ongoing conversation.
+- Matched both floating chat-header controls to the compact work-area control sizing.
+- Made verified-shipment settlement of eligible participating threads an explicit coordinator closeout duty, while preserving unfinished work and the persistent coordinator.
+- Added compact inline durable project-goal cards with related correction provenance, accepted owners, evidence-backed progress, blockers and owned next actions.
+- Added a narrowly validated current-source recovery route for dependency-unblocked original blocked assignments, preserving original ownership and acceptance receipts.
+- Distinguished primary Files/Changes/Notes tabs from compact workspace and secondary change-scope controls, following the local T3 panel hierarchy.
+- Added a rendered project Changelog work-area tab with bounded safe discovery and visible-file refresh.
+
+- Enabled retained word wrap by default in Files and Changes, with accessible wrap/copy controls and Pierre measured, virtualized source/unified diff rendering.
+- Replaced the native Workspace dropdown and custom work-area view/scope buttons with the installed shadcn Select and ToggleGroup compositions.
+
+- Bounded conversation history, older-message paging, incremental state updates and streaming text patches.
+- Smaller coordinator follow-ups, shared concurrent metadata reads and slower polling of historical questions.
+- Explicit checkout/worker workspace selection, branch-range Changes, file revisions and local dev-server discovery.
+- Desktop preview controls and request-linked project preview opening. Agent control of native preview content remains unavailable.
+- Attachment-only requests retain the actual empty caption and original attachment content.
+- Kept the agent bar closed by default and compacted pasted-text attachment chips.
+- Added a unified work-area tab strip, add menu, pinned files, workspace/scope selectors, windowed source/diff viewing and worker highlighting.
+- Removed the duplicate top-right Overview icon; the right-sidebar control opens the work area, with Overview still in navigation and the add menu.
+- Subsequently removed Overview completely, including navigation, add choices, shortcuts, idle opening and its exclusive metadata endpoint. Saved Overview tabs are discarded while supported tabs and separate chat drafts/settings/work are retained.
+- Kept mobile add choices in one viewport-bounded, searchable pane with Back navigation and wrapping labels; bounded surface scrolling and the safe-area composer dock, and prevented covered chat content from bleeding through.
+- Normalized routing model selections before dispatch; retained proven-rejection retry receipts and bounded server-restart continuation evidence without weakening stop gates.
+- Backfilled verified prior release entries.
+- Documented branch-based development and changelog policy.
+
+This candidate is not shipped. Local packaging, installation, user review and performance results are tracked separately.
+
+Prior dates below use UTC. Release entries are backed by Tot release receipts and the corresponding Git package versions, except 0.2.0 as noted. Historical checks were not rerun for this backfill.
+
+## 0.3.3 - 2026-10-18
+
+Commit [671ef916](https://github.com/hapwi/tot/commit/671ef9164ad347a09e9be89bcfceadcde95ef4cf).
+
+- Moved the working indicator into the final conversation row with a 10px gap after content and footer.
+- Retained activity logic, shimmer, reduced-motion rules and existing scroll settings.
+
+## 0.3.2 - 2026-10-18
+
+Commit [896e16d5](https://github.com/hapwi/tot/commit/896e16d5fdc3f2fc4d23cdeb7cb3a12759f466f5).
+
+- Redesigned verified release cards and added service version to the sidebar.
+- Unified real-execution avatar activity and the Tot is working shimmer line.
+- Improved chat images and bounded question cards with persistent answer actions.
+- Added desktop service startup and durable per-user service provisioning.
+- Improved active coordinator and unfinished assignment continuation routing.
+
+## 0.3.1 - 2026-10-18
+
+Commit [10215754](https://github.com/hapwi/tot/commit/10215754de3e4f6f821f38943cd0bc5dedd7ce54).
+
+- Added validated project routing to preserve unfinished owners and reject settled-owner reuse for new work.
+- Updated coordinator policy and architecture documentation.
+- Installed Tot 0.3.1 and activated the local service and desktop app.
+
+## 0.3.0 - 2026-10-18
+
+Commit [876ff064](https://github.com/hapwi/tot/commit/876ff064cb3540615de8ab68364ffff867d421eb).
+
+- Desktop workbench and manual embedded preview with honest web/mobile fallback.
+- Durable persona and memory improvements.
+- Attachment/paste and reply improvements.
+- Claude UI polish with consistent slim scrollbars.
+- Preserved private web/PWA support and disabled parked Vercel Git auto-deployment.
+
+## 0.2.3 - 2026-10-18
+
+Commit [268fe35a](https://github.com/hapwi/tot/commit/268fe35a7e9239a1670c3b2bc9d6806075a24a09).
+
+- Shortened coordinator policy and removed conflicting thread/direct-edit permissions; exact named-provider routing remains within supported T3 authority.
+- Derived continuation/lifecycle reminder from the same policy source; retain persistent custom instructions, pinned workflow, scoped memory and one lifecycle/release receipt schema.
+- Expose loaded policy/reminder hashes for nonmutating runtime verification.
+- Remove code-block edge masks and improve dark comment contrast while preserving light syntax colors, copy and horizontal scrolling.
+
+## 0.2.2 - 2026-10-18
+
+Commit [d30ff55a](https://github.com/hapwi/tot/commit/d30ff55ae7dd8fa5bea7353a8746f6321826479e).
+
+- Track exact delegated child and verified automatic parent continuation through final integration.
+- Persist and retry idempotent completion-report delivery without reopening archived conversations or mistaking reporting for running work.
+- Remove misplaced local Machines controls and clarify the retained connection-file boundary.
+
+## 0.2.1 - 2026-10-18
+
+Commit [a9bd3885](https://github.com/hapwi/tot/commit/a9bd3885ae0624bb2d21b8bfb532d5a4fd95ed46).
+
+- Align the following timeline before paint when the composer changes height.
+- Keep paused reader anchors and existing composer expansion/collapse behavior.
+
+## 0.2.0 - 2026-10-18
+
+Commit [e394437f](https://github.com/hapwi/tot/commit/e394437f1352dbd1118364e386226af7e314e341).
+
+- Added approved local machine pairing and private connection handling.
+- Made routine send status quieter.
+
+The date is the verified version commit date. No 0.2.0 release receipt was available.
+
+## 0.1.1 - 2026-10-18
+
+Commit [f9263bb4](https://github.com/hapwi/tot/commit/f9263bb49de89bd116cf1cbe68fc49bf05435acf).
+
+- Recover interrupted completion reporting with truthful live execution state.
+- Deliver followups through native steering or explicit safe queue without ordinary interrupts.
+- Verified release cards, compact bubbles and corrected assignment-routing policy.
+- Single-layout sidebar/composer transitions and bounded textarea auto-growth.
+
+## 0.1.0 - 2026-10-18
+
+Commit [6547d815](https://github.com/hapwi/tot/commit/6547d815e259955a99bafd6513ea35379c2b93dd).
+
+- Smoother mobile chat, reliable pause controls and reader position.
+- Inline questions and reply context, a floating header and new app icons.

@@ -1,3 +1,4 @@
+import { sourceClient, workerEnvironment, isTotSource } from './connections.js';
 export function normalizeReplyTarget(input) {
   if (input == null) return null;
   const target = typeof input === 'string' ? { kind: 'message', messageId: input } : input;
@@ -14,11 +15,13 @@ export function replyReference(store, t3, discovery, input) {
   const work = message.work_id ? store.all('work', 'id=?', message.work_id)[0] : null;
   if (target.kind === 'group' && (!work || work.id !== target.workId)) throw new Error('That response does not belong to the chosen request. Your draft is kept.');
   const coordinator = work && store.all('coordinators', 'id=?', work.coordinator_id)[0];
-  const projects = new Set(discovery.projects.map(project => project.id));
-  const environmentId = t3.connection()?.environmentId;
+  const projects = new Set((discovery?.projects ?? []).map(project => project.id));
+  const providerSource = work && store.get(`work-source:${work.id}`);
+  const environmentId = isTotSource(providerSource) ? null : work ? sourceClient(store, t3, work).connection()?.environmentId : t3.connection()?.environmentId;
+  if (work && !isTotSource(providerSource) && workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('This historical reply has no authorized project environment.');
   const members = target.kind === 'group' ? store.all('messages', "work_id=? AND role='assistant' ORDER BY created_at, rowid", work.id) : [message];
-  let workspaceScope = false;
-  if (coordinator?.selection) {
+  let workspaceScope = isTotSource(providerSource);
+  if (coordinator?.selection && !workspaceScope) {
     try { workspaceScope = JSON.parse(coordinator.selection).scope === 'workspace'; }
     catch { workspaceScope = false; }
   }
@@ -26,6 +29,11 @@ export function replyReference(store, t3, discovery, input) {
     const environment = store.get(`message-environment:${member.id}`);
     const workspace = member.project_id === '__workspace__' && work?.project_id === '__workspace__' && workspaceScope;
     const authorizedScope = workspace ? projects.size > 0 : projects.has(member.project_id);
+    if (isTotSource(providerSource)) {
+      const source = store.get(`message-source:${member.id}`);
+      if (source?.backend !== providerSource.backend || source.sessionId !== providerSource.sessionId) throw new Error('This provider reply has no matching saved session source.');
+      continue;
+    }
     if (!authorizedScope || (target.kind === 'group' && (!environmentId || !environment || member.project_id !== work.project_id)) || (environment && environment !== environmentId)) throw new Error('This reply target is outside the current authorized T3 environment. Your draft is kept.');
   }
   const records = members.length > 128 ? [...members.slice(0, 64), ...members.slice(-64)] : members;
@@ -36,5 +44,5 @@ export function replyReference(store, t3, discovery, input) {
     const source = store.get(`message-source:${member.id}`);
     return { messageId: member.id, excerpt: member.text.slice(0, textLimit) || visuals.map(visual => visual.title).join(', ').slice(0, textLimit), truncated: member.text.length > textLimit, source: source ? { itemId: source.itemId, runId: source.runId } : undefined, visuals, photos: store.get(`message-photos:${member.id}`, []).slice(0, 16) };
   });
-  return { ...target, workId: message.work_id, projectId: message.project_id, environmentId, ...(target.kind === 'message' ? updates[0] : { updates, totalUpdates: members.length, omittedUpdates: members.length - records.length }), originalRequest: work?.request.slice(0, 1200), workers: work ? store.get(`workers:${work.id}`, []).slice(0, 64).map(worker => ({ threadId: worker.threadId, runId: worker.runId, projectId: worker.projectId, status: worker.status })) : [] };
+  return { ...target, workId: message.work_id, projectId: message.project_id, environmentId, ...(target.kind === 'message' ? updates[0] : { updates, totalUpdates: members.length, omittedUpdates: members.length - records.length }), originalRequest: work?.request.slice(0, 1200), workers: work ? store.get(`workers:${work.id}`, []).slice(0, 64).map(worker => ({ environmentId: worker.environmentId, threadId: worker.threadId, runId: worker.runId, projectId: worker.projectId, status: worker.status })) : [] };
 }

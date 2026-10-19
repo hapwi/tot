@@ -1,27 +1,44 @@
+import { ProviderCoordinator } from './provider/coordinator.js';
+import { WorkerStream } from './provider/worker-stream.js';
+import { ProviderHandoff } from './provider/handoff.js';
+import { T3ChatCoordinator } from './chat/coordinator.js';
+import { Coordinators } from './chat/coordinators.js';
+import { TotChatRuntime } from './chat/runtime.js';
+import { TotChatHandoff } from './chat/handoff.js';
+import { validBotName, botName } from './bot-name.js';
+import { Connections } from './connections.js';
+import { validateSelection, holdsDispatch } from './runtime-transition.js';
+import { sourceIdentity } from './source-identity.js';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { workbenchCapabilities, projectFiles, projectFile, projectContent, projectChanges } from './workbench.js';
-import { workExecution } from './work-execution.ts';
+import { workbenchCapabilities, changedProjects, projectFiles, projectFile, projectContent, projectChanges, projectTargets, projectServers, projectChangelogs } from './workbench.js';
+import { readResultPreview } from './chat/result-previews.js';
+import { StateProjector, StateFeed, pageLimit, nativeStateView } from './state-feed.js';
+import { sendResponse } from './http-response.js';
+import { PreviewRequests } from './preview-requests.js';
+import { WorkArea } from './work-area.js';
+import { coordinatorSource } from './coordinator-source.js';
+import { goalCorrection, ensureGoal, goalView, updateGoal } from './goal-progress.js';
 import { Store } from './store.js';
 import { Pairing } from './pairing.js';
 import { registerWorkerReference } from './work-references.js';
-import { ProjectRouter } from './project-routing.js';
+import { ProjectRouter, projectOwner } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
-import { T3, localExecutables } from './t3.js';
+import { ShipmentSettlement } from './shipment-settlement.js';
+import { localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
-import { modelOptions } from './model-options.js';
-import { overview } from './overview.js';
 import { agents } from './agents.js';
-import { PendingInputs } from './pending-input.js';
+import { PendingInputConnections } from './pending-input.js';
 import { routines } from './routines.js';
 import { readThreadWindow } from './thread-window.js';
 import { projectIcon } from './project-icons.js';
 import { readMemory, exportPersonalMemory } from './memory.js';
 import { syncPullRequests } from './pull-requests.js';
+import { NativeWebClient, isNativeRequest } from './chat/web-client.js';
 import { stopAgent, resumeAgent } from './job-control.js';
 import { uploadPhoto, photoBytes, photoView, discardPhoto } from './photos.js';
 import { MAX_PHOTO_BYTES } from './photo-limits.ts';
@@ -37,45 +54,65 @@ const dataDir = process.env.TOT_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? jo
 const store = new Store(dataDir);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
 await pairing.control(dataDir);
-const t3 = new T3(store);
+const connections = new Connections(store);
+const t3 = connections.worker;
 const projectRouter = new ProjectRouter(store, t3);
+const workArea = new WorkArea(store, t3, origin);
+const previewRequests = new PreviewRequests(workArea);
+const coordinatorSourceForAction = record => coordinatorSource(store, t3, record).verify();
 const clients = new Set();
-const notify = () => { for (const response of clients) response.write('event: change\ndata: {}\n\n'); };
+const nativeClients = new Set();
+let stateFeed;
+const notify = topics => {
+  if (topics) stateFeed?.invalidate(topics);
+  else if (!stateFeed?.dirty.size) stateFeed?.invalidate(['messages', 'work', 'pendingInputs', 'agents', 'hapstack']);
+};
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
-const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates });
-const pendingInputs = new PendingInputs(store, t3, notify);
+const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
+const pendingInputs = new PendingInputConnections(store, connections, notify);
+const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
+const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
+const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
+const provider = new Coordinators(store, nativeProvider, chatProvider);
+connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
+const workerStream = new WorkerStream(store, t3, provider, notify);
+workerStream.pendingInputs = pendingInputs;
+nativeProvider.pendingInputs = pendingInputs;
+chatProvider.pendingInputs = pendingInputs;
+nativeProvider.shipmentSettlement = shipmentSettlement;
+chatProvider.shipmentSettlement = shipmentSettlement;
+const providerHandoff = new ProviderHandoff(store, connections, nativeProvider, workerStream, notify);
+const chatRuntime = new TotChatRuntime(store, dataDir, fileURLToPath(new URL('../', import.meta.url)));
+const chatHandoff = new TotChatHandoff(store, connections, nativeProvider, chatProvider, chatRuntime, notify);
+nativeProvider.chatHandoff = chatHandoff;
+provider.stream = workerStream;
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
+const nativeWebDir = fileURLToPath(new URL('../out/tot-native-web/', import.meta.url));
+store.set('chat-native-client-ready', existsSync(join(nativeWebDir, 'index.html')));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
-let overviewCache = null; let overviewRequest = null;
 let agentsCache = null; let agentsRequest = null;
 let routinesCache = null; let routinesRequest = null;
 
-function state() {
-  const c = t3.connection();
-  const saved = store.get('selection');
-  const { projectId, projectTitle, ...selectedModel } = saved ?? {};
-  const discovery = store.get('discovery');
-  const model = discovery?.providers.find(p => p.providerInstanceId === saved?.providerId)?.models.find(m => m.id === saved?.modelId);
-  const selectedOptions = saved?.options ?? (model ? modelOptions(model) : {});
-  for (const work of store.all('work')) persistArtifactMessages(store, work, c?.environmentId);
-  const savedMessages = store.all('messages', '1 ORDER BY created_at, rowid');
-  const messages = savedMessages.filter(message => message.id !== `${message.work_id}:result` || !savedMessages.some(other => other.id !== message.id && other.work_id === message.work_id && other.text === message.text && store.get(`message-source:${other.id}`)?.itemId));
-  for (const work of store.all('work')) {
-    const preview = !terminal.has(work.status) && !messages.some(message => message.work_id === work.id && message.role === 'assistant') && store.get(`live-response:${work.id}`);
-    if (preview?.text && !messages.some(message => message.id === `${work.id}:result`)) messages.push({ id: `${work.id}:result`, project_id: work.project_id, role: 'assistant', text: preview.text, work_id: work.id, created_at: preview.createdAt, streaming: true });
-  }
-  return { instanceId: pairing.instanceId, service: { version: serviceVersion }, coordinatorPolicy: engine.policy(), connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label,
-    version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
-    selection: saved ? { ...selectedModel, options: selectedOptions, runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null, discovery, local: localExecutables(), hapstack: hapstackUpdates.view(),
-    preferences: { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }) },
-    t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null, connectionError: store.get('connectionError'),
-    messages: messages.sort((a, b) => a.created_at.localeCompare(b.created_at)).map(message => ({ ...message, delivery: message.role === 'user' && message.work_id ? store.get(`send-intent:${message.work_id}`) : null, reply_to_message_id: store.get(`message-reply:${message.id}`), reply_to: store.get(`message-reply-target:${message.id}`), response_event_at: store.get(`message-final:${message.id}`)?.eventAt ?? null, run_id: store.get(`message-source:${message.id}`)?.runId ?? null, streaming: store.get(`message-source:${message.id}`)?.streaming ?? message.streaming ?? false, artifacts: messageArtifacts(store, message), photos: store.get(`message-photos:${message.id}`, []).map(id => store.get(`photo:${id}`)).filter(Boolean).map(photoView) })),
-    work: store.all('work', '1 ORDER BY created_at DESC').map(({ prompt, credential_id, ...w }) => ({ ...w, execution: workExecution({ ...w, workers: store.get(`workers:${w.id}`, []) }, store.get(`run-state:${w.id}`)), outcome: store.get('queue', []).find(item => item.workId === w.id) ?? null, usage: { availability: 'unavailable', reason: 'The supported T3 thread API does not expose per-run tokens or cost.' }, activity: JSON.parse(w.activity), workers: store.get(`workers:${w.id}`, []) })),
-    releases: releaseEvents(store, c?.environmentId), pendingInputs: pendingInputs.view(), pullRequests: store.get('pull-request-cards', []), knowledge: store.all('knowledge'), dataDir };
+for (const work of store.all('work')) persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`));
+const projector = new StateProjector({ store, t3, engine, pendingInputs, pairing, hapstack: hapstackUpdates,
+  serviceVersion, serviceIdentity, dataDir, provider, workerStream, local: localExecutables, t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
+  agents: () => agentsCache ?? { agents: [], paused: [], errors: [], checkedAt: null } });
+stateFeed = new StateFeed(projector, frame => {
+  for (const response of clients) response.write(`event: change\ndata: ${JSON.stringify(frame)}\n\n`);
+});
+const state = limit => stateFeed.snapshot(limit);
+async function refreshAgents() {
+  agentsRequest ??= agents(t3, store, pendingInputs.view()).then(data => { agentsCache = data; notify(['agents']); return data; }).finally(() => { agentsRequest = null; });
+  return agentsRequest;
 }
-function json(res, status, value) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
+function json(res, status, value) { return sendResponse(res.req, res, status, JSON.stringify(value), 'application/json'); }
+function cacheClientAsset(res, path) {
+  if (/[\\/](?:assets|static)[\\/][^\\/]+-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(path)) res.setHeader('cache-control', 'private, max-age=31536000, immutable');
+}
 async function body(req) {
   if (req.headers['content-type'] !== 'application/json') throw new Error('Expected JSON.');
   let raw = ''; for await (const part of req) { raw += part; if (raw.length > 100000) throw new Error('Request too large.'); }
@@ -92,26 +129,52 @@ const server = createServer(async (req, res) => {
     res.writeHead(307, { location: `${publicOrigin}${req.url}` }); res.end(); return;
   }
   const url = new URL(req.url, origin);
+  const nativeView = url.searchParams.get('native') === '1' && chatProvider.active() && store.get('chat-native-client-ready');
   try {
+    if (isNativeRequest(url.pathname)) { nativeWeb.http(req, res); return; }
+    if (url.pathname === '/provider/mcp') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'Use the scoped provider tool transport.' });
+      return await nativeProvider.handleMcp(req, res, await body(req));
+    }
+    if (url.pathname === '/chat/mcp') {
+      if (req.method !== 'POST') return json(res, 405, { error: 'Use the scoped Tot Chat tool transport.' });
+      return await chatProvider.handleMcp(req, res, await body(req));
+    }
     const access = url.pathname.startsWith('/api/') || url.pathname.startsWith('/pairing/') ? await pairing.guard(req, res, url) : { device: null };
     if (!access) return;
+    const hostControls = !access.device && [new URL(origin).host, `localhost:${port}`].includes(req.headers.host) && (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    if (req.method === 'GET' && url.pathname === '/api/machines') return json(res, 200, { ...pairing.list(), host: { name: hostname(), platform: process.platform, endpoint: publicOrigin, execution: 'host', canManageDevices: hostControls }, chatEnvironmentId: store.get('chat-t3-runtime')?.environmentId ?? null, workerEnvironmentId: t3.connection()?.environmentId ?? null });
     if (req.method === 'POST') {
       if ((!access.device && !allowedOrigins.has(req.headers.origin)) || req.headers['x-tot-request'] !== '1') return json(res, 403, { error: 'Open Tot at its configured address to perform this action.' });
       if (url.pathname === '/api/photos') {
         const buffers = []; let size = 0;
         const limit = req.headers['content-type']?.startsWith('image/') ? MAX_PHOTO_BYTES : 50 * 1024 * 1024;
         for await (const part of req) { size += part.length; if (size > limit) throw new Error('This attachment exceeds T3’s limit (10 MiB per prepared image, 50 MiB per file). Your draft is kept.'); buffers.push(part); }
-        return json(res, 201, await uploadPhoto(t3, store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers)));
+        return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers), provider.active() ? provider.session()?.id : null));
       }
       const input = await body(req);
+      if (url.pathname === '/api/chat/bootstrap') {
+        if (!chatProvider.active() || !chatProvider.session() || !store.get('chat-native-client-ready')) return json(res, 200, { native: false });
+        const browser = await nativeWeb.bootstrap(req, res, access), session = chatProvider.session();
+        if (browser.environmentId !== session?.environmentId || browser.threadId !== session?.threadId) throw new Error('Tot’s conversation changed while opening. Reload to reconnect.');
+        let client = null, workAreaError = null;
+        try { client = workArea.register({ visible: input.visible === true, nativePreview: input.nativePreview === true }, access); } catch (error) { workAreaError = error.message; }
+        return json(res, 200, { native: true, ...browser, shell: stateFeed.projector.nativeBootstrap(session), client, workAreaError });
+      }
+      if (url.pathname === '/api/chat/browser-session') return json(res, 200, await nativeWeb.bootstrap(req, res, access));
+      if (url.pathname === '/api/chat/input-client') return json(res, 200, nativeWeb.associateInput(req, input, access, workArea));
+      if (url.pathname === '/api/machines/invite' || url.pathname === '/api/machines/revoke') {
+        if (!hostControls) return json(res, 403, { error: 'Approve or revoke other devices from Tot on the Linux host at its loopback address.' });
+        return json(res, 200, url.pathname.endsWith('/invite') ? pairing.approve(input) : pairing.revoke(input.deviceId));
+      }
       if (url.pathname === '/api/pending-input/answer') return json(res, 200, await pendingInputs.respond(input));
-      if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id, provider.active() ? provider.session()?.id : null); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/connect') return json(res, 200, await t3.beginAuth(input.endpoint, `${access.device ? publicOrigin : req.headers.origin}/auth/callback`));
-      if (url.pathname === '/api/discover') { const data = await t3.discover(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
+      if (url.pathname === '/api/discover') { await t3.discover(); if (connections.current() !== t3) await connections.current().discover(); const data = connections.discovery(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
       if (url.pathname === '/api/hapstack/check') { void hapstackUpdates.check(); return json(res, 202, hapstackUpdates.view()); }
       if (url.pathname === '/api/preferences') {
-        const p = { ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }), ...input };
-        if (typeof p.hapstack !== 'boolean' || typeof p.motion !== 'boolean' || !['orbit', 'pebble', 'bloom'].includes(p.appearance) || !['blue', 'violet', 'green', 'rose'].includes(p.color) || typeof p.nickname !== 'string' || !p.nickname.trim() || p.nickname.length > 32) throw new Error('Choose a Tot appearance and a name of up to 32 characters.');
+        const p = { nickname: botName(store), ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }), ...input };
+        if (typeof p.hapstack !== 'boolean' || typeof p.motion !== 'boolean' || !['orbit', 'pebble', 'bloom'].includes(p.appearance) || !['blue', 'violet', 'green', 'rose'].includes(p.color) || !validBotName(p.nickname)) throw new Error('Choose a Tot appearance and a name of up to 32 characters.');
         const theme = p.theme ?? store.get('preferences')?.theme ?? 'system';
         if (!['system', 'light', 'dark'].includes(theme)) throw new Error('Choose System, Light or Dark appearance.');
         const customInstructions = p.customInstructions ?? store.get('preferences')?.customInstructions ?? '';
@@ -122,33 +185,70 @@ const server = createServer(async (req, res) => {
         const favoriteModels = p.favoriteModels ?? store.get('preferences')?.favoriteModels ?? [];
         if (!Array.isArray(favoriteModels) || favoriteModels.length > 100 || favoriteModels.some(m => !m || typeof m.providerId !== 'string' || typeof m.modelId !== 'string' || !m.providerId || !m.modelId || m.providerId.length > 300 || m.modelId.length > 300)) throw new Error('Choose up to 100 model favorites.');
         const uniqueFavorites = [...new Map(favoriteModels.map(m => [`${m.providerId}\0${m.modelId}`, { providerId: m.providerId, modelId: m.modelId }])).values()];
-        store.set('preferences', { hapstack: p.hapstack, appearance: p.appearance, color: p.color, nickname: p.nickname.trim(), motion: p.motion, theme, customInstructions, detailedReplies, progressUpdates, favoriteModels: uniqueFavorites });
+        store.set('preferences', { hapstack: p.hapstack, appearance: p.appearance, color: p.color, nickname: p.nickname, motion: p.motion, theme, customInstructions, detailedReplies, progressUpdates, favoriteModels: uniqueFavorites });
+        if (chatProvider.active() && chatProvider.session()?.state === 'idle') await chatProvider.refreshInstructions();
         notify(); return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/selection') {
-        if (store.all('work').some(w => !terminal.has(w.status))) throw new Error('Finish or reconcile the current work before changing the main model.');
-        const d = await t3.discover();
-        const provider = d.providers.find(p => p.providerInstanceId === input.providerId);
-        if (!provider?.canRunChildTask || !provider.models.some(m => m.id === input.modelId)) throw new Error('Choose an available T3 provider and advertised model.');
-        // Discovery can take time; do not let a request submitted meanwhile change an active run's settings.
-        if (store.all('work').some(w => !terminal.has(w.status))) throw new Error('Finish or reconcile the current work before changing model settings.');
-        const previous = store.get('selection');
-        const model = provider.models.find(m => m.id === input.modelId);
-        const requested = input.options ?? (previous?.providerId === input.providerId && previous?.modelId === input.modelId ? previous.options : undefined) ?? {};
-        const runtimeMode = input.runtimeMode ?? previous?.runtimeMode ?? d.runtimeMode ?? 'approval-required';
-        const modes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
-        if (!modes.includes(runtimeMode) || modes.indexOf(runtimeMode) > modes.indexOf(d.runtimeMode ?? 'approval-required') || (provider.runtimeModes && !provider.runtimeModes.includes(runtimeMode))) throw new Error('Choose an execution mode supported by this provider and your T3 connection grant.');
-        store.set('selection', { scope: 'workspace', providerId: provider.providerInstanceId,
-          providerTitle: provider.displayName ?? provider.driverKind, modelId: input.modelId,
-          modelTitle: model.label ?? input.modelId, options: modelOptions(model, requested), runtimeMode });
-        notify(); return json(res, 200, { ok: true });
+        if (provider.active()) throw new Error('Use the exact Tot-provider catalog and safe session handoff to change this coordinator.');
+        if (holdsDispatch(store.get('runtime-migration'))) throw new Error('Finish or cancel the pending runtime handoff before changing its selection.');
+        if (store.all('work').some(w => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`))) throw new Error('Finish or reconcile the current work before changing the main model.');
+        const source = connections.current();
+        await source.discover();
+        const selected = validateSelection(source, { ...store.get(source.selectionKey), ...input });
+        if (store.all('work').some(w => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`))) throw new Error('The current work changed during model selection.');
+        store.set(source.selectionKey, selected);
+        notify(['connection', 'discovery']); return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/message') return json(res, 202, await engine.submit(input.text, input.id, input.photos ?? [], input.replyTo ?? input.replyToMessageId ?? null));
+      if (['/api/runtime/install', '/api/runtime/authorize', '/api/runtime/discover', '/api/runtime/selection', '/api/runtime/prepare', '/api/runtime/continue', '/api/runtime/cancel'].includes(url.pathname)) throw new Error('The ordinary T3 coordinator-thread setup is superseded. Configure the Tot-owned coordinator in settings.');
+      if (url.pathname === '/api/coordinator/configure') { const result = await provider.configure(input); notify(['connection']); return json(res, 200, result); }
+      if (url.pathname === '/api/coordinator/discover') return json(res, 200, await provider.discover());
+      if (url.pathname === '/api/coordinator/login') return json(res, 200, await provider.beginLogin());
+      if (url.pathname === '/api/coordinator/selection') return json(res, 200, await provider.select(input));
+      if (url.pathname === '/api/coordinator/answer') return json(res, 200, await provider.answer(input));
+      if (url.pathname === '/api/chat/setup') return json(res, 200, await chatHandoff.setup());
+      if (url.pathname === '/api/chat/catalog') return json(res, 200, await chatProvider.discover());
+      if (url.pathname === '/api/chat/selection') return json(res, 200, await chatProvider.select(input));
+      if (url.pathname === '/api/chat/prepare') return json(res, 202, await chatHandoff.prepare());
+      if (url.pathname === '/api/chat/request-acknowledgement') return json(res, 200, chatHandoff.requestAcknowledgement(input));
+      if (url.pathname === '/api/chat/activate') return json(res, 200, await chatHandoff.activate(input));
+      if (url.pathname === '/api/chat/cancel') return json(res, 200, chatHandoff.cancel(input));
+      if (url.pathname === '/api/chat/pause') return json(res, 200, await chatHandoff.pause(input));
+      if (url.pathname === '/api/coordinator/reconcile') { await provider.reconcile(input.sessionId); return json(res, 200, provider.view()); }
+      if (url.pathname === '/api/coordinator/worker-stream') return json(res, 200, await workerStream.authorize(input));
+      if (url.pathname === '/api/coordinator/handoff/prepare') return json(res, 202, await providerHandoff.prepare());
+      if (url.pathname === '/api/coordinator/handoff/ack') return json(res, 200, await providerHandoff.acknowledge(input));
+      if (url.pathname === '/api/coordinator/handoff/activate') return json(res, 200, await providerHandoff.activate(input));
+      if (url.pathname === '/api/coordinator/handoff/cancel') return json(res, 200, providerHandoff.cancel(input));
+      if (url.pathname === '/api/coordinator/handoff/resume') return json(res, 200, await providerHandoff.resume(input));
+      if (url.pathname === '/api/coordinator/handoff/rollback') return json(res, 200, await providerHandoff.rollback(input));
+      if (url.pathname === '/api/message') {
+        goalCorrection(store, t3, input.id, input.goalWorkId);
+        workArea.bind(input.id, input.clientToken, access);
+        const work = await engine.submit(input.text, input.id, input.photos ?? [], input.replyTo ?? input.replyToMessageId ?? null);
+        if (input.goalWorkId) {
+          const goal = goalView(store, store.all('work', 'id=?', input.goalWorkId)[0]);
+          ensureGoal(store, work.id, goal.projectId, input.goalWorkId);
+        }
+        return json(res, 202, work);
+      }
+      if (url.pathname === '/api/work/progress') { const receipt = await updateGoal(store, t3, input); notify(['work']); return json(res, 200, receipt); }
+      if (url.pathname === '/api/workbench/client') return json(res, 200, workArea.register(input, access));
+      if (url.pathname === '/api/workbench/action') return json(res, 202, await workArea.open(input));
+      if (url.pathname === '/api/workbench/action/check') { const record = workArea.check(input, access); await coordinatorSourceForAction(record); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/workbench/action/ack') { const record = workArea.check(input, access); await coordinatorSourceForAction(record); return json(res, 200, workArea.acknowledge(input, access)); }
       if (url.pathname === '/api/steer') { await engine.steer(input.workId, input.text, input.id); return json(res, 202, { ok: true }); }
+      if (url.pathname === '/api/workbench/preview') return json(res, 202, await previewRequests.open(input));
+      if (url.pathname === '/api/workbench/preview/ack') return json(res, 200, previewRequests.acknowledge(input, access));
       if (url.pathname === '/api/work/reference') { const worker = await registerWorkerReference(store, t3, input); engine.recover(); notify(); return json(res, 200, worker); }
+      if (url.pathname === '/api/work/owner/reconcile') { const { owner, thread } = await projectOwner(store, t3, input.workId, input.threadId); notify(['work']); return json(res, 200, { workId: input.workId, owner, threadId: thread.threadId, runId: owner.runId, status: thread.status }); }
+      if (url.pathname === '/api/work/route/reconcile') return json(res, 200, await projectRouter.reconcileRejection(input));
       if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
-      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); notify(); return json(res, 200, release); }
-      if (url.pathname === '/api/reconcile') { engine.recover(); return json(res, 202, { ok: true }); }
+      if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); const settlement = await shipmentSettlement.reconcile(release.id); notify(); return json(res, 200, { ...release, settlement }); }
+      if (url.pathname === '/api/reconcile') {
+        if (chatProvider.active() && chatProvider.session()) await chatProvider.reconcile(chatProvider.session().id);
+        engine.recover(); return json(res, 202, { ok: true });
+      }
       if (url.pathname === '/api/interrupt') {
         const status = await engine.stop(input.workId, input.runId); return json(res, 200, { status: status === 'waiting' ? 'pending' : 'confirmed' });
       }
@@ -161,18 +261,44 @@ const server = createServer(async (req, res) => {
     }
     if (req.method !== 'GET') return json(res, 405, { error: 'Method not allowed.' });
     if (url.pathname === '/api/work/route') return json(res, 200, store.get(`project-route:${url.searchParams.get('workId')}:${url.searchParams.get('routeId')}`));
-    if (url.pathname === '/api/state') return json(res, 200, state());
+    if (url.pathname === '/api/workbench/action') return json(res, 200, workArea.read(url.searchParams.get('requestId')));
+    if (url.pathname === '/api/workbench/actions') return json(res, 200, workArea.pending(req.headers['x-tot-client'], access));
+    if (url.pathname === '/api/workbench/thread') return json(res, 200, await workArea.target({ kind: 'worker', threadId: url.searchParams.get('threadId') }));
+    if (url.pathname === '/api/coordinator/activity') {
+      const position = key => { const n = Number(url.searchParams.get(key)); if (!Number.isSafeInteger(n) || n < 0) throw new Error('Invalid activity position.'); return n; };
+      return json(res, 200, await workArea.activity(url.searchParams.get('workId'), url.searchParams.has('beforePosition') ? { beforePosition: position('beforePosition') } : url.searchParams.has('afterPosition') ? { afterPosition: position('afterPosition') } : { recent: true }));
+    }
+    if (url.pathname === '/api/coordinator/status') return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
+    if (url.pathname === '/api/chat/status') return json(res, 200, chatHandoff.view());
+    if (url.pathname === '/api/runtime/status') return json(res, 200, connections.view());
+    if (url.pathname === '/api/runtime/workers') { const catalog = await t3.discover(); return json(res, 200, { role: 'worker', ...catalog }); }
+    if (url.pathname === '/api/runtime/migration') { const migration = store.get('runtime-migration'); const handoff = migration?.handoff; return json(res, 200, migration ? { ...migration, handoff: handoff ? { phase: handoff.phase, threadId: handoff.threadId, runId: handoff.runId, messageId: handoff.messageId, clientRequestId: handoff.clientRequestId } : null } : null); }
+    if (url.pathname === '/api/runtime/instructions') return json(res, 200, engine.instructions());
+    if (url.pathname === '/api/state') { const snapshot = state(pageLimit(url.searchParams.get('messages'))); return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot); }
+    if (url.pathname === '/api/state/delta') { const delta = stateFeed.delta(Number(url.searchParams.get('since')), url.searchParams.get('patches') === '1'); return json(res, 200, nativeView ? nativeStateView(delta) : delta); }
+    if (url.pathname === '/api/messages') return json(res, 200, projector.messages(pageLimit(url.searchParams.get('limit'), 50), url.searchParams.get('before')));
+    if (url.pathname.startsWith('/api/work/')) {
+      const work = engine.work(decodeURIComponent(url.pathname.slice('/api/work/'.length)));
+      if (!work) return json(res, 404, { error: 'This assignment is unavailable.' });
+      return json(res, 200, projector.work(work, undefined, true));
+    }
     if (url.pathname === '/api/workbench/capabilities') {
       const discovery = store.get('discovery'), environmentId = t3.connection()?.environmentId ?? null;
-      return json(res, 200, { ...workbenchCapabilities, environmentId, authorizedProjectIds: environmentId && discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : [] });
+      return json(res, 200, { ...workbenchCapabilities, instanceId: pairing.instanceId, environmentId, authorizedProjectIds: environmentId && discovery?.environmentId === environmentId ? discovery.projects.map(project => project.id) : [] });
     }
+    if (url.pathname === '/api/workbench/changed-projects') return json(res, 200, await changedProjects(store));
     if (url.pathname.startsWith('/api/workbench/')) {
       const projectId = url.searchParams.get('projectId'), path = url.searchParams.get('path') ?? '';
-      if (url.pathname === '/api/workbench/files') return json(res, 200, await projectFiles(store, projectId, path));
-      if (url.pathname === '/api/workbench/file') return json(res, 200, await projectFile(store, projectId, path));
-      if (url.pathname === '/api/workbench/changes') return json(res, 200, await projectChanges(store, projectId, url.searchParams.get('path')));
+      if (url.pathname === '/api/workbench/preview') return json(res, 200, previewRequests.pending(req.headers['x-tot-client'], access));
+      const options = { t3, threadId: url.searchParams.get('threadId'), target: url.searchParams.get('target'), scope: url.searchParams.get('scope') ?? 'working-tree', baseRef: url.searchParams.get('baseRef') };
+      if (url.pathname === '/api/workbench/changelogs') return json(res, 200, await projectChangelogs(store, projectId, options));
+      if (url.pathname === '/api/workbench/targets') return json(res, 200, await projectTargets(store, t3, projectId));
+      if (url.pathname === '/api/workbench/servers') return json(res, 200, await projectServers(store, projectId));
+      if (url.pathname === '/api/workbench/files') return json(res, 200, await projectFiles(store, projectId, path, options));
+      if (url.pathname === '/api/workbench/file') return json(res, 200, await projectFile(store, projectId, path, options));
+      if (url.pathname === '/api/workbench/changes' || url.pathname === '/api/workbench/diff') return json(res, 200, await projectChanges(store, projectId, url.searchParams.get('path'), options));
       if (url.pathname === '/api/workbench/content') {
-        const file = await projectContent(store, projectId, path);
+        const file = await projectContent(store, projectId, path, options);
         res.setHeader('content-type', file.mimeType);
         res.setHeader('content-security-policy', "default-src 'none'; sandbox");
         return res.end(file.bytes);
@@ -190,6 +316,7 @@ const server = createServer(async (req, res) => {
       agentsCache = null; notify(); return json(res, 200, result);
     }
     if (url.pathname === '/api/pending-input') { await pendingInputs.refresh(); return json(res, 200, { requests: pendingInputs.view() }); }
+    if (url.pathname === '/api/workbench/result-preview') return json(res, 200, await readResultPreview(store, t3, url.searchParams.get('id')));
     if (url.pathname === '/api/routines') {
       if (!routinesCache || Date.now() - Date.parse(routinesCache.checkedAt) > 60000 || url.searchParams.has('refresh')) {
         routinesRequest ??= routines(t3, store).then(data => { routinesCache = data; return data; }).finally(() => { routinesRequest = null; });
@@ -241,8 +368,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/agents') {
       if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 4000) {
-        agentsRequest ??= agents(t3, store).then(data => { agentsCache = data; return data; }).finally(() => { agentsRequest = null; });
-        await agentsRequest;
+        await refreshAgents();
       }
       return json(res, 200, agentsCache);
     }
@@ -265,39 +391,60 @@ const server = createServer(async (req, res) => {
       data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
       return json(res, 200, data);
     }
-    if (url.pathname === '/api/overview') {
-      if (!overviewCache || Date.now() - Date.parse(overviewCache.checkedAt) > 60000 || url.searchParams.has('refresh')) {
-        overviewRequest ??= overview(t3, store).then(data => { overviewCache = data; return data; }).finally(() => { overviewRequest = null; });
-        await overviewRequest;
-      }
-      return json(res, 200, overviewCache);
-    }
     if (url.pathname === '/api/events') {
-      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write('data: {}\n\n');
-      clients.add(res); pairing.stream(access.device, res); req.on('close', () => clients.delete(res)); return;
+      const revision = stateFeed.snapshot().rev;
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write(`data: ${JSON.stringify({ revision, rev: revision, topics: [], scopes: [] })}\n\n`);
+      if (chatProvider.active() && !nativeView) res.write(threadFrame(chatProvider.live.snapshot()));
+      clients.add(res); if (nativeView) nativeClients.add(res); pairing.stream(access.device, res); req.on('close', () => { clients.delete(res); nativeClients.delete(res); }); return;
     }
-    if (url.pathname === '/auth/callback') {
-      await t3.finishAuth(url.searchParams); await t3.discover(); store.set('connectionError', null); engine.recover(); notify();
+    if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
+      const client = url.pathname === '/auth/managed/callback' ? connections.managed : t3;
+      await client.finishAuth(url.searchParams); await client.discover(); store.set('connectionError', null); engine.recover(); notify();
       res.writeHead(303, { location: '/?connected=1' }); res.end(); return;
+    }
+    if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
+      const directory = resolve(nativeWebDir);
+      const name = url.pathname.slice('/code/'.length);
+      const path = resolve(directory, name || 'index.html');
+      if (!path.startsWith(directory + sep)) throw new Error('Invalid native client asset path.');
+      const file = existsSync(path) && extname(path) ? path : join(directory, 'index.html');
+      res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
+      res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }[extname(file)] ?? 'application/octet-stream');
+      cacheClientAsset(res, file);
+      return sendResponse(req, res, 200, readFileSync(file));
     }
     const name = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).slice(1);
     const publicDir = existsSync(join(builtDir, 'index.html')) ? builtDir : fallbackDir;
     const path = resolve(publicDir, name);
     if (!path.startsWith(publicDir.endsWith(sep) ? publicDir : publicDir + sep) || !existsSync(path)) return json(res, 404, { error: 'Not found.' });
     if (name.startsWith('assets/')) res.setHeader('cache-control', 'private, max-age=86400');
+    else res.setHeader('cache-control', 'no-cache');
     res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.webmanifest': 'application/manifest+json', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.ico': 'image/x-icon' }[extname(name)] ?? 'application/octet-stream');
-    res.end(readFileSync(path));
+    cacheClientAsset(res, path);
+    return sendResponse(req, res, 200, readFileSync(path));
   } catch (error) {
-    if (url.pathname === '/auth/callback') {
-      store.set('connectionError', error.message); notify();
+    if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
+      store.set(url.pathname === '/auth/managed/callback' ? 'connectionError:managed' : 'connectionError', error.message); notify();
       // Never return codes, state, or tokens in a page or logs.
       res.writeHead(303, { location: `/?connectionError=${encodeURIComponent(error.message)}` }); res.end();
     } else json(res, error.status ?? 400, { error: error.message });
   }
 });
+server.on('upgrade', (req, socket, head) => {
+  if (!allowedHosts.has(req.headers.host) || !isNativeRequest(new URL(req.url, origin).pathname)) { socket.destroy(); return; }
+  nativeWeb.upgrade(req, socket, head);
+});
+try {
+  await chatRuntime.start();
+  if (store.get('chat-t3-runtime')?.phase === 'ready') await chatProvider.rpc.provisionAuthorization();
+  if (chatProvider.active()) await chatProvider.discover();
+} catch (error) { store.set('chat-connection-error', error.message); }
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
+// Tot's own thread events go to every open client as they arrive, separate from state changes.
+const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
+const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) if (!nativeClients.has(response)) response.write(text); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); void pendingInputs.refresh(); }, 5000);
+const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); void shipmentSettlement.reconcile(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;
@@ -315,5 +462,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { engine.stopped = true; pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

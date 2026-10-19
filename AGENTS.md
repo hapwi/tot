@@ -12,6 +12,9 @@ Read `README.md` and `docs/product-brief.md` for the agreed product direction. T
 - Run the smallest check needed to diagnose a reported failure, satisfy an explicit acceptance criterion, or meet an applicable repository requirement. Otherwise omit tests, builds, linters, and type checks unless requested.
 - Inspect only the affected UI when browser inspection is requested or needed to assess visual behavior.
 - Keep updates and final responses concise. State what changed, which checks ran, and any unresolved limitation. Never claim verification that was not performed.
+- Work on branches in the normal `/home/hapwi/github/tot` checkout. Do not create worktrees unless the user explicitly requests one. With concurrent writers, assign disjoint files and do not switch branches, reset, stash, commit, build or install until all writers release the shared root.
+- Update `CHANGELOG.md` for user-visible changes. Keep unapproved work under Unreleased; record release dates, versions and commits only from verified release evidence.
+- All future Tot releases default to `BASE-alpha.N` until the user changes this policy. Follow [the release policy](docs/release-policy.md) for version selection, metadata and delivery evidence. Local preparation is not shipment.
 
 ## Authority
 

@@ -5,10 +5,47 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Type tokens. Work-area and chrome text uses text-ui; chat prose uses text-body. */
+@theme {
+  --text-ui-2xs: 0.6875rem;
+  --text-ui-2xs--line-height: 1rem;
+  --text-ui-xs: 0.75rem;
+  --text-ui-xs--line-height: 1rem;
+  --text-ui: 0.8125rem;
+  --text-ui--line-height: 1.25rem;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.5rem;
+}
+
+/* One keyboard focus ring for every control; the inset form is for rows inside a scrolling list. */
+@utility focus-ring {
+  outline: none;
+  &:focus-visible { @apply ring-2 ring-ring/60; }
+}
+@utility focus-ring-inset {
+  outline: none;
+  &:focus-visible { @apply ring-2 ring-inset ring-ring/60; }
+}
+
 /* T3 ComposerSurface/ChatComposer proportions (MIT, vendor/t3/LICENSE).
    Opaque surfaces intentionally replace native glass: images/text outside the rounded
    silhouette must never be covered by a rectangular blur or fade. */
-.tot-composer-shell { --tot-composer-surface: var(--card); }
+.tot-composer-dock {
+  /* Include the dock's safe-area padding in its limit when the visual viewport shrinks. */
+  max-height: calc(100% - var(--tot-header-reserve) - var(--tot-safe-top));
+}
+.tot-composer-shell {
+  --tot-composer-surface: var(--card);
+  /* The whole dock (questions, notices, agent bar, composer) stays below the floating header. Panels
+     above the composer shrink and scroll inside themselves; the composer never gives up height. */
+  max-height: calc(var(--tot-viewport-height, 100dvh) - var(--tot-header-reserve) - var(--tot-safe-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+.tot-agent-dot[data-motion="on"] { animation: tot-agent-pulse 2s ease-in-out infinite; }
+@keyframes tot-agent-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .tot-agent-dot[data-motion="on"] { animation: none; } }
 .tot-composer-form { position: relative; }
 .tot-composer-main[data-slot="input-group"] {
   background: var(--tot-composer-surface);
@@ -20,7 +57,6 @@
 .tot-composer-models [aria-label="Composer settings"] { height: 1.75rem; width: 1.75rem; }
 /* Rest and active geometry switch in one layout, as in T3: animating min-height resized the
    overlay every frame, and each frame re-rendered the shell to move the timeline inset. */
-.tot-composer-form[data-compact="true"] .tot-composer-editor { min-height: 2.5rem; padding-top: 0.75rem; padding-bottom: 0.25rem; }
 
 @theme inline {
     --font-heading: var(--font-sans);
@@ -81,6 +117,7 @@
     --muted: #eef2f7;
     --muted-foreground: #66738a;
     --accent: #eaeff7;
+    --message-surface: var(--accent);
     --accent-foreground: #1d2840;
     --destructive: oklch(0.577 0.245 27.325);
     --border: #e2e7f0;
@@ -166,6 +203,8 @@
   :root {
     --tot-safe-top: max(0px, calc(env(safe-area-inset-top, 0px) - var(--tot-viewport-top, 0px)));
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
+    /* Room the floating header keeps at the top of the viewport. */
+    --tot-header-reserve: 4.75rem;
   }
   :root[data-keyboard] { --tot-safe-bottom: 0px; }
 }
@@ -207,27 +246,6 @@
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
   .tot-conversation-start { height: calc(7rem + var(--tot-safe-top)); }
-  .tot-response-action { opacity: 1; }
-  /* Reply affordances reveal by opacity only, so hovering never reflows the reading column. */
-  @media (hover: hover) and (pointer: fine) {
-    .tot-response-action, .tot-update-action { transition: opacity 120ms ease; }
-    .tot-response-action { opacity: 0; }
-    .tot-response:hover .tot-response-action,
-    .tot-response:focus-within .tot-response-action { opacity: 1; }
-    .tot-update-action { opacity: 0; }
-    .tot-response-update:hover .tot-update-action,
-    .tot-response-update:focus-within .tot-update-action { opacity: 1; }
-  }
-  @media (prefers-reduced-motion: reduce) { .tot-response-action, .tot-update-action { transition: none; } }
-  /* With a fine pointer and room beside the bounded reading column, the exact-update reply sits
-     next to its update as an icon instead of reserving a row under every update. */
-  .tot-response { container-type: inline-size; }
-  @media (hover: hover) and (pointer: fine) {
-    @container (min-width: 44rem) {
-      .tot-update-action-aside { position: absolute; left: 100%; bottom: 0; margin: 0 0 0 0.375rem; min-height: 1.75rem; padding-inline: 0.375rem; }
-      .tot-update-action-aside .tot-update-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    }
-  }
   /* The chat's working line appears with the header companion's dots (same .15s delay) and stays
      still whenever companion motion is off or reduced motion is requested. */
   .tot-working-text { color: var(--muted-foreground); }
@@ -351,6 +369,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tot-companion * { animation: none !important; transition: none !important; }
+}
+
+/* Radix supplies the collision/keyboard-aware available space; one phone picker scrolls
+   within it rather than opening a second pane outside the screen. */
+.tot-add-picker {
+  width: min(22rem, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem));
+  max-width: var(--radix-popover-content-available-width);
+  max-height: min(var(--radix-popover-content-available-height), calc(var(--tot-viewport-height, 100dvh) - var(--tot-safe-top) - var(--tot-safe-bottom) - 1rem));
 }
 
 /* Workbench: the work area beside (or over) the conversation. */

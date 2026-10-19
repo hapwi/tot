@@ -1,8 +1,13 @@
 import { machineStorageKey } from '@/lib/machines'
+import { chatSubmissionAcknowledged } from '@/lib/chat-activity'
+import { probe } from '@/lib/profile-probe'
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from 'lucide-react'
 
-import { post, type ReplyScope, type Agent, type Photo, type TotState, type Work } from '@/lib/api'
+import { post, type ReplyScope, type Photo } from '@/lib/api'
+import { useComposerGate, useMeta, useStoreSelector } from '@/state/selectors'
+import { useTotStore } from '@/state/tot-store'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import { cn } from '@/lib/utils'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group'
 import { Spinner } from '@/components/ui/spinner'
@@ -24,16 +29,10 @@ const controlButton = 'size-8 rounded-full text-muted-foreground hover:text-fore
 const MAX_DRAFT = 30000
 const MAX_FILE_BYTES = 50 * 1024 * 1024
 const macPlatform = typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform)
-type PasteNotice = { id: string; name: string; sizeBytes: number; text: string; inline: boolean }
 const isDraftImage = (item: DraftPhoto) => item.photo ? item.photo.type !== 'file' : (item.file?.type ?? '').startsWith('image/')
 
 type ComposerProps = {
-  state: TotState
   name: string
-  activeWork: Work | undefined
-  runningAgent?: Agent
-  /** Why sending is unavailable (setup incomplete), or null when ready. */
-  blocked: string | null
   onError: (message: string) => void
   onSent: () => void
   sendMessage: (draft: OutgoingDraft, onStaged: (entry: OutgoingMessage) => void) => Promise<void>
@@ -46,37 +45,34 @@ type ComposerProps = {
   attachRef?: RefObject<((files: File[]) => void) | null>
 }
 
-export type ReplyTarget = { id: string; text: string; kind?: 'message' | 'group'; workId?: string }
+export type ReplyTarget = { id: string; text: string; kind?: 'message' | 'group'; workId?: string; goalWorkId?: string }
 
 function readRequestSnapshot(key: string): OutgoingMessage | null {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') } catch { return null }
 }
 
 function replyScopeFor(replyTo?: ReplyTarget | null): ReplyScope | null {
-  if (!replyTo) return null
+  if (!replyTo || replyTo.goalWorkId) return null
   if (replyTo.kind === 'group' && replyTo.workId) return { kind: 'group', messageId: replyTo.id, workId: replyTo.workId }
   return { kind: 'message', messageId: replyTo.id }
 }
 
-function composerGates(draft: string, photos: DraftPhoto[], readingFiles: number, blocked: string | null, sending: boolean, activeWork: Work | undefined, runningAgent?: Agent) {
+function composerGates(draft: string, photos: DraftPhoto[], readingFiles: number, blocked: string | null, sending: boolean, hasRun: boolean) {
   const uploading = readingFiles > 0 || photos.some(item => item.uploading)
   const totalPhotoBytes = photos.reduce((total, item) => total + (item.photo?.type === 'file' ? 0 : item.photo?.sizeBytes ?? 0), 0)
   const overBudget = totalPhotoBytes > MAX_TOTAL_PHOTO_BYTES
   const canSend = !overBudget && !blocked && !sending && !readingFiles && photos.every(item => item.photo) && (draft.trim().length > 0 || photos.length > 0)
-  const stopAction = !sending && !draft.length && !photos.length && !readingFiles && Boolean(activeWork?.run_id || runningAgent?.runId)
+  const stopAction = !sending && !draft.length && !photos.length && !readingFiles && hasRun
   return { uploading, overBudget, canSend, stopAction }
 }
 
-function composerCompact(focused: boolean, draft: string, photos: DraftPhoto[], replyTo?: ReplyTarget | null) {
-  return !focused && !draft.length && !photos.length && !replyTo
-}
 
 function composerPlaceholder(blocked: string | null, name: string) {
   return blocked ?? `Message ${name}…`
 }
 
-function composerLock(activeWork: Work | undefined) {
-  return activeWork ? 'Finish or reconcile the current work before changing the model.' : null
+function composerLock(hasActiveWork: boolean) {
+  return hasActiveWork ? 'Finish or reconcile the current work before changing the model.' : null
 }
 
 function composerNotice(overBudget: boolean) {
@@ -90,7 +86,7 @@ function ComposerReply({ replyTo, name, sending, onClear }: { replyTo?: ReplyTar
     <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-2.5 pb-0">
       <div className="flex w-full min-w-0 items-center gap-2 rounded-lg bg-muted/60 py-1 pr-1 pl-2.5 text-xs font-normal">
         <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="shrink-0 text-muted-foreground">Replying to {whole ? `${name}’s whole response` : `${name}’s update`}</span>
+        <span className="shrink-0 text-muted-foreground">{replyTo.goalWorkId ? 'Refining goal' : `Replying to ${whole ? `${name}’s whole response` : `${name}’s update`}`}</span>
         <span className="min-w-0 flex-1 truncate text-foreground/80" title={replyTo.text}>{replyTo.text}</span>
         <InputGroupButton size="icon-xs" className="shrink-0 rounded-md text-muted-foreground" aria-label="Cancel reply" disabled={sending} onClick={onClear}>
           <XIcon />
@@ -120,30 +116,16 @@ function ComposerAttachments({ photos, sending, onRemove, onRetry, onOpen }: { p
   )
 }
 
-/** Follows a large paste, as T3's toast does, with the inline choice as a control rather than only a shortcut. */
-function ComposerPasteNotice({ notice, onInline, onDismiss }: { notice: PasteNotice | null; onInline: () => void; onDismiss: () => void }) {
-  if (!notice) return null
-  const size = notice.sizeBytes < 1024 * 1024 ? `${Math.max(1, Math.round(notice.sizeBytes / 1024))} KB` : `${(notice.sizeBytes / 1024 / 1024).toFixed(1)} MB`
-  return (
-    <div role="status" className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-1 text-xs text-muted-foreground">
-      <span className="min-w-0">Large paste attached as {notice.name} ({size}).</span>
-      {notice.inline
-        ? <button type="button" onClick={onInline} className="rounded-sm font-medium text-foreground underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/60">Keep as text</button>
-        : <span>It is longer than a message can hold, so it stays attached.</span>}
-      <span className="max-sm:hidden">{notice.inline ? `Or paste with ${macPlatform ? '⌘⇧V' : 'Ctrl+Shift+V'} next time.` : null}</span>
-      <button type="button" onClick={onDismiss} aria-label="Dismiss" className="ml-auto flex size-6 items-center justify-center rounded-md outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"><XIcon className="size-3.5" /></button>
-    </div>
-  )
-}
-
 function ComposerNotice({ notice, overBudget }: { notice: string | null; overBudget: boolean }) {
   if (!notice) return null
   const alert = overBudget ? 'alert' : 'status'
   return <p id="composer-notice" role={alert} className={cn('w-full px-4 pt-1 text-xs', overBudget ? 'text-destructive' : 'text-muted-foreground')}>{notice}</p>
 }
 
-function ComposerSendButton({ stopAction, stopping, sending, canSend, onStop, label }: { stopAction: boolean; stopping: boolean; sending: boolean; canSend: boolean; onStop: () => void; label: string }) {
+function ComposerSendButton({ stopAction, stopping, sending, starting, canSend, onStop, label }: { stopAction: boolean; stopping: boolean; sending: boolean; starting: boolean; canSend: boolean; onStop: () => void; label: string }) {
+  const startingEmpty = starting && !stopAction && !canSend
   const pending = sending || stopping
+  const actionLabel = stopping ? 'Stopping current work' : startingEmpty ? 'Starting response' : label
   const tone = stopAction ? 'bg-foreground text-background hover:bg-foreground/85' : 'disabled:bg-muted disabled:text-muted-foreground/70'
   return (
     <InputGroupButton
@@ -155,24 +137,24 @@ function ComposerSendButton({ stopAction, stopping, sending, canSend, onStop, la
       disabled={stopAction ? stopping : !canSend}
       onClick={stopAction ? onStop : undefined}
       onPointerDown={preserveEditorFocus}
-      aria-label={stopping ? 'Stopping current work' : label}
+      aria-label={actionLabel}
       aria-busy={pending}
-      title={label}
+      title={actionLabel}
     >
       {pending ? <Spinner /> : stopAction ? <SquareIcon className="size-3! fill-current" /> : <ArrowUpIcon strokeWidth={2.25} />}
     </InputGroupButton>
   )
 }
 
-function ComposerToolbar({ state, locked, activeWork, onError, onSent, uploading, blocked, sending, onAttach, stopAction, stopping, canSend, onStop, label, editorRef }: {
-  state: TotState
+function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blocked, sending, starting, onAttach, stopAction, stopping, canSend, onStop, label, editorRef }: {
   locked: string | null
-  activeWork: Work | undefined
+  canReconcile: boolean
   onError: (message: string) => void
   onSent: () => void
   uploading: boolean
   blocked: string | null
   sending: boolean
+  starting: boolean
   onAttach: () => void
   stopAction: boolean
   stopping: boolean
@@ -181,7 +163,10 @@ function ComposerToolbar({ state, locked, activeWork, onError, onSent, uploading
   label: string
   editorRef: RefObject<HTMLTextAreaElement | null>
 }) {
-  const reconcile = Boolean(activeWork) || state.work.some((work) => work.error && !work.result)
+  const meta = useMeta()
+  const selection = meta.selection
+  const coordinator = meta.coordinator?.backend === 'tot-provider' ? meta.coordinator : null
+  const coordinatorModel = coordinator?.catalog?.models.find(model => model.id === coordinator.selection?.modelId)
   return (
     <InputGroupAddon
       align="block-end"
@@ -189,11 +174,15 @@ function ComposerToolbar({ state, locked, activeWork, onError, onSent, uploading
       onClick={event => { if (!(event.target as HTMLElement).closest('button, [role=dialog]')) editorRef.current?.focus() }}
     >
       <div data-slot="composer-model-strip" className="tot-composer-models flex min-w-0 flex-1 items-center gap-1">
-        {state.selection && (
-          <ModelPicker state={state} onError={onError} onChanged={onSent} locked={locked}
+        {coordinator ? (
+          <span className="truncate px-1.5 text-xs text-muted-foreground" title="Tot's current conversation model. Coordinator settings preserve its session and access policy.">
+            {coordinatorModel?.label ?? coordinator.selection?.modelId ?? 'Tot chat'}
+          </span>
+        ) : selection && (
+          <ModelPicker onError={onError} onChanged={onSent} locked={locked}
             className="h-7 max-w-[11rem] rounded-md border-transparent bg-transparent px-1.5 text-xs font-normal text-muted-foreground shadow-none hover:bg-muted hover:text-foreground sm:max-w-56 [&>svg:last-child]:size-3" />
         )}
-        <ComposerSettings state={state} locked={locked} canReconcile={reconcile} onError={onError} onChanged={onSent} />
+        <ComposerSettings locked={locked} canReconcile={canReconcile} onError={onError} onChanged={onSent} />
       </div>
       <div className="tot-composer-actions ml-auto flex shrink-0 items-center gap-2">
         <Tooltip>
@@ -204,16 +193,22 @@ function ComposerToolbar({ state, locked, activeWork, onError, onSent, uploading
           </TooltipTrigger>
           <TooltipContent>Attach photos or files</TooltipContent>
         </Tooltip>
-        <ComposerSendButton stopAction={stopAction} stopping={stopping} sending={sending} canSend={canSend} onStop={onStop} label={label} />
+        <ComposerSendButton stopAction={stopAction} stopping={stopping} sending={sending} starting={starting} canSend={canSend} onStop={onStop} label={label} />
       </div>
     </InputGroupAddon>
   )
 }
 
 export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
-  { state, name, activeWork, runningAgent, blocked, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef },
+  { name, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef },
   forwardedRef,
 ) {
+  probe('Composer', 'composer')
+  const store = useTotStore()
+  const gate = useComposerGate()
+  const { blocked } = gate
+  const modelIdRef = useRef(gate.modelId)
+  useEffect(() => { modelIdRef.current = gate.modelId }, [gate.modelId])
   const ref = useRef<HTMLTextAreaElement>(null)
   useImperativeHandle(forwardedRef, () => ref.current!, [])
   const DRAFT_KEY = machineStorageKey('tot:draft')
@@ -222,9 +217,9 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const PHOTOS_KEY = machineStorageKey('tot:draftPhotos')
   const REQUEST_SNAPSHOT_KEY = machineStorageKey('tot:requestSnapshot')
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '')
-  const [focused, setFocused] = useState(false)
-  const [sending, setSending] = useState(false)
-  const submitting = useRef(false)
+  const [dispatchId, setDispatchId] = useState<string | null>(null)
+  const sending = useStoreSelector(state => dispatchId !== null && !chatSubmissionAcknowledged(dispatchId, state.work, state.echoes, state.thread))
+  const submitting = useRef<string | boolean>(false)
   const stopPending = useRef(false)
   const [submission] = useState(() => ({ current: readRequestSnapshot(REQUEST_SNAPSHOT_KEY) }))
   const [stopping, setStopping] = useState(false)
@@ -237,9 +232,8 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const [dragging, setDragging] = useState(false)
   // T3 arms the paste-as-text shortcut for one second; the paste that follows stays inline.
   const pasteAsTextUntil = useRef(0)
-  const [pasteNotice, setPasteNotice] = useState<PasteNotice | null>(null)
   const [viewing, setViewing] = useState<DraftPhoto | null>(null)
-  const { uploading, overBudget, canSend, stopAction } = composerGates(draft, photos, readingFiles, blocked, sending, activeWork, runningAgent)
+  const { uploading, overBudget, canSend, stopAction } = composerGates(draft, photos, readingFiles, blocked, sending, Boolean(gate.activeRunId || gate.agentRunId))
   function setAttachments(next: DraftPhoto[]) {
     photoRef.current = next
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
@@ -269,7 +263,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           let prepared = current.prepared ?? current.file!
           if (!current.prepared && current.file!.type.startsWith('image/')) {
             // eslint-disable-next-line react-doctor/async-await-in-loop -- photos share one attachment list and each image is prepared before the next upload starts
-            prepared = await prepareImage(current.file!, state.selection?.modelId)
+            prepared = await prepareImage(current.file!, modelIdRef.current)
           }
           if (!photoRef.current.some(item => item.id === current.id)) continue
           setAttachments(photoRef.current.map(item => item.id === current.id ? { ...item, prepared, phase: 'Uploading…', progress: 0 } : item))
@@ -326,40 +320,45 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       onError(photoRef.current.length >= MAX_PHOTO_COUNT ? `T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message. Remove one, then paste again.` : 'Pasted text is too large to attach. Your clipboard is unchanged; save a smaller excerpt as a file.')
       return true
     }
-    const id = crypto.randomUUID()
-    setAttachments([...photoRef.current, { id, name: file.name, url: '', file }])
-    setPasteNotice({ id, name: file.name, sizeBytes: file.size, text, inline: !wouldExceedInputLimit })
+    setAttachments([...photoRef.current, { id: crypto.randomUUID(), name: file.name, url: '', file }])
     void uploadPending()
     return true
   }
-  function keepPasteInline() {
-    const notice = pasteNotice
-    const input = ref.current
-    if (!notice || !input) return
-    const start = input.selectionStart, end = input.selectionEnd
-    if (wouldTextPasteExceedLimit({ valueLength: draft.length, selection: { start, end }, textLength: notice.text.length, maxLength: MAX_DRAFT })) {
-      setPasteNotice({ ...notice, inline: false })
-      return
-    }
-    removePhoto(notice.id)
-    setPasteNotice(null)
-    update(draft.slice(0, start) + notice.text + draft.slice(end))
-    input.focus()
-    requestAnimationFrame(() => input.setSelectionRange(start + notice.text.length, start + notice.text.length))
-  }
-  // The notice belongs to one staged file; it goes when that file does.
-  if (pasteNotice && !photos.some(item => item.id === pasteNotice.id)) setPasteNotice(null)
 
   if (attachRef) attachRef.current = files => void attach(files)
+
+  // The draft is durable on the same key as before, but written when typing pauses, on blur, on
+  // hide and on unmount rather than on every keystroke. Clearing writes at once.
+  const pendingDraft = useRef<string | null>(null)
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const flushDraft = useStableCallback(() => {
+    clearTimeout(draftTimer.current)
+    const value = pendingDraft.current
+    if (value === null) return
+    pendingDraft.current = null
+    if (value) localStorage.setItem(DRAFT_KEY, value)
+    else localStorage.removeItem(DRAFT_KEY)
+  })
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === 'hidden') flushDraft() }
+    window.addEventListener('pagehide', flushDraft)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      window.removeEventListener('pagehide', flushDraft)
+      document.removeEventListener('visibilitychange', onHide)
+      flushDraft()
+    }
+  }, [flushDraft])
 
   function update(value: string) {
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the text draft clears only after the sent message is confirmed in the transcript
     setDraft(value)
-    if (value) localStorage.setItem(DRAFT_KEY, value)
-    else localStorage.removeItem(DRAFT_KEY)
+    pendingDraft.current = value
+    if (!value) { flushDraft(); return }
+    clearTimeout(draftTimer.current)
+    draftTimer.current = setTimeout(flushDraft, 250)
   }
 
-  const compact = composerCompact(focused, draft, photos, replyTo)
   // Without field-sizing support a textarea stays one row; size it to its content within the CSS bounds.
   useLayoutEffect(() => {
     const input = ref.current
@@ -379,13 +378,19 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     })
     observer.observe(input)
     return () => observer.disconnect()
-  }, [draft, compact])
+  }, [draft])
 
   const clearReplyRef = useRef(onClearReply)
   useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
-  useEffect(() => {
+  // Ordinary threads use T3's composer without Tot's old per-update reply mode.
+  useEffect(() => { if (replyTo && !replyTo.goalWorkId) clearReplyRef.current?.() }, [replyTo])
+  const confirmSubmission = useStableCallback(() => {
+    const { messages, echoes, work, thread } = store.getState()
+    if (typeof submitting.current === 'string' && chatSubmissionAcknowledged(submitting.current, work, echoes, thread)) submitting.current = false
     const entry = submission.current
-    if (!entry || !state.messages.some(message => message.localDelivery !== 'sending' && message.localDelivery !== 'unconfirmed' && matchesOutgoingMessage(entry, message))) return
+    if (!entry) return
+    const confirmed = (message: (typeof messages)[number]) => message.localDelivery !== 'sending' && message.localDelivery !== 'unconfirmed' && matchesOutgoingMessage(entry, message)
+    if (!messages.some(confirmed) && !echoes.some(confirmed)) return
     submission.current = null
     if (localStorage.getItem(REQUEST_KEY) === entry.id) {
       localStorage.removeItem(REQUEST_KEY)
@@ -393,21 +398,27 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       localStorage.removeItem(REQUEST_SNAPSHOT_KEY)
     }
     const scope = replyScopeFor(replyTo)
-    if (photos.every(item => item.photo) && outgoingFingerprint({ text: draft, photos: photos.map(item => item.photo!), replyTo: scope }) === outgoingFingerprint(entry)) {
+    if (photos.every(item => item.photo) && outgoingFingerprint({ text: draft, photos: photos.map(item => item.photo!), replyTo: scope, goalWorkId: replyTo?.goalWorkId }) === outgoingFingerprint(entry)) {
       clearReplyRef.current?.()
       update('')
       setAttachments([])
     }
-  }, [state.messages, draft, photos, replyTo, submission])
+  })
+  // Checked when the transcript changes and when the draft, files or reply target do.
+  useEffect(() => store.subscribe(confirmSubmission), [store, confirmSubmission])
+  useEffect(() => { confirmSubmission() }, [draft, photos, replyTo, confirmSubmission])
 
   async function submit(event?: FormEvent) {
     event?.preventDefault()
     if (!canSend || submitting.current) return
     submitting.current = true
-    setSending(true)
+    let sentId: string | null = null
     try {
-      await sendMessage({ text: draft, photos: photos.map(item => item.photo!), replyTo: replyScopeFor(replyTo) }, entry => {
+      await sendMessage({ text: draft, photos: photos.map(item => item.photo!), replyTo: replyScopeFor(replyTo), goalWorkId: replyTo?.goalWorkId }, entry => {
         submission.current = entry
+        sentId = entry.id
+        submitting.current = entry.id
+        setDispatchId(entry.id)
         localStorage.setItem(REQUEST_KEY, entry.id)
         localStorage.setItem(REQUEST_REPLY_KEY, JSON.stringify(entry.replyTo))
         localStorage.setItem(REQUEST_SNAPSHOT_KEY, JSON.stringify(entry))
@@ -418,20 +429,20 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       })
       onSent()
     } catch (e) {
+      setDispatchId(current => current === sentId ? null : current)
       onError(e instanceof Error ? e.message : 'The message was not sent.')
     } finally {
-      setSending(false)
-      submitting.current = false
+      if (submitting.current === true || submitting.current === sentId) submitting.current = false
     }
   }
 
   async function stop() {
-    if ((!activeWork?.run_id && !runningAgent?.runId) || stopPending.current) return
+    if ((!gate.activeRunId && !gate.agentRunId) || stopPending.current) return
     stopPending.current = true
     setStopping(true)
     try {
-      if (activeWork?.run_id) await confirmedStop('/api/interrupt', { workId: activeWork.id, runId: activeWork.run_id })
-      else await confirmedStop('/api/agent/stop', { threadId: runningAgent!.threadId, runId: runningAgent!.runId! })
+      if (gate.activeRunId) await confirmedStop('/api/interrupt', { workId: gate.activeWorkId!, runId: gate.activeRunId })
+      else await confirmedStop('/api/agent/stop', { threadId: gate.agentThreadId!, runId: gate.agentRunId! })
       onSent()
     } catch (e) {
       onError(e instanceof Error ? e.message : 'The work was not stopped.')
@@ -449,7 +460,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     }
   }
 
-  const locked = composerLock(activeWork)
+  const locked = composerLock(gate.modelLocked || sending)
   const placeholder = composerPlaceholder(blocked, name)
   const notice = composerNotice(overBudget)
   const retry = (id: string) => { setAttachments(photoRef.current.map(item => item.id === id ? { ...item, error: undefined } : item)); void uploadPending() }
@@ -460,20 +471,9 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   return (
     <form
       data-chat-composer-form
-      data-compact={compact}
       className="tot-composer-form pointer-events-auto"
-      onFocusCapture={() => setFocused(true)}
-      onBlurCapture={event => {
-        const form = event.currentTarget
-        requestAnimationFrame(() => {
-          const target = document.activeElement
-          // Switching windows or apps is not a click-away; focus returns to the editor.
-          if (!document.hasFocus()) return
-          if (!form.contains(target) && !(target instanceof Element && target.closest('[role=dialog], [role=menu], [role=listbox]'))) setFocused(false)
-        })
-      }}
-      // Pressing the composer's own padding or toolbar gaps keeps the editor's focus, so a held
-      // pointer cannot collapse the composer and move the target before release.
+      onBlurCapture={flushDraft}
+      // Pressing toolbar gaps keeps the editor focused.
       onMouseDown={event => {
         if (event.button === 0 && !(event.target as Element).closest('textarea, input, button, a, [tabindex], [role=button], [role=combobox], [role=menuitem], [role=option]')) event.preventDefault()
       }}
@@ -496,7 +496,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           'has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card data-dragging:border-primary/60! data-dragging:bg-accent/40',
         )}
       >
-        <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+        {replyTo?.goalWorkId && <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />}
         <ComposerAttachments photos={photos} sending={sending} onRemove={removePhoto} onRetry={retry} onOpen={setViewing} />
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}
@@ -531,11 +531,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           placeholder={placeholder}
           maxLength={MAX_DRAFT}
           rows={1}
-          className="tot-composer-editor max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-[min(4.875rem,calc(var(--tot-viewport-height,100dvh)*0.16))] px-4 pt-4 pb-2 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
+          className="tot-composer-editor max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
         />
-        <ComposerPasteNotice notice={pasteNotice} onInline={keepPasteInline} onDismiss={() => setPasteNotice(null)} />
         <ComposerNotice notice={notice} overBudget={overBudget} />
-        <ComposerToolbar state={state} locked={locked} activeWork={activeWork} onError={onError} onSent={onSent} uploading={uploading} blocked={blocked} sending={sending} onAttach={() => fileInput.current?.click()} stopAction={stopAction} stopping={stopping} canSend={canSend} onStop={() => void stop()} label={primaryLabel} editorRef={ref} />
+        <ComposerToolbar locked={locked} canReconcile={gate.reconcile} onError={onError} onSent={onSent} uploading={uploading} blocked={blocked} sending={sending} starting={gate.starting} onAttach={() => fileInput.current?.click()} stopAction={stopAction} stopping={stopping} canSend={canSend} onStop={() => void stop()} label={primaryLabel} editorRef={ref} />
       </InputGroup>
       <PastedTextViewer item={viewing} onOpenChange={open => { if (!open) setViewing(null) }} />
     </form>

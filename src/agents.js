@@ -1,15 +1,20 @@
 import { orderAgents } from './agent-order.ts';
 const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 
-export async function agents(t3, store) {
-  const projects = []; let cursor = 0;
-  do {
+export async function agents(t3, store, pendingInputs = []) {
+  const environmentId = t3.connection()?.environmentId ?? null;
+  const discovery = store.get('discovery');
+  const fresh = discovery?.environmentId === environmentId && Date.now() - Date.parse(discovery.checkedAt ?? '') < 60000;
+  const projects = fresh ? [...discovery.projects] : []; let cursor = 0;
+  while (!fresh) {
     const page = await t3.call('t3_project_list', { limit: 100, cursor });
     projects.push(...page.projects); cursor = page.nextCursor;
-  } while (cursor != null);
+    if (cursor == null) break;
+  }
   const coordinators = new Set(store.all('coordinators').map(c => c.thread_id).filter(Boolean));
   const rows = []; const errors = [];
   const providers = store.get('discovery')?.providers ?? [];
+  const questionThreads = new Set(pendingInputs.filter(input => input.status === 'pending').map(input => input.threadId));
   for (let index = 0; index < projects.length; index += 4) {
     await Promise.all(projects.slice(index, index + 4).map(async project => {
       try {
@@ -29,6 +34,15 @@ export async function agents(t3, store) {
     for (const row of rows) if (owned.has(row.parentThreadId) && !owned.has(row.threadId)) { owned.add(row.threadId); changed = true; }
     if (!changed) break;
   }
+  const latestByProject = new Map();
+  for (const row of rows) {
+    if (coordinators.has(row.threadId) || (!row.latestRunId && !row.itemCount)) continue;
+    const at = Date.parse(row.updatedAt ?? '');
+    if (!Number.isFinite(at)) continue;
+    const previous = latestByProject.get(row.projectId);
+    if (!previous || at > Date.parse(previous)) latestByProject.set(row.projectId, row.updatedAt);
+  }
+  const projectActivity = { environmentId, latestByProject: Object.fromEntries(latestByProject) };
   const activeRows = rows.filter(row => !coordinators.has(row.threadId) && running.has(row.status));
   // Thread timestamps change with every event. Read the run identity for an honest elapsed timer.
   for (let index = 0; index < activeRows.length; index += 4) {
@@ -67,7 +81,7 @@ export async function agents(t3, store) {
     }));
     for (const saved of batch) if (saved) paused.push(saved);
   }
-  return { checkedAt: new Date().toISOString(), errors, paused,
+  return { checkedAt: new Date().toISOString(), errors, paused, projectActivity,
     agents: orderAgents(activeRows.filter(row => running.has(row.status)).map(row => ({
       threadId: row.threadId, title: row.title, projectId: row.projectId, projectTitle: row.projectTitle,
       providerInstanceId: row.providerInstanceId, driverKind: providers.find(p => p.providerInstanceId === row.providerInstanceId)?.driverKind,
@@ -75,6 +89,7 @@ export async function agents(t3, store) {
       role: typeof row.role === 'string' ? row.role : null,
       startedAt: row.startedAt, requestedAt: row.requestedAt, runId: row.runId,
       ownedByTot: owned.has(row.threadId),
+      attention: questionThreads.has(row.threadId) ? 'question' : null,
     }))) };
 }
 

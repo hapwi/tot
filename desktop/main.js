@@ -1,22 +1,29 @@
-import { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog } from 'electron';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, shell, dialog, Menu } from 'electron';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mkdirSync } from 'node:fs';
 import { capturePage } from './capture.js';
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from './guards.js';
 import { serviceConnection } from './service-startup.js';
+import { savedConnection, chooseConnection } from './connection.js';
 
 const directory = dirname(fileURLToPath(import.meta.url));
-const origin = serviceOrigin(process.env.TOT_DESKTOP_SERVICE ?? 'http://127.0.0.1:4317');
+let origin;
 app.setName('Tot');
 if (process.platform === 'linux') app.setDesktopName('tot-desktop.desktop');
-app.setPath('userData', join(app.getPath('appData'), 'tot-desktop'));
+const userData = join(app.getPath('appData'), 'tot-desktop');
+mkdirSync(userData, { recursive: true, mode: 0o700 });
+app.setPath('userData', userData);
 const locked = app.requestSingleInstanceLock();
 let window;
 const tabs = new Map();
 let activeTabId = null;
 let nextTabId = 0;
-const snapshot = () => ({ platform: process.platform, nativePreview: true, automation: 'manual', tabs: [...tabs.values()].map(tab => ({ ...tab.state })), activeTabId });
-const emit = () => { if (window && !window.isDestroyed()) window.webContents.send('tot:desktop-state', snapshot()); };
+let revision = 1;
+let previewHost = null;
+const capabilities = ['stop', 'hardReload', 'devtools', 'zoom', 'colorScheme', 'clearData', 'setProject', 'capture', 'openExternal', 'idempotentCreate'];
+const snapshot = () => ({ version: 2, revision, maxTabs: 8, capabilities, previewHost, platform: process.platform, nativePreview: true, automation: 'manual', tabs: [...tabs.values()].map(tab => ({ ...tab.state })), activeTabId });
+const emit = () => { revision++; if (window && !window.isDestroyed()) window.webContents.send('tot:desktop-state', snapshot()); };
 const hide = tab => { tab.view.setVisible(false); tab.attached = false; tab.view.webContents.setAudioMuted(true); };
 function current(id) {
   const tab = tabs.get(id);
@@ -31,30 +38,62 @@ function activate(id) {
 function sync(tab) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed()) return;
-  Object.assign(tab.state, { url: wc.getURL() || tab.state.url, title: wc.getTitle() || 'Preview', loading: wc.isLoading(), canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() });
+  Object.assign(tab.state, { url: wc.getURL() || tab.state.url, title: wc.getTitle() || 'Preview', loading: wc.isLoading(), zoomFactor: wc.getZoomFactor(), canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() });
   emit();
 }
 async function navigate(tab, value) {
   const url = browserUrl(value, origin);
-  tab.state.error = null; tab.state.url = url; tab.state.loading = true; emit();
+  tab.state.error = null; tab.state.favicon = null; tab.state.url = url; tab.state.loading = true; emit();
   void tab.view.webContents.loadURL(url).catch(error => { if (!tab.view.webContents.isDestroyed() && error.code !== 'ERR_ABORTED') { tab.state.error = error.message; tab.state.loading = false; emit(); } });
 }
 async function refreshBinding() {
-  const response = await fetch(`${origin}/api/workbench/capabilities`, { signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error('The local Tot service could not verify this project binding.');
+  const response = await fetch(`${origin}/api/workbench/capabilities`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+  if (!response.ok) throw new Error('The selected Tot service could not verify this project binding.');
   const capability = await response.json();
+  previewHost = capability.instanceId && capability.environmentId ? { instanceId: capability.instanceId, environmentId: capability.environmentId, locality: process.platform === 'linux' && origin.startsWith('http:') ? 'service-host' : 'remote' } : null;
   for (const tab of tabs.values()) if (tab.environmentId !== capability.environmentId || !capability.authorizedProjectIds?.includes(tab.state.projectId)) tab.state.projectId = null;
   return capability;
 }
-async function create(input) {
+const previewReceipts = new Map();
+const userCreations = new Map();
+async function create(input = {}) {
+  if (input.creationKey != null) {
+    if (input.origin && input.origin !== 'user' || typeof input.creationKey !== 'string' || !/^[a-zA-Z0-9:-]{16,240}$/.test(input.creationKey)) throw new Error('Invalid user preview creation identity.');
+    let saved = userCreations.get(input.creationKey);
+    if (saved && (saved.url !== input.url || saved.projectId !== input.projectId)) throw new Error('This browser opening already has a different project or address.');
+    if (!saved) {
+      if (userCreations.size >= 1024) throw new Error('Restart Tot normally before opening more browser tabs.');
+      saved = { url: input.url, projectId: input.projectId, promise: createTab(input) };
+      userCreations.set(input.creationKey, saved);
+    }
+    await saved.promise;
+    if (![...tabs.values()].some(tab => tab.state.creationKey === input.creationKey)) throw new Error('This browser opening was already closed. Open a new Browser tab.');
+    return snapshot();
+  }
+  return createTab(input);
+}
+async function createTab(input = {}) {
+  if (input.origin === 'tot') {
+    if (!/^[a-zA-Z0-9-]{16,80}$/.test(input.requestId ?? '')) throw new Error('A stable Tot preview request identity is required.');
+    if (previewReceipts.has(input.requestId)) {
+      const saved = previewReceipts.get(input.requestId);
+      if (saved.url !== input.url || saved.projectId !== input.projectId) throw new Error('This preview request identity has different content.');
+      const existing = [...tabs.values()].find(tab => tab.state.requestId === input.requestId);
+      if (!existing) throw new Error('This requested preview was already closed or its creation is uncertain.');
+      return snapshot();
+    }
+    if (previewReceipts.size >= 256) previewReceipts.delete(previewReceipts.keys().next().value);
+    previewReceipts.set(input.requestId, { url: input.url, projectId: input.projectId });
+  }
   if (tabs.size >= 8) throw new Error('Close a preview tab before opening another (8 maximum).');
-  const url = browserUrl(input?.url, origin);
+  const url = browserUrl(input?.url ?? 'about:blank', origin);
   if (input?.projectId != null && (typeof input.projectId !== 'string' || input.projectId.length > 1000)) throw new Error('Invalid project identity.');
   const binding = input?.projectId ? await refreshBinding() : null;
   if (input?.projectId && !binding?.authorizedProjectIds?.includes(input.projectId)) throw new Error('This project is not authorized by the current Tot connection.');
+  if (tabs.size >= 8) throw new Error('Close a preview tab before opening another (8 maximum).');
   const id = `preview-${++nextTabId}`;
   const view = new WebContentsView({ webPreferences: { partition: 'persist:tot-project-preview', contextIsolation: true, sandbox: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webSecurity: true, allowRunningInsecureContent: false } });
-  const tab = { view, attached: false, environmentId: binding?.environmentId ?? null, state: { id, projectId: input.projectId ?? null, url, title: 'Preview', loading: true, canGoBack: false, canGoForward: false, error: null } };
+  const tab = { view, attached: false, environmentId: binding?.environmentId ?? null, state: { id, projectId: input.projectId ?? null, url, title: 'Preview', loading: true, canGoBack: false, canGoForward: false, error: null, favicon: null, zoomFactor: 1, colorScheme: 'system', origin: ['tot', 'popup'].includes(input.origin) ? input.origin : 'user', requestId: input.origin === 'tot' ? input.requestId ?? null : null, creationKey: input.creationKey ?? null } };
   tabs.set(id, tab);
   view.setBackgroundColor('#202126');
   // Retain the guest's native surface while hidden; reparenting it on each pane
@@ -62,13 +101,15 @@ async function create(input) {
   window.contentView.addChildView(view);
   view.setVisible(false);
   const wc = view.webContents;
+  wc.on('page-favicon-updated', (_event, icons) => { tab.state.favicon = icons.find(value => { try { return ['http:', 'https:', 'data:'].includes(new URL(value).protocol); } catch { return false; } }) ?? null; emit(); });
   for (const event of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) wc.on(event, () => sync(tab));
   wc.on('will-navigate', (event, target) => { try { browserUrl(target, origin); } catch { event.preventDefault(); } });
   wc.on('will-redirect', (event, target) => { try { browserUrl(target, origin); } catch { event.preventDefault(); } });
-  wc.setWindowOpenHandler(({ url: target }) => { try { void create({ url: target, projectId: tab.state.projectId }).catch(() => {}); } catch {} return { action: 'deny' }; });
+  wc.setWindowOpenHandler(({ url: target }) => { try { void create({ url: target, projectId: tab.state.projectId, origin: 'popup' }).catch(() => {}); } catch {} return { action: 'deny' }; });
   wc.on('did-fail-load', (_event, code, description, _url, mainFrame) => { if (mainFrame && code !== -3) { tab.state.error = description; tab.state.loading = false; emit(); } });
   wc.on('render-process-gone', () => { tab.state.error = 'The preview process stopped. Reload this tab.'; tab.state.loading = false; emit(); });
-  activate(id); await navigate(tab, url); return snapshot();
+  if (input.activate !== false) activate(id); else emit();
+  await navigate(tab, url); return snapshot();
 }
 async function command(input) {
   const tab = current(input?.tabId), wc = tab.view.webContents;
@@ -78,6 +119,36 @@ async function command(input) {
     case 'back': if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack(); break;
     case 'forward': if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); break;
     case 'reload': tab.state.error = null; wc.reload(); break;
+    case 'stop': wc.stop(); sync(tab); break;
+    case 'hardReload': tab.state.error = null; wc.reloadIgnoringCache(); break;
+    case 'devtools': wc.openDevTools({ mode: 'detach' }); break;
+    case 'zoom': {
+      const factor = input.factor ?? (input.value === 'in' ? wc.getZoomFactor() * 1.2 : input.value === 'out' ? wc.getZoomFactor() / 1.2 : 1);
+      if (!Number.isFinite(factor) || factor < 0.25 || factor > 3) throw new Error('Zoom must be between 25% and 300%.');
+      wc.setZoomFactor(factor); tab.state.zoomFactor = wc.getZoomFactor(); break;
+    }
+    case 'colorScheme': {
+      if (!['system', 'light', 'dark'].includes(input.value)) throw new Error('Choose system, light or dark.');
+      if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
+      await wc.debugger.sendCommand('Emulation.setEmulatedMedia', { features: input.value === 'system' ? [] : [{ name: 'prefers-color-scheme', value: input.value }] });
+      tab.state.colorScheme = input.value; break;
+    }
+    case 'clearData': {
+      const selected = new URL(browserUrl(wc.getURL(), origin));
+      if (!['http:', 'https:'].includes(selected.protocol) || !['cookies', 'cache'].includes(input.data)) throw new Error('Choose cookies or cache for the active preview site.');
+      if (input.data === 'cache') await wc.session.clearData({ dataTypes: ['cache'], origins: [selected.origin] });
+      else {
+        const cookies = await wc.session.cookies.get({ url: selected.href });
+        for (const cookie of cookies.filter(cookie => cookie.domain.replace(/^\./, '') === selected.hostname)) await wc.session.cookies.remove(`${selected.origin}${cookie.path}`, cookie.name);
+      }
+      break;
+    }
+    case 'setProject': {
+      if (input.projectId == null) { tab.state.projectId = null; tab.environmentId = null; break; }
+      const binding = await refreshBinding();
+      if (typeof input.projectId !== 'string' || !binding.authorizedProjectIds?.includes(input.projectId)) throw new Error('This project is not authorized by the current Tot connection.');
+      tab.state.projectId = input.projectId; tab.environmentId = binding.environmentId; break;
+    }
     case 'close': {
       hide(tab); window.contentView.removeChildView(tab.view); tabs.delete(tab.state.id); wc.close();
       if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
@@ -97,6 +168,13 @@ function bounds(input) {
   tab.view.webContents.setAudioMuted(false);
 }
 async function start() {
+  const changeConnection = async () => {
+    if (await chooseConnection(window, { origin })) { app.relaunch(); app.quit(); }
+  };
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ label: 'Tot', submenu: [{ role: 'about' }, { label: 'Connection…', click: changeConnection }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] }] : [{ label: 'File', submenu: [{ label: 'Connection…', click: changeConnection }, { role: 'quit' }] }]),
+    { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+  ]));
   const browserSession = session.fromPartition('persist:tot-project-preview');
   browserSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   browserSession.setPermissionCheckHandler(() => false);
@@ -107,11 +185,12 @@ async function start() {
     if (new URL(url).origin === origin) return;
     event.preventDefault(); try { void shell.openExternal(browserUrl(url)); } catch {}
   });
+  window.webContents.on('will-redirect', (event, url) => { if (new URL(url).origin !== origin) event.preventDefault(); });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
   ipcMain.handle('tot:desktop', async (event, { action, input } = {}) => {
     trustedSender(event, window.webContents, origin);
     switch (action) {
-      case 'state': await refreshBinding().catch(() => { for (const tab of tabs.values()) tab.state.projectId = null; }); return snapshot();
+      case 'state': await refreshBinding().catch(() => { previewHost = null; for (const tab of tabs.values()) tab.state.projectId = null; }); return snapshot();
       case 'create': return create(input);
       case 'command': return command(input);
       case 'bounds': return bounds(input);
@@ -150,19 +229,20 @@ async function start() {
           return;
         } catch (error) {
           if (desktopWindow.isDestroyed()) return;
-          const { response } = await dialog.showMessageBox(desktopWindow, { type: 'error', title: 'Tot could not connect', message: 'The local Tot service is unavailable.', detail: `${error.message}\n\nRetry after resolving the service or connection problem at ${origin}.`, buttons: ['Retry', 'Close Tot'], defaultId: 0, cancelId: 1 });
+          const { response } = await dialog.showMessageBox(desktopWindow, { type: 'error', title: 'Tot could not connect', message: 'The selected Tot service is unavailable.', detail: `${error.message}\n\nSelected service: ${origin}`, buttons: ['Retry', 'Change connection', 'Close Tot'], defaultId: 0, cancelId: 2 });
+          if (response === 1) { await changeConnection(); if (!desktopWindow.isDestroyed()) continue; return; }
           if (response !== 0) { desktopWindow.close(); return; }
         }
       }
     })().finally(() => { recovery = null; });
     return recovery;
   };
-  desktopWindow.on('closed', () => { clearTimeout(monitor); service.close(); });
+  desktopWindow.on('closed', () => { clearTimeout(monitor);  service.close(); });
   desktopWindow.webContents.on('did-fail-load', (_event, code, _description, url, mainFrame) => {
     if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) void loadService();
   });
   await loadService();
-  if (!desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {
+  if (!app.isPackaged && !desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {
     const { verifyDesktop } = await import('./verify.js');
     await verifyDesktop({ window, tabs, create, command, bounds, snapshot, origin, directory: process.env.TOT_DESKTOP_VERIFY_DIR });
   }
@@ -170,6 +250,11 @@ async function start() {
 if (!locked) app.quit();
 else {
   app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
-  app.whenReady().then(start).catch(error => { console.error(error.message); app.quit(); });
-  app.on('window-all-closed', () => app.quit());
+  app.whenReady().then(async () => {
+    const selected = await savedConnection() ?? await chooseConnection();
+    if (!selected) { app.quit(); return; }
+    origin = serviceOrigin(selected.origin);
+    await start();
+  }).catch(error => { dialog.showErrorBox('Tot could not open', error.message); app.quit(); });
+  app.on('window-all-closed', () => { if (origin) app.quit(); });
 }

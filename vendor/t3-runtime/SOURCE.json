@@ -1,0 +1,133 @@
+{
+  "repository": "https://github.com/pingdotgg/t3code",
+  "commit": "9077e818d836ec6e9cc373d7469034cccc593a5a",
+  "license": "MIT",
+  "scope": "Focused Node adaptations of transport, runtime policy and public event contracts. No T3 app, private state or Effect dependency imported.",
+  "files": [
+    {
+      "path": "packages/effect-codex-app-server/src/client.ts",
+      "sha256": "d60165961c79bd11d8342d84b388217db6a07b4d9f0a7035a37224a1d3ea7d47"
+    },
+    {
+      "path": "packages/effect-codex-app-server/src/protocol.ts",
+      "sha256": "1095d256be8be351862a5cc86280bbb0512c4f576e4a324d818a5fe52c72da4a"
+    },
+    {
+      "path": "packages/effect-codex-app-server/src/_internal/stdio.ts",
+      "sha256": "fc6103f6dae012d365445a2ef3e6aa0db458fcbe73a6c481f6cdd962d7aee56d"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "sha256": "45b86e5beede24c93ea672d89f0c5c0fcc5270c91ca23a2ccce1f46424284c3b"
+    },
+    {
+      "path": "packages/client-runtime/src/rpc/session.ts",
+      "sha256": "4b9e3e8f13a98e6ab8ece8160153dd1ffde5e7cd6b3b131decf3c3b6f0976073"
+    },
+    {
+      "path": "packages/contracts/src/orchestrationV2.ts",
+      "sha256": "c5769e4832ea634a360ba55ca1ddf2f436b43ba3ff97cd298e5765c140bfa0d3"
+    },
+    {
+      "path": "packages/contracts/src/auth.ts",
+      "sha256": "e749bc252cee1dcfc5098a6145c4fecaee22a09719f33c71e67261c28b01bca5"
+    },
+    {
+      "path": "packages/contracts/src/environmentHttp.ts",
+      "sha256": "3450006542b24c2de314152329cc6e75ad36a910fa1156050dccdcb71cf6309c"
+    },
+    {
+      "path": "packages/contracts/src/environment.ts",
+      "sha256": "045b5b552d6712451f4f208cfc7a372c2b355ebd10cc6beaebbcd1868b61d74f"
+    },
+    {
+      "path": "apps/server/src/terminal/OutputProtocol.test.ts",
+      "sha256": "277eccd4f2576f11aa2b5e698e99774a44d33074a1c578aa049b2703db20ac3c"
+    }
+  ],
+  "note": "OutputProtocol.test.ts was read as a primary wire-format reference; no tests were run.",
+  "compatibilityCorrection": {
+    "upstreamCommit": "ab6be13d438abeace7617e8d789d59cf2e880f42",
+    "scope": "Focused custom inventory, capability fallback, Standard tier and public execution settings adaptations; no provider credentials or T3 private state.",
+    "files": [
+      {
+        "path": "apps/server/src/provider/CodexProvider.ts",
+        "sha256": "b32934d430f56048c474564683761d6556aca2ee422d1c39666d9262610646db"
+      },
+      {
+        "path": "apps/server/src/provider/codexLaunchArgs.ts",
+        "sha256": "21782cccf76b0102f6f36a41114422b83970cc09060f54e90e4c1ba43b138f08"
+      },
+      {
+        "path": "packages/provider-core/src/server/snapshotProbe.ts",
+        "sha256": "af9514bf7e4abb0192e8245277b067530dc933308606b302c1eb9268b108a318"
+      },
+      {
+        "path": "packages/shared/src/model.ts",
+        "sha256": "8ba13bd68b30eff477e866b3c20371ef1805e9422416ff67771bbcdc1db79940"
+      },
+      {
+        "path": "packages/shared/src/cliArgs.ts",
+        "sha256": "1c6996e3eef3ba5e7d1adad447434d7971fed9e83e651b44ea497bcb769275a0"
+      },
+      {
+        "path": "packages/contracts/src/model.ts",
+        "sha256": "3c74149e452ac27eddd9a6e0375f0a91a218e580aad9323aaae093a0f9fac3e3"
+      },
+      {
+        "path": "packages/contracts/src/settings.ts",
+        "sha256": "27fb51413f30b69d42dd2ccc320a40703cd76724cec9513123bb1cb16c4c42fb"
+      },
+      {
+        "path": "packages/contracts/src/providerInstance.ts",
+        "sha256": "9d9423cf5570c5b41f1afb23a454c39b606638e6e734230b0dadfde65a4f222c"
+      },
+      {
+        "path": "apps/server/src/auth/RpcAuthorization.ts",
+        "sha256": "d228ca4bd7928549a3451ee9d4894f6970bb17d5b5ec711e580e6d331860c1bf"
+      },
+      {
+        "path": "packages/client-runtime/src/rpc/session.test.ts",
+        "sha256": "30c79adbf0e36ac093347272aa7aee62b23474a51f0f34f9bab4eadb5c54fc2a"
+      },
+      {
+        "path": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+        "sha256": "45b86e5beede24c93ea672d89f0c5c0fcc5270c91ca23a2ccce1f46424284c3b"
+      },
+      {
+        "path": "packages/contracts/src/rpc.ts",
+        "sha256": "b543ee539cd40a0332fd0ceb2342ec45ef3671ad17f17cb1148d6cc88f3703d7"
+      },
+      {
+        "path": "packages/contracts/src/server.ts",
+        "sha256": "ba8fd56107971af6e5916b2e2bce80609e0ff5b565f3a4483c516e89aab912dd"
+      },
+      {
+        "path": "apps/server/src/provider/Drivers/CodexHomeLayout.ts",
+        "sha256": "198e3d3524d38a4611a91690a96e12f5836ff1efbfd8f0faf5e9e98963553e0d"
+      },
+      {
+        "path": "apps/server/src/auth/PairingGrantStore.ts",
+        "sha256": "c9489e7dbcbd5ed4f71522d124582ee6b1784935d0d1f32ec06328115a7427b6"
+      },
+      {
+        "path": "packages/contracts/src/orchestrationV2.ts",
+        "sha256": "c5769e4832ea634a360ba55ca1ddf2f436b43ba3ff97cd298e5765c140bfa0d3"
+      }
+    ],
+    "note": "session.test.ts was read only for the public unary Exit/Success frame; no tests were run."
+  },
+  "nativeExecutionDescriptor": {
+    "version": "0.163.0",
+    "platform": "linux-x64",
+    "executableSha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+    "protocol": {
+      "ThreadStartParams": "e9c6d3cc18d049bfbc0249add3808fb8e5a27e1a0b5a423767aafbc3859a9428",
+      "ThreadResumeParams": "8dceca415b2c16693b55658ea629cba5ffc82ac300dcd403db0ba7455e491496",
+      "TurnStartParams": "835e0d4ca1a0ddc4fb6db1e2b3249dd67f07c50ac2506092ba81543efc92829b",
+      "ThreadReadParams": "dfe040c6ac71d30795b8be3f3ff232e66f362a37f883b491e5d1ea367f470db4",
+      "ModelListParams": "de29a536c00a5b8f46f34dba417dabd93365305571a8ed200e33bea85db68b5a"
+    },
+    "selection": "Existing installed CLI resolved through supported mise which codex; no provider installation or update performed."
+  }
+}

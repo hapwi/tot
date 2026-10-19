@@ -1,7 +1,12 @@
-import { useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { ChevronDownIcon, RefreshCwIcon, SquareIcon } from 'lucide-react'
 
-import { post, relativeTime, terminalStatuses, type Agent, type TotState, type Work, type Worker } from '@/lib/api'
+import { getJson, post, relativeTime, terminalStatuses, type Agent, type Work, type Worker } from '@/lib/api'
+import { share } from '@/state/share'
+import { LocalNavigationContext } from './local-navigation'
+import { SurfaceHeader } from './surface-header'
+import { useSurfaceActive } from './surface-active'
+import { useAgentList, useDiscoveryProjects, usePullRequests, useReleases } from '@/state/selectors'
 import { cn } from '@/lib/utils'
 import { confirmedStop } from '@/lib/confirmed-stop'
 import { providerLabel } from '@/lib/provider-label'
@@ -19,8 +24,6 @@ type Mark = 'done' | 'live' | 'waiting' | 'failed' | 'idle'
 
 const liveWorker = new Set(['preparing', 'queued', 'starting', 'running'])
 const failedStatus = new Set(['failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'])
-const rawActivity = new Set(['dynamic_tool', 'command_execution'])
-const emptyPayload = /^\s*(\[\s*\]|\{\s*\})\s*$/
 
 function statusWords(status: string) {
   return status.replaceAll('_', ' ')
@@ -57,7 +60,7 @@ function Station({ mark, title, meta, children, last }: { mark: Mark; title: str
       {!last && <span aria-hidden className="tot-station-rail absolute top-6 bottom-0 left-[0.6875rem] w-0.5" />}
       <span aria-hidden className="tot-station-node relative z-10 mt-1 size-4 justify-self-center rounded-full" />
       <div className="flex min-w-0 flex-col gap-2 pb-7">
-        <h3 className="flex flex-wrap items-baseline gap-x-2 text-[13px] leading-6 font-semibold">
+        <h3 className="flex flex-wrap items-baseline gap-x-2 text-ui leading-6 font-semibold">
           {title}
           <span className="sr-only">: {markLabel[mark]}</span>
           {meta && <span className="text-xs font-normal text-muted-foreground">{meta}</span>}
@@ -71,32 +74,19 @@ function Station({ mark, title, meta, children, last }: { mark: Mark; title: str
 const markLabel: Record<Mark, string> = { done: 'done', live: 'in progress', waiting: 'waiting for input', failed: 'needs attention', idle: 'not reached yet' }
 
 function Quiet({ children }: { children: ReactNode }) {
-  return <p className="text-[13px] text-muted-foreground">{children}</p>
+  return <p className="text-ui text-muted-foreground">{children}</p>
 }
 
 function ActivityList({ work }: { work: Work }) {
   const [all, setAll] = useState(false)
-  const items = all ? work.activity : work.activity.slice(-4)
-  if (!work.activity.length) return <Quiet>No coordinator activity recorded yet.</Quiet>
-  return (
-    <ol className="flex flex-col gap-2.5">
-      {work.activity.length > items.length && (
-        <li><button type="button" onClick={() => setAll(true)} className="rounded-sm text-xs text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60">Show {work.activity.length - items.length} earlier</button></li>
-      )}
-      {items.map((item, index) => {
-        const text = item.text && !emptyPayload.test(item.text) ? item.text : null
-        return (
-          <li key={item.itemId ?? index} className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-xs font-medium text-foreground/80 first-letter:uppercase">{item.title}</span>
-            {/* Tool calls and commands report raw payloads; monospace keeps their structure legible. */}
-            {text && (rawActivity.has(item.type ?? '')
-              ? <p className="line-clamp-6 font-mono text-[11.5px] leading-[1.6] whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{text}</p>
-              : <p className="line-clamp-6 text-[13px] leading-relaxed whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">{text}</p>)}
-          </li>
-        )
-      })}
-    </ol>
-  )
+  const labels: Record<string, string> = { command_execution: 'Command', file_change: 'File change', dynamic_tool: 'Tool activity', notification: 'Runtime event', context_compaction: 'Context compacted' }
+  const publicItems = work.activity.filter(item => item.type && labels[item.type])
+  const items = all ? publicItems : publicItems.slice(-4)
+  if (!publicItems.length) return <Quiet>No public coordinator activity recorded yet.</Quiet>
+  return <ol className="flex flex-col gap-2.5">
+    {publicItems.length > items.length && <li><Button variant="ghost" size="xs" onClick={() => setAll(true)}>Show {publicItems.length - items.length} earlier</Button></li>}
+    {items.map((item, index) => <li key={item.itemId ?? index} className="flex items-center gap-2 text-xs"><span>{labels[item.type!]}</span>{item.status && /^[a-zA-Z_-]{1,40}$/.test(item.status) && <span className="text-muted-foreground">{item.status.replaceAll('_', ' ')}</span>}</li>)}
+  </ol>
 }
 
 function workerAgent(worker: Worker, known: Agent | undefined): Agent {
@@ -122,7 +112,7 @@ function TeamList({ workers, agents, onOpenAgent }: { workers: Worker[]; agents:
               className="grid w-full grid-cols-[1.25rem_minmax(0,1fr)_auto] items-center gap-x-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60">
               <ProviderIcon driverKind={worker.driverKind ?? null} label={providerLabel(worker.driverKind ?? null)} className="size-4" />
               <span className="flex min-w-0 flex-col">
-                <span className="truncate text-[13px]">{worker.title}</span>
+                <span className="truncate text-ui">{worker.title}</span>
                 <span className="truncate text-xs text-muted-foreground">
                   {[providerLabel(worker.driverKind ?? null), worker.model, role, worker.projectTitle].filter(Boolean).join(', ')}
                 </span>
@@ -145,30 +135,55 @@ function OutcomeBody({ work, name }: { work: Work; name: string }) {
   if (!outcome && !work.result && !work.error) return <Quiet>{terminalStatuses.has(work.status) ? 'No result was recorded.' : `${name} reports the outcome here when the work settles.`}</Quiet>
   return (
     <div className="flex flex-col gap-3">
-      {work.error && <p role="alert" className="text-[13px] text-destructive">{work.error}</p>}
-      {work.result && <Markdown text={work.result} className="text-[13px]" />}
+      {work.error && <p role="alert" className="text-ui text-destructive">{work.error}</p>}
+      {work.result && <Markdown text={work.result} className="text-ui" />}
       {/* Reported completion and inspectable evidence stay visibly separate. */}
       {outcome?.evidence
-        ? <div className="flex flex-col gap-1 border-l-2 border-[var(--tot-settled)] pl-3"><span className="text-xs font-medium">Evidence</span><p className="text-[13px] whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">{outcome.evidence}</p></div>
+        ? <div className="flex flex-col gap-1 border-l-2 border-[var(--tot-settled)] pl-3"><span className="text-xs font-medium">Evidence</span><p className="text-ui whitespace-pre-line text-muted-foreground [overflow-wrap:anywhere]">{outcome.evidence}</p></div>
         : outcome && <Quiet>No inspectable evidence was recorded with this outcome.</Quiet>}
     </div>
   )
 }
 
-export function WorkAssignment({ work, state, agents, name, onOpenAgent, onOpenProject, onError }: {
+/**
+ * The snapshot carries only the latest few activity entries, trimmed. This loads the assignment's
+ * full record and shows it in place of the snapshot once it arrives. An older service has no such
+ * route; the snapshot then stays.
+ */
+function useWorkDetail(snapshot: Work) {
+  const active = useSurfaceActive()
+  const [detail, setDetail] = useState<{ id: string; stamp: string; work: Work } | null>(null)
+  const stamp = `${snapshot.updated_at}:${snapshot.status}`
+  useEffect(() => {
+    if (!active) return
+    let stale = false
+    getJson<Work>(`/api/work/${encodeURIComponent(snapshot.id)}`).then(
+      work => { if (!stale && work?.id === snapshot.id) setDetail(previous => ({ id: snapshot.id, stamp, work: share(previous?.id === snapshot.id ? previous.work : null, work) })) },
+      () => {},
+    )
+    return () => { stale = true }
+  }, [snapshot.id, stamp, active])
+  // The detail supplies the full texts and activity. Status, workers and execution stay the live snapshot's.
+  if (detail?.id !== snapshot.id) return snapshot
+  const full = detail.work
+  return { ...snapshot, request: full.request ?? snapshot.request, ...(detail.stamp === stamp ? { result: full.result ?? snapshot.result, activity: full.activity ?? snapshot.activity } : {}) }
+}
+
+export function WorkAssignment({ work: snapshot, name, onOpenAgent, onOpenProject, onError }: {
   work: Work
-  state: TotState
-  agents: Agent[]
   name: string
   onOpenAgent: (agent: Agent) => void
-  onOpenProject: (projectId: string) => void
+  onOpenProject: (projectId: string, threadId?: string) => void
   onError: (message: string) => void
 }) {
+  const localNavigation = useContext(LocalNavigationContext)
+  const work = useWorkDetail(snapshot)
   const [busy, setBusy] = useState<'stop' | 'reconcile' | null>(null)
   const [requestOpen, setRequestOpen] = useState(false)
-  const project = state.discovery?.projects.find(item => item.id === work.project_id)
-  const prs = (state.pullRequests ?? []).filter(pr => pr.workId === work.id)
-  const releases = (state.releases ?? []).filter(release => release.workId === work.id && isShippedRelease(release))
+  const agents = useAgentList()
+  const project = useDiscoveryProjects().find(item => item.id === work.project_id)
+  const prs = usePullRequests().filter(pr => pr.workId === work.id)
+  const releases = useReleases().filter(release => release.workId === work.id && isShippedRelease(release))
   const marks = assignmentMarks(work, { prs: prs.length, merged: prs.some(pr => pr.state?.toLowerCase() === 'merged'), releases: releases.length })
   const workers = work.workers ?? []
   const executing = isExecuting(work) && Boolean(work.run_id)
@@ -186,26 +201,21 @@ export function WorkAssignment({ work, state, agents, name, onOpenAgent, onOpenP
 
   return (
     <article aria-labelledby={`assignment-${work.id}`} className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/70 px-4 py-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 id={`assignment-${work.id}`} className="truncate text-sm font-semibold" title={work.request}>{work.request.split('\n')[0]}</h2>
-          <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-            <span className="tot-status-pill" data-mark={marks.outcome === 'idle' ? (executing ? 'live' : 'idle') : marks.outcome}>{statusWords(work.status)}</span>
-            {project
-              ? <button type="button" className="rounded-sm underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60" onClick={() => onOpenProject(project.id)}>{project.title}</button>
-              : <span>Workspace</span>}
-            <span>Requested {relativeTime(work.created_at)}</span>
-          </p>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {verify && <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void run('reconcile')}>{busy === 'reconcile' ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}Reconcile</Button>}
-          {executing && <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run('stop')}>{busy === 'stop' ? <Spinner data-icon="inline-start" /> : <SquareIcon data-icon="inline-start" className="fill-current" />}Stop</Button>}
-        </div>
-      </header>
+      <SurfaceHeader title={work.request.split('\n')[0] || 'Attachment request'} titleId={`assignment-${work.id}`} actions={<>
+        <Button variant="ghost" size="sm" onClick={() => localNavigation?.activity(work.id)}>Tot activity</Button>
+        {project && <Button variant="ghost" size="sm" onClick={() => onOpenProject(project.id, workers.find(worker => worker.projectId === project.id)?.threadId)}>Changes</Button>}
+        {verify && <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void run('reconcile')}>{busy === 'reconcile' ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}Reconcile</Button>}
+        {executing && <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run('stop')}>{busy === 'stop' ? <Spinner data-icon="inline-start" /> : <SquareIcon data-icon="inline-start" className="fill-current" />}Stop</Button>}
+      </>} />
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2 text-ui-xs text-muted-foreground">
+        <span className="tot-status-pill" data-mark={marks.outcome === 'idle' ? (executing ? 'live' : 'idle') : marks.outcome}>{statusWords(work.status)}</span>
+        {project ? <button className="focus-ring rounded-sm hover:text-foreground" onClick={() => onOpenProject(project.id)}>{project.title}</button> : <span>Workspace</span>}
+        <span>Requested {relativeTime(work.created_at)}</span>
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5">
         <ol aria-label="How this assignment is progressing" className="mx-auto flex max-w-2xl flex-col">
           <Station mark={marks.request} title="Request" meta={relativeTime(work.created_at)}>
-            <p className={cn('text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]', !requestOpen && long && 'line-clamp-5')}>{work.request}</p>
+            <p className={cn('text-ui leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]', !requestOpen && long && 'line-clamp-5')}>{work.request}</p>
             {long && <button type="button" aria-expanded={requestOpen} onClick={() => setRequestOpen(open => !open)} className="flex w-fit items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"><ChevronDownIcon className={cn('size-3 transition-transform motion-reduce:transition-none', requestOpen && 'rotate-180')} />{requestOpen ? 'Show less' : 'Show all'}</button>}
           </Station>
           <Station mark={marks.plan} title="Plan and progress" meta={`${name}, coordinating in T3`}>
