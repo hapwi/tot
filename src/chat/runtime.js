@@ -98,7 +98,7 @@ export class TotChatRuntime {
     }
     if (!previous) { await writeFile(unitPath, text, { mode: 0o600, flag: 'wx' }); await exec('systemctl', ['--user', 'daemon-reload']); }
     const { files, links, ...metadata } = artifact;
-    this.store.set('chat-t3-runtime', { ...saved, ...metadata, entry, distribution: installedDistribution, manifestPath, endpoint, unit, unitPath, unitSha256: sha(Buffer.from(text)), executable, executableSha256: sha(Buffer.from(launcher)), baseDir, workspace, instructionsFile, secretFile, instructionHash: policy.hash, instructionVersion: policy.version, phase: 'installed' });
+    this.store.set('chat-t3-runtime', { ...saved, ...metadata, files: undefined, links: undefined, entry, distribution: installedDistribution, manifestPath, endpoint, unit, unitPath, unitSha256: sha(Buffer.from(text)), executable, executableSha256: sha(Buffer.from(launcher)), baseDir, workspace, instructionsFile, secretFile, instructionHash: policy.hash, instructionVersion: policy.version, phase: 'installed' });
     await exec('systemctl', ['--user', 'start', unit]);
     for (let attempt = 0; attempt < 30; attempt++) {
       try {

@@ -1,3 +1,4 @@
+import { packageRuntime } from './tot-chat-runtime-package.mjs';
 import { readFile, writeFile, mkdir, readdir, lstat, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
@@ -42,7 +43,9 @@ const sourceDirty = Boolean((await exec('git', ['status', '--porcelain'], { cwd:
 const distribution = join(root, 'out/tot-chat-package', `${sourceCommit}-${patchHash.slice(0, 16)}`);
 try { await lstat(distribution); throw new Error('The exact runtime package already exists; preserve it and use its recorded artifact.'); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
-await run('pnpm', ['--config.manage-package-manager-versions=false', '--config.package-manager-strict=false', '--filter', 't3', 'deploy', '--prod', '--legacy', '--offline', '--frozen-lockfile', '--ignore-scripts', distribution], directory);
+const dependencies = await packageRuntime(directory, server, distribution);
+await writeFile(join(distribution, 'runtime-dependencies.json'), JSON.stringify(dependencies, null, 2) + '\n');
+await writeFile(join(distribution, 'package.json'), JSON.stringify({ name: 'tot-chat-runtime', version: '0.4.0', private: true, type: 'module' }) + '\n');
 await writeFile(join(distribution, 'LICENSE.upstream'), await readFile(join(vendor, 'LICENSE.upstream')));
 const files = {}, links = {};
 for (const name of (await readdir(distribution, { recursive: true })).sort()) {
