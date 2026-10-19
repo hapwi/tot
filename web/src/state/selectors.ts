@@ -109,7 +109,7 @@ const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'ro
 
 /** One value drives both the header companion and the chat's working line. */
 export const useTotWorking = () => useStoreSelector(state => state.meta?.coordinator?.backend === 'tot-t3'
-  ? state.meta.coordinator.session?.state === 'running' && Boolean(state.meta.coordinator.session.activeRunId)
+  ? state.thread.runs.some(run => run.status !== 'waiting') || state.meta.coordinator.session?.state === 'running' && Boolean(state.meta.coordinator.session.activeRunId)
   : (state.meta?.coordinator?.backend === 'tot-provider' || state.connected) && isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined))
 
 /** What the composer needs from the store, as primitives: nothing in a streaming reply touches it. */
@@ -121,14 +121,16 @@ export function useComposerGate() {
     const chat = native ? state.meta?.coordinator?.session ?? null : null
     const activeWork = native ? chat && state.work.find(work => work.id === chat.activeWorkId || Boolean(chat.activeRunId && work.run_id === chat.activeRunId)) : state.work.find(hasLiveExecution)
     const agent = native ? undefined : state.agents?.agents.find(item => item.ownedByTot && item.runId)
+    // The live thread stream reports a run the moment Tot's backend starts it, before durable state catches up.
+    const liveRun = native ? state.thread.runs.at(-1) : undefined
     return {
       blocked: frame === 'connect' ? 'Connect T3 to start…' : frame === 'discover' ? 'Waiting for T3 discovery…' : frame === 'model' ? 'Choose a lead model to start…' : null,
-      starting: !activeWork?.run_id && Boolean(chatActivityPhase(false, state.echoes, state.work)),
-      activeWorkId: chat?.activeWorkId ?? activeWork?.id ?? null,
-      activeRunId: native ? chat?.activeRunId ?? null : activeWork?.run_id ?? null,
+      starting: !liveRun && !activeWork?.run_id && Boolean(chatActivityPhase(false, state.echoes, state.work)),
+      activeWorkId: liveRun?.workId ?? chat?.activeWorkId ?? activeWork?.id ?? null,
+      activeRunId: native ? liveRun?.id ?? chat?.activeRunId ?? null : activeWork?.run_id ?? null,
       agentThreadId: agent?.threadId ?? null,
       agentRunId: agent?.runId ?? null,
-      modelLocked: native ? Boolean(chat && chat.state !== 'idle') : Boolean(activeWork),
+      modelLocked: native ? Boolean(liveRun || chat && chat.state !== 'idle') : Boolean(activeWork),
       reconcile: Boolean(activeWork) || state.work.some(work => work.error && !work.result),
       modelId: state.meta?.coordinator?.backend === 'tot-provider' ? state.meta.coordinator.selection?.modelId : state.meta?.selection?.modelId,
     }

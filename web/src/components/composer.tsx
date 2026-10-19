@@ -218,7 +218,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const REQUEST_SNAPSHOT_KEY = machineStorageKey('tot:requestSnapshot')
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '')
   const [dispatchId, setDispatchId] = useState<string | null>(null)
-  const sending = useStoreSelector(state => dispatchId !== null && !chatSubmissionAcknowledged(dispatchId, state.work, state.echoes))
+  const sending = useStoreSelector(state => dispatchId !== null && !chatSubmissionAcknowledged(dispatchId, state.work, state.echoes, state.thread))
   const submitting = useRef<string | boolean>(false)
   const stopPending = useRef(false)
   const [submission] = useState(() => ({ current: readRequestSnapshot(REQUEST_SNAPSHOT_KEY) }))
@@ -383,8 +383,8 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const clearReplyRef = useRef(onClearReply)
   useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
   const confirmSubmission = useStableCallback(() => {
-    const { messages, echoes, work } = store.getState()
-    if (typeof submitting.current === 'string' && chatSubmissionAcknowledged(submitting.current, work, echoes)) submitting.current = false
+    const { messages, echoes, work, thread } = store.getState()
+    if (typeof submitting.current === 'string' && chatSubmissionAcknowledged(submitting.current, work, echoes, thread)) submitting.current = false
     const entry = submission.current
     if (!entry) return
     const confirmed = (message: (typeof messages)[number]) => message.localDelivery !== 'sending' && message.localDelivery !== 'unconfirmed' && matchesOutgoingMessage(entry, message)

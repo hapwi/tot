@@ -142,7 +142,9 @@ function useTimelineRows() {
   const select = useMemo(() => {
     let previous: Row[] = []
     return (state: TotClientState) => {
-      const built = buildRows(state.echoes.length ? [...state.messages, ...state.echoes] : state.messages, state.pullRequests, state.releases, state.work.flatMap(work => work.goal ? [work.goal] : []), state.work)
+      // Durable rows a live reply is still streaming into read its live text.
+      const durable = state.thread.replies.length ? state.messages.map(message => state.messageById.get(message.id) ?? message) : state.messages
+      const built = buildRows(state.echoes.length || state.liveReplies.length ? [...durable, ...state.echoes, ...state.liveReplies] : durable, state.pullRequests, state.releases, state.work.flatMap(work => work.goal ? [work.goal] : []), state.work)
       previous = computeStableRows(previous, built)
       return previous
     }

@@ -27,6 +27,7 @@ function reader(store) {
     return settings.get(key) ?? fallback;
   } };
 }
+const FEED_WORK_COLUMNS = 'id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at';
 export class StateProjector {
   constructor(options) { Object.assign(this, options); }
   message(row, store) {
@@ -77,7 +78,8 @@ export class StateProjector {
     const store = reader(this.store), result = {};
     for (const topic of topics) {
       if (topic === 'messages') { const { messages, ...history } = this.messages(MESSAGE_WINDOW, null, store); Object.assign(result, { messages, history }); }
-      if (topic === 'work') result.work = store.all('work', '1 ORDER BY created_at DESC').filter(row => store.get(`work-kind:${row.id}`) !== 'provider-control').map(row => this.work(row, store));
+      // The feed never shows a work row's saved coordinator prompt; skipping it avoids reading megabytes per update.
+      if (topic === 'work') result.work = this.store.statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`).all().filter(row => store.get(`work-kind:${row.id}`) !== 'provider-control').map(row => this.work(row, store));
       if (topic === 'agents') result.agents = this.agents();
       if (topic === 'pendingInputs') result.pendingInputs = this.pendingInputs.view();
       if (topic === 'pullRequests') result.pullRequests = store.get('pull-request-cards', []);
@@ -129,6 +131,8 @@ export function changeTopics(table, key = '') {
   if (table === 'messages') return ['messages'];
   if (table === 'work') return ['work', 'messages'];
   if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];
+  // Stream bookkeeping no view reads: rebuilding state for it would run on every backend event.
+  if (/^chat-(cursor|run|message-work|message-input|intake|native-child|upload):/.test(key)) return [];
   if (/^(chat-|provider-|coordinator-backend|worker-stream|connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(key)) return ['connection', 'discovery', 'work'];
   if (key === 'connection' || key === 'connectionError' || key === 'selection') return ['connection', 'agents'];
   if (key === 'discovery') return ['discovery', 'connection', 'agents'];

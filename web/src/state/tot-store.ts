@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react'
 
 import { ApiError, getJson, isConnected, type Agent, type AgentsResponse, type ChatMessage, type Knowledge, type PendingInput, type PullRequest, type ReleaseEvent, type TotState, type Work } from '@/lib/api'
 import { subscribeChanges, type ChangeEvent } from '@/lib/machines'
+import { applyThreadFrame, EMPTY_LIVE_THREAD, liveReplyMessage, retireLiveThread, type LiveActivity, type LiveThread, type ThreadFrame } from '@/lib/live-thread'
 import { Outbox, outgoingEcho, type OutgoingDraft, type OutgoingMessage } from '@/hooks/use-outgoing-messages'
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from '@/state/share'
 
@@ -44,6 +45,10 @@ export type TotClientState = {
   readonly knowledge: Knowledge[]
   readonly outgoing: EntityTable<OutgoingMessage>
   readonly echoes: ChatMessage[]
+  /** Tot's in-flight turn, straight from its backend's thread stream. */
+  readonly thread: LiveThread
+  /** Streaming replies the durable transcript does not hold yet. */
+  readonly liveReplies: ChatMessage[]
   readonly agents: AgentsData | null
   readonly agentsError: string | null
 }
@@ -55,7 +60,7 @@ const initial: TotClientState = {
   history: { hasOlder: false, cursor: null, loading: false, error: null }, olderCount: 0,
   work: EMPTY, workById: new Map(), workSignature: '',
   pendingInputs: EMPTY, pullRequests: EMPTY, releases: EMPTY, knowledge: EMPTY,
-  outgoing: { ids: EMPTY, byId: new Map() }, echoes: EMPTY, agents: null, agentsError: null,
+  outgoing: { ids: EMPTY, byId: new Map() }, echoes: EMPTY, thread: EMPTY_LIVE_THREAD, liveReplies: EMPTY, agents: null, agentsError: null,
 }
 
 type Snapshot = TotState
@@ -113,6 +118,17 @@ export class TotStore {
   private serverHistory = { hasOlder: false, cursor: null as string | null }
   private evictedBoundary: { hasOlder: boolean; cursor: string | null } | null = null
   private outgoingSource: OutgoingMessage[] | null = null
+  private thread: LiveThread = EMPTY_LIVE_THREAD
+  private replyMessages = new WeakMap<object, { durable: ChatMessage | undefined; message: ChatMessage }>()
+
+  /** One stable message object per reply update: live text over its durable row, or a live row of its own. */
+  private replyMessage(reply: LiveThread['replies'][number]) {
+    const durable = this.durableById.get(reply.id), cached = this.replyMessages.get(reply)
+    if (cached && cached.durable === durable) return cached.message
+    const message = durable ? { ...durable, text: reply.text, streaming: reply.streaming } : liveReplyMessage(reply)
+    this.replyMessages.set(reply, { durable, message })
+    return message
+  }
 
   constructor() {
     this.outbox = new Outbox(() => ({ snapshot: this.state.meta, messageById: this.durableById }), () => { if (!this.applying) this.rebuildEchoes() })
@@ -140,7 +156,7 @@ export class TotStore {
   start() {
     this.needFull = true
     void this.refresh()
-    this.stopChanges = subscribeChanges(event => this.onChange(event), live => { if (this.state.live !== live) this.set({ live }) })
+    this.stopChanges = subscribeChanges(event => this.onChange(event), live => { if (this.state.live !== live) this.set({ live }) }, frame => this.onThread(frame))
   }
 
   stop() {
@@ -149,6 +165,12 @@ export class TotStore {
     this.frame?.cancel()
     this.frame = null
     clearTimeout(this.expiry)
+  }
+
+  /** A thread event from Tot's backend: applied at once, like T3's client applies its thread stream. */
+  private onThread(frame: ThreadFrame) {
+    this.thread = applyThreadFrame(this.thread, frame)
+    this.commit(this.withOutbox(this.state))
   }
 
   // ---- refresh: one request in flight, at most one trailing, frames coalesced -------------
@@ -381,7 +403,22 @@ export class TotStore {
       ? previous.messageById
       : new Map<string, ChatMessage>([...this.durableById, ...echoes.map(echo => [echo.id, echo] as const)])
     const outgoing = this.outbox.entries === this.outgoingSource ? previous.outgoing : this.outgoingTable()
-    return { ...base, echoes, messageIds, messageById: byId, outgoing }
+    return this.withThread({ ...base, echoes, messageIds, messageById: byId, outgoing }, previous)
+  }
+
+  /** Overlays the in-flight turn: live reply text over its durable row (or as a new row) and live activity on its work. */
+  private withThread(base: TotClientState, previous: TotClientState): TotClientState {
+    const thread = this.thread = retireLiveThread(this.thread, this.durableById, base.workById)
+    if (!thread.replies.length && !thread.activity.length) return { ...base, thread, liveReplies: EMPTY }
+    const liveReplies = share(previous.liveReplies, thread.replies.filter(reply => !this.durableById.has(reply.id)).map(reply => this.replyMessage(reply)))
+    const messageIds = liveReplies.length ? [...base.messageIds, ...liveReplies.map(reply => reply.id)] : base.messageIds
+    const messageById = new Map(base.messageById)
+    for (const reply of thread.replies) {
+      messageById.set(reply.id, this.replyMessage(reply))
+    }
+    const work = thread.activity.length ? share(previous.work, withLiveActivity(base.work, thread.activity)) : base.work
+    const workById = work === base.work ? base.workById : new Map(work.map(item => [item.id, item]))
+    return { ...base, thread, liveReplies, messageIds: arrayElementsEqual(previous.messageIds, messageIds) ? previous.messageIds : messageIds, messageById, work, workById }
   }
 
   private outgoingTable(): EntityTable<OutgoingMessage> {
@@ -506,4 +543,16 @@ export function useTotStore() {
   const store = useContext(TotStoreContext)
   if (!store) throw new Error('useTotStore needs TotStoreContext')
   return store
+}
+
+/** Adds live activity to the work it belongs to; live entries replace their durable copies. */
+function withLiveActivity(work: Work[], activity: LiveActivity[]) {
+  const byWork = new Map<string, LiveActivity[]>()
+  for (const entry of activity) if (entry.workId) byWork.set(entry.workId, [...byWork.get(entry.workId) ?? [], entry])
+  return work.map(item => {
+    const live = byWork.get(item.id)
+    if (!live) return item
+    const ids = new Set(live.map(entry => entry.itemId))
+    return { ...item, threadActivity: [...(item.threadActivity ?? []).filter(entry => !entry.itemId || !ids.has(entry.itemId)), ...live.map(({ runId: _runId, workId: _workId, ...entry }) => entry)] }
+  })
 }

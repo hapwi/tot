@@ -361,6 +361,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write('data: {}\n\n');
+      if (chatProvider.active()) res.write(threadFrame(chatProvider.live.snapshot()));
       clients.add(res); pairing.stream(access.device, res); req.on('close', () => clients.delete(res)); return;
     }
     if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
@@ -389,6 +390,9 @@ try {
   if (store.get('chat-t3-runtime')?.phase === 'ready') await chatProvider.rpc.provisionAuthorization();
 } catch (error) { store.set('chat-connection-error', error.message); }
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
+// Tot's own thread events go to every open client as they arrive, separate from state changes.
+const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
+const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) response.write(text); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
 const recovery = setInterval(() => { engine.recover(); chatHandoff.recover(); void workerStream.recover(); void workerStream.wake(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
@@ -408,5 +412,5 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

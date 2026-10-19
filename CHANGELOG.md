@@ -2,6 +2,7 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Run Tot's chat on its own backend's thread stream, the way T3's web app runs a thread. Run starts, streaming replies and Thinking/tool activity go from Tot's backend straight to the browser with no database write or state rebuild in between. The send button turns into Stop as soon as the backend starts the run. Stream bookkeeping no longer rebuilds the whole state on every event, and state updates skip the unused saved-prompt column.
 - Show Tot's thinking as soon as the model starts, as T3 does. The Tot Chat fork had turned off Codex reasoning summaries, so nothing appeared until the reply arrived. Reasoning text still never reaches Tot's feed. Apply a new work item from the live delta instead of re-reading the full state snapshot after each send.
 - Send delegated work as the brief alone, without the generated assignment/history preamble. Ask Tot to write short, developer-style briefs that do not repeat its persona or policies. Ownership and safety checks still run in the route.
 - Redesign assignment cards: a short task title (from Tot's progress or the worker thread instead of your raw message), a status line, real progress and next steps only when recorded, plus Open worker thread, View assignment and organized details. The sidebar uses the same titles.

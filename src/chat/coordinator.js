@@ -11,6 +11,7 @@ import { rememberMedia } from '../artifacts.js';
 import { T3ChatClient } from './t3-client.js';
 import { stopRun } from '../run-stop.js';
 import { publicChatActivity } from './activity.js';
+import { LiveThread } from './live.js';
 
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -22,6 +23,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   constructor(store, worker, directory, origin, notify) {
     super(store, worker, directory, origin, notify);
     this.rpc = new T3ChatClient(store);
+    this.live = new LiveThread();
   }
   active() { return this.store.get('coordinator-backend') === 'tot-t3'; }
   owns(work) { return this.store.get(`work-source:${work?.id}`)?.backend === 'tot-t3'; }
@@ -202,6 +204,8 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     const sequence = item.kind === 'snapshot' ? item.snapshotSequence : item.sequence;
     if (!Number.isSafeInteger(sequence) || sequence < 0) return;
     if (item.kind !== 'snapshot' && sequence <= this.store.get(`chat-cursor:${session.id}`, 0)) return;
+    // The browser gets the event first, directly; Tot's durable bookkeeping follows.
+    try { this.live.apply(item, session, id => id ? this.store.get(`chat-message-work:${session.id}:${id}`) : null); } catch {}
     this.store.transaction(() => {
       if (item.kind === 'snapshot') {
         if (item.projection?.thread?.id !== session.threadId) throw new Error('Tot Chat snapshot identity changed.');

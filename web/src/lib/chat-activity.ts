@@ -1,4 +1,5 @@
 import type { Activity, ChatMessage, Work } from './api'
+import type { LiveThread } from './live-thread'
 
 export type ChatActivityPhase = 'sending' | 'starting' | 'queued' | 'working'
 
@@ -32,7 +33,9 @@ export function chatActivityLabel(item: Activity) {
 }
 
 /** T3 retires local dispatch when this exact submission is projected, even if HTTP is still pending. */
-export function chatSubmissionAcknowledged(id: string, works: readonly Work[], echoes: readonly ChatMessage[]) {
+export function chatSubmissionAcknowledged(id: string, works: readonly Work[], echoes: readonly ChatMessage[], thread?: LiveThread) {
+  // Tot's own thread stream names the run that accepted this message as soon as the backend starts it.
+  if (thread?.acks.includes(id)) return true
   const work = works.find(work => work.id === id)
   if (work && (work.run_id || work.error || ['completed', 'failed', 'interrupted', 'cancelled', 'blocked'].includes(work.status))) return true
   return echoes.some(message => (message.localRequestId ?? message.id) === id && message.localDelivery === 'unconfirmed')
