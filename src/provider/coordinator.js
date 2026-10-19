@@ -39,7 +39,7 @@ const tools = [
 export class ProviderCoordinator {
   constructor(store, worker, dataDir, origin, notify) {
     Object.assign(this, { store, worker, dataDir, origin, notify });
-    this.clients = new Map(); this.tokens = new Map(); this.dispatches = new Map(); this.requests = new Map();
+    this.clients = new Map(); this.tokens = new Map(); this.dispatches = new Map(); this.requests = new Map(); this.setups = new Map();
     this.workspace = join(dataDir, 'provider', 'workspace');
     mkdirSync(this.workspace, { recursive: true, mode: 0o700 });
     this.initializeStorage();
@@ -60,7 +60,7 @@ export class ProviderCoordinator {
   saveSession(session) { this.store.set(`provider-session:${session.id}`, { ...session, updatedAt: now() }); }
   configuration() { return this.store.get('provider-config'); }
   async configure(input = {}) {
-    if (this.session()?.nativeThreadId || this.discovery || this.clients.has('catalog')) throw new Error('Finish coordinator setup or the current catalog request before changing its execution profile. Existing sessions require a guarded handoff.');
+    if (this.session()?.nativeThreadId || this.setups.size || this.discovery || this.clients.has('catalog')) throw new Error('Finish coordinator setup or the current catalog request before changing its execution profile. Existing sessions require a guarded handoff.');
     let { executable, home, launchArgs = '', customModels = [] } = input;
     let source = { kind: 'tot-explicit-settings' };
     if (input.fromWorker === true) {
@@ -70,7 +70,7 @@ export class ProviderCoordinator {
       const requested = profile.models?.find(model => model.slug === this.store.get('selection')?.modelId);
       source = { kind: 't3-public-settings', environmentId: profile.environmentId, providerInstanceId: profile.providerInstanceId, settingsMode: profile.settingsMode, providerVersion: profile.providerVersion, configuredModelCount: profile.customModels.length, requestedModel: requested ? { slug: requested.slug, isCustom: requested.isCustom, capabilities: requested.capabilities } : null, settingsHash: hash(profile) };
     }
-    if (this.session()?.nativeThreadId || this.discovery || this.clients.has('catalog')) throw new Error('The coordinator setup changed while reading public settings. Reconcile before changing its execution profile.');
+    if (this.session()?.nativeThreadId || this.setups.size || this.discovery || this.clients.has('catalog')) throw new Error('The coordinator setup changed while reading public settings. Reconcile before changing its execution profile.');
     executable = executable?.trim() || 'codex';
     if (executable.startsWith('~/')) executable = join(homedir(), executable.slice(2));
     executable = installedCodex(executable);
@@ -176,25 +176,40 @@ export class ProviderCoordinator {
     session = { id: randomUUID(), backend: 'tot-provider', epoch, state: 'prepared', selection: readiness.selection, readiness, instructionHash: readiness.instructionHash, nativeThreadId: null, nativeSessionId: null, activeInputId: null, activeTurnId: null, createdAt: now() };
     this.saveSession(session); this.store.set('provider-current-session', session.id); return session;
   }
-  async ensureSession(session) {
+  ensureSession(session) {
+    if (!this.setups.has(session.id)) this.setups.set(session.id, this.setupSession(session.id).finally(() => this.setups.delete(session.id)));
+    return this.setups.get(session.id);
+  }
+  async setupSession(sessionId) {
+    let session = this.session(sessionId);
     const client = await this.transport(session), policy = providerInstructions(this.store);
+    if (session.state === 'idle' && client.sessionReady?.nativeThreadId === session.nativeThreadId && client.sessionReady?.instructionHash === policy.hash) return client;
     const token = randomBytes(32).toString('base64url'); this.tokens.set(session.id, hash(token));
     const params = { cwd: this.workspace, model: session.selection.modelId, serviceTier: session.selection.serviceTier, developerInstructions: policy.text, ...this.policy(session.selection), config: { model_reasoning_effort: session.selection.effort, mcp_servers: { tot: { url: `${this.origin}/provider/mcp`, http_headers: { Authorization: `Bearer ${token}` } } } } };
-    if (session.state === 'creating') throw new Error('Provider session creation acceptance is uncertain. Reconcile before creating another.');
+    if (session.creationUncertain || session.state === 'creating' || session.state === 'unverified' && !session.nativeThreadId) throw new Error('Provider session creation acceptance is uncertain. Reconcile before creating another.');
     let response;
     if (session.nativeThreadId) {
       if (session.state === 'unverified' && session.activeInputId) throw new Error('Reconcile the accepted provider turn before resuming input.');
-      response = await client.request('thread/resume', { ...params, threadId: session.nativeThreadId, excludeTurns: true });
-    } else {
-      this.saveSession({ ...session, state: 'creating' });
+      try { response = await client.request('thread/resume', { ...params, threadId: session.nativeThreadId, excludeTurns: true }); }
+      catch (error) {
+        const hasInput = this.store.db.prepare("SELECT 1 FROM settings WHERE key LIKE 'provider-input:%' AND json_extract(value,'$.sessionId')=? LIMIT 1").get(session.id);
+        if (!error.nonAccepted || error.message !== `no rollout found for thread id ${session.nativeThreadId}` || hasInput || session.activeInputId || session.activeTurnId || session.nativeChildGate || this.pending().some(request => request.sessionId === session.id)) throw error;
+        this.store.set(`provider-empty-native:${session.nativeThreadId}`, { sessionId: session.id, epoch: session.epoch, profileId: session.selection.profileId, nativeThreadId: session.nativeThreadId, nativeSessionId: session.nativeSessionId, previousEmptyThreadId: session.previousEmptyThreadId ?? null, instructionHash: session.instructionHash, effectivePolicy: session.effectivePolicy, reason: 'Native resume rejected: empty thread has no persisted rollout; durable input ledger is empty.', replacedAt: now() });
+        session = { ...session, previousEmptyThreadId: session.nativeThreadId, nativeThreadId: null, nativeSessionId: null, state: 'prepared' };
+        this.saveSession(session);
+      }
+    }
+    if (!session.nativeThreadId) {
+      this.saveSession({ ...session, state: 'creating', creationUncertain: true });
       response = await client.request('thread/start', { ...params, serviceName: 'tot', ephemeral: false });
       if (!response.thread?.id) throw new Error('Provider session identity is missing.');
-      session = { ...session, nativeThreadId: response.thread.id, nativeSessionId: response.thread.sessionId ?? response.thread.id };
+      session = { ...session, nativeThreadId: response.thread.id, nativeSessionId: response.thread.sessionId ?? response.thread.id, creationUncertain: false };
     }
     this.saveSession({ ...session, state: 'unverified', instructionHash: policy.hash });
     const expectedSandbox = { 'full-access': 'dangerFullAccess', 'auto-accept-edits': 'workspaceWrite', 'approval-required': 'readOnly' }[session.selection.runtimeMode];
     if (response.model !== session.selection.modelId || (session.selection.effort !== undefined && response.reasoningEffort !== session.selection.effort) || response.serviceTier !== session.selection.serviceTier || response.sandbox?.type !== expectedSandbox || response.approvalPolicy !== params.approvalPolicy) throw new Error('The provider did not acknowledge the exact model, effort, tier or permission policy. No user input was sent; resolve the exact profile and selection.');
-    this.saveSession({ ...session, state: 'idle', instructionHash: policy.hash, effectivePolicy: { model: response.model, effort: response.reasoningEffort, serviceTier: response.serviceTier, modelProvider: response.modelProvider, approvalPolicy: response.approvalPolicy, sandbox: response.sandbox.type } }); return client;
+    this.saveSession({ ...session, state: 'idle', instructionHash: policy.hash, effectivePolicy: { model: response.model, effort: response.reasoningEffort, serviceTier: response.serviceTier, modelProvider: response.modelProvider, approvalPolicy: response.approvalPolicy, sandbox: response.sandbox.type } });
+    client.sessionReady = { nativeThreadId: session.nativeThreadId, instructionHash: policy.hash }; return client;
   }
   work(id) { return this.store.all('work', 'id=?', id)[0]; }
   update(id, fields) { const work = this.work(id); if (work) this.store.put('work', { ...work, ...fields, updated_at: now() }); }

@@ -43,6 +43,8 @@ Worker event cursors are durable and scoped by environment and thread. Snapshot 
 
 The setup controls prepare a durable handoff only after exact provider/catalog readiness and separate worker-stream authorization. Preparation establishes an empty native provider session and records its actual model, options, permission policy and instruction hash acknowledgement. It holds unsent inputs without changing their IDs and creates no synthetic user turn. The old coordinator remains in control until the acknowledged cutover.
 
+Codex may leave an empty thread without a persisted rollout until a genuine turn arrives. After its exact native resume rejection, Tot may replace only that empty native setup when its durable input ledger proves that nothing was dispatched. The logical Tot session and epoch remain unchanged, and the prior empty native identity is retained for audit. Any dispatched input, pending decision or uncertain creation blocks this recovery.
+
 The exact existing source owner acknowledges the recorded epoch while its current run can still be verified. That owner can call the app's supported interface on Linux:
 
 ```sh
