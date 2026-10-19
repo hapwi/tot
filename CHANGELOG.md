@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Planned alpha.4 correction. Support HEAD requests for public PWA pages, manifests and Tot icons without changing API or OAuth method gates. The iPhone Add to Home Screen monogram cause remains unconfirmed; this corrects the observed HTTP 405 response only.
+
 ## 0.4.0-alpha.3 - 2026-10-19
 
 Delivered through [PR #3](https://github.com/hapwi/tot/pull/3) at `4465219a5095601a540714dc54e452fc5f9e83c0`. Verified the remote default branch and package version after merge. Held README work, private host configuration and deferred dev-environment work are excluded. This source shipment publishes no installers, tags or GitHub Release assets.
