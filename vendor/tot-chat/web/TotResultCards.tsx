@@ -32,7 +32,8 @@ export function TotClientBridge() {
         const value = event.data.palette?.[token];
         return typeof value === 'string' && !/[;{}<>]/.test(value) && CSS.supports('color', value) ? [`--${token}: ${value} !important;`] : [];
       });
-      palette.textContent = `:root { ${declarations.join(' ')} }`;
+      // Tot's centered companion owns the small-screen title space.
+      palette.textContent = `:root { ${declarations.join(' ')} } @media (max-width: 639px) { [aria-label="Thread breadcrumb"] { visibility: hidden; } }`;
     };
     window.addEventListener('message', receive);
     window.parent.postMessage({ type: 'tot-client-ready' }, location.origin);
