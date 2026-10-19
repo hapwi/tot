@@ -254,13 +254,17 @@ export class TotStore {
     let work = current.work
     if (delta.work) {
       const byId = new Map(work.map(item => [item.id, item]))
+      const added: Work[] = []
       for (const item of delta.work.upsert ?? []) {
-        // A new work item's place in the list is the service's call: read the snapshot.
-        if (!byId.has(item.id)) return false
-        byId.set(item.id, item)
+        if (byId.has(item.id)) byId.set(item.id, item)
+        else added.push(item)
       }
+      // The service lists work newest first. A just-sent request is strictly newest, so it goes on
+      // top without re-reading the whole snapshot; any other new item's place is the service's call.
+      const newest = work[0]?.created_at ?? ''
+      if (added.some(item => !(item.created_at > newest))) return false
       for (const id of delta.work.remove ?? []) byId.delete(id)
-      work = [...byId.values()]
+      work = [...added.sort((a, b) => b.created_at.localeCompare(a.created_at)), ...byId.values()]
     }
     if (delta.messages && !this.applyMessageDelta(delta.messages)) return false
     // Loaded older pages own the cursor; only a reader at the window's edge follows the service.

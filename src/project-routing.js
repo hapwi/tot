@@ -219,7 +219,7 @@ export class ProjectRouter {
       if (!input.title?.trim() || input.title.length > 160 || input.workspaceStrategy?.type !== 'root') throw new Error('Provide a concise title and explicit root workspaceStrategy. Other workspace strategies require a separately verified route.');
       name = 't3_thread_launch';
       if (`${input.title} [tot:${routeId}]`.length > 160) throw new Error('The title and route marker together must fit 160 characters.');
-      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${input.title} [tot:${routeId}]`, message: `Current Tot assignment: ${workId}. Project root: ${workspaceRoot}. This is new independent work. Historical PR links and prior thread outcomes are context only, not the current assignment or shipment lineage.\n\n${message}`, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
+      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${input.title} [tot:${routeId}]`, message, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
     } else {
       if (!threadId) throw new Error('An exact owner threadId is required.');
       if (intent === 'reopen') {

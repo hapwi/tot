@@ -96,6 +96,14 @@ export async function updateGoal(store, t3, input) {
   store.transaction(() => { store.set(`goal:${rootId}`, goal); store.set(receiptKey, result); });
   return { ...result, fingerprint: undefined };
 }
+/** A short task name: Tot's recorded progress title, else the routed worker thread's title, else the request's first sentence. */
+export function taskTitle(goal, workers, request = '') {
+  if (goal?.version > 0 && goal.title) return goal.title;
+  const routed = workers.find(worker => worker.title)?.title.replace(/\s*\[tot:[^\]]*\]\s*$/, '').trim();
+  if (routed) return routed;
+  const first = request.trim().split('\n')[0].split(/(?<=[.!?])\s/)[0].trim();
+  return first.length > 80 ? `${first.slice(0, 79).trimEnd()}…` : first;
+}
 export function goalView(store, work) {
   const goal = recordedGoal(store, work);
   if (!goal) return null;
@@ -115,6 +123,7 @@ export function goalView(store, work) {
     return owner?.status === 'completed' && owner.completion === 'assessed_outcome' && source?.status === 'completed' && source.completion === 'assessed_outcome'
       ? { ...part, state: 'done', evidence: owner.evidence, blocker: null, next: null } : part;
   });
-  return { ...goal, parts, stage, canRefine: !complete && stage !== 'stopped' && revisions.some(r => unfinished.has(r.work?.status)) && !store.get(`stop:${work.id}`), revisions: goal.revisions,
+  const routed = [goal.ownerWorkId, goal.workId, current?.workId].flatMap(id => id ? store.get(`workers:${id}`, []) : []);
+  return { ...goal, title: taskTitle(goal, routed, goal.revisions[0]?.request ?? goal.title), parts, stage, canRefine: !complete && stage !== 'stopped' && revisions.some(r => unfinished.has(r.work?.status)) && !store.get(`stop:${work.id}`), revisions: goal.revisions,
     next: complete ? [] : goal.next, completionEvidence: complete ? revisions.map(r => ({ workId: r.workId, evidence: r.outcome.evidence?.slice(0, 1000) })) : [] };
 }

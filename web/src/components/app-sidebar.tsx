@@ -137,9 +137,9 @@ export const AppSidebar = memo(function AppSidebar({ name, bench, conversationSh
                   return (
                     <SidebarMenuItem key={work.id}>
                       <SidebarMenuButton isActive={selected} aria-current={selected ? 'true' : undefined} onClick={choose(() => onOpen(surfaces.work(work.id)))}
-                        aria-label={`${work.request.split('\n')[0]}, ${work.status.replaceAll('_', ' ')}`} title={work.request} className="max-md:h-10 [&>span]:min-w-0">
+                        aria-label={`${work.goal?.title ?? work.request.split('\n')[0]}, ${work.status.replaceAll('_', ' ')}`} title={work.request} className="max-md:h-10 [&>span]:min-w-0">
                         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center"><span className={cn('tot-assignment-mark size-2 rounded-full', `tot-assignment-mark-${tone}`)} /></span>
-                        <span className={cn('truncate', tone === 'done' && 'text-sidebar-foreground/65')}>{work.request.split('\n')[0]}</span>
+                        <span className={cn('truncate', tone === 'done' && 'text-sidebar-foreground/65')}>{work.goal?.title ?? work.request.split('\n')[0]}</span>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                   )

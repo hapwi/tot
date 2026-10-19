@@ -2,6 +2,10 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Show Tot's thinking as soon as the model starts, as T3 does. The Tot Chat fork had turned off Codex reasoning summaries, so nothing appeared until the reply arrived. Reasoning text still never reaches Tot's feed. Apply a new work item from the live delta instead of re-reading the full state snapshot after each send.
+- Send delegated work as the brief alone, without the generated assignment/history preamble. Ask Tot to write short, developer-style briefs that do not repeat its persona or policies. Ownership and safety checks still run in the route.
+- Redesign assignment cards: a short task title (from Tot's progress or the worker thread instead of your raw message), a status line, real progress and next steps only when recorded, plus Open worker thread, View assignment and organized details. The sidebar uses the same titles.
+
 - Strengthen Tot's identity, model awareness, project-routing and completion instructions. Deliver bounded application context to newer Codex models, and give Claude the same Tot identity and scoped tools while keeping project execution in regular T3.
 - Preserve durable preferences from steering messages with their exact user-message evidence. Apply verified project outcome assessments when native runs finish, and return bounded, credential-redacted tool failure reasons to Tot.
 

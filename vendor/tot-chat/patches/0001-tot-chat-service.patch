@@ -91,12 +91,3 @@
          ? buildCodexAdditionalContext(
              { model: input.modelSelection.model, reasoningEffort: effort ?? "medium" },
              {
-@@ -797,7 +797,7 @@
-       model: input.modelSelection.model,
-       // Model catalogues can default summaries to "none". Request them on every
-       // turn, including resumed threads, for T3's reasoning timeline.
--      summary: "detailed",
-+      summary: process.env.TOT_CHAT_GATEWAY_URL ? "none" : "detailed",
-       // Always explicit: omitting this on resume leaves Codex's previous
-       // reviewer sticky after switching away from Auto mode.
-       approvalsReviewer: runtimeModeDefaults.approvalsReviewer,
