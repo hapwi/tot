@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let the embedded conversation fit Tot's viewport without adding T3's standalone top safe-area inset a second time. Preserve the visual viewport's height during keyboard pan and refresh layout and theme backgrounds on app resume. Physical iPhone testing is pending.
+
 ## 0.4.0-alpha.6 - 2026-10-19
 
 Delivered through [PR #7](https://github.com/hapwi/tot/pull/7) at `77e6f69e3edf2102ad3c23a77ee347b2d2ba9483`, with the chat-startup correction through [PR #8](https://github.com/hapwi/tot/pull/8) at `5764b44d0e28868ed4682b5d3b166cedd5ddeaa7`. Shipment, native thread settlement, and worktree/branch cleanup remain separate outcomes. Managed worktree removal remains blocked where the connected T3 API lacks a scoped guarded lifecycle. This source shipment supplies no new installers or release assets.

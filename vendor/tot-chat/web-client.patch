@@ -1039,10 +1039,24 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,58 @@
+@@ -2367,3 +2367,72 @@
      }
    }
  }
++
++/* The shell owns the visual viewport and safe areas. The embedded app must fit
++   its frame, without T3's standalone top inset or a second viewport height. */
++:root[data-tot-embedded],
++:root[data-tot-embedded] body {
++  height: 100%;
++  min-height: 0;
++}
++:root[data-tot-embedded] #root { padding-top: 0; }
++:root[data-tot-embedded] [data-slot="sidebar-wrapper"],
++:root[data-tot-embedded] [data-slot="sidebar-inset"] {
++  height: 100% !important;
++  min-height: 0 !important;
++}
 +
 +/* Tot keeps the native editor, attachment UI and action guards. */
 +[data-tot-main-composer] [data-testid="composer-editor"] {

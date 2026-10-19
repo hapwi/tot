@@ -2,6 +2,7 @@
 // Keep native boot/error handling, but avoid a black flash before React can connect.
 try {
   if (window.parent !== window && window.parent.location.origin === location.origin) {
+    document.documentElement.dataset.totEmbedded = 'true';
     const root = window.parent.document.documentElement;
     const palette = window.parent.getComputedStyle(root);
     const background = palette.getPropertyValue('--background').trim();

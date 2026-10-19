@@ -1,4 +1,5 @@
 export function visualViewportBounds(layoutHeight: number, height: number, offsetTop: number) {
-  const top = Math.max(0, Math.min(offsetTop, layoutHeight))
-  return { top, height: Math.max(0, Math.min(height, layoutHeight - top)), keyboard: layoutHeight - height > 120 }
+  // height and offsetTop already describe the same visual viewport. Subtracting
+  // the pan from its height a second time collapses the app during keyboard focus.
+  return { top: Math.max(0, offsetTop), height: Math.max(0, height), keyboard: layoutHeight - height > 120 }
 }
