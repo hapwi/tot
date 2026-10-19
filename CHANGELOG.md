@@ -4,7 +4,7 @@
 
 - Use T3’s native work-area panel, tabs and surface chooser in the main conversation, with Changelog in place of Device. Open live previews through its native Browser surface; keep cross-instance project/worktree review bindings. Hide the internal workspace setup menu and show clean non-Git project states.
 - Link accepted native messages using T3’s actual message identifier, validate it before SQLite access, and offer a link-only recovery action on partial failure. Resolve the main conversation’s Steer default before native dispatch, preserving explicit queueing and compaction guards. Use an icon for Reply and avoid counting the native header twice above the transcript.
-- Use “Ask Tot anything” in the main composer and attach the agent tray through T3’s native banner dock without reserving an empty activity row.
+- Use “Ask Tot anything” in the main composer and attach the agent tray through T3’s native banner dock only while a regular T3 worker run is executing. Keep pending questions separate and reserve no empty agent row.
 - Keep one companion during reload instead of a second embedded splash logo/spinner, and dock the agent bar above the native composer border. Preserve accessible loading and real connection errors.
 
 - Keep worker wakeups as internal auditable system notifications, coalesce duplicate run results, and skip routine waiting/no-change coordinator turns. Preserve useful assistant updates without raw transport rows, monitoring timer folds or a chat minimap. Show actual worker questions in the native conversation and answer through exact pending-request identities with uncertain-answer holds.

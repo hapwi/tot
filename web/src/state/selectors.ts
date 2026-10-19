@@ -144,7 +144,7 @@ export function useComposerGate() {
 
 export type AgentsSummary = {
   count: number
-  /** Running agents (not paused). */
+  /** Threads whose current run is actually executing. */
   live: number
   /** Distinct provider drivers in dock order, comma-joined so the summary compares shallowly. */
   providers: string
@@ -162,7 +162,7 @@ export type AgentsSummary = {
 export function useAgentsSummary(): AgentsSummary {
   return useStoreSelector(state => {
     const list = state.agents ? [...state.agents.agents, ...state.agents.paused] : NO_AGENTS
-    const ordered = orderAgents(list)
+    const ordered = orderAgents(list.filter(isAgentExecuting))
     const asked = state.pendingInputs.filter(input => input.requestId)
     let questions = 0
     let questionKey: string | null = null

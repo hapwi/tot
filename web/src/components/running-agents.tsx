@@ -7,6 +7,7 @@ import { ChevronDownIcon, LayersIcon, MessageCircleQuestionIcon, PlayIcon, Squar
 import { post, type Agent, type Project } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { orderAgents } from '../../../src/agent-order'
+import { isAgentExecuting } from '../../../src/work-execution'
 import { AgentElapsed, ProjectFavicon } from '@/components/agent-task'
 import { usePreferences } from '@/components/preferences'
 import { ProviderIcon } from '@/components/provider-icon'
@@ -106,7 +107,7 @@ export function RunningAgents({ projects, onOpen, onChanged, native = false }: {
 
 /** Mounted only while the bar is open, so a closed bar owns no rows and no timers. */
 function AgentRows({ projects, onOpen, onChanged }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown> }) {
-  const agents = useStableStarts(useAgentList())
+  const agents = useStableStarts(useAgentList().filter(isAgentExecuting))
   const [pending, setPending] = useState(new Set<string>())
   const pendingRef = useRef(new Set<string>())
   const [actionError, setActionError] = useState('')
