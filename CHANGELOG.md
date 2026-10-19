@@ -2,6 +2,9 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Fixed the Tot Chat Codex read-only policy rejecting its own validated MCP tools before they reached the gateway. Explicit approval is limited to the existing named Tot tools; source, stop, route and worker permission checks remain enforced.
+- Clarified direct replies for ordinary conversation without turn-start context lookups, and removed the redundant original-request chip from native Tot Chat replies. Kept the selected model/reasoning effort and genuine message history unchanged.
+
 - Sent normal follow-up messages directly into the active Tot Chat turn with native steering, including attachments and durable acceptance identities. Kept late completed-turn handling in T3 and retained stopped or uncertain deliveries without silently replaying them.
 - Matched T3's non-blocking message-question semantics, so an optional question does not block chat or project-routing tools. Preserved actual blocking permission and question gates.
 - Made Tot a project coordinator: implementation uses validated MCP routes to regular T3 Code workers. Disabled shell and native child agents in Tot's own Codex session and applied read-only local execution; worker access and the selected model remain separate.

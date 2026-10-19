@@ -25,3 +25,19 @@
        ...(mcpSession === undefined
          ? {}
          : {
+@@ -1322,6 +1331,15 @@
+               [process.env.TOT_CHAT_GATEWAY_URL ? "tot" : "t3-code"]: {
+                 url: mcpSession.endpoint,
+                 tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
++                ...(process.env.TOT_CHAT_GATEWAY_URL ? {
++                  // These named app tools enforce source, route and worker authority
++                  // at the gateway. Local read-only execution must not disable them.
++                  tools: Object.fromEntries([
++                    "tot_context", "tot_route", "tot_route_receipt", "tot_open",
++                    "tot_open_receipt", "tot_progress", "tot_worker_activity",
++                    "tot_outcome", "tot_remember",
++                  ].map(name => [name, { approval_mode: "approve" }])),
++                } : {}),
+                 http_headers: {
+                   Authorization: mcpSession.authorizationHeader,
+                 },

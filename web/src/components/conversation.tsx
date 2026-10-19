@@ -527,7 +527,7 @@ const answerWidth = 'w-fit max-w-[min(100%,42rem)] self-start'
 function AssistantChatRow({ message, updates, showRequest, highlighted, name, onJumpToMessage, onReply, onOpenWork }: ChatRowProps & { message: ChatMessage; updates?: ChatMessage[] }) {
   const work = useWork(message.work_id)
   // A request's durable user-message ID is its work ID; it counts only once it has content.
-  const request = useRequestMessage(showRequest ? message.work_id : null)
+  const request = useRequestMessage(showRequest && work?.source?.backend !== 'tot-t3' ? message.work_id : null)
   const original = request && messageHasContent(request) ? request : undefined
   const { children, aliases } = responseChildren(message, updates)
   const latest = [...children].reverse().find(child => !child.streaming)
