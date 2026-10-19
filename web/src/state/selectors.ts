@@ -98,7 +98,7 @@ export function useShellFrame() {
     const latestWork = activeWork ?? state.work.find(work => !TERMINAL.has(work.status) || (work.error && !work.result))
     return {
       stage,
-      showWelcome: stage !== 'ready' || state.messageIds.length === 0,
+      showWelcome: stage !== 'ready' || (!state.meta?.coordinator?.nativeClient && state.messageIds.length === 0),
       blocked: stage === 'connect' ? 'Set up Tot Chat to start…' : stage === 'discover' ? 'Waiting for T3 discovery…' : stage === 'model' ? 'Choose a lead model to start…' : null,
       activeWork,
       latestWork,

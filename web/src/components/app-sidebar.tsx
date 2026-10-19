@@ -62,6 +62,7 @@ export const AppSidebar = memo(function AppSidebar({ name, bench, conversationSh
   const activity = useProjectActivity(runningAgents, work)
   const current = bench.open ? activeSurface(bench) : null
   const selectedProjectId = current?.kind === 'project' ? current.projectId : undefined
+  const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
   const assignments = sidebarAssignments(work)
 
   // The drawer gets out of the way once a choice is made; the desktop sidebar stays put.
@@ -124,8 +125,10 @@ export const AppSidebar = memo(function AppSidebar({ name, bench, conversationSh
       <div aria-hidden className="mx-3.5 h-px shrink-0 bg-sidebar-border" />
       <SidebarContent
         aria-label="Projects"
+        aria-busy={harnessPending}
         className="scroll-fade-y gap-0 overscroll-contain px-2 pb-3 [--scroll-fade-reveal:12px] [--scroll-fade-size:28px]"
       >
+        {harnessPending && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading projects and assignments…</p>}
         {assignments.length > 0 && (
           <SidebarGroup className="p-0 pt-3">
             <SidebarGroupLabel className="h-7 px-2 text-xs font-medium text-sidebar-foreground/60">Assignments</SidebarGroupLabel>

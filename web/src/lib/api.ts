@@ -231,6 +231,8 @@ export type ReleaseEvent = {
   verification?: 'github_default_branch_and_package_version'
 }
 export type TotState = {
+  nativeClientUrl?: string
+  harnessPending?: boolean
   instanceId?: string
   /** The service revision this snapshot was taken at (epoch-based, so a restart never reuses one). */
   rev?: number

@@ -149,8 +149,9 @@ function Shell() {
   const connected = useConnected()
   const workSignature = useWorkSignature()
   const topicFeed = useStoreSelector(state => state.topicFeed)
-  useAgentsPolling(connected, topicFeed, topicFeed ? '' : workSignature)
-  const connectionKey = useStoreSelector(state => connected && state.meta?.connection ? `${state.meta.connection.endpoint}:${state.meta.connection.environmentId ?? ''}` : null)
+  const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
+  useAgentsPolling(connected && !harnessPending, topicFeed, topicFeed ? '' : workSignature)
+  const connectionKey = useStoreSelector(state => connected && !state.meta?.harnessPending && state.meta?.connection ? `${state.meta.connection.endpoint}:${state.meta.connection.environmentId ?? ''}` : null)
   const { capabilities, refresh: refreshCapabilities } = useWorkbenchCapabilities(connectionKey)
   const name = prefs.nickname.trim() || 'Tot'
 
@@ -248,7 +249,7 @@ function Shell() {
   const add = useMemo<AddContext>(() => ({ projectId: selectedProject, workspace: selectedWorkspace, open: surface => open(surface), newBrowser, desktop: desktopAvailable() || nativeChat, connected, filesReason }), [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat])
   const returnConversation = useStableCallback(() => { dispatch({ type: 'hide' }); if (nativeChat) window.dispatchEvent(new Event('tot-close-native-panel')); returnToComposer() })
   const actionEnvironment = useStoreSelector(state => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ''}`)
-  useWorkAreaActions(bench, actionEnvironment, open, returnConversation, showNotice)
+  useWorkAreaActions(bench, actionEnvironment, open, returnConversation, showNotice, !harnessPending)
   const navigation = useMemo(() => ({
     preview: async (id: string) => {
       const target = await getJson<{ projectId: string; path: string; workspace: { kind: 'thread'; threadId: string } }>(`/api/workbench/result-preview?id=${encodeURIComponent(id)}`)
@@ -350,7 +351,7 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
   const disconnected = stage === 'connect'
   return (
     <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
-      {!disconnected && <SidebarTrigger variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" />}
+      {!disconnected && <SidebarTrigger variant="floating" size="icon-lg" />}
       <h1 className="sr-only">Conversation with {name}</h1>
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex select-none -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
@@ -363,7 +364,7 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
         {disconnected && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" onClick={onSettings} aria-label="Settings">
+              <Button variant="floating" size="icon-lg" onClick={onSettings} aria-label="Settings">
                 <Settings2Icon />
               </Button>
             </TooltipTrigger>
@@ -373,7 +374,7 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
         {!disconnected && !bench.open && !nativePanelOpen && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
+              <Button variant="floating" size="icon-lg" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
                 <PanelRightOpenIcon />
               </Button>
             </TooltipTrigger>

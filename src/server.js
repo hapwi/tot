@@ -153,6 +153,14 @@ const server = createServer(async (req, res) => {
         return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers), provider.active() ? provider.session()?.id : null));
       }
       const input = await body(req);
+      if (url.pathname === '/api/chat/bootstrap') {
+        if (!chatProvider.active() || !chatProvider.session() || !store.get('chat-native-client-ready')) return json(res, 200, { native: false });
+        const browser = await nativeWeb.bootstrap(req, res, access), session = chatProvider.session();
+        if (browser.environmentId !== session?.environmentId || browser.threadId !== session?.threadId) throw new Error('Tot’s conversation changed while opening. Reload to reconnect.');
+        let client = null, workAreaError = null;
+        try { client = workArea.register({ visible: input.visible === true, nativePreview: input.nativePreview === true }, access); } catch (error) { workAreaError = error.message; }
+        return json(res, 200, { native: true, ...browser, shell: stateFeed.projector.nativeBootstrap(session), client, workAreaError });
+      }
       if (url.pathname === '/api/chat/browser-session') return json(res, 200, await nativeWeb.bootstrap(req, res, access));
       if (url.pathname === '/api/chat/input-client') return json(res, 200, nativeWeb.associateInput(req, input, access, workArea));
       if (url.pathname === '/api/machines/invite' || url.pathname === '/api/machines/revoke') {

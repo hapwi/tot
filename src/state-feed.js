@@ -42,6 +42,13 @@ function reader(store) {
 const FEED_WORK_COLUMNS = 'id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at';
 export class StateProjector {
   constructor(options) { Object.assign(this, options); }
+  nativeBootstrap(session) {
+    const connection = this.t3.connection(), selection = this.store.get('chat-selection');
+    return { ...this.read(['preferences']), instanceId: this.pairing.instanceId, service: { version: this.serviceVersion, ...this.serviceIdentity },
+      connection: connection ? { endpoint: connection.endpoint, environmentId: connection.environmentId, label: connection.label, version: connection.version, expiresAt: connection.expiresAt, scope: connection.scope } : null,
+      selection, discovery: null, harnessPending: true,
+      coordinator: { backend: 'tot-t3', nativeClient: true, selection, session: { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeRunId: session.activeRunId }, error: this.store.get('chat-connection-error') } };
+  }
   message(row, store) {
     const source = store.get(`message-source:${row.id}`);
     return { ...row, delivery: row.role === 'user' && row.work_id ? store.get(`send-intent:${row.work_id}`) : null,

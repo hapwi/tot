@@ -15,10 +15,11 @@ export function surfaceForTarget(target: Exclude<WorkAreaTarget, { kind: 'conver
   }
 }
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-export function useWorkAreaActions(bench: WorkbenchState, environment: string, open: (surface: Surface) => void, conversation: () => void, onError: (message: string) => void) {
+export function useWorkAreaActions(bench: WorkbenchState, environment: string, open: (surface: Surface) => void, conversation: () => void, onError: (message: string) => void, enabled = true) {
   const live = useRef({ bench, open, conversation, onError })
   live.current = { bench, open, conversation, onError }
   useEffect(() => {
+    if (!enabled) return
     let stopped = false, busy = false
     const handled = new Map<string, { status: 'accepted' | 'failed'; surfaceId?: string; tabId?: string; error?: string }>()
     const tick = async () => {
@@ -75,5 +76,5 @@ export function useWorkAreaActions(bench: WorkbenchState, environment: string, o
     const timer = setInterval(() => void tick(), 2500)
     window.addEventListener('focus', tick); document.addEventListener('visibilitychange', tick)
     return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', tick); document.removeEventListener('visibilitychange', tick) }
-  }, [environment])
+  }, [environment, enabled])
 }

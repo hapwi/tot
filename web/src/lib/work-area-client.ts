@@ -12,6 +12,7 @@ export type WorkAreaTarget =
   | { kind: 'preview'; projectId: string; url: string }
 export type WorkAreaAction = { requestId: string; target: WorkAreaTarget; environmentId: string; expiresAt: number; status: string }
 let token: string | undefined
+export function acceptWorkAreaClient(client: { clientToken: string }) { token = client.clientToken }
 let registration: Promise<string> | null = null
 let context = { open: false, projectId: null as string | null }
 export function setWorkAreaContext(next: typeof context) { context = next }

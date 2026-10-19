@@ -2,6 +2,10 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Keep the centered Tot companion’s blur local and float the corner controls independently, without an opaque full-width chat header.
+
+- Open the persistent native conversation before loading assignments, worker history and project metadata; restore work areas in the background without changing the conversation or provider settings.
+
 - Open native chat from a compact harness snapshot instead of downloading duplicate native chat/setup history. Negotiate gzip for complete JSON and client assets, and use revisioned event-stream handshakes to avoid a second startup snapshot. Preserve full work details, legacy clients and genuine loading/error states.
 - Hide the model/settings strip while Tot’s composer is compact, remove redundant Steer transcript labels, and dismiss Project changes when clicking back into the embedded conversation.
 

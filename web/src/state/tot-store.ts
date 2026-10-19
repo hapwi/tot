@@ -4,6 +4,7 @@ import { ApiError, getJson, isConnected, type Agent, type AgentsResponse, type C
 import { canUseNativeClient, subscribeChanges, type ChangeEvent } from '@/lib/machines'
 import { applyThreadFrame, EMPTY_LIVE_THREAD, liveReplyMessage, retireLiveThread, type LiveActivity, type LiveThread, type ThreadFrame } from '@/lib/live-thread'
 import { Outbox, outgoingEcho, type OutgoingDraft, type OutgoingMessage } from '@/hooks/use-outgoing-messages'
+import { openNativeConversation } from '@/lib/native-bootstrap'
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from '@/state/share'
 
 export type EntityTable<T extends { id: string }> = { readonly ids: readonly string[]; readonly byId: ReadonlyMap<string, T> }
@@ -109,6 +110,8 @@ export class TotStore {
   private agentsInflight: Promise<void> | null = null
   private agentsAgain = false
   private agentsEnabled = false
+  private startupGeneration = 0
+  private stopStartupWait: (() => void) | null = null
   private stopChanges: (() => void) | null = null
   private durableById: ReadonlyMap<string, ChatMessage> = new Map()
   /** The service's message window, and the older pages the reader loaded ahead of it (oldest first). */
@@ -156,12 +159,36 @@ export class TotStore {
 
   /** Starts the live connection and the first read. Safe to call again after `stop`. */
   start() {
-    this.needFull = true
-    void this.refresh()
-    this.stopChanges = subscribeChanges(event => this.onChange(event), live => { if (this.state.live !== live) this.set({ live }) }, frame => this.onThread(frame), canUseNativeClient())
+    const generation = ++this.startupGeneration
+    const hydrate = () => {
+      if (generation !== this.startupGeneration) return
+      this.stopStartupWait?.()
+      this.stopStartupWait = null
+      this.needFull = true
+      void this.refresh()
+      this.stopChanges?.()
+      this.stopChanges = subscribeChanges(event => this.onChange(event), live => { if (this.state.live !== live) this.set({ live }) }, frame => this.onThread(frame), canUseNativeClient())
+    }
+    if (this.state.loaded || !canUseNativeClient()) { hydrate(); return }
+    void openNativeConversation().then(shell => {
+      if (generation !== this.startupGeneration) return
+      if (!shell) { hydrate(); return }
+      // Subscribe before mounting the frame. Worker metadata must not compete with native chat startup.
+      window.addEventListener('tot-native-client-ready', hydrate, { once: true })
+      const timer = setTimeout(hydrate, 15000)
+      this.stopStartupWait = () => { clearTimeout(timer); window.removeEventListener('tot-native-client-ready', hydrate) }
+      this.applySnapshot(shell)
+    }).catch(error => {
+      if (generation !== this.startupGeneration) return
+      if (error instanceof ApiError && [404, 405, 501].includes(error.status)) hydrate()
+      else this.set({ error: error instanceof Error ? error.message : 'Tot could not open its conversation.' })
+    })
   }
 
   stop() {
+    this.startupGeneration++
+    this.stopStartupWait?.()
+    this.stopStartupWait = null
     this.stopChanges?.()
     this.stopChanges = null
     this.frame?.cancel()

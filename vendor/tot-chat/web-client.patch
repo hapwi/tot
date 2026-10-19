@@ -222,7 +222,15 @@
        data-workspace-titlebar-controls
      >
        {!shouldUsePlanSidebarSheet ? (
-@@ -8290,7 +8346,7 @@
+@@ -7814,6 +7870,7 @@
+                 )
+               : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
+             COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
++            totMainWorkArea && "absolute inset-x-0 top-0 z-10 bg-transparent",
+           )}
+         >
+           {isElectron && rightPanelControlsAtRoot ? (
+@@ -8290,7 +8347,7 @@
                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
                            className="relative z-0"
                          >
@@ -231,7 +239,7 @@
                              <ComposerSurface.ContextStrip
                                data-composer-model-strip="true"
                                aria-hidden={showComposerModelStrip ? undefined : true}
-@@ -8383,7 +8439,7 @@
+@@ -8383,7 +8440,7 @@
                onConfirm={handleSwitchCheckoutToThreadStable}
              />
  
@@ -240,7 +248,7 @@
                anchor={threadPanelPopoverAnchorRef}
                handle={threadPanelPopoverHandle}
                onPresentationChange={setThreadPanelPresentation}
-@@ -8434,7 +8490,7 @@
+@@ -8434,7 +8491,7 @@
                onAddProjectScript={saveProjectScriptStable}
                onUpdateProjectScript={updateProjectScriptStable}
                onDeleteProjectScript={deleteProjectScriptStable}
@@ -249,7 +257,7 @@
  
              <PullRequestThreadDialogHost
                threadKey={activeThreadKey}
-@@ -8496,17 +8552,19 @@
+@@ -8496,17 +8553,19 @@
            onAddBrowser={() => createBrowserSurface()}
            onAddBrowserInProfile={createBrowserSurfaceStable}
            onAddTerminal={addTerminalSurfaceStable}
@@ -278,7 +286,7 @@
            deviceAvailable={activeThreadRef !== null}
          >
            {rightPanelContent}
-@@ -8551,17 +8609,19 @@
+@@ -8551,17 +8610,19 @@
              onAddBrowser={() => createBrowserSurface()}
              onAddBrowserInProfile={createBrowserSurfaceStable}
              onAddTerminal={addTerminalSurfaceStable}
@@ -630,7 +638,7 @@
            <TooltipScrollDismissArea
              ref={setTimelineViewportElement}
              className="relative h-full min-h-0"
-+            style={import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? { paddingTop: "max(0px, calc(6.5rem - var(--workspace-topbar-height)))" } : undefined}
++            style={import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? { paddingTop: "6.5rem" } : undefined}
              data-assistant-citation-viewport="true"
            >
              {onCiteAssistantText && citationThreadRef ? (

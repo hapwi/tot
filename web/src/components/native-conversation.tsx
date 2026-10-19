@@ -45,6 +45,8 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
   const [association, setAssociation] = useState<{ input: NativeInputReference; error: string | null; pending: boolean } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const session = useStoreSelector(state => state.meta?.coordinator?.session)
+  const startupUrl = useRef(store.getState().meta?.nativeClientUrl)
+  const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
   const pendingInputs = useStoreSelector(state => state.pendingInputs)
   const agents = useAgentsSummary()
   const prs = useStoreSelector(state => state.pullRequests)
@@ -75,6 +77,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     let scheduled = 0
     const read = () => {
       scheduled = 0
+      if (nativeDocument.querySelector('[data-testid="composer-editor"]')) window.dispatchEvent(new Event('tot-native-client-ready'))
       const next = [...nativeDocument.querySelectorAll('[data-tot-agent-slot], [data-tot-message-id], [data-tot-workarea-slot]')].map(element => ({ element, identity: element.getAttribute('data-tot-workarea-slot') ?? element.getAttribute('data-tot-message-id') ?? 'agents' }))
       setSlots(previous => previous.length === next.length && previous.every((slot, index) => slot.element === next[index].element && slot.identity === next[index].identity) ? previous : next)
     }
@@ -107,12 +110,12 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     return () => { window.removeEventListener('message', receive); window.removeEventListener('tot-open-native-browser', browser); window.removeEventListener('tot-close-native-panel', closePanel); window.removeEventListener('tot-toggle-native-panel', togglePanel) }
   }, [store, hapstackPending, workArea?.visibility])
   useEffect(() => {
-    if (!workArea?.bench.open || !workArea.bench.activeId || !nativeDocument) return
+    if (harnessPending || !workArea?.bench.open || !workArea.bench.activeId || !nativeDocument) return
     const surface = workArea.bench.surfaces.find(item => item.id === workArea.bench.activeId)
     if (!surface) return
     const title = surface.kind === 'file' ? surface.path.split('/').pop() : surface.kind === 'project' ? `${projects.find(project => project.id === surface.projectId)?.title ?? 'Project'} · ${surface.view === 'changes' ? 'Diff' : surface.view}` : surface.kind === 'changelog' ? 'Changelog' : surface.kind === 'agent' ? surface.agent.title : surface.kind === 'work' ? 'Assignment' : 'Tot activity'
     frame.current?.contentWindow?.postMessage({ type: 'tot-open-workarea', id: surface.id, title }, location.origin)
-  }, [workArea?.bench.open, workArea?.bench.activeId, nativeDocument, nativeReady])
+  }, [workArea?.bench.open, workArea?.bench.activeId, nativeDocument, nativeReady, harnessPending])
   useEffect(() => {
     const associate = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow || event.origin !== location.origin || event.data?.type !== 'tot-native-input') return
@@ -141,13 +144,15 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
   useEffect(() => {
     const abort = new AbortController()
     setError(null)
-    void totClientToken().then(() => nativePost('/api/chat/browser-session', {}, abort.signal)).then(result => {
+    const initial = attempt === 0 && startupUrl.current ? Promise.resolve({ url: startupUrl.current, threadId: session?.threadId, environmentId: session?.environmentId }) : nativePost('/api/chat/browser-session', {}, abort.signal)
+    void initial.then(result => {
       if (result.threadId !== session?.threadId || result.environmentId !== session?.environmentId) throw new Error('The Tot thread identity changed. Reload to reconnect.')
-      setUrl(result.url)
+      if (!abort.signal.aborted) setUrl(result.url)
     }).catch(error => { if (!abort.signal.aborted) setError(error.message) })
     return () => abort.abort()
   }, [attempt, session?.threadId, session?.environmentId])
   const renderWorkArea = (slot: Element) => {
+    if (harnessPending) return <p role="status" className="p-4 text-sm text-muted-foreground">Restoring work area…</p>
     const id = slot.getAttribute('data-tot-workarea-slot') ?? ''
     const picker = id.startsWith('picker:') ? nativeWorkAreaViews.find(view => id === `picker:${view}`) : null
     if (picker && workArea) return <ConnectedProjectPicker view={picker} context={workArea.add} />

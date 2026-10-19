@@ -4,7 +4,7 @@ import { createServer, get } from 'node:http';
 import { once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
 import { sendResponse } from '../src/http-response.js';
-import { nativeStateView } from '../src/state-feed.js';
+import { StateProjector, nativeStateView } from '../src/state-feed.js';
 
 test('native shell state keeps assignments, pending input and card anchors without downloading the native chat/setup feed twice', () => {
   const assignment = { id: 'owner', kind: 'assignment', workers: [{ threadId: 'worker', runId: 'run' }], goal: { version: 3 }, outcome: { evidence: 'verified' } };
@@ -41,4 +41,22 @@ test('large JSON and client assets use negotiated gzip while status, security he
   assert.equal(compressed.headers.vary, 'Origin, Accept-Encoding');
   const identity = await read('gzip;q=0, *;q=1');
   assert.equal(identity.headers['content-encoding'], undefined); assert.equal(identity.bytes.toString(), body);
+});
+
+
+test('native startup reads only saved preferences and session identity before worker history is loaded', () => {
+  const reads = [];
+  const settings = { 'chat-selection': { providerId: 'configured', modelId: 'saved', options: { reasoning: 'high' } }, preferences: { hapstack: true, nickname: 'Tot' } };
+  const store = { get(key) { reads.push(key); return settings[key] ?? null; }, all() { assert.fail('startup must not read history or assignments'); } };
+  const projector = new StateProjector({ store, pairing: { instanceId: 'tot' }, serviceVersion: '0.4.0', serviceIdentity: { sourceCommit: 'fixture' }, t3: { connection: () => ({ endpoint: 'http://worker', environmentId: 'regular-t3', scope: ['read'], credential: 'never expose' }) } });
+  const shell = projector.nativeBootstrap({ id: 'persistent', epoch: 'same', environmentId: 'tot-t3', threadId: 'main', state: 'idle', activeRunId: null, token: 'never expose' });
+  assert.equal(shell.harnessPending, true);
+  assert.equal(shell.coordinator.session.threadId, 'main');
+  assert.equal(shell.coordinator.session.epoch, 'same');
+  assert.equal(shell.coordinator.selection.options.reasoning, 'high');
+  assert.equal(shell.preferences.hapstack, true);
+  assert.equal(shell.connection.environmentId, 'regular-t3');
+  assert.equal(shell.discovery, null);
+  assert.ok(reads.every(key => ['chat-selection', 'preferences', 'chat-connection-error'].includes(key)));
+  assert.ok(!JSON.stringify(shell).includes('never expose'));
 });

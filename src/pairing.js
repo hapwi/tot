@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 export const PAIRING_SCOPES = ['read', 'chat:write', 'settings:write', 'agents:operate', 'approvals:answer', 't3:connect', 'work:manage'];
 const writes = {
+  '/api/chat/bootstrap': 'work:manage',
   '/api/chat/browser-session': 'work:manage',
   '/api/chat/input-client': 'chat:write',
   '/api/machines/invite': 'settings:write', '/api/machines/revoke': 'settings:write',
