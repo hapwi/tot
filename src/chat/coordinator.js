@@ -45,10 +45,10 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       return { id, value };
     });
     const runtimeMode = input.runtimeMode ?? session?.selection.runtimeMode ?? this.store.get('chat-selection')?.runtimeMode;
-    if (!['approval-required', 'auto-accept-edits', 'full-access'].includes(runtimeMode)) throw new Error('Choose the intended Tot Chat access policy explicitly.');
-    const rank = value => ['approval-required', 'auto-accept-edits', 'full-access'].indexOf(value);
+    if (!['approval-required', 'auto-accept-edits', 'auto', 'full-access'].includes(runtimeMode)) throw new Error('Choose the intended Tot Chat access policy explicitly.');
+    const rank = value => ['approval-required', 'auto-accept-edits', 'auto', 'full-access'].indexOf(value);
     const ceiling = this.store.get('chat-access-ceiling', 'approval-required');
-    if (!(provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'full-access']).includes(runtimeMode) || rank(runtimeMode) > rank(ceiling)) throw new Error('This access exceeds the explicitly authorized Tot Chat ceiling.');
+    if (!(provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'auto', 'full-access']).includes(runtimeMode) || rank(runtimeMode) > rank(ceiling)) throw new Error('This access exceeds the explicitly authorized Tot Chat ceiling.');
     const selection = { providerId: provider.instanceId, modelId: model.slug, modelTitle: model.name ?? model.label ?? model.slug, options: Object.fromEntries(options.map(option => [option.id, option.value])), runtimeMode, environmentId: catalog.environmentId };
     if (session?.threadId) {
       await this.command({ type: 'thread.model-selection.set', commandId: randomUUID(), threadId: session.threadId, modelSelection: this.modelSelection(selection) });
@@ -62,7 +62,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!catalog) return null;
     return { environmentId: catalog.environmentId, checkedAt: catalog.checkedAt, runtimeMode: this.store.get('chat-access-ceiling', 'full-access'), projects: [], providers: catalog.providers.map(provider => ({
       providerInstanceId: provider.instanceId, driverKind: provider.driver, displayName: provider.displayName ?? provider.instanceId,
-      canRunChildTask: Boolean(provider.enabled && provider.installed), runtimeModes: provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'full-access'],
+      canRunChildTask: Boolean(provider.enabled && provider.installed), runtimeModes: provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'auto', 'full-access'],
       models: provider.models.map(model => ({ id: model.slug, label: model.name ?? model.label ?? model.slug, options: (model.capabilities?.optionDescriptors ?? []).map(option => ({ ...option, currentValue: option.currentValue, options: option.options?.map(choice => ({ ...choice, isDefault: choice.id === option.currentValue })) })) }))
     })) };
   }
@@ -254,6 +254,9 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!session?.threadId || sessionId !== this.store.get('chat-current-session')) throw new Error('Choose the exact Tot Chat session.');
     const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
     if (projection.thread.id !== session.threadId) throw new Error('Tot Chat projection identity changed.');
+    this.receiveNativeChildren(projection.subagents ?? []);
+    const children = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE ?").all(`chat-native-child:${session.id}:%`).map(row => JSON.parse(row.value));
+    if (session.nativeChildGate && children.length && children.every(child => terminal.has(child.status))) this.saveSession({ ...this.session(), nativeChildGate: false, state: this.session().activeInputId ? 'running' : 'idle' });
     for (const run of projection.runs) this.receiveRun(run);
     for (const message of projection.messages) this.receiveMessage(message);
     for (const request of projection.runtimeRequests) this.receiveRequest(request);
