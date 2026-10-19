@@ -1,3 +1,4 @@
+import { NativeWorkAreaContext } from '@/components/workbench/native-work-area'
 import { ProjectChangesMenu } from '@/components/workbench/project-changes-menu'
 import { NativeConversation, canEmbedNativeChat } from '@/components/native-conversation'
 import { machineStorageKey } from '@/lib/machines'
@@ -109,7 +110,7 @@ function Shell() {
   const WORKBENCH_KEY = machineStorageKey('tot:workbench:v1')
   const [bench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench)
   useEffect(() => saveWorkbench(WORKBENCH_KEY, bench), [WORKBENCH_KEY, bench])
-  const overlay = bench.open && (narrow || bench.maximized)
+  const overlay = !nativeChat && bench.open && (narrow || bench.maximized)
   const current = bench.open ? activeSurface(bench) : null
 
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -126,6 +127,7 @@ function Shell() {
     observer.observe(node); measure()
     return () => observer.disconnect()
   }, [])
+  const [nativePanelOpen, setNativePanelOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const attachRef = useRef<((files: File[]) => void) | null>(null)
@@ -171,13 +173,10 @@ function Shell() {
 
   // Mod+J shows or hides the work area, wherever focus is.
   useEffect(() => {
-    const hide = () => dispatch({ type: 'hide' })
-    const shortcut = (event: Event) => { if ((event as CustomEvent).detail === 'work-area.toggle') dispatch({ type: benchRef.current.open ? 'hide' : 'show' }) }
-    window.addEventListener('tot-native-panel-open', hide)
+    const shortcut = (event: Event) => { if ((event as CustomEvent).detail === 'work-area.toggle') { if (nativeChat) window.dispatchEvent(new Event('tot-toggle-native-panel')); else dispatch({ type: benchRef.current.open ? 'hide' : 'show' }) } }
     window.addEventListener('tot-shell-shortcut', shortcut)
-    return () => { window.removeEventListener('tot-native-panel-open', hide); window.removeEventListener('tot-shell-shortcut', shortcut) }
-  }, [])
-  useEffect(() => { if (nativeChat && bench.open) window.dispatchEvent(new Event('tot-close-native-panel')) }, [nativeChat, bench.open])
+    return () => window.removeEventListener('tot-shell-shortcut', shortcut)
+  }, [nativeChat])
   const benchRef = useRef(bench)
   useEffect(() => { benchRef.current = bench }, [bench])
   useEffect(() => {
@@ -186,7 +185,9 @@ function Shell() {
       if (event.altKey || !(event.metaKey || event.ctrlKey)) return
       const now = benchRef.current
       if (key === 'j' && !event.shiftKey) {
+        if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
         event.preventDefault()
+        if (nativeChat) { window.dispatchEvent(new Event('tot-toggle-native-panel')); return }
         if (now.open) { dispatch({ type: 'hide' }); composerRef.current?.focus({ preventScroll: true }) }
         else if (now.activeId) dispatch({ type: 'show' })
         else open(surfaces.launcher())
@@ -201,7 +202,7 @@ function Shell() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, nativeChat])
 
   function openSettings(tab: SettingsTab = 'tot') {
     setSettingsTab(tab)
@@ -245,7 +246,7 @@ function Shell() {
   const selectedProject = projects.some(project => project.id === lastProject.current?.projectId) ? lastProject.current!.projectId : projects.length === 1 ? projects[0].id : null
   const selectedWorkspace = lastProject.current?.projectId === selectedProject ? lastProject.current?.workspace : undefined
   const add = useMemo<AddContext>(() => ({ projectId: selectedProject, workspace: selectedWorkspace, open: surface => open(surface), newBrowser, desktop: desktopAvailable() || nativeChat, connected, filesReason }), [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat])
-  const returnConversation = useStableCallback(() => { dispatch({ type: 'hide' }); returnToComposer() })
+  const returnConversation = useStableCallback(() => { dispatch({ type: 'hide' }); if (nativeChat) window.dispatchEvent(new Event('tot-close-native-panel')); returnToComposer() })
   const actionEnvironment = useStoreSelector(state => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ''}`)
   useWorkAreaActions(bench, actionEnvironment, open, returnConversation, showNotice)
   const navigation = useMemo(() => ({
@@ -280,8 +281,13 @@ function Shell() {
     }
   }
 
+  const nativeVisibility = useCallback((visible: boolean, id: string | null) => {
+    setNativePanelOpen(visible)
+    if (!visible) dispatch({ type: 'hide' })
+    else if (id && benchRef.current.surfaces.some(surface => surface.id === id)) dispatch({ type: 'activate', id: id as Surface['id'] })
+  }, [])
   return (
-    <LocalNavigationContext.Provider value={navigation}><SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
+    <NativeWorkAreaContext.Provider value={{ bench, add, render: surfaceBody, visibility: nativeVisibility }}><LocalNavigationContext.Provider value={navigation}><SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
       <AppSidebar
         name={name}
         bench={bench}
@@ -294,14 +300,14 @@ function Shell() {
       />
       <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <ShellHeader onOpenChanges={projectId => open(surfaces.project(projectId, 'changes'))} name={name} working={working} bench={bench} onShowWorkArea={() => bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
+          <ShellHeader nativePanelOpen={nativeChat && nativePanelOpen} onOpenChanges={projectId => open(surfaces.project(projectId, 'changes'))} name={name} working={working} bench={bench} onShowWorkArea={() => nativeChat ? window.dispatchEvent(new Event('tot-toggle-native-panel')) : bench.activeId ? dispatch({ type: 'show' }) : open(surfaces.launcher())} onSettings={onSettings} />
           <ShellStage nativeChat={nativeChat} covered={overlay} name={name} working={working} scrollToEndRef={scrollToEndRef} reply={reply} retryMessage={retryMessage} showNotice={showNotice} composerInset={composerInset} suggest={suggest} onOpenWork={openWork} />
           {!nativeChat && <ShellComposerDock composerOverlay={composerOverlay} notice={notice} onDismissNotice={() => setNotice(null)} name={name} showNotice={showNotice} onOpenAgent={openAgent} onOpenWork={openWork} composerRef={composerRef} attachRef={attachRef} onSubmitted={onSubmitted} replyTo={replyTo} onClearReply={clearReply} />}
           {overlay && current && (
             <WorkbenchPanel state={bench} dispatch={dispatch} overlay narrow={narrow} composerInset={composerInset} add={add} renderSurface={surfaceBody} onCloseSurface={closeSurface} onReturnToComposer={returnToComposer} />
           )}
         </div>
-        {!overlay && current && (
+        {!nativeChat && !overlay && current && (
           <WorkbenchPanel state={bench} dispatch={dispatch} overlay={false} narrow={narrow} composerInset={composerInset} add={add} renderSurface={surfaceBody} onCloseSurface={closeSurface} onReturnToComposer={returnToComposer} />
         )}
       </SidebarInset>
@@ -314,7 +320,7 @@ function Shell() {
         onError={showNotice}
         refresh={store.refresh}
       />
-    </SidebarProvider></LocalNavigationContext.Provider>
+    </SidebarProvider></LocalNavigationContext.Provider></NativeWorkAreaContext.Provider>
   )
 }
 
@@ -330,7 +336,8 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
   return <div className="flex h-full min-h-0 flex-col"><AgentThreadView embedded key={`${environment}:${agent.threadId}`} environmentKey={environmentKey} agent={agent} onBack={onBack} /></div>
 }
 
-function ShellHeader({ name, working, bench, onShowWorkArea, onSettings, onOpenChanges }: {
+function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, onSettings, onOpenChanges }: {
+  nativePanelOpen: boolean
   name: string
   working: boolean
   bench: WorkbenchState
@@ -346,12 +353,12 @@ function ShellHeader({ name, working, bench, onShowWorkArea, onSettings, onOpenC
       {!disconnected && <SidebarTrigger variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" />}
       <h1 className="sr-only">Conversation with {name}</h1>
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
-      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
+      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex select-none -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
         <Companion className="size-16" mood={working ? 'working' : 'idle'} />
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
-      <div className="ml-auto flex items-center gap-2">
+      <div className={cn("ml-auto flex items-center gap-2", nativePanelOpen && "mr-20")}>
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {disconnected && (
           <Tooltip>
@@ -363,7 +370,7 @@ function ShellHeader({ name, working, bench, onShowWorkArea, onSettings, onOpenC
             <TooltipContent>Settings</TooltipContent>
           </Tooltip>
         )}
-        {!disconnected && !bench.open && (
+        {!disconnected && !bench.open && !nativePanelOpen && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" className="pointer-events-auto bg-background/40 backdrop-blur-md" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">

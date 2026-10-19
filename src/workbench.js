@@ -299,7 +299,7 @@ export async function projectChangelogs(store, projectId, options = {}) {
 export async function changedProjects(store) {
   const connection = store.get('connection'), discovery = store.get('discovery');
   if (!connection || discovery?.environmentId !== connection.environmentId) fail('Refresh the T3 connection before browsing project changes.', 403);
-  const projects = discovery.projects.slice(0, 100), items = [], unavailable = [];
+  const projects = discovery.projects.filter(project => !/[\\/]\.t3[\\/]scratch[\\/]?$/.test(project.workspaceRoot ?? '')).slice(0, 100), items = [], unavailable = [], nonGit = [];
   let index = 0;
   await Promise.all(Array.from({ length: Math.min(4, projects.length) }, async () => {
     while (index < projects.length) {
@@ -309,9 +309,12 @@ export async function changedProjects(store) {
         const additions = changes.files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
         const deletions = changes.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
         if (additions || deletions) items.push({ projectId: project.id, title: project.title, additions, deletions, truncated: changes.truncated });
-      } catch (error) { unavailable.push({ projectId: project.id, title: project.title, error: error.message }); }
+      } catch (error) {
+        if (/not a git repository/i.test(error.stderr ?? error.message)) nonGit.push({ projectId: project.id, title: project.title });
+        else unavailable.push({ projectId: project.id, title: project.title, error: error.status ? error.message : 'Could not read this project’s changes. Check that its folder and Git repository are accessible.' });
+      }
     }
   }));
   if (store.get('connection')?.environmentId !== connection.environmentId) fail('The project environment changed.', 403);
-  return { items: items.sort((a, b) => a.title.localeCompare(b.title)), unavailable, truncated: discovery.projects.length > projects.length, scope: 'working-tree' };
+  return { items: items.sort((a, b) => a.title.localeCompare(b.title)), unavailable, nonGit, truncated: discovery.projects.filter(project => !/[\\/]\.t3[\\/]scratch[\\/]?$/.test(project.workspaceRoot ?? '')).length > 100, scope: 'working-tree' };
 }

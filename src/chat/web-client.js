@@ -51,11 +51,12 @@ export class NativeWebClient {
     return binding;
   }
   associateInput(req, input, access, workArea) {
+    if (typeof input?.id !== 'string' || !input.id.trim() || input.id.length > 1000) throw new Error('The accepted message identifier is missing. Refresh Tot to reconnect work-area actions; your message does not need to be sent again.');
     const browser = this.check(req), session = this.chat.session();
     const client = workArea.session(input.clientToken, access);
     if (browser.environmentId !== session?.environmentId || input.environmentId !== session.environmentId || input.threadId !== session.threadId) throw new Error('The native Tot input belongs to another conversation.');
     const work = this.chat.work(input.id), receipt = this.store.get(`provider-input:${input.id}`);
-    if (work && (!receipt?.nativeClient || receipt.sessionId !== session.id || !receipt.observedAt || Date.parse(receipt.observedAt) < client.registeredAt)) throw new Error('An older request cannot move to a new Tot window. Send a new request from this window.');
+    if (work && (!receipt?.nativeClient || receipt.sessionId !== session.id || !receipt.observedAt || Date.parse(receipt.observedAt) < client.registeredAt)) throw new Error('This accepted message belongs to an earlier Tot window. Open its existing assignment from the agent bar.');
     workArea.bind(input.id, input.clientToken, access);
     return { associated: true };
   }

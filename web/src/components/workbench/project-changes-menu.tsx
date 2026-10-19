@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useWorkbenchJson } from './code-view'
 
-type Inventory = { items: { projectId: string; title: string; additions: number; deletions: number; truncated: boolean }[]; unavailable: { title: string; error: string }[]; truncated: boolean }
+type Inventory = { items: { projectId: string; title: string; additions: number; deletions: number; truncated: boolean }[]; unavailable: { title: string; error: string }[]; nonGit?: { projectId: string; title: string }[]; truncated: boolean }
 export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => void }) {
   const [open, setOpen] = useState(false)
   const { data, error, loading, reload } = useWorkbenchJson<Inventory>(open ? '/api/workbench/changed-projects' : null)
@@ -18,6 +18,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
         </button>)}</div>
         {!data.items.length && <p className="px-1 text-xs text-muted-foreground">No projects with added or removed lines.</p>}
         {data.unavailable.length > 0 && <details className="px-1 text-xs text-muted-foreground"><summary>{data.unavailable.length} projects unavailable</summary>{data.unavailable.map(project => <p key={project.title}>{project.title}: {project.error}</p>)}</details>}
+        {Boolean(data.nonGit?.length) && <p className="px-1 text-xs text-muted-foreground">No Git repository: {data.nonGit?.map(project => project.title).join(', ')}.</p>}
         {data.truncated && <p className="px-1 text-xs text-muted-foreground">Showing the first 100 projects.</p>}
         <p className="px-1 text-xs text-muted-foreground">Uncommitted changes in project checkouts.</p>
       </>}

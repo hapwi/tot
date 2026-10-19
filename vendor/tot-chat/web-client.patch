@@ -1,110 +1,3 @@
---- a/apps/web/vite.config.ts
-+++ b/apps/web/vite.config.ts
-@@ -167,6 +167,7 @@
- 
- export default defineConfig(() => {
-   return {
-+    base: process.env.VITE_TOT_CHAT === "1" ? "/code/" : "/",
-     assetsInclude: ["**/*.wasm"],
-     plugins: [
-       devCompressionPlugin(),
-@@ -219,6 +220,7 @@
-     },
-     resolve: {
-       tsconfigPaths: true,
-+      alias: process.env.TOT_APP_SOURCE ? [{ find: "@tot", replacement: process.env.TOT_APP_SOURCE }, { find: /^@\//, replacement: `${process.env.TOT_APP_SOURCE}/` }] : [],
-       dedupe: ["react", "react-dom"],
-     },
-     experimental: {
---- a/apps/web/src/router.ts
-+++ b/apps/web/src/router.ts
-@@ -5,6 +5,7 @@
- export function getRouter(history: RouterHistory) {
-   return createRouter({
-     routeTree,
-+    basepath: import.meta.env.VITE_TOT_CHAT === "1" ? "/code" : undefined,
-     history,
-     context: {},
-     defaultPreload: "intent",
---- a/apps/web/src/components/AppSidebarLayout.tsx
-+++ b/apps/web/src/components/AppSidebarLayout.tsx
-@@ -314,6 +314,8 @@
-       unsubscribe?.();
-     };
-   }, [navigate, pathname]);
-+
-+  if (import.meta.env.VITE_TOT_CHAT === "1") return <SidebarProvider defaultOpen={false} className="h-dvh! min-h-0!">{children}</SidebarProvider>;
- 
-   return (
-     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
---- a/apps/web/src/components/chat/MessagesTimeline.tsx
-+++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -1,3 +1,4 @@
-+import { TotResultCards } from "../../tot/TotResultCards";
- import { ThreadFindTimelineContext } from "./ThreadFindProvider";
- import { shallow } from "zustand/vanilla/shallow";
- import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
-@@ -2580,7 +2581,7 @@
-   return (
-     <>
-       <div className="relative min-w-0 px-1 py-0.5">
--        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
-+        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
-         <div data-thread-find-text="true">
-           <AssistantCitationSource
-             messageId={row.message.id}
-@@ -2603,6 +2604,7 @@
-             />
-           </AssistantCitationSource>
-         </div>
-+        {import.meta.env.VITE_TOT_CHAT === "1" ? <TotResultCards messageId={row.message.id} /> : null}
-         <AssistantChangedFilesSection
-           turnSummary={row.assistantTurnDiffSummary}
-           routeThreadKey={ctx.routeThreadKey}
---- a/apps/web/src/AppRoot.tsx
-+++ b/apps/web/src/AppRoot.tsx
-@@ -1,3 +1,4 @@
-+import { TotClientBridge } from "./tot/TotResultCards";
- import { RouterProvider } from "@tanstack/react-router";
- 
- import { BrowserProfileReporter } from "./browser/BrowserProfileReporter";
-@@ -14,6 +15,7 @@
- export function AppRoot({ router }: { readonly router: AppRouter }) {
-   return (
-     <AppAtomRegistryProvider>
-+      {import.meta.env.VITE_TOT_CHAT === "1" ? <TotClientBridge /> : null}
-       <RouterProvider router={router} />
-       <ElectronBrowserHost />
-       <BrowserProfileReporter />
---- a/apps/web/src/components/ChatView.tsx
-+++ b/apps/web/src/components/ChatView.tsx
-@@ -1134,5 +1134,18 @@
-   });
-   const composerDraftTarget = queuedRunEdit.draftTarget;
-+  useEffect(() => {
-+    if (import.meta.env.VITE_TOT_CHAT !== "1") return;
-+    const insert = (event: MessageEvent) => {
-+      const data = event.data;
-+      if (event.source !== window.parent || event.origin !== location.origin || data?.type !== "tot-composer-insert"
-+        || data.environmentId !== environmentId || data.threadId !== threadId || typeof data.text !== "string") return;
-+      if (data.replace) useComposerDraftStore.getState().setPrompt(composerDraftTarget, data.text);
-+      else composerRef.current?.insertTextAtEnd(data.text, { ensureLeadingBoundary: true });
-+      composerRef.current?.focusAtEnd();
-+    };
-+    window.addEventListener("message", insert);
-+    return () => window.removeEventListener("message", insert);
-+  }, [composerDraftTarget, composerRef, environmentId, threadId]);
-   const reportedModelSelection = serverProjection
-     ? deriveReportedModelSelection(serverProjection)
-     : null;
---- a/apps/web/src/components/chat/MessagesTimeline.tsx
-+++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -2535,1 +2535,1 @@
--    <div className="group/timeline-row relative flex items-center gap-1 border-b border-border/60 pb-2 pe-0.5 pt-1">
-+    <div className={cn("group/timeline-row relative flex items-center gap-1 pb-2 pe-0.5 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
-@@ -3523,1 +3523,1 @@
--    <div className="border-b border-border/60 pb-2 pt-1">
-+    <div className={cn("pb-2 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
 --- a/apps/web/index.html
 +++ b/apps/web/index.html
 @@ -6,9 +6,9 @@
@@ -156,78 +49,41 @@
          </div>
        </div>
      </div>
---- a/apps/web/src/routes/__root.tsx
-+++ b/apps/web/src/routes/__root.tsx
-@@ -362,7 +362,7 @@
-   });
+--- a/apps/web/src/AppRoot.tsx
++++ b/apps/web/src/AppRoot.tsx
+@@ -1,3 +1,4 @@
++import { TotClientBridge } from "./tot/TotResultCards";
+ import { RouterProvider } from "@tanstack/react-router";
  
-   useEffect(() => {
--    document.title = title;
-+    document.title = import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : title;
-   }, [title]);
- 
-   return null;
---- a/apps/web/src/components/chat/ChatHeader.tsx
-+++ b/apps/web/src/components/chat/ChatHeader.tsx
-@@ -264,6 +264,7 @@
-       setRenaming(null);
-     }
-   };
-+  if (import.meta.env.VITE_TOT_CHAT === "1") return null;
+ import { BrowserProfileReporter } from "./browser/BrowserProfileReporter";
+@@ -14,6 +15,7 @@
+ export function AppRoot({ router }: { readonly router: AppRouter }) {
    return (
-     <div
-       ref={breadcrumbContainerRef}
---- a/apps/web/src/components/chat/MessagesTimeline.tsx
-+++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -3507,6 +3507,7 @@
- function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
-     use(TimelineRowActivityCtx);
-+  if (import.meta.env.VITE_TOT_CHAT === "1") return null;
-   const shimmer = isPreparingWorktree || isCompacting;
-   const label = isPreparingWorktree ? (
-     "Setting up worktree…"
---- a/apps/web/src/components/chat/ChatComposer.tsx
-+++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -5014,7 +5014,7 @@
-     setIsComposerScrollCollapsed,
-   ]);
+     <AppAtomRegistryProvider>
++      {import.meta.env.VITE_TOT_CHAT === "1" ? <TotClientBridge /> : null}
+       <RouterProvider router={router} />
+       <ElectronBrowserHost />
+       <BrowserProfileReporter />
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -314,6 +314,8 @@
+       unsubscribe?.();
+     };
+   }, [navigate, pathname]);
++
++  if (import.meta.env.VITE_TOT_CHAT === "1") return <SidebarProvider defaultOpen={false} className="h-dvh! min-h-0!">{children}</SidebarProvider>;
  
--  const restingHiddenBlockCount = composerControlsCollapsed
-+  const restingHiddenBlockCount = import.meta.env.VITE_TOT_CHAT === "1" ? (providerTraitsPicker ? 2 : 1) : composerControlsCollapsed
-     ? restingControlsHiddenBlockCount
-     : expandedControlsHiddenBlockCount;
-   const iconOnlyBlockCount = composerControlsCollapsed
---- a/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
-+++ b/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
-@@ -1,6 +1,6 @@
- import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
- import { memo, type ReactNode } from "react";
--import { EllipsisIcon } from "lucide-react";
-+import { EllipsisIcon, Settings2Icon } from "lucide-react";
- import {
-   Menu,
-   MenuPopup,
-@@ -43,14 +43,14 @@
-           <ComposerControl
-             size={size}
-             className="shrink-0"
--            aria-label="More composer controls"
-+            aria-label={import.meta.env.VITE_TOT_CHAT === "1" ? "Composer settings" : "More composer controls"}
-             data-composer-shortcut={
-               props.traitsMenuContent ? "composer.mode composer.effort" : "composer.mode"
-             }
-           />
-         }
-       >
--        <ComposerControlIcon icon={EllipsisIcon} size={size} />
-+        <ComposerControlIcon icon={import.meta.env.VITE_TOT_CHAT === "1" ? Settings2Icon : EllipsisIcon} size={size} />
-       </MenuTrigger>
-       <MenuPopup align="start" {...composerFloatingLayerProps}>
-         {props.traitsMenuContent ? (
+   return (
+     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -1064,9 +1064,15 @@
+@@ -1,3 +1,5 @@
++import { nativeDispatchReference } from "@tot/lib/native-input-link";
++import { formatAssistantCitationForComposer } from "../composer-logic";
+ import { ThreadFind, ThreadFindCanvas, type ThreadFindControls } from "./chat/ThreadFindProvider";
+ import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
+ import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+@@ -1064,9 +1066,15 @@
    const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
      reportFailure: false,
    });
@@ -235,23 +91,36 @@
 +  const startNativeThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
      reportFailure: false,
    });
-+  const startThreadTurn = useCallback<typeof startNativeThreadTurn>((input) => {
-+    if (import.meta.env.VITE_TOT_CHAT === "1" && input.input.message?.role === "user") {
-+      window.parent.postMessage({ type: "tot-native-input", environmentId: input.environmentId, threadId: input.input.threadId, messageId: input.input.message.id }, location.origin);
-+    }
-+    return startNativeThreadTurn(input);
++  const startThreadTurn = useCallback<typeof startNativeThreadTurn>(async (input) => {
++    const result = await startNativeThreadTurn(input);
++    const reference = nativeDispatchReference(input);
++    if (import.meta.env.VITE_TOT_CHAT === "1" && reference) window.parent.postMessage({ type: "tot-native-input", ...reference }, location.origin);
++    return result;
 +  }, [startNativeThreadTurn]);
    const resumeThreadQueue = useOrchestrationCommand(threadEnvironment.resumeThreadQueue, {
      reportFailure: false,
    });
---- a/apps/web/src/components/ChatView.tsx
-+++ b/apps/web/src/components/ChatView.tsx
-@@ -1,3 +1,4 @@
-+import { formatAssistantCitationForComposer } from "../composer-logic";
- import { ThreadFind, ThreadFindCanvas, type ThreadFindControls } from "./chat/ThreadFindProvider";
- import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
- import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
-@@ -1286,6 +1287,17 @@
+@@ -1130,6 +1138,19 @@
+     composerRef,
+   });
+   const composerDraftTarget = queuedRunEdit.draftTarget;
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1") return;
++    const insert = (event: MessageEvent) => {
++      const data = event.data;
++      if (event.source !== window.parent || event.origin !== location.origin || data?.type !== "tot-composer-insert"
++        || data.environmentId !== environmentId || data.threadId !== threadId || typeof data.text !== "string") return;
++      if (data.replace) useComposerDraftStore.getState().setPrompt(composerDraftTarget, data.text);
++      else composerRef.current?.insertTextAtEnd(data.text, { ensureLeadingBoundary: true });
++      composerRef.current?.focusAtEnd();
++    };
++    window.addEventListener("message", insert);
++    return () => window.removeEventListener("message", insert);
++  }, [composerDraftTarget, composerRef, environmentId, threadId]);
+   const reportedModelSelection = serverProjection
+     ? deriveReportedModelSelection(serverProjection)
+     : null;
+@@ -1267,6 +1288,17 @@
      return inserted;
    };
    const citeAssistantTextStable = useStableCallback(citeAssistantText);
@@ -269,7 +138,7 @@
    const [showScrollToBottom, setShowScrollToBottom] = useState(false);
    const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
    const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
-@@ -3723,6 +3735,19 @@
+@@ -3704,6 +3736,24 @@
      }
    };
    const closePreviewPanelStable = useStableCallback(closePreviewPanel);
@@ -279,34 +148,61 @@
 +      if (event.source !== window.parent || event.origin !== location.origin) return;
 +      if (event.data?.type === "tot-open-browser") createBrowserSurfaceStable();
 +      if (event.data?.type === "tot-close-native-panel") closePreviewPanelStable();
++      if (event.data?.type === "tot-toggle-workarea" && activeThreadRef) useRightPanelStore.getState().toggleVisibility(activeThreadRef);
++      if (event.data?.type === "tot-open-workarea" && activeThreadRef) {
++        if (event.data.id === "launcher") useRightPanelStore.getState().show(activeThreadRef);
++        else if (typeof event.data.id === "string" && event.data.id.length <= 2000 && typeof event.data.title === "string") useRightPanelStore.getState().openTot(activeThreadRef, event.data.id, event.data.title.slice(0, 160));
++      }
 +    };
 +    window.addEventListener("message", receive);
 +    return () => window.removeEventListener("message", receive);
-+  }, [createBrowserSurfaceStable, closePreviewPanelStable]);
++  }, [createBrowserSurfaceStable, closePreviewPanelStable, activeThreadRef]);
 +  useEffect(() => {
-+    if (import.meta.env.VITE_TOT_CHAT === "1" && rightPanelOpen) window.parent.postMessage({ type: "tot-native-panel-open" }, location.origin);
-+  }, [rightPanelOpen]);
++    if (import.meta.env.VITE_TOT_CHAT === "1") window.parent.postMessage({ type: "tot-native-panel-state", open: rightPanelOpen, id: activeRightPanelSurface?.kind === "tot" ? activeRightPanelSurface.resourceId : null }, location.origin);
++  }, [rightPanelOpen, activeRightPanelSurface]);
    const togglePreviewPanel = () => {
      if (!activeThreadRef || !browserAvailable) return;
      if (previewPanelOpen) {
-@@ -5944,6 +5969,7 @@
+@@ -5524,7 +5574,7 @@
+       "rightPanel.toggleMaximized": ({ event }) => {
+         if (!event.repeat) toggleRightPanelMaximizedStable();
+       },
+-      "threadPanel.toggle": () => toggleThreadPanelStable(),
++      "threadPanel.toggle": () => { if (!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))) toggleThreadPanelStable(); },
+       "rightPanel.close": ({ event }) => {
+         if (!activeRightPanelSurface) return false;
+         if (!event.repeat) closeRightPanelSurfaceStable(activeRightPanelSurface);
+@@ -5925,6 +5975,7 @@
      },
    ) => {
      e?.preventDefault();
-+    if (import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") && phase === "running" && dispatchMode === "auto") dispatchMode = "steer";
++    if (import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") && phase === "running" && !isCompacting && dispatchMode === "auto") dispatchMode = "steer";
      if (
        usageLimitsOffered &&
        usageLimitsKey !== null &&
-@@ -7751,7 +7777,7 @@
+@@ -7663,6 +7714,8 @@
+     return <NoActiveThreadState />;
+   }
+ 
++  const totMainWorkArea = import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:");
++  const totPickWorkArea = (view: string) => window.parent.postMessage({ type: "tot-pick-workarea", view }, location.origin);
+   const rightPanelContent = activeThreadRef ? (
+     <RightPanelSurfaceContent
+       surface={renderedRightPanelSurface}
+@@ -7732,26 +7785,29 @@
    const panelToggleControls = (
      <PanelLayoutControls
        {...panelToggleControlProps}
 -      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
++      showTerminalControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))}
 +      showThreadPanelControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:")) && !inlineRightPanelOwnsTitleBar}
      />
    );
-   const threadPanelHeaderControl = (
-@@ -7761,6 +7787,7 @@
+-  const threadPanelHeaderControl = (
++  const threadPanelHeaderControl = import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") ? null : (
+     <div
+       className="absolute top-[var(--workspace-controls-top)] right-[calc(env(safe-area-inset-right)+0.75rem)] z-50 flex h-[var(--workspace-topbar-height)] items-center [-webkit-app-region:no-drag]"
+       data-workspace-titlebar-controls
      >
        <PanelLayoutControls
          {...panelToggleControlProps}
@@ -314,24 +210,258 @@
          showTerminalControl={false}
          showRightPanelControl={false}
        />
-@@ -7771,6 +7798,7 @@
+     </div>
+   );
+-  const panelLayoutControls = (
++  const panelLayoutControls = totMainWorkArea && !rightPanelOpen ? null : (
+     <div
        className={cn(
          "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
        )}
-+      style={import.meta.env.VITE_TOT_CHAT === "1" ? { right: "3.5rem" } : undefined}
++      style={import.meta.env.VITE_TOT_CHAT === "1" ? { right: "0.75rem" } : undefined}
        data-workspace-titlebar-controls
      >
        {!shouldUsePlanSidebarSheet ? (
-@@ -8131,6 +8159,6 @@
-                               }
-                             />
-                           ) : null}
-                           {!composerMounted ? null : (
-                             <ChatComposer
-                               canOperateThread={canOperateThread}
+@@ -8383,7 +8439,7 @@
+               onConfirm={handleSwitchCheckoutToThreadStable}
+             />
+ 
+-            <ThreadDetailsPanel
++            {!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:")) && <ThreadDetailsPanel
+               anchor={threadPanelPopoverAnchorRef}
+               handle={threadPanelPopoverHandle}
+               onPresentationChange={setThreadPanelPresentation}
+@@ -8434,7 +8490,7 @@
+               onAddProjectScript={saveProjectScriptStable}
+               onUpdateProjectScript={updateProjectScriptStable}
+               onDeleteProjectScript={deleteProjectScriptStable}
+-            />
++            />}
+ 
+             <PullRequestThreadDialogHost
+               threadKey={activeThreadKey}
+@@ -8496,17 +8552,19 @@
+           onAddBrowser={() => createBrowserSurface()}
+           onAddBrowserInProfile={createBrowserSurfaceStable}
+           onAddTerminal={addTerminalSurfaceStable}
+-          onAddDiff={addDiffSurfaceStable}
+-          onAddFiles={addFilesSurfaceStable}
+-          onAddPullRequest={addPullRequestSurfaceStable}
+-          onAddPullRequests={addPullRequestsSurfaceStable}
++          onAddDiff={totMainWorkArea ? () => totPickWorkArea("changes") : addDiffSurfaceStable}
++          onAddFiles={totMainWorkArea ? () => totPickWorkArea("files") : addFilesSurfaceStable}
++          onAddPullRequest={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestSurfaceStable}
++          onAddPullRequests={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestsSurfaceStable}
+           onAddDevice={addDeviceSurfaceStable}
++          totMain={totMainWorkArea}
++          onAddChangelog={() => totPickWorkArea("changelog")}
+           browserAvailable={canOperatePreview && browserAvailable}
+-          terminalAvailable={activeProject !== null && canOperateTerminal}
+-          diffAvailable={isServerThread && isGitRepo}
+-          filesAvailable={activeProject !== null}
+-          pullRequestAvailable={pullRequestSurfaceAvailable}
+-          pullRequestsAvailable={pullRequestsSurfaceAvailable}
++          terminalAvailable={!totMainWorkArea && activeProject !== null && canOperateTerminal}
++          diffAvailable={totMainWorkArea || isServerThread && isGitRepo}
++          filesAvailable={totMainWorkArea || activeProject !== null}
++          pullRequestAvailable={totMainWorkArea || pullRequestSurfaceAvailable}
++          pullRequestsAvailable={totMainWorkArea || pullRequestsSurfaceAvailable}
+           deviceAvailable={activeThreadRef !== null}
+         >
+           {rightPanelContent}
+@@ -8551,17 +8609,19 @@
+             onAddBrowser={() => createBrowserSurface()}
+             onAddBrowserInProfile={createBrowserSurfaceStable}
+             onAddTerminal={addTerminalSurfaceStable}
+-            onAddDiff={addDiffSurfaceStable}
+-            onAddFiles={addFilesSurfaceStable}
+-            onAddPullRequest={addPullRequestSurfaceStable}
+-            onAddPullRequests={addPullRequestsSurfaceStable}
++            onAddDiff={totMainWorkArea ? () => totPickWorkArea("changes") : addDiffSurfaceStable}
++            onAddFiles={totMainWorkArea ? () => totPickWorkArea("files") : addFilesSurfaceStable}
++            onAddPullRequest={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestSurfaceStable}
++            onAddPullRequests={totMainWorkArea ? () => totPickWorkArea("pull-requests") : addPullRequestsSurfaceStable}
+             onAddDevice={addDeviceSurfaceStable}
++          totMain={totMainWorkArea}
++          onAddChangelog={() => totPickWorkArea("changelog")}
+             browserAvailable={canOperatePreview && browserAvailable}
+-            terminalAvailable={activeProject !== null && canOperateTerminal}
+-            diffAvailable={isServerThread && isGitRepo}
+-            filesAvailable={activeProject !== null}
+-            pullRequestAvailable={pullRequestSurfaceAvailable}
+-            pullRequestsAvailable={pullRequestsSurfaceAvailable}
++            terminalAvailable={!totMainWorkArea && activeProject !== null && canOperateTerminal}
++            diffAvailable={totMainWorkArea || isServerThread && isGitRepo}
++            filesAvailable={totMainWorkArea || activeProject !== null}
++            pullRequestAvailable={totMainWorkArea || pullRequestSurfaceAvailable}
++            pullRequestsAvailable={totMainWorkArea || pullRequestsSurfaceAvailable}
+             deviceAvailable={activeThreadRef !== null}
+           >
+             {rightPanelContent}
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -137,6 +137,8 @@
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
++  onAddChangelog?: () => void;
++  totMain?: boolean;
+   browserAvailable: boolean;
+   terminalAvailable: boolean;
+   diffAvailable: boolean;
+@@ -314,6 +316,8 @@
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
++  onAddChangelog?: () => void;
++  totMain?: boolean;
+   browserAvailable: boolean;
+   terminalAvailable: boolean;
+   diffAvailable: boolean;
+@@ -338,7 +342,7 @@
+       icon: TerminalSquare,
+       shortcut: "T",
+       available: props.terminalAvailable,
+-      disabledReason: SURFACE_UNAVAILABLE_HINTS.terminal,
++      disabledReason: props.totMain ? "Worker terminals are not connected to this surface yet." : SURFACE_UNAVAILABLE_HINTS.terminal,
+       onClick: props.onAddTerminal,
+     },
+     {
+@@ -374,13 +378,13 @@
+       onClick: props.onAddPullRequests,
+     },
+     {
+-      label: "Device",
+-      description: "Watch an iOS Simulator or Android Emulator.",
+-      icon: Smartphone,
+-      shortcut: "M",
+-      available: props.deviceAvailable,
++      label: props.totMain ? "Changelog" : "Device",
++      description: props.totMain ? "Read a connected project’s changelog." : "Watch an iOS Simulator or Android Emulator.",
++      icon: props.totMain ? Files : Smartphone,
++      shortcut: props.totMain ? "C" : "M",
++      available: props.totMain ? true : props.deviceAvailable,
+       disabledReason: SURFACE_UNAVAILABLE_HINTS.device,
+-      onClick: props.onAddDevice,
++      onClick: props.totMain ? props.onAddChangelog! : props.onAddDevice,
+     },
+   ] as const;
+ 
+@@ -549,6 +553,8 @@
+   switch (surface.kind) {
+     case "diff":
+       return "Diff";
++    case "tot":
++      return surface.title;
+     case "files":
+       return "Files";
+     case "file":
+@@ -629,6 +635,8 @@
+   switch (surface.kind) {
+     case "preview":
+       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
++    case "tot":
++      return <Files className="size-3 shrink-0" />;
+     case "diff":
+       return <FileDiff className="size-3 shrink-0" />;
+     case "files":
+@@ -1038,7 +1046,7 @@
+       icon: TerminalSquare,
+       shortcut: "T",
+       available: props.terminalAvailable,
+-      disabledReason: SURFACE_DISABLED_REASONS.terminal,
++      disabledReason: props.totMain ? "Worker terminals are not connected to this surface yet." : SURFACE_DISABLED_REASONS.terminal,
+       onClick: props.onAddTerminal,
+     },
+     {
+@@ -1074,12 +1082,12 @@
+       onClick: props.onAddPullRequests,
+     },
+     {
+-      label: "Device",
+-      icon: Smartphone,
+-      shortcut: "M",
+-      available: props.deviceAvailable,
++      label: props.totMain ? "Changelog" : "Device",
++      icon: props.totMain ? Files : Smartphone,
++      shortcut: props.totMain ? "C" : "M",
++      available: props.totMain ? true : props.deviceAvailable,
+       disabledReason: SURFACE_DISABLED_REASONS.device,
+-      onClick: props.onAddDevice,
++      onClick: props.totMain ? props.onAddChangelog! : props.onAddDevice,
+     },
+   ] as const;
+ 
+@@ -1454,6 +1462,8 @@
+             onAddPullRequest={props.onAddPullRequest}
+             onAddPullRequests={props.onAddPullRequests}
+             onAddDevice={props.onAddDevice}
++            onAddChangelog={props.onAddChangelog}
++            totMain={props.totMain}
+             browserAvailable={props.browserAvailable}
+             terminalAvailable={props.terminalAvailable}
+             diffAvailable={props.diffAvailable}
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -6298,8 +6298,14 @@
+@@ -1,3 +1,4 @@
++import { nativeFollowUpDefault } from "@tot/lib/native-input-link";
+ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+ import { useComposerTypingGuard } from "./useComposerTypingGuard";
+ import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
+@@ -3935,6 +3936,7 @@
+     return showPlanFollowUpPrompt || composerSendState.hasSendableContent;
+   };
+ 
++  const totActiveTurnDefault = import.meta.env.VITE_TOT_CHAT === "1" ? nativeFollowUpDefault(activeThreadId ?? undefined, settings.followUpBehavior) : settings.followUpBehavior;
+   const submitComposer = (
+     event?: { preventDefault: () => void },
+     dispatchMode?: ComposerDispatchMode,
+@@ -3981,7 +3983,7 @@
+             resolveComposerDispatchMode({
+               running: phase === "running",
+               alternateModifier: false,
+-              activeTurnDefault: settings.followUpBehavior,
++              activeTurnDefault: totActiveTurnDefault,
+               canSteer: !isCompacting,
+             }),
+           submissionIntent,
+@@ -4004,7 +4006,7 @@
+       resolveComposerDispatchMode({
+         running: phase === "running",
+         alternateModifier: event.metaKey || event.ctrlKey,
+-        activeTurnDefault: settings.followUpBehavior,
++        activeTurnDefault: totActiveTurnDefault,
+         canSteer: !isCompacting,
+       }),
+     );
+@@ -4016,7 +4018,7 @@
+       resolveComposerDispatchMode({
+         running: phase === "running",
+         alternateModifier: false,
+-        activeTurnDefault: settings.followUpBehavior,
++        activeTurnDefault: totActiveTurnDefault,
+         canSteer: !isCompacting,
+       }),
+     );
+@@ -4180,7 +4182,7 @@
+         resolveComposerDispatchMode({
+           running: phase === "running",
+           alternateModifier: submissionIntent === "alternate",
+-          activeTurnDefault: settings.followUpBehavior,
++          activeTurnDefault: totActiveTurnDefault,
+           canSteer: !isCompacting,
+         }),
+         submissionIntent,
+@@ -5014,7 +5016,7 @@
+     setIsComposerScrollCollapsed,
+   ]);
+ 
+-  const restingHiddenBlockCount = composerControlsCollapsed
++  const restingHiddenBlockCount = import.meta.env.VITE_TOT_CHAT === "1" ? (providerTraitsPicker ? 2 : 1) : composerControlsCollapsed
+     ? restingControlsHiddenBlockCount
+     : expandedControlsHiddenBlockCount;
+   const iconOnlyBlockCount = composerControlsCollapsed
+@@ -6298,8 +6300,14 @@
          setIsComposerScrollCollapsed(false);
          if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
            event.preventDefault();
@@ -348,24 +478,62 @@
          }
        }}
        onFocusCapture={(event) => {
+@@ -6377,7 +6385,7 @@
+             key={activeThreadId}
+             className="relative z-0"
+             items={bannerStackItems}
+-            attachedAbove={props.queuedRunsControl}
++            attachedAbove={import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? <><div data-tot-agent-slot />{props.queuedRunsControl}</> : props.queuedRunsControl}
+           />
+           {!activityStackItem && (shownSyncPhase || inlineTasksBadge) ? (
+             <ComposerBanner.Attachment>
+@@ -7291,7 +7299,7 @@
+                     pendingAction={pendingPrimaryAction}
+                     isRunning={phase === "running"}
+                     canInterrupt={canInterrupt}
+-                    followUpBehavior={settings.followUpBehavior}
++                    followUpBehavior={totActiveTurnDefault}
+                     canSteer={!isCompacting}
+                     alternateShortcutLabel={shortcutLabelForCommand(
+                       keybindings,
 --- a/apps/web/src/components/chat/ChatHeader.tsx
 +++ b/apps/web/src/components/chat/ChatHeader.tsx
-@@ -264,7 +264,7 @@
+@@ -264,6 +264,7 @@
        setRenaming(null);
      }
    };
--  if (import.meta.env.VITE_TOT_CHAT === "1") return null;
 +  if (import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId.startsWith("tot-chat:")) return null;
    return (
      <div
        ref={breadcrumbContainerRef}
 --- a/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
 +++ b/apps/web/src/components/chat/CompactComposerControlsMenu.tsx
-@@ -1,3 +1,4 @@
+@@ -1,6 +1,7 @@
 +import { TotHapstackControl } from "../../tot/TotResultCards";
  import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts";
  import { memo, type ReactNode } from "react";
- import { EllipsisIcon, Settings2Icon } from "lucide-react";
+-import { EllipsisIcon } from "lucide-react";
++import { EllipsisIcon, Settings2Icon } from "lucide-react";
+ import {
+   Menu,
+   MenuPopup,
+@@ -43,14 +44,14 @@
+           <ComposerControl
+             size={size}
+             className="shrink-0"
+-            aria-label="More composer controls"
++            aria-label={import.meta.env.VITE_TOT_CHAT === "1" ? "Composer settings" : "More composer controls"}
+             data-composer-shortcut={
+               props.traitsMenuContent ? "composer.mode composer.effort" : "composer.mode"
+             }
+           />
+         }
+       >
+-        <ComposerControlIcon icon={EllipsisIcon} size={size} />
++        <ComposerControlIcon icon={import.meta.env.VITE_TOT_CHAT === "1" ? Settings2Icon : EllipsisIcon} size={size} />
+       </MenuTrigger>
+       <MenuPopup align="start" {...composerFloatingLayerProps}>
+         {props.traitsMenuContent ? (
 @@ -89,6 +90,7 @@
              </MenuRadioItem>
            ))}
@@ -376,13 +544,14 @@
    );
 --- a/apps/web/src/components/chat/MessagesTimeline.tsx
 +++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,6 @@
 +import { ReplyIcon } from "lucide-react";
 +import { captureAssistantTextSelection, createAssistantTextSelector } from "../../lib/assistantTextSelection";
- import { TotResultCards } from "../../tot/TotResultCards";
++import { TotResultCards } from "../../tot/TotResultCards";
  import { ThreadFindTimelineContext } from "./ThreadFindProvider";
  import { shallow } from "zustand/vanilla/shallow";
-@@ -849,7 +850,21 @@
+ import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/markdownPipeline";
+@@ -848,7 +851,21 @@
      supportsConversationRollback,
      worktreeSetup,
    });
@@ -405,7 +574,33 @@
    // Run status/timestamps churn on every stream event; the shared row context
    // must not change with them or every timeline row re-renders per event.
    const runs = useStableHandoffRuns(runsProp);
-@@ -2384,7 +2389,7 @@
+@@ -1416,6 +1433,7 @@
+           <TooltipScrollDismissArea
+             ref={setTimelineViewportElement}
+             className="relative h-full min-h-0"
++            style={import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? { paddingTop: "max(0px, calc(6.5rem - var(--workspace-topbar-height)))" } : undefined}
+             data-assistant-citation-viewport="true"
+           >
+             {onCiteAssistantText && citationThreadRef ? (
+@@ -1471,7 +1489,7 @@
+               ListHeaderComponent={listHeader}
+               ListFooterComponent={timelineListFooter}
+             />
+-            <TimelineMinimap
++            {!(import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")) && <TimelineMinimap
+               items={minimapItems}
+               hasPersistentGutter={minimapHasPersistentGutter}
+               hitStripWidth={minimapHitStripWidth}
+@@ -1486,7 +1504,7 @@
+                   viewOffset: 24,
+                 });
+               }}
+-            />
++            />}
+           </TooltipScrollDismissArea>
+         </TimelineRowActivityCtx>
+       </TimelineRowCtx>
+@@ -2383,7 +2401,7 @@
                  variant="ghost"
                />
              )}
@@ -414,16 +609,33 @@
                <MessageCopyButton
                  text={promptLink}
                  label="Copy prompt link"
-@@ -2604,7 +2609,7 @@
+@@ -2531,7 +2549,7 @@
+   const ctx = use(TimelineRowCtx);
+ 
+   return (
+-    <div className="group/timeline-row relative flex items-center gap-1 border-b border-border/60 pb-2 pe-0.5 pt-1">
++    <div className={cn("group/timeline-row relative flex items-center gap-1 pb-2 pe-0.5 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
+       <button
+         type="button"
+         aria-expanded={row.expanded}
+@@ -2580,7 +2598,7 @@
+   return (
+     <>
+       <div className="relative min-w-0 px-1 py-0.5">
+-        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
++        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
+         <div data-thread-find-text="true">
+           <AssistantCitationSource
+             messageId={row.message.id}
+@@ -2603,6 +2621,7 @@
              />
            </AssistantCitationSource>
          </div>
--        {import.meta.env.VITE_TOT_CHAT === "1" ? <TotResultCards messageId={row.message.id} /> : null}
 +        {import.meta.env.VITE_TOT_CHAT === "1" ? <><TotResultCards messageId={row.message.id} /><div data-tot-message-id={row.message.id} /></> : null}
          <AssistantChangedFilesSection
            turnSummary={row.assistantTurnDiffSummary}
            routeThreadKey={ctx.routeThreadKey}
-@@ -2642,7 +2647,7 @@
+@@ -2640,7 +2659,7 @@
      capabilities: support.providerSession?.capabilities,
    });
  
@@ -432,7 +644,7 @@
    const runId = projectedItem.item.runId;
  
    return (
-@@ -2727,6 +2732,20 @@
+@@ -2725,6 +2744,20 @@
          showCopyButton={showCopyButton}
          streaming={copyStreaming}
        />
@@ -443,7 +655,7 @@
 +          if (!source || !viewport || !ctx.threadRef) return;
 +          const range = document.createRange(); range.selectNodeContents(source);
 +          const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
-+          const captured = captureAssistantTextSelection(selection, viewport);
++          const captured = captureAssistantTextSelection(viewport, selection);
 +          selection?.removeAllRanges();
 +          if (!captured) return;
 +          const selector = captured.selector.text.length > 8000 ? createAssistantTextSelector(captured.selector.text, 0, 8000) : captured.selector;
@@ -453,14 +665,15 @@
        {projectedItem?.item.type === "assistant_message" ? (
          <AssistantForkButton projectedItem={projectedItem} />
        ) : null}
-@@ -3507,7 +3526,6 @@
- function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
-   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
-     use(TimelineRowActivityCtx);
--  if (import.meta.env.VITE_TOT_CHAT === "1") return null;
-   const shimmer = isPreparingWorktree || isCompacting;
-   const label = isPreparingWorktree ? (
-     "Setting up worktree…"
+@@ -3518,7 +3551,7 @@
+     "Working..."
+   );
+   return (
+-    <div className="border-b border-border/60 pb-2 pt-1">
++    <div className={cn("pb-2 pt-1", import.meta.env.VITE_TOT_CHAT !== "1" && "border-b border-border/60")}>
+       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+         <span
+           ref={shimmer ? observeVisibleAnimation : undefined}
 --- a/apps/web/src/components/chat/ProviderModelPicker.tsx
 +++ b/apps/web/src/components/chat/ProviderModelPicker.tsx
 @@ -276,7 +276,8 @@
@@ -473,6 +686,19 @@
          padding="none"
        >
          <ModelPickerContent
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -80,7 +80,10 @@
+ }) {
+   const { surface, threadRef, visible } = props;
+   if (surface === null) return null;
++  if (import.meta.env.VITE_TOT_CHAT === "1" && threadRef.threadId.startsWith("tot-chat:") && surface.kind !== "preview" && surface.kind !== "tot" && !(surface.kind === "file" && surface.attachment)) return <p className="p-4 text-sm text-muted-foreground">Choose a connected project from the + menu to open its work area.</p>;
+   switch (surface.kind) {
++    case "tot":
++      return <div className="flex min-h-0 flex-1 flex-col" data-tot-workarea-slot={surface.resourceId} />;
+     case "preview":
+       return (
+         <Suspense fallback={null}>
 --- a/apps/web/src/components/chat/composerProviderState.tsx
 +++ b/apps/web/src/components/chat/composerProviderState.tsx
 @@ -100,7 +100,12 @@
@@ -489,67 +715,77 @@
  }
  
  export function getComposerProviderState(input: ComposerProviderStateInput): ComposerProviderState {
---- a/apps/web/src/components/ChatView.tsx
-+++ b/apps/web/src/components/ChatView.tsx
-@@ -5568,7 +5568,7 @@
-       "rightPanel.toggleMaximized": ({ event }) => {
-         if (!event.repeat) toggleRightPanelMaximizedStable();
-       },
--      "threadPanel.toggle": () => toggleThreadPanelStable(),
-+      "threadPanel.toggle": () => { if (!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))) toggleThreadPanelStable(); },
-       "rightPanel.close": ({ event }) => {
-         if (!activeRightPanelSurface) return false;
-         if (!event.repeat) closeRightPanelSurfaceStable(activeRightPanelSurface);
---- a/apps/web/src/components/ChatView.tsx
-+++ b/apps/web/src/components/ChatView.tsx
-@@ -7777,6 +7777,7 @@
-   const panelToggleControls = (
-     <PanelLayoutControls
-       {...panelToggleControlProps}
-+      showTerminalControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:"))}
-       showThreadPanelControl={!(import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:")) && !inlineRightPanelOwnsTitleBar}
-     />
-   );
---- a/apps/web/src/components/chat/MessagesTimeline.tsx
-+++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -1422,6 +1422,7 @@
-           <TooltipScrollDismissArea
-             ref={setTimelineViewportElement}
-             className="relative h-full min-h-0"
-+            style={import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:") ? { paddingTop: "6.5rem" } : undefined}
-             data-assistant-citation-viewport="true"
-           >
-             {onCiteAssistantText && citationThreadRef ? (
-@@ -2739,7 +2740,7 @@
-           if (!source || !viewport || !ctx.threadRef) return;
-           const range = document.createRange(); range.selectNodeContents(source);
-           const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
--          const captured = captureAssistantTextSelection(selection, viewport);
-+          const captured = captureAssistantTextSelection(viewport, selection);
-           selection?.removeAllRanges();
-           if (!captured) return;
-           const selector = captured.selector.text.length > 8000 ? createAssistantTextSelector(captured.selector.text, 0, 8000) : captured.selector;
---- a/apps/web/src/components/chat/MessagesTimeline.tsx
-+++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -1480,4 +1480,4 @@
-             />
--            <TimelineMinimap
-+            {!(import.meta.env.VITE_TOT_CHAT === "1" && citationThreadRef?.threadId.startsWith("tot-chat:")) && <TimelineMinimap
-               items={minimapItems}
-               hasPersistentGutter={minimapHasPersistentGutter}
-@@ -1494,6 +1494,6 @@
-                 });
-               }}
--            />
-+            />}
-           </TooltipScrollDismissArea>
-         </TimelineRowActivityCtx>
-       </TimelineRowCtx>
---- a/apps/web/src/components/ChatView.tsx
-+++ b/apps/web/src/components/ChatView.tsx
-@@ -8088,4 +8088,5 @@
-                   >
-+                    {import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") ? <div data-tot-agent-slot /> : null}
-                     <ComposerSurface.Shell
-                       contextStrip={showComposerContextStrip || showComposerModelStrip}
-                     >
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -32,6 +32,7 @@
+ }
+ 
+ export type RightPanelSurface =
++  | { id: `tot:${string}`; kind: "tot"; resourceId: string; title: string }
+   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
+   | { id: "browser:new"; kind: "preview"; resourceId: null }
+   | { id: "device" | `device:${string}`; kind: "device"; target?: DeviceTabTarget; title?: string }
+@@ -127,6 +128,7 @@
+   openDevice: (ref: ScopedThreadRef, target: DeviceTabTarget, automatic?: boolean) => void;
+   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
+   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
++  openTot: (ref: ScopedThreadRef, resourceId: string, title: string) => void;
+   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
+   /**
+    * Moves the folder browser in `surfaceId` to `relativePath` in place, so walking
+@@ -449,6 +451,7 @@
+                 ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
+                     const kind = (surface as { kind?: string }).kind;
+                     if (kind === "plan" || kind === "agents") return [];
++                    if (surface.kind === "tot") return typeof surface.resourceId === "string" && surface.id === `tot:${surface.resourceId}` && typeof surface.title === "string" ? [surface] : [];
+                     if (
+                       (surface.kind === "file" || surface.kind === "files") &&
+                       "folderTrail" in surface &&
+@@ -683,6 +686,8 @@
+               : next;
+           }),
+         ),
++      openTot: (ref, resourceId, title) =>
++        set((state) => userAction(state, scopedThreadKey(ref), (current) => upsertSurface(current, { id: `tot:${resourceId}`, kind: "tot", resourceId, title }))),
+       openFile: (ref, requestedPath, line) =>
+         set((state) =>
+           userAction(state, scopedThreadKey(ref), (current) => {
+--- a/apps/web/src/router.ts
++++ b/apps/web/src/router.ts
+@@ -5,6 +5,7 @@
+ export function getRouter(history: RouterHistory) {
+   return createRouter({
+     routeTree,
++    basepath: import.meta.env.VITE_TOT_CHAT === "1" ? "/code" : undefined,
+     history,
+     context: {},
+     defaultPreload: "intent",
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -362,7 +362,7 @@
+   });
+ 
+   useEffect(() => {
+-    document.title = title;
++    document.title = import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : title;
+   }, [title]);
+ 
+   return null;
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -167,6 +167,7 @@
+ 
+ export default defineConfig(() => {
+   return {
++    base: process.env.VITE_TOT_CHAT === "1" ? "/code/" : "/",
+     assetsInclude: ["**/*.wasm"],
+     plugins: [
+       devCompressionPlugin(),
+@@ -219,6 +220,7 @@
+     },
+     resolve: {
+       tsconfigPaths: true,
++      alias: process.env.TOT_APP_SOURCE ? [{ find: "@tot", replacement: process.env.TOT_APP_SOURCE }, { find: /^@\//, replacement: `${process.env.TOT_APP_SOURCE}/` }] : [],
+       dedupe: ["react", "react-dom"],
+     },
+     experimental: {

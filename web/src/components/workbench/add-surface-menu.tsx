@@ -76,8 +76,8 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
       { id: 'none', label: 'No project', detail: 'A general page', run: () => context.newBrowser(null) },
     ]
     case 'changelog': return projects.map(project => ({ id: project.id, label: projectLabel(project), icon: <ProjectFavicon project={project} className="size-4" />, run: () => context.open(surfaces.changelog(project.id, context.projectId === project.id ? context.workspace : undefined)) }))
-    case 'files': return projects.map(project => ({ id: project.id, label: projectLabel(project), icon: <ProjectFavicon project={project} className="size-4" />, run: () => context.open(surfaces.project(project.id, 'files')) }))
-    case 'changes': return projects.map(project => ({ id: project.id, label: projectLabel(project), icon: <ProjectFavicon project={project} className="size-4" />, run: () => context.open(surfaces.project(project.id, 'changes')) }))
+    case 'files': return projects.map(project => ({ id: project.id, label: projectLabel(project), icon: <ProjectFavicon project={project} className="size-4" />, run: () => context.open(surfaces.project(project.id, 'files', '', null, context.projectId === project.id ? context.workspace : undefined)) }))
+    case 'changes': return projects.map(project => ({ id: project.id, label: projectLabel(project), icon: <ProjectFavicon project={project} className="size-4" />, run: () => context.open(surfaces.project(project.id, 'changes', '', null, context.projectId === project.id ? context.workspace : undefined)) }))
     case 'assignment': return recentWork(work).map(item => ({ id: item.id, label: item.request.split('\n')[0], detail: item.status.replaceAll('_', ' '), run: () => context.open(surfaces.work(item.id)) }))
     case 'agent': return agents.slice(0, RECENT_AGENTS).map((agent: Agent) => ({
       id: `${agent.threadId}:${agent.runId ?? ''}`, label: agent.title, detail: providerLabel(agent.driverKind),

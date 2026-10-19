@@ -49,7 +49,7 @@ test('native input connects to its originating authorized client without dispatc
   assert.equal(bound, 1);
   assert.throws(() => client.associateInput({}, { ...input, threadId: 'other' }, {}, workArea), /another conversation/);
   receipt.observedAt = '2026-10-19T09:59:59Z';
-  assert.throws(() => client.associateInput({}, input, {}, workArea), /older request/);
+  assert.throws(() => client.associateInput({}, input, {}, workArea), /earlier Tot window/);
   assert.equal(bound, 1);
 });
 

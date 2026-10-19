@@ -55,7 +55,7 @@ export function useWorkAreaActions(bench: WorkbenchState, environment: string, o
                 if (surfaceId === 'conversation') { ready = Boolean(document.querySelector('.tot-composer-dock textarea') || document.querySelector<HTMLIFrameElement>('iframe[title="Tot Code thread"]')?.contentDocument?.querySelector('[data-testid="composer-editor"]')); break }
                 const current = live.current.bench
                 if (!current.open || current.activeId !== surfaceId) throw new Error('The user moved away before this view was acknowledged.')
-                const panel = document.querySelector('#workbench-surface')
+                const panel = document.querySelector('#workbench-surface') ?? document.querySelector<HTMLIFrameElement>('iframe[title="Tot Code thread"]')?.contentDocument?.querySelector('#workbench-surface')
                 const failure = panel?.querySelector('[data-work-area-error]')
                 if (failure) throw new Error(failure.textContent?.slice(0, 500) || 'This view could not load.')
                 if (target.kind === 'preview' || panel?.querySelector('[data-work-area-ready="true"]')) { ready = true; break }
