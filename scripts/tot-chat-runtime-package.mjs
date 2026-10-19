@@ -16,8 +16,13 @@ export async function packageRuntime(source, server, destination) {
   async function locate(name, from) {
     for (const search of createRequire(from).resolve.paths(name) ?? []) {
       const directory = join(search, name);
-      try { await lstat(join(directory, 'package.json')); return await realpath(directory); }
-      catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
+      try {
+        await lstat(join(directory, 'package.json'));
+        const canonical = await realpath(directory);
+        if (!canonical.startsWith(join(source, 'node_modules') + '/')) throw Object.assign(new Error('A runtime dependency resolved outside the frozen workspace.'), { missing: true });
+        return canonical;
+      }
+      catch (error) { if (!error.missing && !['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
     }
     throw Object.assign(new Error(`The frozen runtime graph has no installed ${name}.`), { missing: true });
   }
