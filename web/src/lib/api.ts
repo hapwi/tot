@@ -26,6 +26,8 @@ export type Provider = {
 }
 export type Project = { id: string; title: string; workspaceRoot?: string; faviconPath?: string | null }
 export type Discovery = {
+  environmentId?: string
+  projectEnvironmentId?: string
   providers: Provider[]
   projects: Project[]
   checkedAt?: string
@@ -34,6 +36,7 @@ export type Discovery = {
   runtimeMode?: string
 }
 export type Selection = {
+  environmentId?: string
   providerId: string
   providerTitle: string
   modelId: string
@@ -232,7 +235,17 @@ export type TotState = {
   history?: { hasOlder: boolean; cursor: string | null }
   agents?: AgentsResponse
   /** The running Tot service, from its own package manifest at startup. */
-  service?: { version: string }
+  service?: { version: string; sourceCommit?: string | null; sourceDigest?: string }
+  runtime?: {
+    coordinatorRole: 'worker' | 'managed'
+    worker: Connection
+    coordinator: Connection
+    managed: Connection
+    runtime: { version: string; environmentId?: string; endpoint: string; unit: string; phase: string; error?: string } | null
+    managedCatalog: Discovery | null
+    managedSelection: Selection | null
+    migration: { epoch: string; phase: string; direction: string; error?: string; activatedAt?: string } | null
+  }
   releases?: ReleaseEvent[]
   pendingInputs?: PendingInput[]
   pullRequests?: PullRequest[]

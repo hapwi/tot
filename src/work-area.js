@@ -1,3 +1,4 @@
+import { workerEnvironment, sourceClient } from './connections.js';
 import { randomUUID } from 'node:crypto';
 import { browserUrl } from '../desktop/guards.js';
 import { coordinatorSource, workById } from './coordinator-source.js';
@@ -57,7 +58,8 @@ export class WorkArea {
   }
   valid(record) {
     const work = workById(this.store, record.workId);
-    return record.bootId === this.bootId && record.environmentId === this.t3.connection()?.environmentId && this.store.get(`work-environment:${record.workId}`) === record.environmentId
+    return record.bootId === this.bootId && record.environmentId === this.t3.connection()?.environmentId && workerEnvironment(this.store, record.workId) === record.environmentId
+      && this.store.get(`work-environment:${record.workId}`) === (record.sourceEnvironmentId ?? record.environmentId)
       && work?.run_id === record.coordinatorRunId && active.has(work.status) && !this.store.get(`stop:${record.workId}`) && !this.store.get(`stopped-run:${record.coordinatorRunId}`) && record.expiresAt > Date.now();
   }
   async target(input) {
@@ -66,7 +68,7 @@ export class WorkArea {
     if (input.kind === 'conversation') return target;
     if (['assignment', 'coordinator'].includes(input.kind)) {
       const work = workById(this.store, input.workId);
-      if (!work || this.store.get(`work-environment:${work.id}`) !== this.t3.connection()?.environmentId) throw new Error('This assignment is unavailable in this environment.');
+      if (!work || workerEnvironment(this.store, work.id) !== this.t3.connection()?.environmentId) throw new Error('This assignment is unavailable in this environment.');
       if (work.project_id !== '__workspace__') this.project(work.project_id);
       return { ...target, workId: work.id };
     }
@@ -74,7 +76,7 @@ export class WorkArea {
       if (!id(input.threadId)) throw new Error('An existing thread identity is required.');
       const coordinator = this.store.all('coordinators').find(c => c.thread_id === input.threadId);
       if (coordinator) {
-        if (!this.store.all('work', 'coordinator_id=?', coordinator.id).some(work => this.store.get(`work-environment:${work.id}`) === this.t3.connection()?.environmentId)) throw new Error('This Tot conversation belongs to another environment.');
+        if (!this.store.all('work', 'coordinator_id=?', coordinator.id).some(work => workerEnvironment(this.store, work.id) === this.t3.connection()?.environmentId)) throw new Error('This Tot conversation belongs to another environment.');
         return { kind: 'conversation' };
       }
       const { thread } = await this.t3.call('t3_thread_read', { threadId: input.threadId, limit: 1, runLimit: 1, maxCharsPerItem: 1 });
@@ -132,7 +134,7 @@ export class WorkArea {
       if (target.kind === 'preview' && !client.nativePreview) throw new Error('This Tot client cannot show native previews. Send the request from Tot Desktop.');
       await authority.verify(); authority.assertCurrent();
       if (this.clientFor(input.workId) !== client || !client.visible) throw new Error('The originating Tot client disconnected.');
-      const record = { requestId: input.requestId, fingerprint, workId: input.workId, coordinatorRunId: input.coordinatorRunId, environmentId: authority.environmentId, clientId: client.clientId, bootId: this.bootId, target, status: 'pending', createdAt: new Date().toISOString(), expiresAt: Date.now() + 30000 };
+      const record = { requestId: input.requestId, fingerprint, workId: input.workId, coordinatorRunId: input.coordinatorRunId, environmentId: this.t3.connection()?.environmentId, sourceEnvironmentId: authority.environmentId, clientId: client.clientId, bootId: this.bootId, target, status: 'pending', createdAt: new Date().toISOString(), expiresAt: Date.now() + 30000 };
       this.store.set('work-area-actions', [...this.records().slice(-127), record]);
       return this.receipt(record);
     } finally { this.opening.delete(key); }
@@ -166,11 +168,12 @@ export class WorkArea {
     this.store.set('work-area-actions', records); return this.receipt(saved);
   }
   async activity(workId, options = {}) {
-    const work = workById(this.store, workId), environmentId = this.t3.connection()?.environmentId;
+    const work = workById(this.store, workId);
+    const client = sourceClient(this.store, this.t3, work), environmentId = client.connection()?.environmentId;
     const coordinator = work && this.store.all('coordinators', 'id=?', work.coordinator_id)[0];
     if (!work || !environmentId || this.store.get(`work-environment:${workId}`) !== environmentId || coordinator?.thread_id !== work.thread_id) throw new Error('This Tot activity is unavailable in this environment.');
-    const data = await readThreadWindow(this.t3, work.thread_id, options);
-    if (this.t3.connection()?.environmentId !== environmentId || data.thread.threadId !== coordinator.thread_id || data.thread.projectId !== coordinator.project_id) throw new Error('The Tot coordinator binding changed.');
+    const data = await readThreadWindow(client, work.thread_id, options);
+    if (client.connection()?.environmentId !== environmentId || data.thread.threadId !== coordinator.thread_id || data.thread.projectId !== coordinator.project_id) throw new Error('The Tot coordinator binding changed.');
     const labels = { command_execution: 'Command', file_change: 'File change', dynamic_tool: 'Tool activity', notification: 'Runtime event', context_compaction: 'Context compacted' };
     return { title: 'Tot activity', status: data.thread.status, historyBefore: data.historyBefore, nextPosition: data.nextPosition, hasMore: data.hasMore,
       items: data.items.filter(item => labels[item.type] && (!item.runId || item.runId === work.run_id)).map(item => ({ itemId: item.itemId, position: item.position, type: item.type, title: labels[item.type], status: typeof item.status === 'string' && /^[a-zA-Z_-]{1,40}$/.test(item.status) ? item.status : null, createdAt: Number.isFinite(Date.parse(item.createdAt)) ? new Date(item.createdAt).toISOString() : null })) };

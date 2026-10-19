@@ -32,7 +32,7 @@ export async function uploadPhoto(t3, store, directory, mimeType, name, bytes) {
   mkdirSync(join(directory, 'photos'), { recursive: true, mode: 0o700 });
   const path = join(directory, 'photos', `${id}.${formats[mimeType] ?? 'bin'}`);
   writeFileSync(path, bytes, { mode: 0o600 });
-  const photo = { id, type, path, name, mimeType, sizeBytes: bytes.length, attachmentId: prepared.attachmentId, uploadedAt: Date.now(), credentialId: t3.connection().credentialId };
+  const photo = { id, type, path, name, mimeType, sizeBytes: bytes.length, attachmentId: prepared.attachmentId, uploadedAt: Date.now(), environmentId: t3.connection().environmentId, credentialId: t3.connection().credentialId };
   store.set(`photo:${id}`, photo);
   return photoView(photo);
 }
@@ -51,6 +51,7 @@ export function pendingPhotos(store, ids, t3) {
 export async function discardPhoto(t3, store, id) {
   const photo = store.get(`photo:${id}`);
   if (!photo) return;
+  if (photo.environmentId && t3.roles) t3 = t3.roles.forEnvironment(photo.environmentId);
   if (photo.claimed || photo.credentialId !== t3.connection()?.credentialId) throw new Error('Only your own unsent photo upload can be removed.');
   await t3.call('t3_attachment_discard', { attachmentId: photo.attachmentId });
   store.set(`photo:${id}`, null);

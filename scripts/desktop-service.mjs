@@ -98,7 +98,7 @@ export async function prepareDesktopService({ root, home, environment = process.
   const text = `${marker}\n[Unit]\nDescription=Tot local companion service\n\n[Service]\nType=simple\nWorkingDirectory=${root.replaceAll('%', '%%')}\n${assigned.map(key => `Environment=${quote(`${key}=${values[key]}`)}`).join('\n')}\nUnsetEnvironment=${settings.filter(key => environment[key] === undefined).join(' ')}\nExecStart=${[node, `--env-file-if-exists=${envFile}`, join(root, 'src/server.js')].map((value, index) => quote(value, index > 0)).join(' ')}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
   await checkFile();
   return {
-    origin, unitPath, envFile, root, node,
+    origin, unitPath, envFile, root, node, dataDir: config.data,
     async apply() {
       await mkdir(join(configHome, 'systemd/user'), { recursive: true });
       if (!await checkFile()) {

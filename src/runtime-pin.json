@@ -1,0 +1,9 @@
+{
+  "version": "0.1.1-nightly.20261018.3285",
+  "releaseCommit": "16918b57d6754d6f145e9b6367c825aa31a740da",
+  "platform": "linux",
+  "arch": "x64",
+  "archive": "t3-0.1.1-nightly.20261018.3285-linux-x64.tar.gz",
+  "archiveSha256": "219fc4d3b7abe10311c9e71b13c62d81e27179b99f4edf20270a32a804a84660",
+  "checksumsSha256": "16466c5237dd4963bd620a4af7eb5c7ea9f6036fcc26e94ec56016171629aaf9"
+}

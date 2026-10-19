@@ -147,6 +147,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, onError, 
             <FieldGroup>
               <ConnectionSummary state={state} />
               <ConnectForm state={state} onError={onError} />
+              <ManagedCoordinator state={state} onError={onError} refresh={refresh} />
               <Separator />
               <FieldSet>
                 <FieldLegend variant="label">Integrations</FieldLegend>
@@ -181,6 +182,76 @@ function ConnectionSummary({ state }: { state: Meta }) {
       </AlertDescription>
     </Alert>
   )
+}
+
+function ManagedCoordinator({ state, onError, refresh }: { state: Meta; onError: (message: string) => void; refresh: () => Promise<void> }) {
+  const runtime = state.runtime
+  const [busy, setBusy] = useState(false)
+  const [approval, setApproval] = useState<string | null>(null)
+  const [providerId, setProviderId] = useState('')
+  const [modelId, setModelId] = useState('')
+  const [runtimeMode, setRuntimeMode] = useState('')
+  if (!runtime) return null
+  const providers = runtime.managedCatalog?.providers.filter(provider => provider.canRunChildTask) ?? []
+  const provider = providers.find(provider => provider.providerInstanceId === providerId)
+  const selected = runtime.managedSelection
+  async function action(path: string, input = {}) {
+    setBusy(true)
+    try {
+      const result = await post<{ url?: string }>(path, input)
+      if (result.url) setApproval(result.url)
+      await refresh()
+    } catch (error) { onError(error instanceof Error ? error.message : 'Coordinator setup could not continue.') }
+    finally { setBusy(false) }
+  }
+  const managedActive = runtime.coordinatorRole === 'managed'
+  return <FieldSet>
+    <FieldLegend variant="label">Tot coordinator</FieldLegend>
+    <FieldDescription>
+      {managedActive ? 'Tot runs in its own managed T3 environment.' : 'Tot is using the existing T3 coordinator until a safe handoff completes.'}
+      {' '}Project workers, Files, Changes, and Browser stay in your normal T3 environment.
+    </FieldDescription>
+    <p className="text-xs text-muted-foreground">{runtime.runtime ? `Pinned T3 ${runtime.runtime.version} · ${runtime.runtime.phase}` : 'The managed runtime is not installed.'}</p>
+    {runtime.runtime?.error && <p role="status" className="text-sm text-destructive">{runtime.runtime.error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('/api/runtime/install')}>{runtime.runtime ? 'Check managed service' : 'Install managed service'}</Button>
+      {runtime.runtime && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('/api/runtime/authorize')}>Authorize coordinator on Linux</Button>}
+      {runtime.managed && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('/api/runtime/discover')}>Refresh coordinator models</Button>}
+    </div>
+    {approval && <p className="text-sm">Open <a className="underline" href={approval} target="_blank" rel="noreferrer">T3 approval</a> on the Linux host running Tot. This private loopback address is unavailable from the Mac. Approval expires after ten minutes.</p>}
+    {runtime.managedCatalog && !managedActive && <>
+      <Field>
+        <FieldLabel htmlFor="managed-provider">Coordinator provider</FieldLabel>
+        <select id="managed-provider" className="h-9 rounded-md border bg-background px-2 text-sm" value={providerId} onChange={event => { setProviderId(event.target.value); setModelId('') }}>
+          <option value="">Choose a provider in the managed environment</option>
+          {providers.map(provider => <option key={provider.providerInstanceId} value={provider.providerInstanceId}>{provider.displayName ?? provider.providerInstanceId}</option>)}
+        </select>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="managed-model">Coordinator model</FieldLabel>
+        <select id="managed-model" className="h-9 rounded-md border bg-background px-2 text-sm" value={modelId} onChange={event => setModelId(event.target.value)}>
+          <option value="">Choose an advertised model</option>
+          {provider?.models.map(model => <option key={model.id} value={model.id}>{model.label ?? model.id}</option>)}
+        </select>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="managed-access">Coordinator access</FieldLabel>
+        <select id="managed-access" className="h-9 rounded-md border bg-background px-2 text-sm" value={runtimeMode} onChange={event => setRuntimeMode(event.target.value)}>
+          <option value="">Choose supported access</option>
+          {(provider?.runtimeModes ?? ['approval-required', 'auto-accept-edits', 'full-access']).map(mode => <option key={mode} value={mode}>{mode}</option>)}
+        </select>
+      </Field>
+      <Button size="sm" variant="outline" disabled={busy || !providerId || !modelId || !runtimeMode} onClick={() => void action('/api/runtime/selection', { role: 'managed', environmentId: runtime.managed?.environmentId, providerId, modelId, runtimeMode })}>Save managed coordinator choice</Button>
+      {selected && <p className="text-xs text-muted-foreground">Saved {selected.providerTitle} · {selected.modelTitle} · {selected.runtimeMode}. Model options remain available in the lead model control after activation.</p>}
+    </>}
+    {runtime.migration && <p role="status" className="text-sm">Handoff {runtime.migration.phase}.{runtime.migration.error ? ` ${runtime.migration.error}` : ''}</p>}
+    <div className="flex flex-wrap gap-2">
+      {!managedActive && selected && <Button size="sm" disabled={busy} onClick={() => void action('/api/runtime/prepare', { direction: 'managed' })}>Prepare safe handoff</Button>}
+      {managedActive && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('/api/runtime/prepare', { direction: 'worker' })}>Prepare rollback</Button>}
+      {runtime.migration?.phase === 'awaiting-quiescence' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action('/api/runtime/cancel')}>Cancel pending handoff</Button>}
+    </div>
+    <FieldDescription>Handoff waits for the current turn and accepted workers to finish. It preserves the conversation, queued requests, stopped work, and old execution references.</FieldDescription>
+  </FieldSet>
 }
 
 type PreferencesFormProps = {

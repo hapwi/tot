@@ -23,12 +23,19 @@ export function validateEndpoint(input, allowedPublicEndpoint = process.env.TOT_
 }
 
 export class T3 {
-  constructor(store, { fetchImpl = fetch } = {}) {
+  constructor(store, { fetchImpl = fetch, role = 'worker' } = {}) {
+    if (!['worker', 'managed'].includes(role)) throw new Error('Unknown T3 connection role.');
+    this.role = role;
+    this.connectionKey = role === 'worker' ? 'connection' : 'connection:managed';
+    this.discoveryKey = role === 'worker' ? 'discovery' : 'discovery:managed';
+    this.pendingAuthKey = role === 'worker' ? 'pendingAuth' : 'pendingAuth:managed';
+    this.selectionKey = role === 'worker' ? 'selection' : 'selection:managed';
     this.store = store; this.fetch = fetchImpl; this.serial = 0;
     this.initializing = null; this.sessionId = null; this.credentialId = null; this.verifiedAt = 0;
     this.reads = new Map();
   }
-  connection() { return this.store.get('connection'); }
+  connection() { return this.store.get(this.connectionKey); }
+  catalog() { return this.store.get(this.discoveryKey); }
   async http(endpoint, path, options = {}) {
     let response;
     try { response = await this.fetch(new URL(path, endpoint), { ...options, redirect: 'error', signal: AbortSignal.timeout(options.timeout ?? 15000) }); }
@@ -52,18 +59,22 @@ export class T3 {
       this.descriptor(endpoint),
       this.http(endpoint, '/.well-known/oauth-authorization-server'),
     ]);
+    const old = this.connection();
+    if (old && old.environmentId !== descriptor.environmentId) throw new Error('This connection belongs to another T3 environment. Its saved work was preserved.');
+    const managed = this.store.get('managed-runtime');
+    if (this.role === 'managed' && (!managed || managed.endpoint !== endpoint || managed.environmentId !== descriptor.environmentId || managed.version !== descriptor.serverVersion)) throw new Error('Authorize only the verified Tot-managed coordinator runtime.');
     // Do not follow an environment's discovery to a different service.
     for (const key of ['issuer', 'registration_endpoint', 'authorization_endpoint', 'token_endpoint']) {
       if (new URL(metadata[key]).origin !== endpoint) throw new Error('T3 OAuth metadata points outside the selected local environment.');
     }
     const registration = await this.http(endpoint, new URL(metadata.registration_endpoint).pathname, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ client_name: 'Tot local companion', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' }),
+      body: JSON.stringify({ client_name: this.role === 'managed' ? 'Tot managed coordinator' : 'Tot project workers', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none' }),
     });
     const verifier = nonce();
     const pending = { endpoint, descriptor, metadata, clientId: registration.client_id, redirectUri,
       verifier, state: nonce(), createdAt: Date.now() };
-    this.store.set('pendingAuth', pending);
+    this.store.set(this.pendingAuthKey, pending);
     const url = new URL(metadata.authorization_endpoint);
     url.search = new URLSearchParams({ client_id: pending.clientId, response_type: 'code', redirect_uri: redirectUri,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
@@ -71,7 +82,7 @@ export class T3 {
     return { url: url.href };
   }
   async finishAuth(query) {
-    const p = this.store.get('pendingAuth');
+    const p = this.store.get(this.pendingAuthKey);
     if (!p || query.get('state') !== p.state || Date.now() - p.createdAt > 600000) throw new Error('This connection request expired. Start again in Tot.');
     if (query.get('iss') !== p.metadata.issuer) throw new Error('T3 authorization issuer did not match.');
     if (query.get('error')) throw new Error('T3 connection was declined. You can connect again from Tot.');
@@ -88,9 +99,9 @@ export class T3 {
     if (descriptor.environmentId !== p.descriptor.environmentId) throw new Error('The T3 environment changed during connection.');
     const old = this.connection();
     if (old && old.environmentId !== descriptor.environmentId) throw new Error('This Tot store is bound to another T3 environment. Use a separate TOT_DATA_DIR.');
-    this.store.set('connection', { endpoint: p.endpoint, token: token.access_token, expiresAt: Date.now() + token.expires_in * 1000,
+    this.store.set(this.connectionKey, { endpoint: p.endpoint, token: token.access_token, expiresAt: Date.now() + token.expires_in * 1000,
       scope: token.scope, credentialId: nonce(), environmentId: descriptor.environmentId, version: descriptor.serverVersion, label: descriptor.label });
-    this.store.set('pendingAuth', null);
+    this.store.set(this.pendingAuthKey, null);
   }
   async rpc(method, params = {}, timeout = 20000) {
     const c = this.connection();
@@ -211,8 +222,8 @@ export class T3 {
     const [catalog, projects] = await Promise.all([
       this.call('orchestrator_capabilities'), listProjects(),
     ]);
-    this.store.set('discovery', { ...catalog, projects, projectsNextCursor: null,
+    this.store.set(this.discoveryKey, { ...catalog, projects, projectsNextCursor: null,
       checkedAt: new Date().toISOString(), environmentId: this.connection().environmentId });
-    return this.store.get('discovery');
+    return this.catalog();
   }
 }

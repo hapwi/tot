@@ -103,9 +103,9 @@ npm run desktop:build
 npm run desktop:install
 ```
 
-The Linux shell uses its existing loopback service and managed per-user systemd setup. It requires the complete checkout and Node 24+. The installer does not start or restart that service. Existing data, settings, and profiles remain in their existing locations.
+The Linux shell uses its existing Tot loopback service and managed per-user systemd setup. It requires the complete checkout and Node 24+. The installer preserves that conversation service and the current desktop process. It separately provisions and starts the pinned `tot-coordinator-t3.service` on loopback. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for separate OAuth approval and acknowledged cutover.
 
-The prebuilt GitHub installer also supports Linux x64. Run it from a complete matching Tot checkout with its dependencies and built frontend already present. It uses the downloaded prebuilt shell with the existing managed installer. It does not bootstrap a coordinator from a standalone Linux archive. Current Mac delivery does not publish or supply a new Linux release asset.
+The prebuilt GitHub installer also supports Linux x64. Run it from a complete matching Tot checkout with its dependencies and built frontend already present. It uses the downloaded prebuilt shell with the existing managed installer. The complete checkout installer provisions the separate pinned coordinator. The standalone desktop archive alone is not a server or a conversation database. Current Mac delivery does not publish or supply a new Linux release asset.
 
 ## Package assets locally
 

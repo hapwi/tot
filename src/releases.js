@@ -1,3 +1,4 @@
+import { workerEnvironment } from './connections.js';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -6,7 +7,7 @@ const shortText = (value, limit) => typeof value === 'string' && value.trim() &&
 
 export async function recordRelease(store, t3, input, { readRepository = async project => (await execute('git', ['-C', project.workspaceRoot, 'remote', 'get-url', 'origin'], { timeout: 5000 })).stdout.trim(), readGithub = async path => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
   const work = store.all('work', 'id=?', input.workId)[0], environmentId = t3.connection()?.environmentId;
-  if (!work || !environmentId || store.get(`work-environment:${work.id}`) !== environmentId || store.get(`stop:${work.id}`)) throw new Error('The release assignment is unavailable or belongs to another environment.');
+  if (!work || !environmentId || workerEnvironment(store, work.id) !== environmentId || store.get(`stop:${work.id}`)) throw new Error('The release assignment is unavailable or belongs to another environment.');
   const worker = store.get(`workers:${work.id}`, []).find(worker => worker.threadId === input.threadId && worker.runId === input.runId && worker.projectId === input.projectId);
   const project = store.get('discovery')?.projects.find(project => project.id === input.projectId);
   if (!worker || !project || (worker.environmentId && worker.environmentId !== environmentId)) throw new Error('This release has no tracked worker in the authorized project.');
@@ -32,7 +33,7 @@ export async function recordRelease(store, t3, input, { readRepository = async p
   const event = { id, workId: work.id, projectId: project.id, projectTitle: project.title, version: input.version, status: 'shipped', shippedAt: run.completedAt,
     summary: input.summary.trim(), changes: input.changes.map(value => value.trim()), checks: input.checks.map(value => value.trim()), repositoryUrl: `https://github.com/${repo.full_name}`, commit: input.commit, commitUrl: `https://github.com/${repo.full_name}/commit/${input.commit}` };
   store.transaction(() => {
-    if (store.get(`stop:${work.id}`) || store.get(`work-environment:${work.id}`) !== t3.connection()?.environmentId) throw new Error('The assignment stopped or changed environment during verification.');
+    if (store.get(`stop:${work.id}`) || workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('The assignment stopped or changed environment during verification.');
     const events = store.get('release-events', []);
     if (!events.some(previous => previous.id === id)) store.set('release-events', [...events, event]);
     if (!store.get(`release-source:${id}`)) store.set(`release-source:${id}`, { environmentId, threadId: worker.threadId, runId: worker.runId, itemId: item.itemId, verifiedAt: new Date().toISOString(), verification: 'github_default_branch_and_package_version' });

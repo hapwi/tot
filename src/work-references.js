@@ -1,9 +1,10 @@
+import { assertWorker, sourceClient } from './connections.js';
 import { workerAssignments } from './agents.js';
 
 export async function registerWorkerReference(store, t3, input) {
   const work = store.all('work', 'id=?', input.workId)[0];
-  const environmentId = t3.connection()?.environmentId;
-  if (!work || !environmentId || store.get(`work-environment:${work.id}`) !== environmentId) throw new Error('This assignment belongs to another or unverified environment.');
+  const environmentId = assertWorker(store, t3, input.workId);
+  if (!work || !environmentId) throw new Error('This assignment belongs to another or unverified environment.');
   if (store.get(`stop:${work.id}`) || ['cancelled', 'interrupted'].includes(work.status)) throw new Error('The user stopped this assignment. A handoff cannot resume it.');
   if (input.stage != null && input.stage !== 'release') throw new Error('Unknown handoff stage.');
   if (![input.itemId, input.coordinatorRunId, input.threadId, input.runId].every(value => typeof value === 'string' && value.length)) throw new Error('Provide the exact accepted handoff item and run identities.');
@@ -23,7 +24,9 @@ export async function registerWorkerReference(store, t3, input) {
     }
     if (ancestors.has(input.threadId)) throw new Error('A handoff cannot point back to its source or ancestor.');
   }
-  const source = await t3.call('t3_thread_read', { threadId: sourceThreadId, itemId: input.itemId, maxCharsPerItem: 12000 });
+  const sourceT3 = nested ? t3 : sourceClient(store, t3, work);
+  if (!nested && sourceT3.connection()?.environmentId !== environmentId) throw new Error('Managed coordinator handoffs to normal workers must use the Tot project-routing receipt. Native managed tool items cannot authorize a normal worker.');
+  const source = await sourceT3.call('t3_thread_read', { threadId: sourceThreadId, itemId: input.itemId, maxCharsPerItem: 12000 });
   const coordinator = store.all('coordinators', 'id=?', work.coordinator_id)[0];
   const expectedProject = nested ? owner.projectId : coordinator?.project_id;
   if (source.thread.projectId !== expectedProject || (source.thread.threadId && source.thread.threadId !== sourceThreadId)
@@ -33,7 +36,7 @@ export async function registerWorkerReference(store, t3, input) {
   let offset = item.nextTextOffset;
   while (offset != null) {
     if (item.text.length > 500000) throw new Error('Handoff receipt is too large.');
-    const page = await t3.call('t3_thread_read', { threadId: sourceThreadId, itemId: input.itemId, textOffset: offset, maxCharsPerItem: 12000 });
+    const page = await sourceT3.call('t3_thread_read', { threadId: sourceThreadId, itemId: input.itemId, textOffset: offset, maxCharsPerItem: 12000 });
     const part = page.items.find(part => part.itemId === input.itemId);
     if (!part || part.runId !== item.runId || part.type !== item.type || page.thread.projectId !== expectedProject || part.nextTextOffset === offset) throw new Error('Incomplete handoff receipt.');
     item = { ...item, text: item.text + (part.text ?? '') }; offset = part.nextTextOffset;

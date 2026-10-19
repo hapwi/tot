@@ -4,12 +4,13 @@ import { modelOptions } from './model-options.js';
 import { messageArtifacts } from './artifacts.js';
 import { photoView } from './photos.js';
 import { releaseEvents } from './releases.js';
+import { workerEnvironment } from './connections.js';
 
 export const MESSAGE_WINDOW = 150;
 const fields = {
   messages: ['messages', 'history'], work: ['work'], agents: ['agents'], pendingInputs: ['pendingInputs'],
   pullRequests: ['pullRequests'], releases: ['releases'], knowledge: ['knowledge'], preferences: ['preferences'],
-  connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'local', 't3PublicEndpoint', 'dataDir'],
+  connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'runtime', 'local', 't3PublicEndpoint', 'dataDir'],
   discovery: ['discovery'], hapstack: ['hapstack'],
 };
 const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
@@ -63,7 +64,7 @@ export class StateProjector {
     const { prompt, credential_id, ...work } = row;
     const workers = store.get(`workers:${row.id}`, []);
     const activity = JSON.parse(row.activity);
-    return { ...work, goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
+    return { ...work, environmentId: store.get(`work-environment:${row.id}`), workerEnvironmentId: workerEnvironment(store, row.id), retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)), goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
       detailAvailable: true, activity: full ? activity : activity.slice(-8).map(item => ({ ...item, text: item.text?.slice(0, 600) })),
       execution: workExecution({ ...row, workers }, store.get(`run-state:${row.id}`)),
       outcome: store.get('queue', []).find(item => item.workId === row.id) ?? null,
@@ -80,14 +81,14 @@ export class StateProjector {
       if (topic === 'releases') result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
       if (topic === 'knowledge') result.knowledge = store.all('knowledge');
       if (topic === 'preferences') result.preferences = { theme: 'system', customInstructions: '', detailedReplies: false, progressUpdates: true, favoriteModels: [], hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true, ...store.get('preferences') };
-      if (topic === 'discovery') result.discovery = store.get('discovery');
+      if (topic === 'discovery') result.discovery = this.t3.roles?.discovery() ?? store.get('discovery');
       if (topic === 'hapstack') result.hapstack = this.hapstack.view();
       if (topic === 'connection') {
-        const c = this.t3.connection(), saved = store.get('selection');
+        const c = this.t3.connection(), source = this.t3.roles?.current() ?? this.t3, saved = store.get(source.selectionKey);
         const { projectId, projectTitle, ...selection } = saved ?? {};
-        const discovery = store.get('discovery');
+        const discovery = source.catalog();
         const model = discovery?.providers.find(p => p.providerInstanceId === saved?.providerId)?.models.find(m => m.id === saved?.modelId);
-        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion }, coordinatorPolicy: this.engine.policy(),
+        Object.assign(result, { instanceId: this.pairing.instanceId, service: { version: this.serviceVersion, ...this.serviceIdentity }, coordinatorPolicy: this.engine.policy(), runtime: this.t3.roles?.view() ?? null,
           connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label, version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
           connectionError: store.get('connectionError'), selection: saved ? { ...selection, options: saved.options ?? (model ? modelOptions(model) : {}), runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null,
           local: typeof this.local === 'function' ? this.local() : this.local, t3PublicEndpoint: this.t3PublicEndpoint, dataDir: this.dataDir });
@@ -118,6 +119,7 @@ export function changeTopics(table, key = '') {
   if (table === 'messages') return ['messages'];
   if (table === 'work') return ['work', 'messages'];
   if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];
+  if (/^(connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(key)) return ['connection', 'discovery', 'work'];
   if (key === 'connection' || key === 'connectionError' || key === 'selection') return ['connection', 'agents'];
   if (key === 'discovery') return ['discovery', 'connection', 'agents'];
   if (key === 'preferences') return ['preferences'];

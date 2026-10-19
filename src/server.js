@@ -1,3 +1,7 @@
+import { Connections } from './connections.js';
+import { ManagedRuntime } from './managed-runtime.js';
+import { RuntimeTransition, validateSelection, holdsDispatch } from './runtime-transition.js';
+import { sourceIdentity } from './source-identity.js';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
@@ -14,12 +18,11 @@ import { Pairing } from './pairing.js';
 import { registerWorkerReference } from './work-references.js';
 import { ProjectRouter, projectOwner } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
-import { T3, localExecutables } from './t3.js';
+import { localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
-import { modelOptions } from './model-options.js';
 import { agents } from './agents.js';
-import { PendingInputs } from './pending-input.js';
+import { PendingInputConnections } from './pending-input.js';
 import { routines } from './routines.js';
 import { readThreadWindow } from './thread-window.js';
 import { projectIcon } from './project-icons.js';
@@ -40,7 +43,9 @@ const dataDir = process.env.TOT_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? jo
 const store = new Store(dataDir);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
 await pairing.control(dataDir);
-const t3 = new T3(store);
+const connections = new Connections(store);
+const t3 = connections.worker;
+const managedRuntime = new ManagedRuntime(store, dataDir);
 const projectRouter = new ProjectRouter(store, t3);
 const workArea = new WorkArea(store, t3, origin);
 const previewRequests = new PreviewRequests(workArea);
@@ -53,17 +58,19 @@ const notify = topics => {
 };
 const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
 const engine = new Engine(store, t3, notify, { memoryOrigin: origin, hapstackManager: hapstackUpdates, workArea });
-const pendingInputs = new PendingInputs(store, t3, notify);
+const pendingInputs = new PendingInputConnections(store, connections, notify);
+const runtimeTransition = new RuntimeTransition(store, connections, engine, managedRuntime, notify);
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
 let agentsCache = null; let agentsRequest = null;
 let routinesCache = null; let routinesRequest = null;
 
-for (const work of store.all('work')) persistArtifactMessages(store, work, t3.connection()?.environmentId);
+for (const work of store.all('work')) persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`));
 const projector = new StateProjector({ store, t3, engine, pendingInputs, pairing, hapstack: hapstackUpdates,
-  serviceVersion, dataDir, local: localExecutables, t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
+  serviceVersion, serviceIdentity, dataDir, local: localExecutables, t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
   agents: () => agentsCache ?? { agents: [], paused: [], errors: [], checkedAt: null } });
 stateFeed = new StateFeed(projector, frame => {
   for (const response of clients) response.write(`event: change\ndata: ${JSON.stringify(frame)}\n\n`);
@@ -99,13 +106,13 @@ const server = createServer(async (req, res) => {
         const buffers = []; let size = 0;
         const limit = req.headers['content-type']?.startsWith('image/') ? MAX_PHOTO_BYTES : 50 * 1024 * 1024;
         for await (const part of req) { size += part.length; if (size > limit) throw new Error('This attachment exceeds T3’s limit (10 MiB per prepared image, 50 MiB per file). Your draft is kept.'); buffers.push(part); }
-        return json(res, 201, await uploadPhoto(t3, store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers)));
+        return json(res, 201, await uploadPhoto(connections.current(), store, dataDir, req.headers['content-type'], decodeURIComponent(req.headers['x-tot-file-name'] ?? 'photo'), Buffer.concat(buffers)));
       }
       const input = await body(req);
       if (url.pathname === '/api/pending-input/answer') return json(res, 200, await pendingInputs.respond(input));
       if (url.pathname === '/api/photo/discard') { await discardPhoto(t3, store, input.id); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/connect') return json(res, 200, await t3.beginAuth(input.endpoint, `${access.device ? publicOrigin : req.headers.origin}/auth/callback`));
-      if (url.pathname === '/api/discover') { const data = await t3.discover(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
+      if (url.pathname === '/api/discover') { await t3.discover(); if (connections.current() !== t3) await connections.current().discover(); const data = connections.discovery(); store.set('connectionError', null); engine.recover(); notify(); return json(res, 200, data); }
       if (url.pathname === '/api/hapstack/check') { void hapstackUpdates.check(); return json(res, 202, hapstackUpdates.view()); }
       if (url.pathname === '/api/preferences') {
         const p = { ...store.get('preferences', { hapstack: true, appearance: 'orbit', color: 'blue', nickname: 'Tot', motion: true }), ...input };
@@ -124,23 +131,34 @@ const server = createServer(async (req, res) => {
         notify(); return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/selection') {
-        if (store.all('work').some(w => !terminal.has(w.status))) throw new Error('Finish or reconcile the current work before changing the main model.');
-        const d = await t3.discover();
-        const provider = d.providers.find(p => p.providerInstanceId === input.providerId);
-        if (!provider?.canRunChildTask || !provider.models.some(m => m.id === input.modelId)) throw new Error('Choose an available T3 provider and advertised model.');
-        // Discovery can take time; do not let a request submitted meanwhile change an active run's settings.
-        if (store.all('work').some(w => !terminal.has(w.status))) throw new Error('Finish or reconcile the current work before changing model settings.');
-        const previous = store.get('selection');
-        const model = provider.models.find(m => m.id === input.modelId);
-        const requested = input.options ?? (previous?.providerId === input.providerId && previous?.modelId === input.modelId ? previous.options : undefined) ?? {};
-        const runtimeMode = input.runtimeMode ?? previous?.runtimeMode ?? d.runtimeMode ?? 'approval-required';
-        const modes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
-        if (!modes.includes(runtimeMode) || modes.indexOf(runtimeMode) > modes.indexOf(d.runtimeMode ?? 'approval-required') || (provider.runtimeModes && !provider.runtimeModes.includes(runtimeMode))) throw new Error('Choose an execution mode supported by this provider and your T3 connection grant.');
-        store.set('selection', { scope: 'workspace', providerId: provider.providerInstanceId,
-          providerTitle: provider.displayName ?? provider.driverKind, modelId: input.modelId,
-          modelTitle: model.label ?? input.modelId, options: modelOptions(model, requested), runtimeMode });
-        notify(); return json(res, 200, { ok: true });
+        if (holdsDispatch(store.get('runtime-migration'))) throw new Error('Finish or cancel the pending runtime handoff before changing its selection.');
+        if (store.all('work').some(w => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`))) throw new Error('Finish or reconcile the current work before changing the main model.');
+        const source = connections.current();
+        await source.discover();
+        const selected = validateSelection(source, { ...store.get(source.selectionKey), ...input });
+        if (store.all('work').some(w => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`))) throw new Error('The current work changed during model selection.');
+        store.set(source.selectionKey, selected);
+        notify(['connection', 'discovery']); return json(res, 200, { ok: true });
       }
+      if (url.pathname === '/api/runtime/install') { const runtime = await managedRuntime.install(); notify(['connection']); return json(res, 200, { version: runtime.version, endpoint: runtime.endpoint, environmentId: runtime.environmentId, phase: runtime.phase }); }
+      if (url.pathname === '/api/runtime/authorize') {
+        const runtime = await managedRuntime.observe();
+        const result = await connections.managed.beginAuth(runtime.endpoint, `${origin}/auth/managed/callback`);
+        return json(res, 200, { ...result, onHost: 'Approve this connection on the Linux host running Tot. The managed runtime listens only on that host’s loopback interface.' });
+      }
+      if (url.pathname === '/api/runtime/discover') { const data = await connections.managed.discover(); notify(['connection']); return json(res, 200, data); }
+      if (url.pathname === '/api/runtime/selection') {
+        if (holdsDispatch(store.get('runtime-migration'))) throw new Error('Cancel the pending handoff before changing its target selection.');
+        const client = input.role === 'worker' ? connections.worker : input.role === 'managed' ? connections.managed : null;
+        if (!client) throw new Error('Choose an explicit coordinator role.');
+        if (client === connections.current()) throw new Error('Use the main model control to change the active coordinator.');
+        await client.discover();
+        store.set(client.selectionKey, validateSelection(client, input));
+        notify(['connection']); return json(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/runtime/prepare') { const result = await runtimeTransition.prepare(input.direction ?? 'managed'); notify(['connection']); return json(res, 202, { epoch: result.epoch, phase: result.phase }); }
+      if (url.pathname === '/api/runtime/continue') { await runtimeTransition.advance(); return json(res, 200, connections.view()); }
+      if (url.pathname === '/api/runtime/cancel') return json(res, 200, runtimeTransition.cancel());
       if (url.pathname === '/api/message') {
         goalCorrection(store, t3, input.id, input.goalWorkId);
         workArea.bind(input.id, input.clientToken, access);
@@ -184,6 +202,9 @@ const server = createServer(async (req, res) => {
       const position = key => { const n = Number(url.searchParams.get(key)); if (!Number.isSafeInteger(n) || n < 0) throw new Error('Invalid activity position.'); return n; };
       return json(res, 200, await workArea.activity(url.searchParams.get('workId'), url.searchParams.has('beforePosition') ? { beforePosition: position('beforePosition') } : url.searchParams.has('afterPosition') ? { afterPosition: position('afterPosition') } : { recent: true }));
     }
+    if (url.pathname === '/api/runtime/status') return json(res, 200, connections.view());
+    if (url.pathname === '/api/runtime/workers') { const catalog = await t3.discover(); return json(res, 200, { role: 'worker', ...catalog }); }
+    if (url.pathname === '/api/runtime/migration') { const migration = store.get('runtime-migration'); const handoff = migration?.handoff; return json(res, 200, migration ? { ...migration, handoff: handoff ? { phase: handoff.phase, threadId: handoff.threadId, runId: handoff.runId, messageId: handoff.messageId, clientRequestId: handoff.clientRequestId } : null } : null); }
     if (url.pathname === '/api/runtime/instructions') return json(res, 200, engine.instructions());
     if (url.pathname === '/api/state') return json(res, 200, state(pageLimit(url.searchParams.get('messages'))));
     if (url.pathname === '/api/state/delta') return json(res, 200, stateFeed.delta(Number(url.searchParams.get('since')), url.searchParams.get('patches') === '1'));
@@ -304,8 +325,9 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' }); res.write('data: {}\n\n');
       clients.add(res); pairing.stream(access.device, res); req.on('close', () => clients.delete(res)); return;
     }
-    if (url.pathname === '/auth/callback') {
-      await t3.finishAuth(url.searchParams); await t3.discover(); store.set('connectionError', null); engine.recover(); notify();
+    if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
+      const client = url.pathname === '/auth/managed/callback' ? connections.managed : t3;
+      await client.finishAuth(url.searchParams); await client.discover(); store.set('connectionError', null); engine.recover(); notify();
       res.writeHead(303, { location: '/?connected=1' }); res.end(); return;
     }
     const name = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).slice(1);
@@ -316,8 +338,8 @@ const server = createServer(async (req, res) => {
     res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.webmanifest': 'application/manifest+json', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.ico': 'image/x-icon' }[extname(name)] ?? 'application/octet-stream');
     res.end(readFileSync(path));
   } catch (error) {
-    if (url.pathname === '/auth/callback') {
-      store.set('connectionError', error.message); notify();
+    if (['/auth/callback', '/auth/managed/callback'].includes(url.pathname)) {
+      store.set(url.pathname === '/auth/managed/callback' ? 'connectionError:managed' : 'connectionError', error.message); notify();
       // Never return codes, state, or tokens in a page or logs.
       res.writeHead(303, { location: `/?connectionError=${encodeURIComponent(error.message)}` }); res.end();
     } else json(res, error.status ?? 400, { error: error.message });
@@ -325,7 +347,7 @@ const server = createServer(async (req, res) => {
 });
 server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 const heartbeat = setInterval(() => { for (const response of clients) response.write(': heartbeat\n\n'); }, 25000);
-const recovery = setInterval(() => { engine.recover(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
+const recovery = setInterval(() => { void runtimeTransition.advance(); engine.recover(); void pendingInputs.refresh(); if (clients.size && t3.connection()) void refreshAgents().catch(() => {}); }, 5000);
 const hapstackRefresh = setInterval(() => { void hapstackUpdates.check(); }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
 let refreshingPullRequests = false;

@@ -2,6 +2,8 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Added a checksum-pinned Tot-managed headless T3 coordinator service, separate coordinator and normal-worker authorization/catalogs, environment-bound execution routing, and a durable acknowledged cutover/rollback flow. Linux installation provisions the dedicated loopback runtime while preserving normal T3, the conversation, profiles, and old work references. Managed authorization and migration completion remain explicit setup gates.
+
 - Added private GitHub development branch snapshots and an exact-run Mac arm64 artifact installer. Builds retain version 0.4.0, carry the full source commit and workflow identity, and expire after 14 days. Development pushes do not create tags or releases or mark this candidate shipped.
 
 - Added Apple Silicon macOS arm64 client packaging, Finder connection settings for the existing private Linux HTTPS service, remote preview locality, and isolated platform artifacts with SHA-256 manifests. Prepared a platform-aware private GitHub or private HTTPS installer without publishing a release. Mac signing, launch, and Gatekeeper acceptance remain unverified.

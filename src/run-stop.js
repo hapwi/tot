@@ -3,7 +3,8 @@ const requests = new WeakMap();
 
 // A successful interrupt is an intent receipt. Only the exact run's terminal
 // state confirms it. Share an in-flight confirmation across chat and dock callers.
-export function stopRun(store, t3, { threadId, runId }, request = true) {
+export function stopRun(store, t3, { threadId, runId, environmentId }, request = true) {
+  if (environmentId && environmentId !== t3.connection()?.environmentId) throw new Error('This stop target belongs to another environment.');
   if (!threadId || !runId) throw new Error('Choose a verified run to stop.');
   const key = `run-stop:${JSON.stringify([t3.connection()?.environmentId, threadId, runId])}`;
   let pending = requests.get(t3);

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env.local src/server.js",
+    "runtime": "node --env-file-if-exists=.env.local scripts/runtime.mjs",
     "dev": "vite",
     "dev:server": "node --env-file-if-exists=.env.local --watch src/server.js",
     "build": "vite build",

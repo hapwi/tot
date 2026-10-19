@@ -1,3 +1,4 @@
+import { workerEnvironment, assertWorker, sourceClient, retainedSource } from './connections.js';
 import { createHash } from 'node:crypto';
 import { normalizeModelSelection } from './model-options.js';
 import { coordinatorSource } from './coordinator-source.js';
@@ -14,7 +15,7 @@ const workById = (store, id) => store.all('work', 'id=?', id)[0];
 export async function restartOwner(store, t3, work, owner, data) {
   const environmentId = t3.connection()?.environmentId, thread = data.thread;
   if (!unfinished.has(work.status) || store.get(`stop:${work.id}`) || owner.environmentId !== environmentId
-    || store.get(`work-environment:${work.id}`) !== environmentId || !owner.runId || thread.threadId !== owner.threadId
+    || workerEnvironment(store, work.id) !== environmentId || !owner.runId || thread.threadId !== owner.threadId
     || thread.projectId !== owner.projectId || thread.archived || thread.settled) return null;
   let runId = owner.runId;
   const runs = data.recentRuns ?? [], evidence = [];
@@ -43,14 +44,14 @@ export async function restartOwner(store, t3, work, owner, data) {
 export async function continuedOwner(store, t3, work, owner, data) {
   const environmentId = t3.connection()?.environmentId, thread = data.thread;
   if (!unfinished.has(work.status) || store.get(`stop:${work.id}`) || owner.environmentId !== environmentId
-    || store.get(`work-environment:${work.id}`) !== environmentId || thread.threadId !== owner.threadId
+    || workerEnvironment(store, work.id) !== environmentId || thread.threadId !== owner.threadId
     || thread.projectId !== owner.projectId || thread.archived || thread.settled || !owner.runId) return null;
   const binding = owner.routingReceipt && store.get(owner.routingReceipt);
   const anchor = binding?.phase === 'accepted' && binding.accepted?.threadId === owner.threadId
     && binding.intent === 'continue' ? binding.assignmentWorkId : work.id;
   const original = workById(store, anchor);
   if (!original || !unfinished.has(original.status) || store.get(`stop:${anchor}`)
-    || store.get(`work-environment:${anchor}`) !== environmentId) return null;
+    || workerEnvironment(store, anchor) !== environmentId) return null;
   const receipts = store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'project-route:%' AND json_extract(value,'$.assignmentWorkId')=? AND json_extract(value,'$.threadId')=? AND json_extract(value,'$.phase')='accepted' ORDER BY json_extract(value,'$.createdAt') DESC LIMIT 8").all(anchor, owner.threadId).map(row => ({ key: row.key, receipt: JSON.parse(row.value) }));
   let candidate = owner;
   for (let step = 0; candidate.runId !== thread.latestRunId && step < 8; step++) {
@@ -68,7 +69,7 @@ export async function continuedOwner(store, t3, work, owner, data) {
     const related = workById(store, relatedId), next = data.recentRuns.find(run => run.runId === accepted.runId);
     const tracked = store.get(`workers:${relatedId}`, []).find(worker => worker.threadId === owner.threadId && worker.routingReceipt === key);
     if (!related || !tracked || tracked.environmentId !== environmentId || tracked.projectId !== owner.projectId
-      || store.get(`work-environment:${relatedId}`) !== environmentId || store.get(`stop:${relatedId}`)
+      || workerEnvironment(store, relatedId) !== environmentId || store.get(`stop:${relatedId}`)
       || store.get(`stopped-run:${next.runId}`) || next.providerInstanceId !== old.providerInstanceId || next.model !== old.model
       || tracked.runId !== next.runId && !tracked.continuations?.some(link => link.from === next.runId)) return null;
     const itemId = `turn-item:message:${encodeURIComponent(accepted.messageId)}`;
@@ -98,6 +99,8 @@ export async function projectOwner(store, t3, workId, threadId, { reopen = false
   const work = workById(store, workId);
   const tracked = store.get(`workers:${workId}`, []).filter(worker => worker.threadId === threadId);
   if (!work || !tracked.length) throw new Error('No exact assignment owner is tracked. Inspect the original assignment; do not reuse a project-matching thread.');
+  assertWorker(store, t3, workId);
+  if (tracked.some(owner => owner.environmentId !== t3.connection()?.environmentId)) throw new Error('The tracked owner environment is ambiguous.');
   const data = await t3.call('t3_thread_read', { threadId, limit: 1, runLimit: 50, maxCharsPerItem: manualContinuation ? 2000 : 1, ...(manualContinuation ? { itemId: manualContinuation.itemId } : {}) });
   const thread = data.thread;
   let owner = tracked.find(worker => worker.runId && worker.runId === thread.latestRunId);
@@ -116,7 +119,7 @@ export async function projectOwner(store, t3, workId, threadId, { reopen = false
     owner = { ...previous, runId: manualContinuation.runId, status: thread.status, previousRunId: previous.runId, manualSourceItemId: item.itemId };
   }
   if (!owner) throw new Error('The owner has moved to another run. Inspect its current assignment before routing.');
-  if (store.get(`work-environment:${workId}`) !== t3.connection()?.environmentId || owner.environmentId !== t3.connection()?.environmentId) throw new Error('The owner belongs to another or unverified environment.');
+  if (workerEnvironment(store, workId) !== t3.connection()?.environmentId || owner.environmentId !== t3.connection()?.environmentId) throw new Error('The owner belongs to another or unverified environment.');
   if (thread.threadId !== threadId || thread.projectId !== owner.projectId || ordinaryOnly && thread.parentThreadId || thread.archived) throw new Error('The owner is not an available ordinary thread in the expected project.');
   let openShipment = false;
   if (shipment && work.status === 'completed' && !thread.settled) {
@@ -147,11 +150,11 @@ export class ProjectRouter {
     if (!input?.workId || !input.routeId || !rejectionItemId) throw new Error('Provide the exact original input and its T3 rejectionItemId.');
     const key = `project-route:${input.workId}:${input.routeId}`, saved = store.get(key), work = workById(store, input.workId);
     if (!saved || saved.accepted || saved.intent !== 'new' || saved.fingerprint !== hash(input) || !work
-      || store.get(`work-environment:${work.id}`) !== t3.connection()?.environmentId) throw new Error('This is not an unaccepted route in the saved environment.');
+      || workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('This is not an unaccepted route in the saved environment.');
     if (saved.phase === 'rejected') return saved;
     const authorized = legacySchemaRejections.get(key);
     if (authorized?.fingerprint !== saved.fingerprint || authorized.itemId !== rejectionItemId) throw new Error('This legacy route has no user-confirmed pre-dispatch rejection. Preserve uncertain acceptance.');
-    const page = await t3.call('t3_thread_read', { threadId: work.thread_id, itemId: rejectionItemId, view: 'activity', limit: 1, runLimit: 1, maxCharsPerItem: 30000 });
+    const page = await sourceClient(store, t3, work).call('t3_thread_read', { threadId: work.thread_id, itemId: rejectionItemId, view: 'activity', limit: 1, runLimit: 1, maxCharsPerItem: 30000 });
     const item = page.items?.find(item => item.itemId === rejectionItemId);
     const output = item?.text?.match(/\n400 (\{"error":.*\})\s*$/);
     let error; try { error = JSON.parse(output?.[1] ?? 'null')?.error; } catch {}
@@ -162,7 +165,7 @@ export class ProjectRouter {
     const found = await t3.call('t3_thread_list', { projectId: saved.projectId, titleContains: `[tot:${input.routeId}]`, includeSubagents: true, limit: 100 });
     if (found.projectId !== saved.projectId || found.nextCursor != null || found.threads?.length !== 0) throw new Error('T3 may have accepted this launch. Preserve the route and reconcile its thread.');
     const current = store.get(key);
-    if (store.get(`work-environment:${work.id}`) !== t3.connection()?.environmentId || current?.fingerprint !== saved.fingerprint || current.accepted) throw new Error('The route changed during reconciliation.');
+    if (workerEnvironment(store, work.id) !== t3.connection()?.environmentId || current?.fingerprint !== saved.fingerprint || current.accepted) throw new Error('The route changed during reconciliation.');
     const result = { ...current, phase: 'rejected', decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }),
       error, rejectionEvidence: { threadId: work.thread_id, itemId: rejectionItemId, runId: item.runId, projectId: saved.projectId, observedAt: new Date().toISOString() } };
     store.set(key, result);
@@ -173,7 +176,9 @@ export class ProjectRouter {
     const { workId, coordinatorRunId, projectId, workspaceRoot, intent, threadId, assignmentWorkId = workId, routeId, message } = input;
     if (!['new', 'continue', 'reopen'].includes(intent) || !/^[a-zA-Z0-9-]{16,80}$/.test(routeId ?? '') || !message?.trim() || message.length > 30000) throw new Error('Provide intent (new/continue/reopen), a stable routeId and a bounded task message.');
     const authority = coordinatorSource(store, t3, input);
-    const { target: work, environmentId, assertCurrent: current } = authority;
+    const { target: work, assertCurrent: current } = authority;
+    const environmentId = assertWorker(store, t3, workId);
+    if (input.environmentId != null && input.environmentId !== environmentId) throw new Error('The routing target environment changed.');
     const recovery = input.sourceWorkId != null && input.sourceWorkId !== workId;
     if (recovery && (intent !== 'continue' || assignmentWorkId !== workId || input.manualContinuation || input.purpose)) throw new Error('Dependency recovery only continues the exact original unfinished owner.');
     const correction = store.get(`work-goal-correction:${workId}`), correctionGoal = correction && store.get(`goal:${correction}`);
@@ -184,6 +189,7 @@ export class ProjectRouter {
     const key = `project-route:${workId}:${routeId}`, fingerprint = hash(input), previous = store.get(key);
     if (previous?.phase === 'rejected' && previous.decision && previous.decision !== hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined })) throw new Error('Use a new routeId for a different routing decision.');
     if (previous) {
+      if (previous.environmentId && previous.environmentId !== environmentId) throw new Error('This saved route belongs to another environment.');
       if (previous.phase !== 'rejected' && previous.fingerprint !== fingerprint) throw new Error('This routeId belongs to another routing decision.');
       if (previous.accepted) return previous.accepted;
       if (previous.phase !== 'rejected') throw new Error('Routing acceptance is uncertain. Inspect T3 and this saved route before retrying; do not launch a duplicate.');
@@ -245,13 +251,17 @@ export class ProjectRouter {
     }
     const modes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
     if (candidate && (!modes.includes(source.thread.runtimeMode) || !modes.includes(candidate.thread.runtimeMode) || modes.indexOf(candidate.thread.runtimeMode) > modes.indexOf(source.thread.runtimeMode))) throw new Error('The target owner would expand the coordinator’s permissions.');
+    const catalog = await t3.call('orchestrator_capabilities');
+    const ceiling = catalog.runtimeMode ?? 'approval-required';
+    if (!modes.includes(ceiling) || !modes.includes(source.thread.runtimeMode) || candidate && modes.indexOf(candidate.thread.runtimeMode) > modes.indexOf(ceiling)) throw new Error('The worker connection cannot authorize the target runtime mode.');
+    if (modes.indexOf(source.thread.runtimeMode) > modes.indexOf(ceiling)) throw new Error('The normal worker grant is narrower than the coordinator’s requested execution mode. Renew the worker grant or choose an explicitly supported mode.');
     if (intent === 'new') { args.runtimeMode = source.thread.runtimeMode; args.interactionMode = source.thread.interactionMode; }
     const ownerAvailable = () => {
       if (intent !== 'reopen' && candidate && (store.get(`stop:${assignmentWorkId}`) || store.get(`stopped-run:${candidate.owner.runId}`)
         || [...(candidate.owner.continuations ?? []), ...(candidate.owner.acceptedContinuations ?? [])].some(link => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`)))) throw new Error('The assignment owner was stopped during routing.');
     };
     current(); ownerAvailable();
-    store.set(key, { fingerprint, decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }), intent, projectId, assignmentWorkId, threadId, source: verifiedSource.provenance, phase: 'dispatching', createdAt: new Date().toISOString() });
+    store.set(key, { fingerprint, decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }), intent, projectId, assignmentWorkId, threadId, environmentId, source: verifiedSource.provenance, phase: 'dispatching', createdAt: new Date().toISOString() });
     store.set(slot, key);
     let accepted, dispatchAttempted = false;
     try {
@@ -278,7 +288,7 @@ export class ProjectRouter {
       }
       store.set(key, { ...store.get(key), phase: 'accepted', accepted });
       const workers = store.get(`workers:${workId}`, []);
-      store.set(`workers:${workId}`, [...workers.filter(worker => worker.threadId !== accepted.threadId), { threadId: accepted.threadId, runId: accepted.runId, status: accepted.status ?? 'preparing', environmentId, projectId, projectTitle: project.title, title: input.title ?? candidate?.thread.title, originRunId: coordinatorRunId, routingReceipt: key }]);
+      store.set(`workers:${workId}`, [...workers.filter(worker => worker.threadId !== accepted.threadId), { threadId: accepted.threadId, runId: accepted.runId, status: accepted.status ?? 'preparing', environmentId, projectId, projectTitle: project.title, title: input.title ?? candidate?.thread.title, originRunId: coordinatorRunId, sourceEnvironmentId: authority.environmentId, assignmentWorkId, routingReceipt: key }]);
       store.set(`waiting-workers:${workId}:${coordinatorRunId}`, true);
       ensureGoal(store, workId, projectId, intent === 'continue' ? assignmentWorkId : store.get(`work-goal-correction:${workId}`) ?? workId, true);
       if (input.manualContinuation) {
@@ -289,6 +299,13 @@ export class ProjectRouter {
         store.put('work', { ...original, status: 'waiting_for_workers', result: null, error: null, updated_at: new Date().toISOString() });
         const queue = store.get('queue', []), entry = queue.find(item => item.workId === assignmentWorkId);
         if (entry) { entry.status = 'running'; entry.completion = null; entry.blockKind = null; entry.updatedAt = new Date().toISOString(); store.set('queue', queue); }
+      }
+      if (recovery && retainedSource(store, work, authority.source)) {
+        const currentWork = authority.source;
+        const worker = store.get(`workers:${workId}`, []).find(worker => worker.routingReceipt === key);
+        const currentWorkers = store.get(`workers:${currentWork.id}`, []);
+        store.set(`workers:${currentWork.id}`, [...currentWorkers.filter(owner => owner.threadId !== worker.threadId), worker]);
+        store.set(`waiting-workers:${currentWork.id}:${currentWork.run_id}`, true);
       }
       if (recovery) {
         const original = workById(store, workId);

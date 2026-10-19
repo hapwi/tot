@@ -50,6 +50,10 @@ const bundle = platform === 'darwin' ? join(directory, 'Tot.app') : directory;
 if (development) execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', `Tot Development ${buildIdentity.sourceCommit.slice(0, 12)}`, join(bundle, 'Contents/Info.plist')]);
 const resources = platform === 'darwin' ? join(bundle, 'Contents/Resources') : directory;
 if (development) await writeFile(join(resources, 'tot-development.json'), JSON.stringify({ product: 'Tot', version, platform, arch, ...buildIdentity }, null, 2) + '\n');
+if (platform === 'linux') {
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  await writeFile(join(resources, 'tot-source.json'), JSON.stringify({ product: 'Tot', version, platform, arch, sourceCommit: git('rev-parse', 'HEAD'), sourceBranch: git('branch', '--show-current'), sourceDirty: Boolean(git('status', '--porcelain', '--untracked-files=normal')) }, null, 2) + '\n');
+}
 await cp(join(root, 'desktop/T3-LICENSE.txt'), join(resources, 'T3-LICENSE.txt'));
 if (platform === 'darwin') {
   await cp(join(directory, 'LICENSE'), join(resources, 'Electron-LICENSE.txt'));

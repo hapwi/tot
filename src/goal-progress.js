@@ -1,15 +1,16 @@
+import { workerEnvironment } from './connections.js';
 import { coordinatorSource, workById } from './coordinator-source.js';
 
 const unfinished = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'blocked', 'failed']);
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 function recordedGoal(store, work) {
   if (!work) return null;
-  const environmentId = store.get(`work-environment:${work.id}`);
+  const environmentId = workerEnvironment(store, work.id);
   if (!environmentId || store.get('connection')?.environmentId !== environmentId) return null;
   const stored = store.get(`goal:${work.id}`);
   if (stored) return stored;
   if (store.get(`work-goal:${work.id}`) && store.get(`work-goal:${work.id}`) !== work.id) return null;
-  const worker = store.get(`workers:${work.id}`, []).find(w => w.projectId && w.environmentId === store.get(`work-environment:${work.id}`));
+  const worker = store.get(`workers:${work.id}`, []).find(w => w.projectId && w.environmentId === workerEnvironment(store, work.id));
   if (!worker) return null;
   return { workId: work.id, projectId: worker.projectId, ownerWorkId: work.id, currentWorkId: work.id, title: work.request.slice(0, 240), summary: '', done: [], next: [], revisions: [{ workId: work.id, request: work.request.slice(0, 1000), at: work.created_at }], version: 0, createdAt: work.created_at };
 }
@@ -32,7 +33,7 @@ export function goalCorrection(store, t3, workId, goalWorkId) {
   }
   if (!goalWorkId) return;
   const root = workById(store, goalWorkId), goal = recordedGoal(store, root);
-  if (!root || !goal || !goal.revisions.some(r => unfinished.has(workById(store, r.workId)?.status)) || store.get(`stop:${goalWorkId}`) || store.get(`work-environment:${goalWorkId}`) !== t3.connection()?.environmentId
+  if (!root || !goal || !goal.revisions.some(r => unfinished.has(workById(store, r.workId)?.status)) || store.get(`stop:${goalWorkId}`) || workerEnvironment(store, goalWorkId) !== t3.connection()?.environmentId
     || !store.get('discovery')?.projects.some(p => p.id === goal.projectId)) throw new Error('This goal is delivered, stopped, or unavailable. Send independent work as a new request.');
   store.set(`work-goal-correction:${workId}`, goalWorkId);
 }
@@ -54,7 +55,7 @@ export async function updateGoal(store, t3, input) {
   let terminalEvidence = false;
   for (const entry of input.done) {
     const e = entry.evidence;
-    const worker = e && [...new Set([input.workId, ...previous.revisions.map(r => r.workId)])].flatMap(workId => store.get(`workers:${workId}`, [])).find(w => w.threadId === e.threadId && w.runId === e.runId && w.projectId === input.projectId && w.environmentId === authority.environmentId);
+    const worker = e && [...new Set([input.workId, ...previous.revisions.map(r => r.workId)])].flatMap(workId => store.get(`workers:${workId}`, [])).find(w => w.threadId === e.threadId && w.runId === e.runId && w.projectId === input.projectId && w.environmentId === t3.connection()?.environmentId);
     if (!text(entry.text, 300) || !worker || !text(e.itemId, 1000)) throw new Error('Each done summary needs an exact accepted worker item/run evidence reference.');
     const data = await t3.call('t3_thread_read', { threadId: e.threadId, itemId: e.itemId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
     const item = data.items?.find(item => item.itemId === e.itemId && item.runId === e.runId);
@@ -71,9 +72,9 @@ export async function updateGoal(store, t3, input) {
       || part.next != null && !text(part.next, 300)) throw new Error('Each requested part needs a stable id, label, supported state and bounded next action.');
     const ownerWorkId = part.ownerWorkId ?? input.workId;
     if (!previous.revisions.some(r => r.workId === ownerWorkId)) throw new Error('A part owner must belong to this exact goal.');
-    const owner = workById(store, ownerWorkId), workers = store.get(`workers:${ownerWorkId}`, []).filter(w => w.projectId === input.projectId && w.environmentId === authority.environmentId);
+    const owner = workById(store, ownerWorkId), workers = store.get(`workers:${ownerWorkId}`, []).filter(w => w.projectId === input.projectId && w.environmentId === t3.connection()?.environmentId);
     const outcome = store.get('queue', []).find(q => q.workId === ownerWorkId);
-    const pending = store.get('pending-input-records', []).some(r => r.environmentId === authority.environmentId && ['pending', 'unverified'].includes(r.status) && workers.some(w => w.threadId === r.threadId));
+    const pending = store.get('pending-input-records', []).some(r => r.environmentId === t3.connection()?.environmentId && ['pending', 'unverified'].includes(r.status) && workers.some(w => w.threadId === r.threadId));
     if (part.state !== 'planned' && !workers.length) throw new Error('This requested part has no accepted owner yet.');
     if (part.state === 'running' && !workers.some(w => w.status === 'running') || part.state === 'preparing' && !workers.some(w => ['preparing', 'starting', 'queued'].includes(w.status))) throw new Error('The part state is not supported by its accepted runtime state.');
     if (part.state === 'blocked' && !pending && !['blocked', 'failed'].includes(outcome?.status) && !['blocked', 'failed'].includes(owner?.status)) throw new Error('No recorded blocker or pending decision supports this part.');

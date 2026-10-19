@@ -26,7 +26,7 @@ Establish a supported connection to T3 Code, then build the smallest complete ex
 
 ## Run locally
 
-Requires Node.js 24 or later and a running T3 Code environment with external MCP OAuth support.
+Requires Node.js 24 or later and your normal T3 Code environment with external MCP OAuth support for project workers. Installed Linux Tot provisions its own separately pinned T3 coordinator service.
 
 ```sh
 npm install
@@ -38,14 +38,14 @@ Open **http://127.0.0.1:4317**. Connect through T3’s own approval screen, choo
 
 Start with a bounded request such as “Read the README and report the next useful step; do not edit files or launch agents.” Progress, permission blockers and results appear in chat. The agents tray opens real work in a separate read-only view. Approve actions or answer blocking questions in T3. “Reconcile saved work” resumes inspection after connection problems. Restarting Tot retains the conversation and work identities.
 
-Settings contain the main model selection, the Hapstack toggle, Tot appearance/color/name/motion and connection renewal.
+Settings contain the main model selection, the Hapstack toggle, Tot appearance/color/name/motion, normal worker connection renewal, and managed coordinator setup. See [managed runtime setup](docs/managed-runtime.md) for its separate approval and safe handoff. Existing installations keep their current coordinator until that handoff is acknowledged.
 
 Optional environment variables:
 
 - `TOT_PORT`: local port (default `4317`).
 - `TOT_DATA_DIR`: separate private state directory for an isolated instance. The default is `$XDG_DATA_HOME/tot` or `~/.local/share/tot`.
 
-The React/Vite/shadcn frontend requires its local dependencies and a production build. T3 remains the agent runtime; no paid provider SDK or parallel runtime is embedded. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
+The React/Vite/shadcn frontend requires its local dependencies and a production build. Upstream T3 remains the agent runtime. Tot pins and manages a separate headless T3 instance for its coordinator; no paid provider SDK is embedded. Keep the private data directory out of source control and backups you share; it contains your conversation and Tot’s own authorization.
 
 ## Linux desktop workbench
 
@@ -56,6 +56,8 @@ npm run build
 npm run desktop:build
 npm run desktop:install
 ```
+
+The Linux installer verifies and installs the pinned upstream coordinator runtime and starts its distinct loopback user service. It preserves the normal T3 app and does not restart the existing Tot conversation service or desktop client. Complete the separate coordinator approval and handoff in Settings → Connection.
 
 Open **Tot** from the application launcher, or run `~/.local/bin/tot-desktop`. For development, `npm run desktop` opens the shell directly from this checkout. `TOT_DESKTOP_SERVICE` may select another exact loopback HTTP origin.
 

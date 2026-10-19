@@ -1,3 +1,4 @@
+import { sourceClient, workerEnvironment } from './connections.js';
 export function normalizeReplyTarget(input) {
   if (input == null) return null;
   const target = typeof input === 'string' ? { kind: 'message', messageId: input } : input;
@@ -15,7 +16,8 @@ export function replyReference(store, t3, discovery, input) {
   if (target.kind === 'group' && (!work || work.id !== target.workId)) throw new Error('That response does not belong to the chosen request. Your draft is kept.');
   const coordinator = work && store.all('coordinators', 'id=?', work.coordinator_id)[0];
   const projects = new Set(discovery.projects.map(project => project.id));
-  const environmentId = t3.connection()?.environmentId;
+  const environmentId = work ? sourceClient(store, t3, work).connection()?.environmentId : t3.connection()?.environmentId;
+  if (work && workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('This historical reply has no authorized project environment.');
   const members = target.kind === 'group' ? store.all('messages', "work_id=? AND role='assistant' ORDER BY created_at, rowid", work.id) : [message];
   let workspaceScope = false;
   if (coordinator?.selection) {
@@ -36,5 +38,5 @@ export function replyReference(store, t3, discovery, input) {
     const source = store.get(`message-source:${member.id}`);
     return { messageId: member.id, excerpt: member.text.slice(0, textLimit) || visuals.map(visual => visual.title).join(', ').slice(0, textLimit), truncated: member.text.length > textLimit, source: source ? { itemId: source.itemId, runId: source.runId } : undefined, visuals, photos: store.get(`message-photos:${member.id}`, []).slice(0, 16) };
   });
-  return { ...target, workId: message.work_id, projectId: message.project_id, environmentId, ...(target.kind === 'message' ? updates[0] : { updates, totalUpdates: members.length, omittedUpdates: members.length - records.length }), originalRequest: work?.request.slice(0, 1200), workers: work ? store.get(`workers:${work.id}`, []).slice(0, 64).map(worker => ({ threadId: worker.threadId, runId: worker.runId, projectId: worker.projectId, status: worker.status })) : [] };
+  return { ...target, workId: message.work_id, projectId: message.project_id, environmentId, ...(target.kind === 'message' ? updates[0] : { updates, totalUpdates: members.length, omittedUpdates: members.length - records.length }), originalRequest: work?.request.slice(0, 1200), workers: work ? store.get(`workers:${work.id}`, []).slice(0, 64).map(worker => ({ environmentId: worker.environmentId, threadId: worker.threadId, runId: worker.runId, projectId: worker.projectId, status: worker.status })) : [] };
 }
