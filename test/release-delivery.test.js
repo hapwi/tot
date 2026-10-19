@@ -103,6 +103,8 @@ test('real release receipts require terminal exact-run and remote branch/version
   assert.equal(releaseEvents(f.store, 'env').length, 1); assert.equal(releaseEvents(f.store, 'other').length, 0);
   assert.equal(releaseEvents(f.store, 'env')[0].commitUrl, `https://github.com/hapwi/tot/commit/${receipt.commit}`);
   assert.equal(releaseEvents(f.store, 'env')[0].verification, 'github_default_branch_and_package_version');
+  assert.equal(releaseEvents(f.store, 'env')[0].cleanup.status, 'pending');
+  assert.equal(releaseEvents(f.store, 'env')[0].cleanup.required, true);
 });
 
 test('alpha receipts require the exact remote version and preserve historical stable receipts', async t => {
