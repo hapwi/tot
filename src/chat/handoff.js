@@ -47,8 +47,20 @@ export class TotChatHandoff {
     if (!catalog.providers.some(provider => provider.instanceId === selection.providerId && provider.enabled && provider.models.some(model => model.slug === selection.modelId))) throw new Error('The exact Tot Chat provider/model is not in its own configured catalog.');
     if (native && (selection.providerId !== this.store.get('selection')?.providerId || selection.modelId !== native.selection.modelId || selection.runtimeMode !== native.selection.runtimeMode)) throw new Error('Resolve the exact source/target provider, model and access before importing its native conversation. No substitution occurred.');
     const projects = await this.chat.rpc.projectSnapshot();
-    const project = projects.find(project => project.workspaceRoot === this.chat.rpc.runtime().workspace);
-    if (!project) throw new Error('The dedicated Tot Chat workspace was not registered by its own backend.');
+    const runtime = this.chat.rpc.runtime();
+    let project = projects.find(project => project.workspaceRoot === runtime.workspace);
+    if (!project) {
+      const previous = this.store.get('chat-project-create');
+      if (previous) throw new Error('The exact owned workspace creation is not in the public project snapshot. Reconcile its saved command before retrying.');
+      const command = { type: 'project.create', commandId: `tot-chat-project:${runtime.environmentId}`, projectId: `tot-chat-project:${runtime.environmentId}`, title: 'Tot Chat', workspaceRoot: runtime.workspace };
+      this.store.set('chat-project-create', { ...command, environmentId: runtime.environmentId, phase: 'dispatching' });
+      try {
+        project = await this.chat.rpc.request('projects.mutate', command, { mutation: true });
+        if (project.id !== command.projectId || project.workspaceRoot !== runtime.workspace) throw new Error('The owned project acknowledgement changed identity.');
+        this.store.set('chat-project-create', { ...command, environmentId: runtime.environmentId, phase: 'accepted', acknowledgedAt: now() });
+      } catch (error) { this.store.set('chat-project-create', { ...this.store.get('chat-project-create'), phase: 'uncertain' }); throw error; }
+    }
+
     const scratch = { projectId: project.id };
     const epoch = randomUUID(), sessionId = randomUUID(), threadId = `tot-chat:${sessionId}`, commandId = `tot-chat-create:${epoch}`;
     const record = { epoch, phase: 'creating', createdAt: now(), from: native ? { backend: 'tot-provider', sessionId: native.id, nativeThreadId: native.nativeThreadId, coordinatorId: `tot-provider:${native.id}` } : { backend: this.store.get('coordinator-backend', 'legacy-t3') }, to: { backend: 'tot-t3', sessionId, coordinatorId: `tot-t3:${sessionId}`, environmentId: selection.environmentId, projectId: scratch.projectId, threadId }, commandId, selectionHash: hash(selection), workIds: this.store.all('work').map(work => work.id), sourceAck: null };
