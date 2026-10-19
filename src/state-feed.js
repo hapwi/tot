@@ -94,6 +94,10 @@ export class StateProjector {
           connection: c ? { endpoint: c.endpoint, environmentId: c.environmentId, label: c.label, version: c.version, expiresAt: c.expiresAt, scope: c.scope } : null,
           connectionError: store.get('connectionError'), selection: saved ? { ...selection, options: saved.options ?? (model ? modelOptions(model) : {}), runtimeMode: saved.runtimeMode ?? discovery?.runtimeMode ?? 'approval-required', scope: 'workspace' } : null,
           local: typeof this.local === 'function' ? this.local() : this.local, t3PublicEndpoint: this.t3PublicEndpoint, dataDir: this.dataDir });
+        if (this.provider?.active()) {
+          const selected = store.get('provider-selection');
+          result.selection = selected ? { scope: 'workspace', providerId: selected.profileId, providerTitle: 'Codex CLI', modelId: selected.modelId, modelTitle: selected.modelId, options: { reasoningEffort: selected.effort, serviceTier: selected.serviceTier }, runtimeMode: selected.runtimeMode } : null;
+        }
       }
     }
     return result;

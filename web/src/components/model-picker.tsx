@@ -123,7 +123,17 @@ function ModelPickerResults({ results, shownProviderId, favoriteEntries, shownPr
   )
 }
 
-export function ModelPicker({ onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
+export function ModelPicker(props: ModelPickerProps) {
+  const state = useMeta()
+  if (state.coordinator?.backend === 'tot-provider' || state.coordinator?.backend === 'paused') {
+    const selection = state.coordinator.selection
+    const label = state.coordinator.backend === 'paused' ? 'Coordinator paused' : selection ? `${selection.modelId} · ${selection.effort} · ${selection.serviceTier}` : 'Coordinator choice required'
+    return <Button id={props.id} type="button" variant="ghost" size={props.size ?? 'sm'} disabled aria-label={`Model that leads your Tot Bot: ${label}`} title="Coordinator setup is in Settings, Connection" className={cn('min-w-0 justify-start', props.className)}><span className="truncate">{label}</span></Button>
+  }
+  return <LegacyModelPicker {...props} />
+}
+
+function LegacyModelPicker({ onError, onChanged, locked, size = 'sm', className, id }: ModelPickerProps) {
   const { saved } = usePreferences()
   const state = useMeta()
   const [open, setOpen] = useState(false)

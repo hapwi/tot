@@ -202,7 +202,7 @@ export class ProviderCoordinator {
   }
   recover() {
     if (!this.active() || this.closed) return;
-    for (const work of this.store.all('work')) if (this.owns(work) && this.store.get(`stop:${work.id}`) && !this.store.get(`stop:${work.id}`).completed) void this.finishStop(work.id).catch(() => {});
+    for (const work of this.store.all('work')) if ((this.owns(work) || this.controlFor(work.id)) && this.store.get(`stop:${work.id}`) && !this.store.get(`stop:${work.id}`).completed) void this.finishStop(work.id).catch(() => {});
     const session = this.session();
     if (!session || this.dispatches.has(session.id) || ['unverified', 'creating', 'retired', 'waiting'].includes(session.state)) return;
     if (session.activeInputId) return;
@@ -438,7 +438,7 @@ export class ProviderCoordinator {
       const complete = this.store.get(`stop:${control.id}`)?.completed && this.store.get(`workers:${id}`, []).every(w => finished.has(w.status));
       this.store.set(`stop:${id}`, { ...this.store.get(`stop:${id}`), completed: Boolean(complete) });
       if (complete) this.update(id, { status: 'interrupted' });
-      return this.work(id);
+      return complete ? 'interrupted' : 'waiting';
     }
     const work = this.work(id), source = this.store.get(`work-source:${id}`), session = this.session(source?.sessionId);
     if (!work || !this.owns(work) || runId && runId !== work.run_id) throw new Error('Choose the exact Tot-provider run to stop.');
@@ -446,12 +446,13 @@ export class ProviderCoordinator {
     if (work.run_id) this.store.set(`stopped-run:${work.run_id}`, true);
     if (session?.activeTurnId && source.nativeTurnId === session.activeTurnId) await (await this.transport(session)).request('turn/interrupt', { threadId: session.nativeThreadId, turnId: session.activeTurnId });
     for (const target of this.store.get(`workers:${id}`, [])) if (!finished.has(target.status) && target.runId) await stopRun(this.store, this.worker, target, true);
-    await this.finishStop(id); this.notify(); return this.work(id);
+    await this.finishStop(id); this.notify(); return this.store.get(`stop:${id}`)?.completed ? 'interrupted' : 'waiting';
   }
   async finishStop(id) {
-    const work = this.work(id), source = this.store.get(`work-source:${id}`), session = this.session(source?.sessionId);
+    const control = this.controlFor(id), source = this.store.get(`work-source:${id}`) ?? this.store.get(`work-source:${control?.id}`), session = this.session(source?.sessionId);
+    if (control && !this.owns(this.work(id))) await this.finishStop(control.id);
     if (!this.store.get(`stop:${id}`) || this.store.get(`stop:${id}`).completed) return;
-    let pending = Boolean(session?.activeTurnId === source.nativeTurnId && session.activeInputId);
+    let pending = Boolean(source && session?.activeTurnId === source.nativeTurnId && session.activeInputId) || Boolean(control && !this.store.get(`stop:${control.id}`)?.completed);
     for (const target of this.store.get(`workers:${id}`, [])) {
       if (finished.has(target.status)) continue;
       if (!target.runId) { pending = true; continue; }
