@@ -66,6 +66,7 @@ export class WorkerStream {
   targets() {
     const targets = new Map(), environmentId = this.worker.connection()?.environmentId;
     for (const work of this.store.all('work').filter(work => !this.store.get(`stop:${work.id}`) && !['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(work.status))) for (const accepted of this.store.get(`workers:${work.id}`, [])) {
+      if (['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'].includes(accepted.status)) continue;
       if (accepted.environmentId !== environmentId || !accepted.threadId || !accepted.runId || this.store.get(`work-worker-environment:${work.id}`) !== environmentId) continue;
       const key = hash([environmentId, accepted.threadId]);
       const target = targets.get(key) ?? { key, environmentId, threadId: accepted.threadId, projectId: accepted.projectId, runs: [] };
@@ -102,7 +103,8 @@ export class WorkerStream {
     });
     socket.addEventListener('message', event => {
       try {
-        if (typeof event.data !== 'string' || Buffer.byteLength(event.data) > 4 * 1024 * 1024) throw new Error('Worker frame exceeds bound.');
+        if (typeof event.data !== 'string') throw new Error('Worker frame is not JSON text.');
+        if (Buffer.byteLength(event.data) > 4 * 1024 * 1024) { disconnectReason = `Worker frame exceeds bound (${Buffer.byteLength(event.data)} bytes).`; socket.close(); return; }
         const frame = JSON.parse(event.data);
         if (frame._tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
         if (frame._tag === 'Chunk' && frame.requestId === '1' && Array.isArray(frame.values)) {
@@ -134,6 +136,8 @@ export class WorkerStream {
         const status = run.status;
         if (!['preparing', 'queued', 'starting', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted'].includes(status)) continue;
         const workers = this.store.get(`workers:${owner.workId}`, []);
+        const previous = workers.find(worker => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId);
+        if (previous?.status === status) continue;
         this.store.set(`workers:${owner.workId}`, workers.map(worker => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId ? { ...worker, status, completedAt: run.completedAt ?? worker.completedAt } : worker));
         const key = `worker-wake:${hash([target.environmentId, target.threadId, owner.runId, sequence])}`;
         this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status, observedAt: now(), phase: 'pending' });
@@ -145,7 +149,7 @@ export class WorkerStream {
   async wake() {
     const session = this.coordinator.session();
     if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().length) return;
-    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='pending' ORDER BY key LIMIT 8").all();
+    const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND json_extract(settings.value,'$.phase')='pending' AND work.status IN ('running','waiting','waiting_for_workers','recovering') ORDER BY settings.key LIMIT 8").all();
     for (const row of rows) {
       const saved = JSON.parse(row.value);
       const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;

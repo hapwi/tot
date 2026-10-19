@@ -4,6 +4,7 @@
 
 - Accepted T3's supported 12-character pairing codes for the separately authorized worker event connection.
 - Matched T3's implicit-default Codex instance and existing mise launcher, pinning the already-installed Codex 0.163.0 without installing or updating a provider. Preserved exact model/options and exposed bounded worker-stream disconnect reasons during supported setup.
+- Limited live worker subscriptions to unfinished accepted runs and completion wakes to changed run states on active work, preserving terminal/stopped history and pending records without waking historical backlog.
 - Matched T3 custom Codex model names, explicit and fallback capabilities, and Standard/default tier handling. Kept exact configured choices separate from native suggestions, authentication and actual provider acceptance; added public execution-settings comparison through the separate worker read connection.
 - Redesigned the pre-connection welcome as a compact Tot Bot introduction: the companion sits beside its greeting, one Connect with T3 Code action leads, and the T3 server address stays secondary with a Change control. Other devices see a plain note when the address is loopback. The disabled composer, sidebar trigger, work-area button and integrations list are hidden until T3 connects; Settings stays available.
 - Ordered sidebar projects and work-area project choices by the latest available T3 thread activity, keeping Workspace last and catalog order for ties or missing dates. Reused existing thread summaries without new history requests.

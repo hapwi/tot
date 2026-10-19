@@ -109,6 +109,10 @@
       {
         "path": "apps/server/src/auth/PairingGrantStore.ts",
         "sha256": "c9489e7dbcbd5ed4f71522d124582ee6b1784935d0d1f32ec06328115a7427b6"
+      },
+      {
+        "path": "packages/contracts/src/orchestrationV2.ts",
+        "sha256": "c5769e4832ea634a360ba55ca1ddf2f436b43ba3ff97cd298e5765c140bfa0d3"
       }
     ],
     "note": "session.test.ts was read only for the public unary Exit/Success frame; no tests were run."
