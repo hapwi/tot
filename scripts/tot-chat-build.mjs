@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -40,6 +40,9 @@ await run(join(directory, 'node_modules/.bin/vp'), ['pack'], server);
 const entry = join(server, 'dist/bin.mjs');
 const sourceCommit = (await exec('git', ['rev-parse', 'HEAD'], { cwd: root })).stdout.trim();
 const sourceDirty = Boolean((await exec('git', ['status', '--porcelain'], { cwd: root })).stdout.trim());
-const artifact = { product: 'Tot Chat', version: '0.4.0', entry, node: process.execPath, upstreamCommit: pin.commit, archiveSha256: pin.sha256, patchSha256: patchHash, entrySha256: hash(await readFile(entry)), lockSha256: hash(await readFile(join(directory, 'pnpm-lock.yaml'))), sourceCommit, sourceDirty, sourceDirectory: directory, platform: process.platform, arch: process.arch };
+const distribution = join(server, 'dist');
+const files = {};
+for (const name of (await readdir(distribution, { recursive: true })).sort()) if ((await stat(join(distribution, name))).isFile()) files[name] = hash(await readFile(join(distribution, name)));
+const artifact = { distribution, files, distributionSha256: hash(Buffer.from(JSON.stringify(files))), product: 'Tot Chat', version: '0.4.0', entry, node: process.execPath, upstreamCommit: pin.commit, archiveSha256: pin.sha256, patchSha256: patchHash, entrySha256: hash(await readFile(entry)), lockSha256: hash(await readFile(join(directory, 'pnpm-lock.yaml'))), sourceCommit, sourceDirty, sourceDirectory: directory, platform: process.platform, arch: process.arch };
 await writeFile(join(root, 'out/tot-chat-artifact.json'), JSON.stringify(artifact, null, 2) + '\n');
 console.log(JSON.stringify(artifact, null, 2));

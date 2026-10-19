@@ -91,7 +91,11 @@ export class T3ChatClient {
       } else if (frame._tag === 'Exit') {
         this.requests.delete(String(frame.requestId)); clearTimeout(request.timer);
         if (frame.exit?._tag === 'Success') request.resolve(frame.exit.value);
-        else request.reject(Object.assign(new Error(`The Tot T3 backend rejected ${request.tag}. Inspect the exact saved command and public setup status.`), { publicTag: frame.exit?.cause?.[0]?.error?._tag }));
+        else {
+          const failure = frame.exit?.cause?.find?.(reason => reason._tag === 'Fail')?.error;
+          const message = String(failure?.message ?? failure?.detail ?? `The Tot T3 backend rejected ${request.tag}. Reconcile its saved command before retrying.`).split(/\r?\n/)[0].replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, '[redacted]').slice(0, 1000);
+          request.reject(Object.assign(new Error(message), { publicTag: failure?._tag }));
+        }
       }
     } catch { this.socket?.close(); }
   }

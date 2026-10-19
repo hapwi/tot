@@ -12,6 +12,12 @@ const exec = promisify(execFile);
 const unit = 'tot-chat.service';
 const marker = '# Tot Chat owned backend v1';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+async function verifyDistribution(artifact) {
+  if (!artifact.files || sha(Buffer.from(JSON.stringify(artifact.files))) !== artifact.distributionSha256) throw new Error('The Tot Chat bundle manifest is incomplete.');
+  for (const [name, digest] of Object.entries(artifact.files)) {
+    if (name.startsWith('/') || name.split('/').includes('..') || sha(await readFile(join(artifact.distribution, name))) !== digest) throw new Error('A pinned Tot Chat runtime file changed.');
+  }
+}
 const quote = value => {
   if (/[\x00-\x1f\x7f]/.test(value)) throw new Error('Unsupported Tot Chat service path.');
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('$', '$$')}"`;
@@ -23,6 +29,7 @@ export class TotChatRuntime {
     if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Tot Chat is hosted on the existing Linux service. Other devices connect to it remotely.');
     const artifact = JSON.parse(await readFile(join(this.root, 'out/tot-chat-artifact.json'), 'utf8'));
     if (artifact.product !== 'Tot Chat' || artifact.sourceDirty || sha(await readFile(artifact.entry)) !== artifact.entrySha256) throw new Error('Build the exact clean Tot Chat fork before installing its service.');
+    await verifyDistribution(artifact);
     const current = (await exec('git', ['rev-parse', 'HEAD'], { cwd: this.root })).stdout.trim();
     if (current !== artifact.sourceCommit) throw new Error('The Tot Chat artifact is from another source commit.');
     const saved = this.store.get('chat-t3-runtime');
@@ -91,6 +98,7 @@ export class TotChatRuntime {
   async start() {
     const runtime = this.store.get('chat-t3-runtime');
     if (!runtime) return;
+    await verifyDistribution(runtime);
     if (sha(await readFile(runtime.unitPath)) !== runtime.unitSha256 || sha(await readFile(runtime.entry)) !== runtime.entrySha256 || sha(await readFile(runtime.executable)) !== runtime.executableSha256) throw new Error('Tot Chat’s installed service identity changed. It was preserved without starting another runtime.');
     await exec('systemctl', ['--user', 'start', unit]);
   }

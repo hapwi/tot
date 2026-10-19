@@ -23,6 +23,7 @@ export class TotChatHandoff {
         if (profile.shadowHome || profile.environmentOverrides || (profile.binaryPath.includes('/') ? installedCodex(profile.binaryPath) !== config.executable : profile.binaryPath !== 'codex' || profile.providerVersion !== config.version) || realpathSync(home) !== config.home || hash(tokenizeCliArgs(profile.launchArgs)) !== hash(config.launchArgv) || hash(profile.customModels) !== hash(config.customModels)) throw new Error('The public worker CLI profile differs from the explicitly saved Tot execution profile. Preserve the exact selection and reconcile these settings before migration.');
         this.store.set('chat-profile-source', { environmentId: profile.environmentId, providerInstanceId: profile.providerInstanceId, version: profile.providerVersion, executableSha256: config.executableSha256, home: config.home, launchArgv: config.launchArgv, customModels: profile.customModels, observedAt: now(), source: 'normal-T3-public-settings' });
       }
+      await this.chat.rpc.request('server.refreshProviders', { instanceId: this.store.get('selection')?.providerId, fresh: true });
       if (this.store.get('chat-config') && this.store.get('chat-selection')) return { installed, catalog: await this.chat.discover() };
       const launchArgs = config.launchArgv.map(arg => `'${arg.replaceAll("'", "'\\''")}'`).join(' ');
       const providerId = this.store.get('selection')?.providerId;
@@ -136,6 +137,8 @@ export class TotChatHandoff {
     const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'stop:%' OR key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%' OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'worker-wake:%' OR key LIKE 'pending-input-attempt:%'").all();
     for (const row of rows) {
       const value = JSON.parse(row.value);
+      // Pending worker notifications are retained queue entries, not uncertain sends or user decisions.
+      if (row.key.startsWith('worker-wake:') && value?.phase === 'pending') continue;
       if (row.key.startsWith('stop:') ? value && !value.completed : ['dispatching', 'uncertain', 'unconfirmed', 'pending', 'sending'].includes(value?.phase)) throw new Error('Preserve and reconcile pending stops, questions, permissions and uncertain deliveries before migration.');
     }
     if (this.native.pending().length || this.chat.pending().length) throw new Error('A real provider question or permission is pending.');
