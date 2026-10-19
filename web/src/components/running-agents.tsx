@@ -72,7 +72,7 @@ function AttentionChip({ summary }: { summary: AgentsSummary }) {
   )
 }
 
-export function RunningAgents({ projects, onOpen, onChanged }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown> }) {
+export function RunningAgents({ projects, onOpen, onChanged, native = false }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown>; native?: boolean }) {
   probe('RunningAgents', 'agents-bar')
   const summary = useAgentsSummary()
   const open = useUiState(state => state.agentBarOpen)
@@ -82,7 +82,7 @@ export function RunningAgents({ projects, onOpen, onChanged }: { projects: Proje
   const providers = summary.providers.split(',').filter(Boolean)
   const countText = `${summary.count} ${summary.count === 1 ? 'agent' : 'agents'}`
   return (
-    <section aria-label="Running agents" data-slot="agents-dock" data-open={open || undefined} className="pointer-events-auto mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 pt-0.5 pb-0.5 text-xs sm:mx-7">
+    <section aria-label="Running agents" data-slot="agents-dock" data-open={open || undefined} className={cn('pointer-events-auto text-xs', native ? 'px-1' : 'mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 pt-0.5 pb-0.5 sm:mx-7')}>
       <div className="relative flex h-8 items-center">
         <button type="button" aria-expanded={open} aria-controls="agents-dock-rows" aria-label={barLabel(summary, open)} onClick={toggleAgentBar} onPointerDown={preserveEditorFocus}
           className="flex h-full w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">

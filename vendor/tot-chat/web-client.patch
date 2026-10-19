@@ -403,12 +403,13 @@
              diffAvailable={props.diffAvailable}
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
++import { TotAgentDock } from "../../tot/TotResultCards";
 +import { nativeFollowUpDefault } from "@tot/lib/native-input-link";
  import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
  import { useComposerTypingGuard } from "./useComposerTypingGuard";
  import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
-@@ -3935,6 +3936,7 @@
+@@ -3935,6 +3937,7 @@
      return showPlanFollowUpPrompt || composerSendState.hasSendableContent;
    };
  
@@ -416,7 +417,7 @@
    const submitComposer = (
      event?: { preventDefault: () => void },
      dispatchMode?: ComposerDispatchMode,
-@@ -3981,7 +3983,7 @@
+@@ -3981,7 +3984,7 @@
              resolveComposerDispatchMode({
                running: phase === "running",
                alternateModifier: false,
@@ -425,7 +426,7 @@
                canSteer: !isCompacting,
              }),
            submissionIntent,
-@@ -4004,7 +4006,7 @@
+@@ -4004,7 +4007,7 @@
        resolveComposerDispatchMode({
          running: phase === "running",
          alternateModifier: event.metaKey || event.ctrlKey,
@@ -434,7 +435,7 @@
          canSteer: !isCompacting,
        }),
      );
-@@ -4016,7 +4018,7 @@
+@@ -4016,7 +4019,7 @@
        resolveComposerDispatchMode({
          running: phase === "running",
          alternateModifier: false,
@@ -443,7 +444,7 @@
          canSteer: !isCompacting,
        }),
      );
-@@ -4180,7 +4182,7 @@
+@@ -4180,7 +4183,7 @@
          resolveComposerDispatchMode({
            running: phase === "running",
            alternateModifier: submissionIntent === "alternate",
@@ -452,7 +453,7 @@
            canSteer: !isCompacting,
          }),
          submissionIntent,
-@@ -5014,7 +5016,7 @@
+@@ -5014,7 +5017,7 @@
      setIsComposerScrollCollapsed,
    ]);
  
@@ -461,7 +462,7 @@
      ? restingControlsHiddenBlockCount
      : expandedControlsHiddenBlockCount;
    const iconOnlyBlockCount = composerControlsCollapsed
-@@ -6298,8 +6300,14 @@
+@@ -6298,8 +6301,14 @@
          setIsComposerScrollCollapsed(false);
          if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
            event.preventDefault();
@@ -478,16 +479,34 @@
          }
        }}
        onFocusCapture={(event) => {
-@@ -6377,7 +6385,7 @@
+@@ -6377,7 +6386,7 @@
              key={activeThreadId}
              className="relative z-0"
              items={bannerStackItems}
 -            attachedAbove={props.queuedRunsControl}
-+            attachedAbove={import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? <><div data-tot-agent-slot />{props.queuedRunsControl}</> : props.queuedRunsControl}
++            attachedAbove={import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? <><TotAgentDock />{props.queuedRunsControl}</> : props.queuedRunsControl}
            />
            {!activityStackItem && (shownSyncPhase || inlineTasksBadge) ? (
              <ComposerBanner.Attachment>
-@@ -7291,7 +7299,7 @@
+@@ -6599,7 +6608,7 @@
+                     : prompt.trim() ||
+                       (showProviderUnavailable
+                         ? "Enable a provider in Settings"
+-                        : "Ask anything...")}
++                        : import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? "Ask Tot anything" : "Ask anything...")}
+                 </button>
+                 {collapsedComposerImagePreviews}
+                 <button
+@@ -7158,7 +7167,7 @@
+                                 ? "Enable a provider in Settings to send a message"
+                                 : phase === "disconnected"
+                                   ? DISCONNECTED_COMPOSER_PLACEHOLDER
+-                                  : "Ask anything, @tag files/folders, $use skills, or / for commands"
++                                  : import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:") ? "Ask Tot anything" : "Ask anything, @tag files/folders, $use skills, or / for commands"
+                     }
+                     disabled={
+                       isConnecting ||
+@@ -7291,7 +7300,7 @@
                      pendingAction={pendingPrimaryAction}
                      isRunning={phase === "running"}
                      canInterrupt={canInterrupt}

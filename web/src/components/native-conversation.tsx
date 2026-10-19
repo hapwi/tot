@@ -3,7 +3,7 @@ import { ResultPreviewEntry } from '@/components/result-preview-entry'
 import { createPortal } from 'react-dom'
 import { post, type Agent } from '@/lib/api'
 import { useTotStore } from '@/state/tot-store'
-import { useDiscoveryProjects } from '@/state/selectors'
+import { useAgentsSummary, useDiscoveryProjects } from '@/state/selectors'
 import { RunningAgents } from '@/components/running-agents'
 import { GoalCard } from '@/components/goal-card'
 import { LocalNavigationContext } from '@/components/workbench/local-navigation'
@@ -49,6 +49,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
   const [attempt, setAttempt] = useState(0)
   const session = useStoreSelector(state => state.meta?.coordinator?.session)
   const pendingInputs = useStoreSelector(state => state.pendingInputs)
+  const agents = useAgentsSummary()
   const prs = useStoreSelector(state => state.pullRequests)
   const releases = useStoreSelector(state => state.releases)
   const displays = useStoreSelector(state => state.meta?.coordinator?.resultCardDisplays)
@@ -70,7 +71,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
   const publish = () => {
     const styles = getComputedStyle(window.document.documentElement)
     const palette = Object.fromEntries(nativeColorTokens.map(token => [token, styles.getPropertyValue(`--${token}`).trim()]))
-    frame.current?.contentWindow?.postMessage({ type: 'tot-result-cards', cards: JSON.parse(cards), theme: window.document.documentElement.classList.contains('dark') ? 'dark' : 'light', palette, hapstack: prefs.hapstack, hapstackPending, hapstackError }, location.origin)
+    frame.current?.contentWindow?.postMessage({ type: 'tot-result-cards', cards: JSON.parse(cards), theme: window.document.documentElement.classList.contains('dark') ? 'dark' : 'light', palette, hapstack: prefs.hapstack, hapstackPending, hapstackError, agentActivity: agents.count > 0 || pendingInputs.length > 0 }, location.origin)
   }
   useEffect(() => {
     if (!nativeDocument) return
@@ -129,7 +130,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     observer.observe(window.document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-tot-color'] })
     publish()
     return () => { observer.disconnect(); window.removeEventListener('message', ready) }
-  }, [cards, url, prefs.theme, prefs.hapstack, hapstackPending, hapstackError])
+  }, [cards, url, prefs.theme, prefs.hapstack, hapstackPending, hapstackError, agents.count, pendingInputs.length])
   useEffect(() => {
     const insert = (event: Event) => {
       const detail = (event as CustomEvent<{ text: string; replace: boolean }>).detail
@@ -155,5 +156,5 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     return <div id="workbench-surface" className="flex min-h-0 flex-1 flex-col">{surface && workArea ? workArea.render(surface) : <p className="p-4 text-sm text-muted-foreground">This project view is no longer available. Choose a connected project from the + menu.</p>}</div>
   }
   if (error) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
-  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className="h-full min-h-0 w-full flex-1 border-0" />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(slot => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : slot.hasAttribute('data-tot-agent-slot') ? <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></> : <>{workByMessage.has(slot.getAttribute('data-tot-message-id') ?? '') ? <><GoalCard workId={workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')!} onOpen={onOpenWork} />{previews?.filter(preview => preview.displayWorkId === workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')).map(preview => <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />)}</> : null}</>, slot))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
+  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className="h-full min-h-0 w-full flex-1 border-0" />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(slot => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : slot.hasAttribute('data-tot-agent-slot') ? <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></> : <>{workByMessage.has(slot.getAttribute('data-tot-message-id') ?? '') ? <><GoalCard workId={workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')!} onOpen={onOpenWork} />{previews?.filter(preview => preview.displayWorkId === workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')).map(preview => <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />)}</> : null}</>, slot))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
 }
