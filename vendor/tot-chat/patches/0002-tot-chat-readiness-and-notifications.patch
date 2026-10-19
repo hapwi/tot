@@ -16,7 +16,7 @@
                      : ThreadMessageIntake.dispatchCommand(
                          ThreadManagementService.withCreationProvenance(command, {
 -                          createdBy: "user",
-+                          createdBy: process.env.TOT_CHAT_GATEWAY_URL && command.type === "message.dispatch" && command.createdBy === "agent" && command.notification?.source.kind === "background_task" && command.text === "" ? "agent" : "user",
++                          createdBy: process.env.TOT_CHAT_GATEWAY_URL && command.type === "message.dispatch" && command.createdBy === "agent" && command.notification?.source.kind === "background_task" && command.creationSource === "server" && command.dispatchMode.type === "queue_after_active" ? "agent" : "user",
                            creationSource:
                              "creationSource" in command ? command.creationSource : "web",
                          }),

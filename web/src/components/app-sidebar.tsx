@@ -3,7 +3,7 @@ import { CalendarClockIcon, GlobeIcon, MessageSquareTextIcon, Settings2Icon } fr
 import { probe } from '@/lib/profile-probe'
 
 import { terminalStatuses, type Work } from '@/lib/api'
-import { useStoreSelector, useConnected, useDiscoveryProjects, useWorkList } from '@/state/selectors'
+import { useStoreSelector, useConnected, useDiscoveryProjects, useAssignments } from '@/state/selectors'
 import { activeSurface, surfaces, type Surface, type WorkbenchState } from '@/lib/workbench'
 import { cn } from '@/lib/utils'
 import { Companion } from '@/components/companion'
@@ -56,7 +56,7 @@ export const AppSidebar = memo(function AppSidebar({ name, bench, conversationSh
   const { isMobile, setOpenMobile } = useSidebar()
   const connected = useConnected()
   const projects = useDiscoveryProjects()
-  const work = useWorkList()
+  const work = useAssignments()
   const runningAgents = useStoreSelector(state => state.agents?.agents)
   const serviceVersion = useStoreSelector(state => state.meta?.service?.version)
   const activity = useProjectActivity(runningAgents, work)

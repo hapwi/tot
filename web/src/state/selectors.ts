@@ -3,6 +3,7 @@ import { useRef, useSyncExternalStore } from 'react'
 import type { Agent, ChatMessage, Project, RecentProjectActivity, Selection, Work } from '@/lib/api'
 import { hasLiveExecution, isAgentExecuting, isTotWorking } from '../../../src/work-execution'
 import { orderAgents } from '../../../src/agent-order'
+import { chatActivityPhase } from '@/lib/chat-activity'
 import { setupStage, type SetupStage } from '@/lib/setup-stage'
 import { orderProjectsByActivity } from '@/lib/project-order'
 import { arrayElementsEqual, shallowEqual } from '@/state/share'
@@ -73,6 +74,7 @@ export const useRequestMessage = (workId: string | null | undefined) => useStore
 })
 
 export const useWorkList = () => useStoreSelector(state => state.work)
+export const useAssignments = () => useStoreSelector(state => state.work.filter(work => work.kind === 'assignment' && (!work.goalWorkId || work.goalWorkId === work.id)), arrayElementsEqual)
 export const useWork = (id: string | null | undefined) => useStoreSelector(state => id ? state.workById.get(id) : undefined)
 export const useHasActiveWork = () => useStoreSelector(state => state.work.some(hasLiveExecution))
 export const useWorkSignature = () => useStoreSelector(state => state.workSignature)
@@ -114,6 +116,7 @@ export function useComposerGate() {
     const agent = state.agents?.agents.find(item => item.ownedByTot && item.runId)
     return {
       blocked: frame === 'connect' ? 'Connect T3 to start…' : frame === 'discover' ? 'Waiting for T3 discovery…' : frame === 'model' ? 'Choose a lead model to start…' : null,
+      starting: !activeWork?.run_id && Boolean(chatActivityPhase(false, state.echoes, state.work)),
       activeWorkId: activeWork?.id ?? null,
       activeRunId: activeWork?.run_id ?? null,
       agentThreadId: agent?.threadId ?? null,

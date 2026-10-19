@@ -15,6 +15,7 @@ import { publicChatActivity } from './activity.js';
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const terminal = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
+const notificationModeError = 'Notifications must be server- or provider-created queued messages.';
 const actor = { createdBy: 'user', creationSource: 'web' };
 
 export class T3ChatCoordinator extends ProviderCoordinator {
@@ -166,7 +167,9 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   async send(session, work, eventBatch) {
     const id = eventBatch ? `worker:${hash(eventBatch)}` : work.id;
-    if (this.store.get(`provider-input:${id}`)) throw new Error('Reconcile the exact recorded T3 command before another send.');
+    const previous = this.store.get(`provider-input:${id}`);
+    const retry = eventBatch && previous?.phase === 'rejected' && [notificationModeError, 'empty-worker-notification'].includes(previous.rejection);
+    if (previous && !retry) throw new Error('Reconcile the exact recorded T3 command before another send.');
     if (!this.synchronized || session.activeInputId || session.state !== 'idle' || this.store.get(`stop:${work.id}`)) throw new Error('The Tot Chat conversation is busy, unverified or stopped.');
     await this.refreshInstructions(); session = this.session(session.id);
     const attachments = [];
@@ -175,13 +178,13 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       if (photo?.claimed !== work.id) throw new Error('The saved attachment binding changed.');
       attachments.push(await this.rpc.upload(photo, session.id));
     }
-    const messageId = eventBatch ? `tot-event:${hash(eventBatch)}` : work.id;
-    const commandId = `tot-chat:${messageId}`;
-    const input = { backend: 'tot-t3', id, workId: work.id, assignmentWorkId: this.store.get(`work-source:${work.id}`)?.assignmentWorkId, sessionId: session.id, messageId, commandId, phase: 'dispatching', kind: eventBatch ? 'tool-result' : 'user', createdAt: now() };
+    const messageId = eventBatch ? `tot-event:${hash(eventBatch)}${retry ? `:retry-${hash(previous.commandId).slice(0, 12)}` : ''}` : work.id;
+    const commandId = `tot-chat:${messageId}${retry ? ':queued-v1' : ''}`;
+    const input = { ...(retry ? { rejectedAttempt: previous } : {}), backend: 'tot-t3', id, workId: work.id, assignmentWorkId: this.store.get(`work-source:${work.id}`)?.assignmentWorkId, sessionId: session.id, messageId, commandId, phase: 'dispatching', kind: eventBatch ? 'tool-result' : 'user', createdAt: now() };
     this.store.transaction(() => { this.store.set(`provider-input:${id}`, input); this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id); this.store.set(`chat-message-input:${session.id}:${messageId}`, id); this.saveSession({ ...session, activeInputId: id, state: 'sending' }); this.update(work.id, { status: 'sending', error: null }); });
     try {
-      const command = { type: 'message.dispatch', commandId, threadId: session.threadId, messageId, text: eventBatch ? '' : work.request, attachments, dispatchMode: { type: 'start_immediately' }, ...actor };
-      if (eventBatch) Object.assign(command, { createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(eventBatch) } });
+      const command = { type: 'message.dispatch', commandId, threadId: session.threadId, messageId, text: eventBatch ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(eventBatch)}` : work.request, attachments, dispatchMode: { type: 'start_immediately' }, ...actor };
+      if (eventBatch) Object.assign(command, { dispatchMode: { type: 'queue_after_active' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(eventBatch) } });
       const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${id}`);
       if (current.phase === 'dispatching') this.store.set(`provider-input:${id}`, { ...current, phase: 'accepted', commandSequence: receipt.sequence });
@@ -232,6 +235,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.set(`chat-run:${session.id}:${run.id}`, { id: run.id, userMessageId: run.userMessageId, status: run.status });
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
     const input = inputId && this.store.get(`provider-input:${inputId}`);
+    if (input && input.messageId !== run.userMessageId) return;
     if (!input || input.workId !== workId || input.runId && input.runId !== run.id) throw new Error('Tot Chat run acceptance changed.');
     const finished = terminal.has(run.status);
     this.store.set(`provider-input:${input.id}`, { ...input, phase: finished ? 'terminal' : 'accepted', runId: run.id, status: run.status });
@@ -284,6 +288,10 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!message.streaming) this.update(work.id, { result: text });
   }
   receiveActivity(item, sequence) {
+    if (item.type === 'error' && item.failure?.message && item.threadId === this.session()?.threadId) {
+      for (const work of this.store.all('work', 'run_id=?', item.runId)) if (this.owns(work)) this.update(work.id, { error: String(item.failure.message).slice(0, 2000) });
+      return;
+    }
     if (item.type === 'assistant_message') {
       this.receiveMessage({ id: item.messageId, threadId: item.threadId, runId: item.runId, role: 'assistant', text: item.text, streaming: item.streaming, createdAt: item.startedAt ?? item.updatedAt });
       return;
@@ -346,8 +354,61 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     for (const message of projection.messages) this.receiveMessage(message);
     for (const request of projection.runtimeRequests) this.receiveRequest(request);
     for (const item of projection.turnItems) this.receiveActivity(item, this.store.get(`chat-cursor:${session.id}`, 0));
+    this.queueRejectedNotifications();
+    this.recoverEmptyNotification(projection);
+    await this.recoverRejectedNotification(projection);
     this.settleProjection(projection);
     this.recover(); this.notify();
+  }
+  queueRejectedNotifications() {
+    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='rejected'").all();
+    for (const row of rows) {
+      const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`);
+      if (input?.sessionId === this.session().id && input.phase === 'rejected' && input.rejection === notificationModeError) this.store.set(row.key, { ...wake, phase: 'pending' });
+    }
+  }
+  recoverEmptyNotification(projection) {
+    const session = this.session();
+    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='accepted'").all();
+    for (const row of rows) {
+      const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`);
+      if (input?.sessionId !== session.id || input.phase !== 'terminal' || input.status !== 'failed' || !input.commandId.endsWith(':queued-v1') || input.rejectedAttempt?.rejection !== notificationModeError) continue;
+      const message = projection.messages.find(message => message.id === input.messageId);
+      const notification = projection.turnItems.find(item => item.type === 'notification' && item.runId === input.runId && item.id === `turn-item:message:${encodeURIComponent(input.messageId)}`);
+      const attempts = projection.attempts.filter(attempt => attempt.runId === input.runId);
+      if ((!message?.notification && !notification) || (message && (message.text !== '' || message.attachments.length)) || !attempts.length || attempts.some(attempt => attempt.status !== 'failed' || attempt.providerTurnId)) continue;
+      this.store.transaction(() => {
+        this.store.set(`provider-input:${input.id}`, { ...input, phase: 'rejected', rejection: 'empty-worker-notification', reconciledAt: now() });
+        this.store.set(row.key, { ...wake, phase: 'pending' });
+        this.update(input.workId, { status: 'waiting_for_workers', error: null });
+      });
+    }
+  }
+  async recoverRejectedNotification(projection) {
+    const session = this.session(), input = this.store.get(`provider-input:${session.activeInputId}`);
+    if (input?.kind !== 'tool-result' || input.phase !== 'uncertain' || input.runId || input.sessionId !== session.id) return;
+    const work = this.work(input.workId);
+    if (work?.error !== notificationModeError || this.store.get(`message-photos:${work.id}`, []).length) return;
+    if (projection.messages.some(message => message.id === input.messageId) || projection.runs.some(run => run.userMessageId === input.messageId)) return;
+    const row = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.inputId')=?").get(input.id);
+    if (!row) return;
+    const saved = JSON.parse(row.value);
+    const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
+    const events = [{ key, environmentId, threadId, runId, workId, sequence, status, observedAt }];
+    if (input.id !== `worker:${hash(events)}` || !input.commandId.startsWith(`tot-chat:${input.messageId}`)) return;
+    // Replay the exact original command ID/payload to read T3's durable receipt.
+    // Only a confirmed rejection permits a corrected command with a new ID.
+    try {
+      const receipt = await this.command({ type: 'message.dispatch', commandId: input.commandId, threadId: session.threadId, messageId: input.messageId, text: input.messageId.endsWith(':content-v1') ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(events)}` : '', attachments: [], dispatchMode: { type: input.messageId.endsWith(':content-v1') ? 'queue_after_active' : 'start_immediately' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(events) } });
+      this.store.set(`provider-input:${input.id}`, { ...input, phase: 'accepted', commandSequence: receipt.sequence });
+    } catch (error) {
+      if (error.publicTag !== 'OrchestrationV2DispatchCommandError' || !error.message.startsWith(`Command ${input.commandId} was previously rejected:`)) throw error;
+      this.store.transaction(() => {
+        this.store.set(`provider-input:${input.id}`, { ...input, phase: 'rejected', rejection: notificationModeError, reconciledAt: now() });
+        this.store.set(row.key, { ...saved, phase: 'rejected' });
+        this.update(work.id, { status: 'waiting_for_workers', error: null });
+      });
+    }
   }
   retainedEventWork(event) {
     const original = this.work(event.workId), session = this.session(), transfer = this.store.get(`runtime-handoff:${original?.coordinator_id}:tot-t3:${session?.id}`);

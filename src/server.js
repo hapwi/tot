@@ -215,7 +215,10 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/work/route/reconcile') return json(res, 200, await projectRouter.reconcileRejection(input));
       if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
       if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); notify(); return json(res, 200, release); }
-      if (url.pathname === '/api/reconcile') { engine.recover(); return json(res, 202, { ok: true }); }
+      if (url.pathname === '/api/reconcile') {
+        if (chatProvider.active() && chatProvider.session()) await chatProvider.reconcile(chatProvider.session().id);
+        engine.recover(); return json(res, 202, { ok: true });
+      }
       if (url.pathname === '/api/interrupt') {
         const status = await engine.stop(input.workId, input.runId); return json(res, 200, { status: status === 'waiting' ? 'pending' : 'confirmed' });
       }
@@ -370,6 +373,7 @@ const server = createServer(async (req, res) => {
     const path = resolve(publicDir, name);
     if (!path.startsWith(publicDir.endsWith(sep) ? publicDir : publicDir + sep) || !existsSync(path)) return json(res, 404, { error: 'Not found.' });
     if (name.startsWith('assets/')) res.setHeader('cache-control', 'private, max-age=86400');
+    else res.setHeader('cache-control', 'no-cache');
     res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.webmanifest': 'application/manifest+json', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.ico': 'image/x-icon' }[extname(name)] ?? 'application/octet-stream');
     res.end(readFileSync(path));
   } catch (error) {

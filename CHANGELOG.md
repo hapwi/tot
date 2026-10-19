@@ -2,6 +2,18 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Keep ordinary chat turns out of assignment links, lists and project activity. Show assignments only for recorded project goals or accepted worker work, with related corrections grouped under their existing goal.
+
+- Queue worker notifications using the supported Tot Chat dispatch mode and include their event context in the provider input. Surface provider startup failures from public error events. Reconcile the exact rejected notification receipt before retrying with a corrected command, preserving uncertain deliveries and conversation history. Follow T3’s inline error work-log pattern instead of keeping historical failures above the composer as connection warnings.
+
+- Revalidate browser app files on refresh so the shared HTTPS client loads the current local build.
+
+- End the send-button spinner when submission finishes, and keep one steady working label through startup without the delayed text entrance animation.
+
+- Keep the composer compact when focused and grow its height only as the draft needs more lines.
+
+- Show sending and startup activity immediately in chat and the composer, including the gap after send acceptance and before live run updates. Remove routine Sent receipts while preserving unconfirmed-send warnings. Group consecutive tool activity into expandable compact rows with readable labels and visible failures.
+
 - Fixed Tot Chat rejecting valid context and routing calls by signing and validating the actual provider runtime session separately from the MCP credential ID. Existing failed activity remains historical.
 
 - Fixed the Tot Chat Codex read-only policy rejecting its own validated MCP tools before they reached the gateway. Explicit approval is limited to the existing named Tot tools; source, stop, route and worker permission checks remain enforced.

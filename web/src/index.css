@@ -57,7 +57,6 @@
 .tot-composer-models [aria-label="Composer settings"] { height: 1.75rem; width: 1.75rem; }
 /* Rest and active geometry switch in one layout, as in T3: animating min-height resized the
    overlay every frame, and each frame re-rendered the shell to move the timeline inset. */
-.tot-composer-form[data-compact="true"] .tot-composer-editor { min-height: 2.5rem; padding-top: 0.75rem; padding-bottom: 0.25rem; }
 
 @theme inline {
     --font-heading: var(--font-sans);

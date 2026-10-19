@@ -5,7 +5,7 @@ import { terminalStatuses, type Agent, type Project, type Work } from '@/lib/api
 import { surfaces, type Surface, type ChangeTarget } from '@/lib/workbench'
 import { isScratch } from '@/lib/scratch-project'
 import { providerLabel } from '@/lib/provider-label'
-import { useAgentList, useDiscoveryProjects, useWorkList } from '@/state/selectors'
+import { useAgentList, useDiscoveryProjects, useAssignments } from '@/state/selectors'
 import { useUiState } from '@/state/ui-store'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { ProjectFavicon } from '@/components/agent-task'
@@ -50,7 +50,7 @@ const projectLabel = (project: Project) => isScratch(project) ? 'Workspace' : pr
 /** The add actions, each with the reason it is unavailable. An unavailable action stays visible. */
 export function useAddActions(context: AddContext): AddAction[] {
   const projects = useDiscoveryProjects()
-  const work = useWorkList()
+  const work = useAssignments()
   const agents = useAgentList()
   const needsT3 = context.connected ? null : 'Connect T3 first.'
   const projectless = context.filesReason ?? (projects.length ? null : 'No projects are authorized yet.')
@@ -68,7 +68,7 @@ export function useAddActions(context: AddContext): AddAction[] {
 /** The choices behind an action that needs one (a project, an assignment or an agent), or null when it opens at once. */
 export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | null {
   const projects = useDiscoveryProjects()
-  const work = useWorkList()
+  const work = useAssignments()
   const agents = useAgentList()
   switch (key) {
     case 'browser': return [

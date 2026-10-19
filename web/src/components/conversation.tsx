@@ -3,7 +3,7 @@ import { ResourceLink } from '@/hooks/use-resource-url'
 import { probe } from '@/lib/profile-probe'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from 'react'
 import { LegendList } from '@legendapp/list/react'
-import { ArrowDownIcon, BrainIcon, CornerLeftUpIcon, FlagIcon, PaperclipIcon, ReplyIcon, TerminalIcon, WrenchIcon } from 'lucide-react'
+import { AlertCircleIcon, CheckIcon, ChevronRightIcon, ArrowDownIcon, BrainIcon, CornerLeftUpIcon, FlagIcon, PaperclipIcon, ReplyIcon, TerminalIcon, WrenchIcon } from 'lucide-react'
 
 import { relativeTime, terminalStatuses, type Activity, type ChatMessage, type PullRequest, type ReleaseEvent, type Work } from '@/lib/api'
 import { useMessage, useMessages, useRequestMessage, useStoreSelector, useWork } from '@/state/selectors'
@@ -24,6 +24,7 @@ import { PullRequestCard } from '@/components/pull-request-card'
 import { isShippedRelease, ReleaseCard } from '@/components/release-card'
 import { excerpt } from '@/lib/excerpt'
 import { activityFailed, activityRunning, messageHasContent, responseSegments, responseTimeline } from '@/lib/thread-presentation'
+import { chatActivityLabel, chatActivityPhase, type ChatActivityPhase } from '@/lib/chat-activity'
 import { WorkLogList, WorkLogRow } from '@/components/work-log'
 import { Attachment, AttachmentMedia, AttachmentTrigger } from '@/components/ui/attachment'
 
@@ -70,8 +71,8 @@ function buildRows(messages: ChatMessage[], prs: PullRequest[], releases: Releas
     if (anchor) entries.push({ key: `goal:${goal.workId}`, order: messages.indexOf(anchor) + 0.5, messages: [], goalWorkId: goal.workId, goalAt: time(anchor.created_at) ?? 0 })
   }
   const visibleRequests = new Set(messages.map(message => message.work_id ?? message.id))
-  for (const work of works) if (visibleRequests.has(work.id) && work.threadActivity?.length && !groups.has(`response:${work.id}`)) {
-    entries.push({ key: `response:${work.id}`, order: messages.length + entries.length, messages: [], activityWorkId: work.id, activityAt: time(work.threadActivity[0].createdAt) })
+  for (const work of works) if (visibleRequests.has(work.id) && (work.threadActivity?.length || work.error) && !groups.has(`response:${work.id}`)) {
+    entries.push({ key: `response:${work.id}`, order: messages.length + entries.length, messages: [], activityWorkId: work.id, activityAt: time(work.threadActivity?.[0]?.createdAt ?? work.updated_at) })
   }
   const shipped = new Map<string, ReleaseEvent>()
   for (const release of releases ?? []) if (isShippedRelease(release) && !shipped.has(release.id)) shipped.set(release.id, release)
@@ -169,12 +170,12 @@ type ConversationProps = {
 
 type RowHandlers = Pick<ChatRowProps, 'onJumpToMessage' | 'onReply' | 'onRetryMessage' | 'onOpenWork'>
 /** Everything a row needs beyond its own data. It changes only with the highlight, the working line or the name. */
-type ListExtra = { handlers: RowHandlers; highlighted: string | null; working: boolean; lastKey: string | undefined; name: string }
+type ListExtra = { handlers: RowHandlers; highlighted: string | null; activity: ChatActivityPhase | null; lastKey: string | undefined; name: string }
 
 const ownsMessage = (row: Extract<Row, { kind: 'message' }>, id: string | null) => id !== null && (row.messageId === id || Boolean(row.updateIds?.includes(id)))
 
 function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
-  const { handlers, highlighted, working, lastKey, name } = extraData
+  const { handlers, highlighted, activity, lastKey, name } = extraData
   const user = item.kind === 'message' && item.user
   return (
     // LegendList paints each row inside a `contain: paint` box. The top padding keeps a jump
@@ -191,14 +192,14 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
       ) : item.kind === 'release' ? (
         <ReleaseCard release={item.release} />
       ) : item.kind === 'activity' ? (
-        <WorkingLine name={name} />
+        <WorkingLine name={name} phase={activity!} />
       ) : item.kind === 'work-log' ? (
         <ChatWorkLog workId={item.workId} />
       ) : (
         <PullRequestCard pr={item.pr} />
       )}
-      {working && item.kind !== 'activity' && item.key === lastKey && (
-        <div className="mt-2.5"><WorkingLine name={name} /></div>
+      {activity && item.kind !== 'activity' && item.key === lastKey && (
+        <div className="mt-2.5"><WorkingLine name={name} phase={activity!} /></div>
       )}
     </div>
   )
@@ -207,7 +208,8 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
 export function Conversation({ name, working = false, scrollToEndRef, onReply, onRetryMessage, composerInset = 0, onOpenWork }: ConversationProps) {
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } = useTimelineFollow('tot-conversation')
   const built = useTimelineRows()
-  const rows = working && !built.length ? ACTIVITY_ROWS : built
+  const activity = useStoreSelector(state => chatActivityPhase(working, state.echoes, state.work))
+  const rows = activity && !built.length ? ACTIVITY_ROWS : built
   scrollToEndRef.current = scrollToEnd
   // Older pages the reader loaded are dropped from the top only once they are back at the end.
   const store = useTotStore()
@@ -295,7 +297,7 @@ export function Conversation({ name, working = false, scrollToEndRef, onReply, o
 
   const handlers = useMemo<RowHandlers>(() => ({ onJumpToMessage: jumpToMessage, onReply, onRetryMessage, onOpenWork }), [jumpToMessage, onReply, onRetryMessage, onOpenWork])
   const lastKey = rows.at(-1)?.key
-  const extraData = useMemo<ListExtra>(() => ({ handlers, highlighted: highlightedMessage, working, lastKey, name }), [handlers, highlightedMessage, working, lastKey, name])
+  const extraData = useMemo<ListExtra>(() => ({ handlers, highlighted: highlightedMessage, activity, lastKey, name }), [handlers, highlightedMessage, activity, lastKey, name])
 
   return (
     <section ref={conversationRef} onBlur={keepJumpFocus} aria-label={`Conversation with ${name}`} className="relative flex min-h-0 flex-1 flex-col">
@@ -361,27 +363,46 @@ function ConversationStart() {
 }
 const CONVERSATION_START = <ConversationStart />
 
-function WorkingLine({ name }: { name: string }) {
-  const { animate } = usePreferences()
-  return <p role="status" data-motion={animate ? 'on' : 'off'} className="tot-working-text w-fit text-sm font-medium">{name} is working</p>
+function WorkingLine({ name, phase }: { name: string; phase: ChatActivityPhase }) {
+  return <p role="status" className="w-fit text-sm font-medium text-muted-foreground">{phase === 'queued' ? 'Waiting to start…' : `${name} is working`}</p>
 }
 
 function InlineActivity({ items, settled }: { items: Activity[]; settled: boolean }) {
-  return <WorkLogList>{items.map(item => {
+  const [expanded, setExpanded] = useState(false)
+  const failedCount = items.filter(activityFailed).length
+  const live = !settled && items.findLast(activityRunning)
+  const rows = <WorkLogList>{items.map(item => {
     const running = !settled && activityRunning(item)
     const failed = activityFailed(item)
-    const Icon = item.type === 'reasoning' ? BrainIcon : item.type === 'command_execution' ? TerminalIcon : WrenchIcon
-    const title = item.type === 'reasoning' && !running ? 'Thought' : item.title
+    const Icon = failed ? AlertCircleIcon : item.type === 'reasoning' ? BrainIcon : item.type === 'command_execution' ? TerminalIcon : CheckIcon
+    const title = item.type === 'reasoning' && !running ? 'Thought' : chatActivityLabel(item)
     return <WorkLogRow key={item.itemId} data-thread-activity={item.itemId}
-      icon={running ? <Spinner /> : <Icon className="size-3.5" />}
-      label={<span className={cn(failed && 'text-destructive')}>{title}</span>}
+      icon={running ? <Spinner /> : <Icon className={cn('size-3.5', failed && 'text-destructive')} />}
+      label={<span title={item.title} className={cn(failed && 'text-destructive')}>{title}</span>}
       trailing={failed ? <span className="text-xs text-destructive">Failed</span> : running ? <span className="text-xs text-muted-foreground">Running</span> : undefined} />
   })}</WorkLogList>
+  if (items.length < 2) return rows
+  return <div className="min-w-0">
+    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+      className="flex min-h-8 w-full items-center gap-2 rounded-md text-left text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {live ? <Spinner /> : <WrenchIcon className="size-3.5 shrink-0" />}
+      <span className="min-w-0 truncate">{live ? chatActivityLabel(live) : `${items.length} activity steps`}</span>
+      {failedCount > 0 && <span className="text-xs text-destructive">{failedCount} failed</span>}
+      <ChevronRightIcon className={cn('size-3.5 shrink-0 transition-transform', expanded && 'rotate-90')} />
+    </button>
+    {expanded && <div className="pl-1">{rows}</div>}
+  </div>
 }
 
 function ChatWorkLog({ workId }: { workId: string }) {
   const work = useWork(workId)
-  return <InlineActivity items={work?.threadActivity ?? []} settled={!work || terminalStatuses.has(work.status)} />
+  return <><InlineActivity items={work?.threadActivity ?? []} settled={!work || terminalStatuses.has(work.status)} /><TurnError work={work} /></>
+}
+
+// Match T3's inline error work-log row; old turn failures do not occupy the composer.
+function TurnError({ work }: { work?: Work }) {
+  if (!work?.error) return null
+  return <WorkLogRow wrapLabel icon={<AlertCircleIcon className="size-4 text-destructive" />} label={<span className="text-destructive">{work.error}</span>} />
 }
 
 // A jump target is marked on its own bubble, media or text as a box shadow, so nothing reflows.
@@ -405,21 +426,15 @@ function ReferenceChip({ target, label, onJump, className }: { target: ChatMessa
 
 type ChatRowProps = { messageId: string; updateIds?: readonly string[]; showRequest?: boolean; highlighted: string | null; name: string; onJumpToMessage: (id: string) => void; onReply: (message: ChatMessage, kind?: 'message' | 'group') => void; onRetryMessage?: (id: string) => void; onOpenWork?: (workId: string) => void }
 
-function deliveryLabel(delivery: NonNullable<ChatMessage['localDelivery']>) {
-  if (delivery === 'sending') return 'Sending…'
-  if (delivery === 'unconfirmed') return 'Not confirmed'
-  return 'Sent'
-}
 
 function UserDelivery({ message, onRetry }: { message: ChatMessage; onRetry?: (id: string) => void }) {
-  if (message.delivery?.phase === 'sending') return <span role="status">Sending to T3…</span>
   if (message.delivery?.phase === 'unconfirmed') return <span role="status" title={message.delivery.error}>Not confirmed in T3</span>
-  if (message.delivery?.reason) return <span role="status" title={message.delivery.reason}>Sent to T3’s queue</span>
-  if (!message.localDelivery) return <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>{relativeTime(message.created_at)}</time>
-  const retry = message.localDelivery === 'unconfirmed'
+  if (message.delivery?.reason) return <span role="status" title={message.delivery.reason}>Queued</span>
+  if (!message.localDelivery || message.localDelivery === 'accepted') return <time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString()}>{relativeTime(message.created_at)}</time>
+  if (message.localDelivery !== 'unconfirmed') return null
   return <>
-    <span role="status" title={message.localError}>{deliveryLabel(message.localDelivery)}</span>
-    {retry && <button type="button" className="rounded px-1 underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onRetry?.(message.localRequestId ?? message.id)} aria-label="Retry this unconfirmed message">Retry</button>}
+    <span role="status" title={message.localError}>Not confirmed</span>
+    <button type="button" className="rounded px-1 underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-ring" onClick={() => onRetry?.(message.localRequestId ?? message.id)} aria-label="Retry this unconfirmed message">Retry</button>
   </>
 }
 
@@ -438,7 +453,7 @@ function UserChatRow({ message, highlighted, name, onJumpToMessage, onRetryMessa
         {message.text.trim() && <Bubble variant="tinted" align="end" className="max-w-[85%] sm:max-w-[75%]">
           <BubbleContent className={cn('rounded-2xl rounded-br-md px-4 py-2.5 text-[0.95rem] leading-relaxed whitespace-pre-wrap', marked && highlightRing)}>{message.text}</BubbleContent>
         </Bubble>}
-        <MessageFooter className={cn('flex-wrap gap-2', !message.localDelivery && !message.delivery?.reason && !['sending', 'unconfirmed'].includes(message.delivery?.phase ?? '') && 'opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100')}>
+        <MessageFooter className={cn('flex-wrap gap-2', message.localDelivery !== 'unconfirmed' && !message.delivery?.reason && message.delivery?.phase !== 'unconfirmed' && 'opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100')}>
           <UserDelivery message={message} onRetry={onRetryMessage} />
         </MessageFooter>
       </MessageContent>
@@ -447,6 +462,7 @@ function UserChatRow({ message, highlighted, name, onJumpToMessage, onRetryMessa
 }
 
 function ResponseReply({ latest, message, name, onReply, onOpenWork }: { latest?: ChatMessage; message: ChatMessage; name: string; onReply: ChatRowProps['onReply']; onOpenWork?: (workId: string) => void }) {
+  const work = useWork(message.work_id)
   if (!latest) return null
   const whole = Boolean(message.work_id)
   const target = whole ? message : latest
@@ -454,7 +470,7 @@ function ResponseReply({ latest, message, name, onReply, onOpenWork }: { latest?
   const workId = message.work_id
   return (
     <MessageFooter className="tot-response-action -mt-1 self-start px-0">
-      {workId && onOpenWork && (
+      {work?.kind === 'assignment' && workId && onOpenWork && (
         <button type="button" onClick={() => onOpenWork(workId)} aria-label={`Open the assignment behind ${name}’s response`} title="Open the assignment in the work area"
           className="-ml-1.5 flex min-h-7 items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 [@media(hover:none)]:min-h-11">
           <FlagIcon className="size-3.5" aria-hidden />Assignment
@@ -573,6 +589,7 @@ function AssistantChatRow({ message, updates, showRequest, highlighted, name, on
             {updateReply(part.message, 'Reply to this update')}
           </div>
         ))}
+        <TurnError work={work} />
         <ResponseReply latest={latest} message={message} name={name} onReply={onReply} onOpenWork={onOpenWork} />
       </MessageContent>
     </Message>

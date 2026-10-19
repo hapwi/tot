@@ -65,9 +65,6 @@ function composerGates(draft: string, photos: DraftPhoto[], readingFiles: number
   return { uploading, overBudget, canSend, stopAction }
 }
 
-function composerCompact(focused: boolean, draft: string, photos: DraftPhoto[], replyTo?: ReplyTarget | null) {
-  return !focused && !draft.length && !photos.length && !replyTo
-}
 
 function composerPlaceholder(blocked: string | null, name: string) {
   return blocked ?? `Message ${name}…`
@@ -124,8 +121,10 @@ function ComposerNotice({ notice, overBudget }: { notice: string | null; overBud
   return <p id="composer-notice" role={alert} className={cn('w-full px-4 pt-1 text-xs', overBudget ? 'text-destructive' : 'text-muted-foreground')}>{notice}</p>
 }
 
-function ComposerSendButton({ stopAction, stopping, sending, canSend, onStop, label }: { stopAction: boolean; stopping: boolean; sending: boolean; canSend: boolean; onStop: () => void; label: string }) {
+function ComposerSendButton({ stopAction, stopping, sending, starting, canSend, onStop, label }: { stopAction: boolean; stopping: boolean; sending: boolean; starting: boolean; canSend: boolean; onStop: () => void; label: string }) {
+  const startingEmpty = starting && !stopAction && !canSend
   const pending = sending || stopping
+  const actionLabel = stopping ? 'Stopping current work' : startingEmpty ? 'Starting response' : label
   const tone = stopAction ? 'bg-foreground text-background hover:bg-foreground/85' : 'disabled:bg-muted disabled:text-muted-foreground/70'
   return (
     <InputGroupButton
@@ -137,16 +136,16 @@ function ComposerSendButton({ stopAction, stopping, sending, canSend, onStop, la
       disabled={stopAction ? stopping : !canSend}
       onClick={stopAction ? onStop : undefined}
       onPointerDown={preserveEditorFocus}
-      aria-label={stopping ? 'Stopping current work' : label}
+      aria-label={actionLabel}
       aria-busy={pending}
-      title={label}
+      title={actionLabel}
     >
       {pending ? <Spinner /> : stopAction ? <SquareIcon className="size-3! fill-current" /> : <ArrowUpIcon strokeWidth={2.25} />}
     </InputGroupButton>
   )
 }
 
-function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blocked, sending, onAttach, stopAction, stopping, canSend, onStop, label, editorRef }: {
+function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blocked, sending, starting, onAttach, stopAction, stopping, canSend, onStop, label, editorRef }: {
   locked: string | null
   canReconcile: boolean
   onError: (message: string) => void
@@ -154,6 +153,7 @@ function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blo
   uploading: boolean
   blocked: string | null
   sending: boolean
+  starting: boolean
   onAttach: () => void
   stopAction: boolean
   stopping: boolean
@@ -192,7 +192,7 @@ function ComposerToolbar({ locked, canReconcile, onError, onSent, uploading, blo
           </TooltipTrigger>
           <TooltipContent>Attach photos or files</TooltipContent>
         </Tooltip>
-        <ComposerSendButton stopAction={stopAction} stopping={stopping} sending={sending} canSend={canSend} onStop={onStop} label={label} />
+        <ComposerSendButton stopAction={stopAction} stopping={stopping} sending={sending} starting={starting} canSend={canSend} onStop={onStop} label={label} />
       </div>
     </InputGroupAddon>
   )
@@ -216,7 +216,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const PHOTOS_KEY = machineStorageKey('tot:draftPhotos')
   const REQUEST_SNAPSHOT_KEY = machineStorageKey('tot:requestSnapshot')
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? '')
-  const [focused, setFocused] = useState(false)
   const [sending, setSending] = useState(false)
   const submitting = useRef(false)
   const stopPending = useRef(false)
@@ -358,7 +357,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     draftTimer.current = setTimeout(flushDraft, 250)
   }
 
-  const compact = composerCompact(focused, draft, photos, replyTo)
   // Without field-sizing support a textarea stays one row; size it to its content within the CSS bounds.
   useLayoutEffect(() => {
     const input = ref.current
@@ -378,7 +376,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     })
     observer.observe(input)
     return () => observer.disconnect()
-  }, [draft, compact])
+  }, [draft])
 
   const clearReplyRef = useRef(onClearReply)
   useEffect(() => { clearReplyRef.current = onClearReply }, [onClearReply])
@@ -465,21 +463,9 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   return (
     <form
       data-chat-composer-form
-      data-compact={compact}
       className="tot-composer-form pointer-events-auto"
-      onFocusCapture={() => setFocused(true)}
-      onBlurCapture={event => {
-        flushDraft()
-        const form = event.currentTarget
-        requestAnimationFrame(() => {
-          const target = document.activeElement
-          // Switching windows or apps is not a click-away; focus returns to the editor.
-          if (!document.hasFocus()) return
-          if (!form.contains(target) && !(target instanceof Element && target.closest('[role=dialog], [role=menu], [role=listbox]'))) setFocused(false)
-        })
-      }}
-      // Pressing the composer's own padding or toolbar gaps keeps the editor's focus, so a held
-      // pointer cannot collapse the composer and move the target before release.
+      onBlurCapture={flushDraft}
+      // Pressing toolbar gaps keeps the editor focused.
       onMouseDown={event => {
         if (event.button === 0 && !(event.target as Element).closest('textarea, input, button, a, [tabindex], [role=button], [role=combobox], [role=menuitem], [role=option]')) event.preventDefault()
       }}
@@ -537,10 +523,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           placeholder={placeholder}
           maxLength={MAX_DRAFT}
           rows={1}
-          className="tot-composer-editor max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-[min(4.875rem,calc(var(--tot-viewport-height,100dvh)*0.16))] px-4 pt-4 pb-2 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
+          className="tot-composer-editor max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
         />
         <ComposerNotice notice={notice} overBudget={overBudget} />
-        <ComposerToolbar locked={locked} canReconcile={gate.reconcile} onError={onError} onSent={onSent} uploading={uploading} blocked={blocked} sending={sending} onAttach={() => fileInput.current?.click()} stopAction={stopAction} stopping={stopping} canSend={canSend} onStop={() => void stop()} label={primaryLabel} editorRef={ref} />
+        <ComposerToolbar locked={locked} canReconcile={gate.reconcile} onError={onError} onSent={onSent} uploading={uploading} blocked={blocked} sending={sending} starting={gate.starting} onAttach={() => fileInput.current?.click()} stopAction={stopAction} stopping={stopping} canSend={canSend} onStop={() => void stop()} label={primaryLabel} editorRef={ref} />
       </InputGroup>
       <PastedTextViewer item={viewing} onOpenChange={open => { if (!open) setViewing(null) }} />
     </form>

@@ -1,7 +1,7 @@
 import { RefreshCwIcon } from 'lucide-react'
 
 import { relativeTime, type Project } from '@/lib/api'
-import { useKnowledge, useWorkList } from '@/state/selectors'
+import { useKnowledge, useAssignments } from '@/state/selectors'
 import type { ChangeTarget, ProjectSurface, ProjectView } from '@/lib/workbench'
 import type { CapabilityState } from '@/hooks/use-workbench-capabilities'
 import { Markdown } from '@/components/markdown'
@@ -32,7 +32,7 @@ function Unavailable({ capabilities, onRetry }: { capabilities: Exclude<Capabili
 /** Project-scoped notes: what Tot has recorded and the assignments that touched this project. */
 function ProjectNotes({ project, name, onOpenWork }: { project: Project; name: string; onOpenWork: (workId: string) => void }) {
   const knowledge = useKnowledge().find(item => item.project_id === project.id)
-  const work = useWorkList().filter(item => item.project_id === project.id)
+  const work = useAssignments().filter(item => item.project_id === project.id)
   return (
     <div className="flex h-full min-h-0 flex-col gap-6 overflow-y-auto px-4 py-4">
       <section className="flex flex-col gap-2">

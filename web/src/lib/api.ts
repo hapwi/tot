@@ -180,6 +180,7 @@ export type GoalProgress = {
   revisions: { workId: string; request: string; at: string }[]; completionEvidence: { workId: string; evidence: string }[]
 }
 export type Work = {
+  kind?: 'chat' | 'assignment'
   source?: { backend: 'legacy-t3' | 'tot-provider' | 'tot-t3' } | null
   goal?: GoalProgress | null
   goalWorkId?: string | null

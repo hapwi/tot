@@ -46,7 +46,6 @@ import { ProjectSurfaceView } from '@/components/workbench/project-surface'
 import { FileSurfaceView } from '@/components/workbench/project-files'
 import { WorkAssignment } from '@/components/workbench/work-assignment'
 import { WorkbenchPanel } from '@/components/workbench/workbench-panel'
-import { WorkNotice } from '@/components/work-status'
 import { cn } from '@/lib/utils'
 
 export function App() {
@@ -405,13 +404,12 @@ function ShellComposerDock({ composerOverlay, notice, onDismissNotice, name, sho
   onClearReply: () => void
 }) {
   const store = useTotStore()
-  const { stage, latestWork } = useShellFrame()
+  const { stage } = useShellFrame()
   const environmentId = useStoreSelector(state => state.meta?.connection?.environmentId ?? 'disconnected')
   const pendingInputs = usePendingInputs()
   const projects = useDiscoveryProjects()
   const onAgentsChanged = useCallback(async () => { await Promise.all([store.loadAgents(), store.refresh()]) }, [store])
   const onSent = useCallback(() => void store.refresh(), [store])
-  const showWork = Boolean(latestWork) && stage === 'ready'
   return (
     // One composer node for every surface: the draft, caret, attachments and reply target never remount.
     <div ref={composerOverlay} data-chat-composer-overlay className="tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]">
@@ -427,7 +425,6 @@ function ShellComposerDock({ composerOverlay, notice, onDismissNotice, name, sho
             </AlertAction>
           </Alert>
         )}
-        {showWork && latestWork && <div className="shrink-0"><WorkNotice key={latestWork.id} work={latestWork} name={name} onError={showNotice} onOpen={() => onOpenWork(latestWork.id)} /></div>}
         {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
             Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
         <div className={cn('flex shrink-0 flex-col', stage === 'connect' && 'hidden')}>
