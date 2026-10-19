@@ -17,6 +17,10 @@ import { totClientToken } from '@/lib/work-area-client'
 import { linkNativeInput, nativeInputReference, type NativeInputReference } from '@/lib/native-input-link'
 import { ConnectedProjectPicker, NativeWorkAreaContext, nativeWorkAreaViews } from '@/components/workbench/native-work-area'
 
+// Unkeyed portals match by index, so a slot appearing earlier in T3's page would remount every later portal.
+const portalKeys = new WeakMap<Element, string>()
+const portalKey = (element: Element) => { let key = portalKeys.get(element); if (!key) portalKeys.set(element, key = crypto.randomUUID()); return key }
+
 async function nativePost(path: string, input: object, signal?: AbortSignal) {
   const request = machineRequest(path)
   const response = await fetch(request.url, { method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store', headers: { ...request.headers, 'content-type': 'application/json', 'x-tot-request': '1' }, body: JSON.stringify(input), signal: signal ? AbortSignal.any([signal, request.signal]) : request.signal })
@@ -75,8 +79,20 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
   useEffect(() => {
     if (!nativeDocument) return
     let scheduled = 0
+    // Centers the companion on T3's conversation column, which narrows as its right panel opens or resizes.
+    const root = window.document.documentElement
+    let column: Element | null = null
+    const center = () => {
+      const rect = column?.getAttribute('data-chat-column-maximized-away') === 'false' ? column.getBoundingClientRect() : null
+      if (rect?.width) root.style.setProperty('--tot-conversation-center', `${rect.left + rect.width / 2}px`)
+      else root.style.removeProperty('--tot-conversation-center')
+    }
+    const resize = nativeDocument.defaultView ? new nativeDocument.defaultView.ResizeObserver(center) : null
     const read = () => {
       scheduled = 0
+      const nextColumn = nativeDocument.querySelector('[data-chat-column-maximized-away]')
+      if (nextColumn !== column) { if (column) resize?.unobserve(column); column = nextColumn; if (column) resize?.observe(column) }
+      center()
       if (nativeDocument.querySelector('[data-testid="composer-editor"]')) window.dispatchEvent(new Event('tot-native-client-ready'))
       const next = [...nativeDocument.querySelectorAll('[data-tot-agent-slot], [data-tot-message-id], [data-tot-workarea-slot]')].map(element => ({ element, identity: element.getAttribute('data-tot-workarea-slot') ?? element.getAttribute('data-tot-message-id') ?? 'agents' }))
       setSlots(previous => previous.length === next.length && previous.every((slot, index) => slot.element === next[index].element && slot.identity === next[index].identity) ? previous : next)
@@ -84,9 +100,9 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     const observer = new MutationObserver(() => { if (!scheduled) scheduled = requestAnimationFrame(read) })
     const outside = () => window.dispatchEvent(new Event('tot-conversation-interaction'))
     nativeDocument.addEventListener('pointerdown', outside, true)
-    observer.observe(nativeDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tot-workarea-slot', 'data-tot-message-id'] })
+    observer.observe(nativeDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tot-workarea-slot', 'data-tot-message-id', 'data-chat-column-maximized-away'] })
     read()
-    return () => { observer.disconnect(); cancelAnimationFrame(scheduled); nativeDocument.removeEventListener('pointerdown', outside, true) }
+    return () => { observer.disconnect(); resize?.disconnect(); root.style.removeProperty('--tot-conversation-center'); cancelAnimationFrame(scheduled); nativeDocument.removeEventListener('pointerdown', outside, true) }
   }, [nativeDocument])
   useEffect(() => {
     const receive = (event: MessageEvent) => {
@@ -94,6 +110,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
       if (event.data?.type === 'tot-client-ready') setNativeReady(value => value + 1)
       if (event.data?.type === 'tot-shortcut') window.dispatchEvent(new CustomEvent('tot-shell-shortcut', { detail: event.data.command }))
       if (event.data?.type === 'tot-native-panel-state') workArea?.visibility(event.data.open === true, typeof event.data.id === 'string' ? event.data.id : null)
+      if (event.data?.type === 'tot-close-workarea' && Array.isArray(event.data.ids) && event.data.ids.every((id: unknown) => typeof id === 'string')) workArea?.closed(event.data.ids, typeof event.data.activeId === 'string' ? event.data.activeId : null)
       if (event.data?.type === 'tot-pick-workarea' && nativeWorkAreaViews.includes(event.data.view)) frame.current?.contentWindow?.postMessage({ type: 'tot-open-workarea', id: `picker:${event.data.view}`, title: event.data.view === 'changes' ? 'Diff' : event.data.view === 'pull-requests' ? 'Pull requests' : event.data.view === 'changelog' ? 'Changelog' : 'Files' }, location.origin)
       if (event.data?.type === 'tot-hapstack-change' && typeof event.data.enabled === 'boolean' && !hapstackPending) {
         setHapstackPending(true); setHapstackError('')
@@ -108,7 +125,7 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     window.addEventListener('tot-close-native-panel', closePanel)
     window.addEventListener('tot-toggle-native-panel', togglePanel)
     return () => { window.removeEventListener('message', receive); window.removeEventListener('tot-open-native-browser', browser); window.removeEventListener('tot-close-native-panel', closePanel); window.removeEventListener('tot-toggle-native-panel', togglePanel) }
-  }, [store, hapstackPending, workArea?.visibility])
+  }, [store, hapstackPending, workArea?.visibility, workArea?.closed])
   useEffect(() => {
     if (harnessPending || !workArea?.bench.open || !workArea.bench.activeId || !nativeDocument) return
     const surface = workArea.bench.surfaces.find(item => item.id === workArea.bench.activeId)
@@ -160,5 +177,5 @@ export function NativeConversation({ onOpenWork }: { onOpenWork: (id: string) =>
     return <div id="workbench-surface" className="flex min-h-0 flex-1 flex-col">{surface && workArea ? workArea.render(surface) : <p className="p-4 text-sm text-muted-foreground">This project view is no longer available. Choose a connected project from the + menu.</p>}</div>
   }
   if (error) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
-  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className="h-full min-h-0 w-full flex-1 border-0" />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : slot.hasAttribute('data-tot-agent-slot') ? <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></> : <>{workByMessage.has(slot.getAttribute('data-tot-message-id') ?? '') ? <><GoalCard workId={workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')!} onOpen={onOpenWork} />{previews?.filter(preview => preview.displayWorkId === workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')).map(preview => <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />)}</> : null}</>, slot))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
+  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className="h-full min-h-0 w-full flex-1 border-0" />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : slot.hasAttribute('data-tot-agent-slot') ? <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></> : <>{workByMessage.has(slot.getAttribute('data-tot-message-id') ?? '') ? <><GoalCard workId={workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')!} onOpen={onOpenWork} />{previews?.filter(preview => preview.displayWorkId === workByMessage.get(slot.getAttribute('data-tot-message-id') ?? '')).map(preview => <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />)}</> : null}</>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
 }

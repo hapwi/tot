@@ -83,7 +83,22 @@
  import { ThreadFind, ThreadFindCanvas, type ThreadFindControls } from "./chat/ThreadFindProvider";
  import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
  import { usageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
-@@ -1064,9 +1066,15 @@
+@@ -906,6 +908,14 @@
+     threadError: input.threadError,
+   });
+   const activeLocalDispatch = serverAcknowledgedLocalDispatch ? null : localDispatch;
++  // Acknowledgment is re-derived on every render, and a later preparing/starting phase reads as
++  // unacknowledged. Tot starts worker-update turns on its own, so retire an acknowledged send
++  // rather than let the next such turn mark it busy again.
++  const acknowledgedLocalDispatch = serverAcknowledgedLocalDispatch ? localDispatch : null;
++  useEffect(() => {
++    if (import.meta.env.VITE_TOT_CHAT !== "1" || acknowledgedLocalDispatch === null) return;
++    setLocalDispatch((current) => (current === acknowledgedLocalDispatch ? null : current));
++  }, [acknowledgedLocalDispatch]);
+   const beginLocalDispatch = (options?: {
+     preparingWorktree?: boolean;
+     submissionIntent?: ComposerSubmissionIntent;
+@@ -1064,9 +1074,15 @@
    const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
      reportFailure: false,
    });
@@ -100,7 +115,7 @@
    const resumeThreadQueue = useOrchestrationCommand(threadEnvironment.resumeThreadQueue, {
      reportFailure: false,
    });
-@@ -1130,6 +1138,19 @@
+@@ -1130,6 +1146,19 @@
      composerRef,
    });
    const composerDraftTarget = queuedRunEdit.draftTarget;
@@ -120,7 +135,7 @@
    const reportedModelSelection = serverProjection
      ? deriveReportedModelSelection(serverProjection)
      : null;
-@@ -1267,6 +1288,17 @@
+@@ -1267,6 +1296,17 @@
      return inserted;
    };
    const citeAssistantTextStable = useStableCallback(citeAssistantText);
@@ -138,7 +153,7 @@
    const [showScrollToBottom, setShowScrollToBottom] = useState(false);
    const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
    const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
-@@ -3704,6 +3736,24 @@
+@@ -3704,6 +3744,24 @@
      }
    };
    const closePreviewPanelStable = useStableCallback(closePreviewPanel);
@@ -163,7 +178,7 @@
    const togglePreviewPanel = () => {
      if (!activeThreadRef || !browserAvailable) return;
      if (previewPanelOpen) {
-@@ -5524,7 +5574,7 @@
+@@ -5524,7 +5582,7 @@
        "rightPanel.toggleMaximized": ({ event }) => {
          if (!event.repeat) toggleRightPanelMaximizedStable();
        },
@@ -172,7 +187,7 @@
        "rightPanel.close": ({ event }) => {
          if (!activeRightPanelSurface) return false;
          if (!event.repeat) closeRightPanelSurfaceStable(activeRightPanelSurface);
-@@ -5925,6 +5975,7 @@
+@@ -5925,6 +5983,7 @@
      },
    ) => {
      e?.preventDefault();
@@ -180,7 +195,7 @@
      if (
        usageLimitsOffered &&
        usageLimitsKey !== null &&
-@@ -7663,6 +7714,8 @@
+@@ -7663,6 +7722,8 @@
      return <NoActiveThreadState />;
    }
  
@@ -189,7 +204,7 @@
    const rightPanelContent = activeThreadRef ? (
      <RightPanelSurfaceContent
        surface={renderedRightPanelSurface}
-@@ -7732,26 +7785,29 @@
+@@ -7732,26 +7793,29 @@
    const panelToggleControls = (
      <PanelLayoutControls
        {...panelToggleControlProps}
@@ -222,7 +237,7 @@
        data-workspace-titlebar-controls
      >
        {!shouldUsePlanSidebarSheet ? (
-@@ -7814,6 +7870,7 @@
+@@ -7814,6 +7878,7 @@
                  )
                : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
@@ -230,7 +245,7 @@
            )}
          >
            {isElectron && rightPanelControlsAtRoot ? (
-@@ -8013,7 +8070,7 @@
+@@ -8013,7 +8078,7 @@
                  onManualNavigation={cancelTimelineLiveFollowForUserNavigationStable}
                  cancelPositionRestoreRef={cancelPositionRestoreRef}
                  hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
@@ -239,7 +254,7 @@
                  {...(paintOnlyDisplayedTimeline || threadHistoryControls === undefined
                    ? {}
                    : { historyControls: threadHistoryControls })}
-@@ -8290,7 +8347,7 @@
+@@ -8290,7 +8355,7 @@
                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
                            className="relative z-0"
                          >
@@ -248,7 +263,7 @@
                              <ComposerSurface.ContextStrip
                                data-composer-model-strip="true"
                                aria-hidden={showComposerModelStrip ? undefined : true}
-@@ -8383,7 +8440,7 @@
+@@ -8383,7 +8448,7 @@
                onConfirm={handleSwitchCheckoutToThreadStable}
              />
  
@@ -257,7 +272,7 @@
                anchor={threadPanelPopoverAnchorRef}
                handle={threadPanelPopoverHandle}
                onPresentationChange={setThreadPanelPresentation}
-@@ -8434,7 +8491,7 @@
+@@ -8434,7 +8499,7 @@
                onAddProjectScript={saveProjectScriptStable}
                onUpdateProjectScript={updateProjectScriptStable}
                onDeleteProjectScript={deleteProjectScriptStable}
@@ -266,7 +281,7 @@
  
              <PullRequestThreadDialogHost
                threadKey={activeThreadKey}
-@@ -8496,17 +8553,19 @@
+@@ -8496,17 +8561,19 @@
            onAddBrowser={() => createBrowserSurface()}
            onAddBrowserInProfile={createBrowserSurfaceStable}
            onAddTerminal={addTerminalSurfaceStable}
@@ -295,7 +310,7 @@
            deviceAvailable={activeThreadRef !== null}
          >
            {rightPanelContent}
-@@ -8551,17 +8610,19 @@
+@@ -8551,17 +8618,19 @@
              onAddBrowser={() => createBrowserSurface()}
              onAddBrowserInProfile={createBrowserSurfaceStable}
              onAddTerminal={addTerminalSurfaceStable}
@@ -876,3 +891,22 @@
        dedupe: ["react", "react-dom"],
      },
      experimental: {
+--- a/apps/web/src/hooks/useRightPanelSurfaceClose.ts
++++ b/apps/web/src/hooks/useRightPanelSurfaceClose.ts
+@@ -103,6 +103,16 @@
+     if (nextActiveSurface?.kind === "preview" && nextActiveSurface.resourceId) {
+       setActivePreviewTab(threadRef, nextActiveSurface.resourceId);
+     }
++    if (import.meta.env.VITE_TOT_CHAT === "1") {
++      // Tot keeps its own list of the views it opened here; drop them so they are not reopened.
++      const ids = ordered.flatMap((surface) => (surface.kind === "tot" ? [surface.resourceId] : []));
++      if (ids.length > 0) {
++        window.parent.postMessage(
++          { type: "tot-close-workarea", ids, activeId: nextActiveSurface?.kind === "tot" ? nextActiveSurface.resourceId : null },
++          location.origin,
++        );
++      }
++    }
+   };
+   const labelFor = (terminalId: string) =>
+     terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);

@@ -15,7 +15,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
   }, [open])
   const { data, error, loading, reload } = useWorkbenchJson<Inventory>(open ? '/api/workbench/changed-projects' : null)
   return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger asChild><Button variant="floating" size="icon-lg" aria-label="Project changes"><FileDiffIcon /></Button></PopoverTrigger>
+    <PopoverTrigger asChild><Button variant="floating" size="floating" aria-label="Project changes"><FileDiffIcon /></Button></PopoverTrigger>
     <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)]">
       <div className="flex items-center justify-between px-1 text-xs font-medium text-muted-foreground">Project changes<Button variant="ghost" size="icon-xs" aria-label="Refresh project changes" disabled={loading} onClick={reload}><RefreshCwIcon /></Button></div>
       {error ? <p role="alert" className="px-1 text-xs text-destructive">{error}</p> : !data ? <p role="status" className="px-1 text-xs text-muted-foreground">Checking projects…</p> : <>

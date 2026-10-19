@@ -310,7 +310,7 @@ function SidebarTrigger({
   )
   return (
     <>
-      {isMobile && openMobile && mobileTriggerContainer ? <><span aria-hidden className="size-9 shrink-0" />{createPortal(trigger, mobileTriggerContainer)}</> : trigger}
+      {isMobile && openMobile && mobileTriggerContainer ? <><span aria-hidden className="size-8 shrink-0 sm:size-7" />{createPortal(trigger, mobileTriggerContainer)}</> : trigger}
       {createPortal(
         <MorphIcon
           className="size-4"

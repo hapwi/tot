@@ -8,7 +8,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        floating: "pointer-events-auto h-9 min-w-9 rounded-xl border border-border/50 bg-card/90 shadow-sm backdrop-blur-md hover:bg-muted [&_svg]:size-[18px]!",
+        floating: "pointer-events-auto border-border/50 bg-card/90 shadow-sm backdrop-blur-md hover:bg-muted",
         default: "bg-primary text-primary-foreground hover:bg-primary/80",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
@@ -32,6 +32,8 @@ const buttonVariants = cva(
         "icon-sm":
           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
         "icon-lg": "size-9",
+        // Matches T3's panel-header toggles: 32px touch / 28px desktop, 16px icons, 44px coarse-pointer target.
+        floating: "relative size-8 rounded-lg sm:size-7 pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4",
       },
     },
     defaultVariants: {

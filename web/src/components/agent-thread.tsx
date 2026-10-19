@@ -23,6 +23,7 @@ import { AgentElapsed } from '@/components/agent-task'
 import { ProviderIcon } from '@/components/provider-icon'
 import { providerLabel } from '@/lib/provider-label'
 import { cachedThread, cacheThread, threadCacheKey } from '@/lib/agent-thread-cache'
+import { useStoreSelector } from '@/state/selectors'
 
 const threadDisclosures = new Map<string, Set<string>>()
 const POLL_MS = 5000
@@ -40,12 +41,25 @@ function threadChrome(snapshot: AgentThreadResponse | null, agent: Agent) {
 }
 
 function AgentThreadHeader({ agent, title, onBack, embedded }: { agent: Agent; title: string; onBack: () => void; embedded?: boolean }) {
-  if (embedded) return <SurfaceHeader icon={<ProviderIcon driverKind={agent.driverKind} className="size-4" />} title={title} subtitle={agent.projectTitle || 'Workspace'} />
+  if (embedded) return <SurfaceHeader title={title} />
   return (
     <div className={cn('flex shrink-0 items-center gap-2 text-sm', embedded ? 'border-b border-border/70 px-4 py-2.5' : 'px-5 pt-16 pb-4 sm:px-6')}>
       {!embedded && <Button variant="ghost" size="icon-sm" onClick={onBack} aria-label="Back to Tot"><ArrowLeftIcon /></Button>}
       <span className="shrink-0 text-muted-foreground">{agent.projectTitle || 'Workspace'}</span><span aria-hidden className="text-muted-foreground/50">/</span>
       <h2 className="min-w-0 truncate font-medium" title={title}>{title}</h2>
+    </div>
+  )
+}
+
+/** Provider, model and project from the live agents list while the worker runs, else from when it was opened. */
+function AgentThreadContext({ agent }: { agent: Agent }) {
+  const live = useStoreSelector(state => state.agents?.agents.find(item => item.threadId === agent.threadId) ?? state.agents?.paused.find(item => item.threadId === agent.threadId))
+  const { driverKind, providerInstanceId, model, projectTitle } = live ?? agent
+  const provider = driverKind ? providerLabel(driverKind) : providerInstanceId
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      {driverKind && <ProviderIcon driverKind={driverKind} className="size-3.5 shrink-0" />}
+      {[provider, model, projectTitle].filter(Boolean).map((part, index) => <span key={index} className={cn('truncate', index > 0 && "before:me-1.5 before:text-muted-foreground/50 before:content-['·']")}>{part}</span>)}
     </div>
   )
 }
@@ -200,8 +214,9 @@ export function AgentThreadView({ agent, onBack, environmentKey, embedded = fals
       <AgentThreadJump showJump={showJump} onJump={() => scrollToEnd(true)} />
     </div>
     <div className="mx-auto flex min-h-10 w-full max-w-3xl shrink-0 items-center gap-2 border-t border-border/50 px-5 pt-2 pb-[max(0.5rem,var(--tot-safe-bottom))] text-xs text-muted-foreground sm:px-6">
-      <ProviderIcon driverKind={agent.driverKind} label={providerLabel(agent.driverKind)} className="size-3.5" /><span className="capitalize">{status}</span>
-      <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} /><span className="ml-auto">Read-only</span>
+      <AgentThreadContext agent={agent} />
+      <span className="ml-auto shrink-0 capitalize">{status}</span>
+      <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} /><span className="shrink-0">Read-only</span>
     </div>
   </section>
 }

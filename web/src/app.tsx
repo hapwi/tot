@@ -287,8 +287,14 @@ function Shell() {
     if (!visible) dispatch({ type: 'hide' })
     else if (id && benchRef.current.surfaces.some(surface => surface.id === id)) dispatch({ type: 'activate', id: id as Surface['id'] })
   }, [])
+  // Closing a tab removes only that view; T3 already chose which tab stays selected.
+  const nativeClosed = useCallback((ids: string[], activeId: string | null) => {
+    for (const id of ids) { const surface = benchRef.current.surfaces.find(item => item.id === id); if (surface) closeSurface(surface) }
+    if (activeId && benchRef.current.surfaces.some(surface => surface.id === activeId)) dispatch({ type: 'activate', id: activeId as Surface['id'] })
+    else dispatch({ type: 'hide' })
+  }, [closeSurface])
   return (
-    <NativeWorkAreaContext.Provider value={{ bench, add, render: surfaceBody, visibility: nativeVisibility }}><LocalNavigationContext.Provider value={navigation}><SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
+    <NativeWorkAreaContext.Provider value={{ bench, add, render: surfaceBody, visibility: nativeVisibility, closed: nativeClosed }}><LocalNavigationContext.Provider value={navigation}><SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
       <AppSidebar
         name={name}
         bench={bench}
@@ -351,10 +357,10 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
   const disconnected = stage === 'connect'
   return (
     <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
-      {!disconnected && <SidebarTrigger variant="floating" size="icon-lg" />}
+      {!disconnected && <SidebarTrigger variant="floating" size="floating" />}
       <h1 className="sr-only">Conversation with {name}</h1>
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
-      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-1/2 isolate flex select-none -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
+      <div aria-hidden className={cn('pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 flex-col items-center', showWelcome && 'invisible')}>
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
         <Companion className="size-16" mood={working ? 'working' : 'idle'} />
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
@@ -364,7 +370,7 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
         {disconnected && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="floating" size="icon-lg" onClick={onSettings} aria-label="Settings">
+              <Button variant="floating" size="floating" onClick={onSettings} aria-label="Settings">
                 <Settings2Icon />
               </Button>
             </TooltipTrigger>
@@ -374,7 +380,7 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
         {!disconnected && !bench.open && !nativePanelOpen && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="floating" size="icon-lg" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
+              <Button variant="floating" size="floating" onClick={onShowWorkArea} aria-label="Show work area" aria-controls="workbench" aria-expanded={false} aria-keyshortcuts="Control+J Meta+J">
                 <PanelRightOpenIcon />
               </Button>
             </TooltipTrigger>
