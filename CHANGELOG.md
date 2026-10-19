@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.4.0-alpha.1 - Unreleased, local review candidate
+## Unreleased
 
-- Default future Tot releases to `BASE-alpha.N` until the user changes the policy. Keep package metadata, generated runtime identities and development artifact names aligned, without relabelling historical deliveries or marking this candidate shipped.
+## 0.4.0-alpha.1 - 2026-10-19
+
+Delivered through [PR #1](https://github.com/hapwi/tot/pull/1) at `df98eb5a5964d701f380b37dc8479ebb8f61f6d8`. The held README redesign and demo assets are excluded.
+
+- Default future Tot releases to `BASE-alpha.N` until the user changes the policy. Keep package metadata, generated runtime identities and development artifact names aligned, without relabelling historical deliveries.
 
 - Focus the mobile composer's existing text input during the tap that expands it, allowing immediate typing without a second tap. Preserve draft text, attachments and Send guards.
 

@@ -4,7 +4,7 @@ All future Tot releases are alpha releases until the user changes this policy. U
 
 ## Version ownership
 
-`package.json` is authoritative. The next candidate is `0.4.0-alpha.1`, still Unreleased. The prior `0.4.0` label was an upcoming local review candidate, not a delivered stable release. Repository package history, local and remote tags, and GitHub releases contained no prior alpha counter when this candidate was prepared. The remote default branch reported `0.3.3`.
+`package.json` is authoritative. The first alpha release is `0.4.0-alpha.1`; its verified delivery is recorded in `CHANGELOG.md`. The prior `0.4.0` label was an upcoming local review candidate, not a delivered stable release. Repository package history, local and remote tags, and GitHub releases contained no prior alpha counter when this candidate was prepared. The remote default branch reported `0.3.3` at that time.
 
 Before selecting a later version, inspect the current candidate, package history, changelog, local and remote tags, host releases including drafts/prereleases, and any verified delivery records. For the same base, choose the next unused alpha counter after the highest reserved or delivered counter. For a new base with no prior alpha, start at `alpha.1`. Never reuse a published version. Reuse the current unshipped candidate for continued development and retries; a development commit or snapshot alone does not bump it. A change of base follows the requested scope and any explicit user version choice.
 
