@@ -31,14 +31,14 @@ export function prepareTaskReport(store, control, input) {
 }
 
 export function reconcileTaskReports(store) {
-  const rows = store.db.prepare("SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND EXISTS (SELECT 1 FROM settings reports WHERE reports.key LIKE 'worker-report:%' AND json_extract(reports.value,'$.phase')='prepared' AND json_extract(reports.value,'$.source.runId')=json_extract(settings.value,'$.runId') AND json_extract(reports.value,'$.source.sessionId')=json_extract(settings.value,'$.sessionId'))").all();
+  const rows = store.db.prepare("SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND EXISTS (SELECT 1 FROM settings reports WHERE reports.key GLOB 'worker-report:*' AND json_extract(reports.value,'$.phase')='prepared' AND json_extract(reports.value,'$.source.runId')=json_extract(settings.value,'$.runId') AND json_extract(reports.value,'$.source.sessionId')=json_extract(settings.value,'$.sessionId'))").all();
   for (const row of rows) acknowledgeTaskReports(store, row.id);
 }
 
 export function acknowledgeTaskReports(store, messageId) {
   const message = store.all('messages', 'id=?', messageId)[0], source = store.get(`message-source:${messageId}`);
   if (message?.role !== 'assistant' || !source || source.streaming !== false || !message.text.trim()) return;
-  for (const row of store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-report:%' AND json_extract(value,'$.phase')='prepared'").all()) {
+  for (const row of store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='prepared'").all()) {
     const report = JSON.parse(row.value);
     if (report.source?.sessionId !== source.sessionId || report.source.runId !== source.runId || !message.text.includes(report.text)) continue;
     store.set(row.key, { ...report, phase: 'delivered', messageId, deliveredAt: new Date().toISOString() });
