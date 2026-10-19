@@ -86,17 +86,17 @@ const urlTransform = (url: string, key: string) => url.startsWith('t3-thread://v
 // Hide the obsolete generic footer in saved replies; retain its durable original in memory.
 const OBSOLETE_FOOTER = /(?:^|\n)[ \t]*\[Project thread\]\([^\n]+\)[ \t]*[·|][ \t]*\[Evidence\]\([^\n]+\)[ \t]*(?=\n|$)/g
 
-function DocumentImage({ src, alt, context }: { src: string; alt: string; context: DocumentContext }) {
+function DocumentImage({ src, alt, context, width }: { src: string; alt: string; context: DocumentContext; width?: number | string }) {
   const [failed, setFailed] = useState(false)
   const source = documentImageSource(src, context)
-  return source && !failed ? <ImageView url={source} alt={alt} onError={() => setFailed(true)} imageClassName="my-2 h-auto max-w-full rounded-lg" /> : <span role="status" className="text-muted-foreground">{alt || 'Image'} · preview unavailable</span>
+  return source && !failed ? <ImageView url={source} alt={alt} style={Number(width) > 0 ? { width: Math.min(Number(width), 1600) } : undefined} onError={() => setFailed(true)} imageClassName="my-2 h-auto max-w-full rounded-lg" /> : <span role="status" className="text-muted-foreground">{alt || 'Image'} · preview unavailable</span>
 }
 const documentPlugins = [remarkGfm, projectHtmlImages]
 
 export const Markdown = memo(function Markdown({ text, streaming = false, messageId, documentContext, className, ...props }: { text: string; streaming?: boolean; messageId?: string; documentContext?: DocumentContext } & ComponentProps<'div'>) {
   const incremental = useMemo(() => createIncrementalMarkdownPlugin(), [])
   const streamingPlugins = useMemo(() => [remarkGfm, incremental], [incremental])
-  const renderers = useMemo(() => ({ ...components, img: ({ src, alt }: { src?: string; alt?: string }) => documentContext ? <DocumentImage key={src} src={src ?? ''} alt={alt ?? ''} context={documentContext} /> : <ChatMedia source={src ?? ''} alt={alt ?? ''} messageId={messageId} /> }), [messageId, documentContext])
+  const renderers = useMemo(() => ({ ...components, img: ({ src, alt, width }: { src?: string; alt?: string; width?: number | string }) => documentContext ? <DocumentImage key={src} src={src ?? ''} alt={alt ?? ''} context={documentContext} width={width} /> : <ChatMedia source={src ?? ''} alt={alt ?? ''} messageId={messageId} /> }), [messageId, documentContext])
   const visibleText = useMemo(() => text.replace(OBSOLETE_FOOTER, '').trim(), [text])
   return (
     <div className={cn('flex min-w-0 flex-col gap-3 text-sm leading-relaxed text-foreground/90 [overflow-wrap:anywhere] [word-break:break-word]', className)} {...props}>

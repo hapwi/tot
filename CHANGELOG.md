@@ -2,6 +2,8 @@
 
 ## 0.4.0 - Unreleased, local review candidate
 
+- Keep one companion during reload instead of a second embedded splash logo/spinner, and dock the agent bar above the native composer border. Preserve accessible loading and real connection errors.
+
 - Keep worker wakeups as internal auditable system notifications, coalesce duplicate run results, and skip routine waiting/no-change coordinator turns. Preserve useful assistant updates without raw transport rows, monitoring timer folds or a chat minimap. Show actual worker questions in the native conversation and answer through exact pending-request identities with uncertain-answer holds.
 - Add compact worker-result Markdown previews opening the accepted worker’s verified worktree inside Tot, including relative Markdown/HTML image references and explicit unavailable states. Preserve PR cards, diffs, Changelog and native visualizations.
 - Settle verified shipped workers through T3’s native lifecycle only after terminal-result, pending-input, queue, newer-run and unfinished-scope checks. Record the settlement acknowledgement separately; settlement failure preserves the shipment receipt and never cleans up worktrees or branches.

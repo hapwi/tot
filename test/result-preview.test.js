@@ -36,4 +36,9 @@ test('document images resolve relative Markdown and HTML references without exec
   const tree = { type: 'root', children: [{ type: 'html', value: '<p><img src="images/demo.png" alt="Demo" onerror="alert(1)"><script>evil()</script></p>' }] };
   projectHtmlImages()(tree);
   assert.deepEqual(tree.children[0], { type: 'paragraph', children: [{ type: 'image', url: 'images/demo.png', alt: 'Demo' }] });
+  const heading = { type: 'root', children: [{ type: 'html', value: '<h1 align="center">Tot Bot</h1><p><strong>The orchestrator</strong> for T3 Code.</p>' }] };
+  projectHtmlImages()(heading);
+  assert.equal(heading.children[0].type, 'heading'); assert.equal(heading.children[0].depth, 1);
+  assert.equal(heading.children[0].children[0].value, 'Tot Bot');
+  assert.equal(heading.children[1].children[0].type, 'strong');
 });

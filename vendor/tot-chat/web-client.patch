@@ -152,7 +152,7 @@
 -        <div id="boot-shell-card" aria-label="T3 Code splash screen">
 -          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
 +        <div id="boot-shell-card" aria-label="Tot is loading">
-+          <img id="boot-shell-logo" src="/tot-icon.png" alt="Tot" />
++          <span role="status" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">Loading conversation</span>
          </div>
        </div>
      </div>
@@ -322,11 +322,10 @@
        data-workspace-titlebar-controls
      >
        {!shouldUsePlanSidebarSheet ? (
-@@ -8131,6 +8159,7 @@
+@@ -8131,6 +8159,6 @@
                                }
                              />
                            ) : null}
-+                          {import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") ? <div data-tot-agent-slot /> : null}
                            {!composerMounted ? null : (
                              <ChatComposer
                                canOperateThread={canOperateThread}
@@ -377,7 +376,8 @@
    );
 --- a/apps/web/src/components/chat/MessagesTimeline.tsx
 +++ b/apps/web/src/components/chat/MessagesTimeline.tsx
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
++import { ReplyIcon } from "lucide-react";
 +import { captureAssistantTextSelection, createAssistantTextSelector } from "../../lib/assistantTextSelection";
  import { TotResultCards } from "../../tot/TotResultCards";
  import { ThreadFindTimelineContext } from "./ThreadFindProvider";
@@ -437,7 +437,7 @@
          streaming={copyStreaming}
        />
 +      {import.meta.env.VITE_TOT_CHAT === "1" && ctx.threadRef?.threadId.startsWith("tot-chat:") && !message.streaming && message.text?.trim() ? (
-+        <Button type="button" size="xs" variant="ghost" aria-label="Reply to this response" onClick={() => {
++        <Tooltip><TooltipTrigger render={<Button type="button" size="xs" className="size-6 p-0" variant="ghost" aria-label="Reply to this response" onClick={() => {
 +          const source = [...document.querySelectorAll<HTMLElement>("[data-assistant-citation-source]")].find(element => element.dataset.assistantCitationSource === message.id);
 +          const viewport = source?.closest<HTMLElement>("[data-assistant-citation-viewport]");
 +          if (!source || !viewport || !ctx.threadRef) return;
@@ -448,7 +448,7 @@
 +          if (!captured) return;
 +          const selector = captured.selector.text.length > 8000 ? createAssistantTextSelector(captured.selector.text, 0, 8000) : captured.selector;
 +          if (selector) window.dispatchEvent(new CustomEvent("tot-reply", { detail: { version: 1, ...ctx.threadRef, messageId: message.id, ...selector } }));
-+        }}>Reply</Button>
++        }} />}><ReplyIcon className="size-3" /></TooltipTrigger><TooltipPopup side="top">Reply</TooltipPopup></Tooltip>
 +      ) : null}
        {projectedItem?.item.type === "assistant_message" ? (
          <AssistantForkButton projectedItem={projectedItem} />
@@ -545,3 +545,11 @@
            </TooltipScrollDismissArea>
          </TimelineRowActivityCtx>
        </TimelineRowCtx>
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -8088,4 +8088,5 @@
+                   >
++                    {import.meta.env.VITE_TOT_CHAT === "1" && threadId.startsWith("tot-chat:") ? <div data-tot-agent-slot /> : null}
+                     <ComposerSurface.Shell
+                       contextStrip={showComposerContextStrip || showComposerModelStrip}
+                     >
