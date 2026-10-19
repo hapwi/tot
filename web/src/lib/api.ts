@@ -163,6 +163,7 @@ export type HapstackInfo = {
   source?: 'bundled' | 'app-managed'
   update?: {
     automatic: boolean
+    pinned?: boolean
     status: 'unchecked' | 'checking' | 'up_to_date' | 'check_failed' | 'incompatible'
     lastChecked?: string
     availableVersion?: string

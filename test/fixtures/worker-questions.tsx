@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { NativeComposerBoundary } from 'virtual:native-composer-boundary'
 import { TotStore, TotStoreContext } from '@/state/tot-store'
+import { AgentThreadView } from '@/components/agent-thread'
 import { RunningAgents } from '@/components/running-agents'
 import { PreferencesProvider } from '@/components/preferences'
 import { PendingInputPanel } from '@/components/pending-input'
@@ -49,13 +50,15 @@ function Fixture() {
   const [payload, setPayload] = useState('No answer submitted')
   const store = useMemo(() => {
     const value = new TotStore(), snapshot = value.getState()
-    value.getState = () => ({ ...snapshot, pendingInputs: requests, agents: { agents: [{ threadId: 'worker', title: request.title, projectId: null, projectTitle: 'Synthetic project', providerInstanceId: 'synthetic', driverKind: 'codex', model: 'fixture', status: 'running', updatedAt: null, startedAt: null, requestedAt: null, runId: 'synthetic-run', parentThreadId: null, ownedByTot: true }], paused: [], errors: [], projectActivity: undefined } })
+    const next = { ...snapshot, pendingInputs: requests, agents: { agents: [{ threadId: 'worker', title: '0.4.0-alpha.4 · Plan the mobile question form', targetVersion: '0.4.0-alpha.4', projectId: null, projectTitle: 'Synthetic project', providerInstanceId: 'synthetic', driverKind: 'codex', model: 'fixture', status: 'running', updatedAt: null, startedAt: null, requestedAt: null, runId: 'synthetic-run', parentThreadId: null, ownedByTot: true }], paused: [], errors: [], projectActivity: undefined } }
+    value.getState = () => next
     return value
   }, [requests])
   const native = new URLSearchParams(location.search).has('native')
   // Only this page's synthetic requests are handled. Nothing reaches a Tot/T3 API.
   window.fetch = async (input, init) => {
     const path = String(input)
+    if (path.startsWith('/api/agent?')) return Response.json({ thread: { threadId: 'worker', title: 'Plan the mobile question form', projectId: 'synthetic', status: 'completed', latestRunId: 'synthetic-run' }, recentRuns: [{ runId: 'synthetic-run', status: 'completed' }], items: [{ itemId: 'synthetic-report', position: 1, type: 'assistant_message', createdBy: 'agent', runId: 'synthetic-run', text: 'Synthetic project · Mobile questions · result · local-review\nThe local UI work is ready for review. Shipment remains separate.' }], hasMore: false, historyBefore: null, artifacts: [] })
     if (path === '/api/pending-input') {
       setRequests(current => current.map(item => ({ ...item, status: 'pending', error: null })))
       return Response.json({})
@@ -70,6 +73,7 @@ function Fixture() {
     setRequests([])
     return Response.json({ status: mode === 'resolved' ? 'resolved' : 'answered', sequence: 42 })
   }
+  if (new URLSearchParams(location.search).has('agent')) return <TotStoreContext value={store}><PreferencesProvider saved={{}}><div className="tot-viewport flex flex-col"><AgentThreadView agent={store.getState().agents!.agents[0]} onBack={() => {}} environmentKey="synthetic" /></div></PreferencesProvider></TotStoreContext>
   return <TotStoreContext value={store}><PreferencesProvider saved={{}}><div className="tot-viewport flex flex-col bg-background text-foreground">
     <div className="flex flex-wrap items-center gap-2 p-3 text-xs">
       <label>Fixture response <select aria-label="Fixture response" value={mode} onChange={e => setMode(e.target.value)}><option value="success">Success</option><option value="error">Error</option><option value="resolved">Resolved elsewhere</option></select></label>

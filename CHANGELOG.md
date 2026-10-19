@@ -6,6 +6,7 @@
 - Make worker questions readable on phones with wrapping choices, fixed actions and independent question scrolling. Accept typed answers, choices or choices with an explanation when custom text is allowed. Preserve draft answers after errors and keep question forms separate from the main draft. Remove the redundant success notice while retaining sending, error and resolved-elsewhere status.
 - Keep interleaved project requests independently owned. Persist task order, deferred scope, finish requirements and continuation gates. Verify prerequisites against accepted worker results and shipment receipts before continuing authorized work or asking once whether to proceed. Preserve explicit stops and approval gates.
 - Keep pending review, input, result and progress reports until their complete visible reply is saved. Reconcile saved replies after restart and keep reviews as recommendations.
+- Preserve an explicitly pinned Hapstack bundle during startup and update checks.
 - Use an explicitly known release target in worker thread titles and agent labels, including the opened thread view. Preserve explicit versions and avoid duplicate prefixes or invented targets.
 - Support HEAD requests for public PWA pages, manifests and Tot icons while preserving API and OAuth method gates. This corrects an observed HTTP 405 response; the iPhone Add to Home Screen monogram cause remains unconfirmed.
 

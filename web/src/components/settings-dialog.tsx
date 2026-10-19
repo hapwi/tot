@@ -302,7 +302,7 @@ function PreferencesForm({ draft, change, save, nameValid, hapstack, onError }: 
 function hapstackStatusText(update: HapstackInfo['update'], checked: string) {
   if (!update) return null
   if (update.status === 'checking') return 'Checking for updates…'
-  if (update.status === 'up_to_date') return `Up to date${checked}`
+  if (update.status === 'up_to_date') return update.pinned ? 'Pinned for this installation.' : `Up to date${checked}`
   if (update.status === 'check_failed') return `Couldn’t check for updates${checked}`
   if (update.status === 'incompatible') return `${update.availableVersion ?? 'A newer version'} is available but isn’t compatible with this Tot yet${checked}`
   return 'Not checked yet'
