@@ -125,6 +125,8 @@ test("a durable preference stated in a steering message is remembered from that 
     rejected: 0,
   });
   const fact = store.db.prepare("SELECT * FROM memory_facts WHERE key=?").get("reply.length");
+  assert.ok(fact);
   assert.equal(fact.value, "Keep replies to two sentences.");
+  assert.ok(typeof fact.source === "string");
   assert.match(fact.source, /steer-message-00001/);
 });
