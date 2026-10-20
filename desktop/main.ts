@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { capturePage } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
-import { serviceConnection } from "./service-startup.ts";
+import { serviceConnection, servicePage } from "./service-startup.ts";
 import { savedConnection, chooseConnection } from "./connection.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -541,13 +541,17 @@ async function start() {
   });
   const desktopWindow = window;
   const service = serviceConnection({ origin });
+  const page = servicePage({
+    connect: () => service.connect(),
+    load: () => desktopWindow.loadURL(origin),
+    closed: () => desktopWindow.isDestroyed(),
+  });
   let recovery: Promise<void> | null = null,
     monitor: string | number | NodeJS.Timeout | undefined;
   const watchService = () => {
     if (desktopWindow.isDestroyed()) return;
     monitor = setTimeout(async () => {
-      // A busy service is still this window's service, and the page reconnects on its own. Only a
-      // stopped or replaced service reloads the window; a slow probe used to reload the whole app.
+      // Recovery restores the connection while the current document keeps its draft and scroll.
       try {
         if ((await service.probe(5000)) !== "absent") {
           watchService();
@@ -563,9 +567,8 @@ async function start() {
     recovery = (async () => {
       while (!desktopWindow.isDestroyed()) {
         try {
-          await service.connect();
+          await page.ready();
           if (desktopWindow.isDestroyed()) return;
-          await desktopWindow.loadURL(origin);
           watchService();
           return;
         } catch (error) {
@@ -600,8 +603,10 @@ async function start() {
     service.close();
   });
   desktopWindow.webContents.on("did-fail-load", (_event, code, _description, url, mainFrame) => {
-    if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin)
+    if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) {
+      page.failed();
       void loadService();
+    }
   });
   await loadService();
   if (!app.isPackaged && !desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {

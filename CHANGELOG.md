@@ -2,6 +2,8 @@
 
 ## Unreleased (0.4.0-alpha.8)
 
+- Reconnect the Linux desktop after a service restart without reloading a healthy conversation page or disturbing its draft and scroll.
+
 - Keep older fingerprinted shell assets available through updates so open windows can load their existing code without a forced reload.
 
 - Upgrade the exact Tot-managed Linux service entry to the TypeScript runtime with a private backup, preserving custom units and the running service.
