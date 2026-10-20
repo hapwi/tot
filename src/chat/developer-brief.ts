@@ -48,6 +48,7 @@ export function prepareDeveloperBrief(
     ids.some((id) => !feedback.some((work) => work.id === id))
   )
     throw new Error("Brief feedback must belong to this exact accepted Tot turn.");
+  const selectedIds = new Set(ids);
   const assignmentWorkId = ids[0];
   const projectId =
     input.projectId ??
@@ -70,7 +71,7 @@ export function prepareDeveloperBrief(
         assignmentWorkId,
         projectId,
         input.targetVersion,
-        feedback.filter((work) => ids.includes(work.id)),
+        feedback.filter((work) => selectedIds.has(work.id)),
       )
     : null;
   const content = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;

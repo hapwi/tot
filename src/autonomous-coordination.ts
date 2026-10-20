@@ -302,12 +302,13 @@ interface InboxReceipt {
   nextAttemptAt?: string;
 }
 export function taskWakes(store: Pick<Store, "db">, workIds: string[]): DurableWake[] {
+  const selectedIds = new Set(workIds);
   return store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'task-wake:*'")
     .all()
     .map((row) => JSON.parse(String(row.value)) as DurableWake)
     .filter(
-      (wake) => workIds.includes(wake.workId) && !["obsolete", "accepted"].includes(wake.phase),
+      (wake) => selectedIds.has(wake.workId) && !["obsolete", "accepted"].includes(wake.phase),
     )
     .sort((a, b) => a.at.localeCompare(b.at));
 }
@@ -548,11 +549,12 @@ export function taskReference(store: Store, text: string): { text: string; taskI
 }
 
 export function focusedTracks(store: Pick<Store, "db" | "get" | "all">, workIds: string[]) {
+  const selectedIds = new Set(workIds);
   return store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
     .all()
     .map((row) => JSON.parse(String(row.value)) as Reservation)
-    .filter((track) => workIds.includes(track.workId))
+    .filter((track) => selectedIds.has(track.workId))
     .map((track) => {
       const receipt = store.get<Receipt>(track.receiptKey);
       const workers = store.get<AcceptedOwner[]>(`workers:${track.workId}`, []) ?? [];

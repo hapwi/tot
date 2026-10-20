@@ -571,13 +571,15 @@ function Shell() {
   // Closing a tab removes only that view; T3 already chose which tab stays selected.
   const nativeClosed = useCallback(
     (ids: string[], activeId: string | null) => {
+      const surfaces = new Map(benchRef.current.surfaces.map((surface) => [surface.id, surface]));
+      const closedIds = new Set(ids);
       for (const id of ids) {
-        const surface = benchRef.current.surfaces.find((item) => item.id === id);
+        const surface = surfaces.get(id as Surface["id"]);
         if (surface) closeSurface(surface);
       }
       if (activeId && benchRef.current.surfaces.some((surface) => surface.id === activeId))
         dispatch({ type: "activate", id: activeId as Surface["id"] });
-      else if (!benchRef.current.surfaces.some((surface) => !ids.includes(surface.id)))
+      else if (!benchRef.current.surfaces.some((surface) => !closedIds.has(surface.id)))
         dispatch({ type: "hide" });
     },
     [closeSurface],

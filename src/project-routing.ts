@@ -1,3 +1,4 @@
+import { firstBy } from "./shared/first-by.ts";
 import type { WorkspaceBinding } from "./autonomous-coordination.ts";
 import type { T3 } from "./t3.ts";
 import type { T3ToolInput, T3ToolOutput } from "./shared/t3-contracts.ts";
@@ -74,10 +75,10 @@ export async function restartOwner(
   )
     return null;
   let runId = owner.runId;
-  const runs = data.recentRuns ?? [],
+  const runs = firstBy(data.recentRuns ?? [], (run) => run.runId),
     evidence: ContinuationLink[] = [];
   for (let step = 0; runId !== thread.latestRunId && step < 8; step++) {
-    const old = runs.find((run) => run.runId === runId);
+    const old = runs.get(runId);
     if (
       !old ||
       store.get(`stopped-run:${runId}`) ||
@@ -94,7 +95,7 @@ export async function restartOwner(
       maxCharsPerItem: 200,
     });
     const item = read.items?.find((item: { itemId: string }) => item.itemId === itemId);
-    const next = runs.find((run) => run.runId === item?.runId);
+    const next = item?.runId ? runs.get(item.runId) : undefined;
     if (
       !item ||
       item.visibility !== "local" ||
@@ -181,9 +182,10 @@ export async function continuedOwner(
       const receipt = store.get(row.key as `project-route:${string}`);
       return receipt ? [{ key: row.key, receipt }] : [];
     });
+  const runs = firstBy(data.recentRuns, (run) => run.runId);
   let candidate = owner;
   for (let step = 0; candidate.runId !== thread.latestRunId && step < 8; step++) {
-    const old = data.recentRuns?.find((run) => run.runId === candidate.runId);
+    const old = candidate.runId ? runs.get(candidate.runId) : undefined;
     if (!old || store.get(`stopped-run:${old.runId}`)) return null;
     const match = receipts.find(
       ({ receipt }) =>
@@ -193,9 +195,8 @@ export async function continuedOwner(
         receipt.accepted &&
         "messageId" in receipt.accepted &&
         receipt.accepted.messageId &&
-        data.recentRuns.some(
-          (run) => run.runId === receipt.accepted?.runId && run.ordinal === old.ordinal + 1,
-        ),
+        receipt.accepted.runId &&
+        runs.get(receipt.accepted.runId)?.ordinal === old.ordinal + 1,
     );
     if (!match) {
       const restarted = await restartOwner(store, t3, work, candidate, data);
@@ -203,11 +204,16 @@ export async function continuedOwner(
     }
     const { key, receipt } = match,
       accepted = receipt.accepted;
-    if (!accepted || !("messageId" in accepted) || typeof accepted.messageId !== "string")
+    if (
+      !accepted ||
+      !accepted.runId ||
+      !("messageId" in accepted) ||
+      typeof accepted.messageId !== "string"
+    )
       return null;
     const relatedId = key.slice("project-route:".length).split(":")[0];
     const related = workById(store, relatedId),
-      next = data.recentRuns.find((run) => run.runId === accepted.runId);
+      next = runs.get(accepted.runId);
     const tracked = store
       .get(`workers:${relatedId}`, [])
       .find((worker) => worker.threadId === owner.threadId && worker.routingReceipt === key);
@@ -328,6 +334,7 @@ export async function userContinuedOwner(
       (link) => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`),
     );
   if (stoppedEvidence()) return null;
+  const predecessors = firstBy(chain, (run) => run.ordinal);
   const needed = new Map(chain.slice(1).map((run) => [run.runId, run])),
     evidence = [];
   let afterPosition: number | undefined;
@@ -360,8 +367,10 @@ export async function userContinuedOwner(
         item.updatedAt !== run.requestedAt
       )
         continue;
+      const previous = predecessors.get(run.ordinal - 1);
+      if (!previous) return null;
       evidence.push({
-        from: chain.find((previous) => previous.ordinal === run.ordinal - 1)!.runId,
+        from: previous.runId,
         to: run.runId,
         itemId: item.itemId,
         providerInstanceId: run.providerInstanceId,

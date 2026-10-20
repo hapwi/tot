@@ -1,3 +1,4 @@
+import { firstBy } from "../shared/first-by.ts";
 import type { WorkRow } from "../shared/records.ts";
 import { CoordinatorBase } from "../provider/coordinator-base.ts";
 import type { ChatProviderSession, InputReceipt, WorkSource } from "../shared/settings.ts";
@@ -1402,6 +1403,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   recoverEmptyNotification(projection: ChatProjection) {
     const session = this.requireSession();
+    const messages = firstBy(projection.messages, (message) => message.id);
     const rows = this.store.db
       .prepare(
         "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='accepted'",
@@ -1419,7 +1421,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input.rejectedAttempt?.rejection !== notificationModeError
       )
         continue;
-      const message = projection.messages.find((message) => message.id === input.messageId);
+      const message = messages.get(input.messageId);
       const messageId = input.messageId;
       const notification = projection.turnItems.find(
         (item) =>

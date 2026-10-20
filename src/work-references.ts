@@ -1,3 +1,4 @@
+import { firstBy } from "./shared/first-by.ts";
 import type { T3 } from "./t3.ts";
 import { assertWorker, sourceClient, isTotSource } from "./connections.ts";
 import { workerAssignments } from "./agents.ts";
@@ -51,12 +52,13 @@ export async function registerWorkerReference(store: Store, t3: T3, input: Worke
     throw new Error("The handoff source run is not a registered owner of this request.");
   if (nested) {
     const ancestors = new Set([work.thread_id, sourceThreadId]);
+    const byThread = firstBy(owners, (worker) => worker.threadId);
     let ancestor = owner;
     while (ancestor) {
       const parentId = ancestor.sourceThreadId ?? ancestor.delegatedFrom?.threadId;
       if (!parentId || ancestors.has(parentId)) break;
       ancestors.add(parentId);
-      ancestor = owners.find((worker) => worker.threadId === parentId);
+      ancestor = byThread.get(parentId);
     }
     if (ancestors.has(input.threadId))
       throw new Error("A handoff cannot point back to its source or ancestor.");

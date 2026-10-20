@@ -1,3 +1,4 @@
+import { firstBy } from "../shared/first-by.ts";
 import type { WorkerEvent, WorkerUpdate } from "../shared/worker-events.ts";
 import type { ChatThreadEvent, ChatRun, ChatProjection } from "../chat/contracts.ts";
 import { coordinatorEvent, coordinatorTurnItem } from "../chat/contracts.ts";
@@ -34,6 +35,17 @@ type WorkerCoordinator = Pick<
 >;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const now = () => new Date().toISOString();
+const workerStatuses = new Set([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
 
 // T3's scoped environment auth and Effect JSON stream framing, adapted without Effect.
 export class WorkerStream {
@@ -366,23 +378,11 @@ export class WorkerStream {
       this.worker.connection()?.environmentId !== target.environmentId
     )
       throw new Error("Worker snapshot identity mismatch.");
+    const runs = firstBy(page.recentRuns ?? [], (run) => run.runId);
     this.store.transaction(() => {
       for (const owner of this.targets().get(target.key)?.runs ?? []) {
-        const run = page.recentRuns?.find((run) => run.runId === owner.runId);
-        if (
-          ![
-            "preparing",
-            "queued",
-            "starting",
-            "running",
-            "waiting",
-            "completed",
-            "failed",
-            "cancelled",
-            "interrupted",
-          ].includes(run?.status ?? "")
-        )
-          continue;
+        const run = owner.runId ? runs.get(owner.runId) : undefined;
+        if (!workerStatuses.has(run?.status ?? "")) continue;
         const workers = this.store.get(`workers:${owner.workId}`, []);
         this.store.set(
           `workers:${owner.workId}`,
@@ -556,20 +556,7 @@ export class WorkerStream {
         for (const owner of this.targets().get(target.key)?.runs ?? [])
           if (run?.threadId === target.threadId && run.id === owner.runId) {
             const status = run.status;
-            if (
-              ![
-                "preparing",
-                "queued",
-                "starting",
-                "running",
-                "waiting",
-                "completed",
-                "failed",
-                "cancelled",
-                "interrupted",
-              ].includes(status)
-            )
-              continue;
+            if (!workerStatuses.has(status)) continue;
             const workers = this.store.get(`workers:${owner.workId}`, []);
             const previous = workers.find(
               (worker) =>

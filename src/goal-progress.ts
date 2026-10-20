@@ -1,3 +1,4 @@
+import { firstBy } from "./shared/first-by.ts";
 import type { GoalRecord, WorkerRecord, SourceLink } from "./shared/settings.ts";
 export interface GoalUpdate {
   workId: string;
@@ -228,6 +229,7 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
   if (input.stage === "local-review" && (!done.length || !terminalEvidence))
     throw new Error("Local review needs actual completed work evidence.");
   const parts = [...(previous.parts ?? [])];
+  const evidenceByItem = firstBy(done, (entry) => entry.evidence.itemId);
   if (input.parts != null && (!Array.isArray(input.parts) || input.parts.length > 12))
     throw new Error("Update at most 12 requested parts at a time.");
   for (const part of input.parts ?? []) {
@@ -284,7 +286,7 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
       (outcome?.status !== "completed" || outcome?.completion !== "assessed_outcome")
     )
       throw new Error("A finished worker turn alone cannot deliver a requested part.");
-    const evidence = done.find((d) => d.evidence.itemId === part.evidenceItemId);
+    const evidence = part.evidenceItemId ? evidenceByItem.get(part.evidenceItemId) : undefined;
     if (part.state === "local-review" && (!evidence || !terminalEvidence))
       throw new Error(
         "A local-review part needs a successful terminal evidence reference from this update.",

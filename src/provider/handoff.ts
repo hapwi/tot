@@ -1,3 +1,4 @@
+import { firstBy } from "../shared/first-by.ts";
 import type { ProviderHandoffRecord } from "../shared/settings.ts";
 import { isRecord } from "../shared/json.ts";
 import { randomUUID, createHash } from "node:crypto";
@@ -234,6 +235,7 @@ export class ProviderHandoff {
     )
       throw new Error("Source work changed while preparing the target. No cutover occurred.");
     this.assertNoUncertainty();
+    const acknowledgements = firstBy(record.sourceAcks, (ack) => ack.coordinatorId);
     const targetAck = {
       sessionId: target.id,
       nativeThreadId: target.nativeThreadId,
@@ -259,8 +261,7 @@ export class ProviderHandoff {
         const receipt = {
           ...activated,
           from: source,
-          acknowledgedAt: record.sourceAcks.find((a) => a.coordinatorId === source.coordinatorId)
-            ?.acknowledgedAt,
+          acknowledgedAt: acknowledgements.get(source.coordinatorId)?.acknowledgedAt,
         };
         this.store.set(
           `runtime-handoff:${source.coordinatorId}:${record.to.coordinatorId}`,
@@ -388,6 +389,7 @@ export class ProviderHandoff {
       );
     await this.coordinator.ensureSession(session);
     const epoch = randomUUID();
+    const acknowledgements = firstBy(record.sourceAcks, (ack) => ack.coordinatorId);
     this.store.transaction(() => {
       if (
         this.store.get("coordinator-backend") !== "paused" ||
@@ -409,9 +411,7 @@ export class ProviderHandoff {
         this.store.set(`runtime-handoff:${source.coordinatorId}:${record.to.coordinatorId}`, {
           ...next,
           from: source,
-          acknowledgedAt: record.sourceAcks.find(
-            (ack) => ack.coordinatorId === source.coordinatorId,
-          )?.acknowledgedAt,
+          acknowledgedAt: acknowledgements.get(source.coordinatorId)?.acknowledgedAt,
         });
       this.coordinator.saveSession({
         ...this.coordinator.requireSession(this.store.get("provider-current-session") ?? ""),

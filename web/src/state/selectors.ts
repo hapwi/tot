@@ -1,3 +1,4 @@
+import { firstBy } from "../../../src/shared/first-by.ts";
 import { useRef, useSyncExternalStore } from "react";
 
 import type {
@@ -263,11 +264,12 @@ export function useAgentsSummary(): AgentsSummary {
     const list = state.agents ? [...state.agents.agents, ...state.agents.paused] : NO_AGENTS;
     const ordered = orderAgents(list.filter(isAgentExecuting));
     const asked = state.pendingInputs.filter((input) => input.requestId);
+    const pendingByThread = firstBy(asked, (input) => input.threadId);
     let questions = 0;
     let questionKey: string | null = null;
     let questionTitle: string | null = null;
     for (const agent of ordered) {
-      const pending = asked.find((input) => input.threadId === agent.threadId);
+      const pending = pendingByThread.get(agent.threadId);
       const attention = agent.attention ?? (pending ? "question" : null);
       if (attention === "question") {
         questions++;

@@ -127,10 +127,11 @@ async function refreshBinding() {
             process.platform === "linux" && origin.startsWith("http:") ? "service-host" : "remote",
         }
       : null;
+  const authorizedProjects = new Set(capability.authorizedProjectIds ?? []);
   for (const tab of tabs.values())
     if (
       tab.environmentId !== capability.environmentId ||
-      !capability.authorizedProjectIds?.includes(tab.state.projectId)
+      !authorizedProjects.has(tab.state.projectId)
     )
       tab.state.projectId = null;
   return capability;
