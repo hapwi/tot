@@ -71,7 +71,7 @@ export function NativeConversation() {
   }
   useEffect(() => {
     if (!nativeDocument) return
-    let scheduled = 0
+    let queued = false, disposed = false
     // Centers the companion on T3's conversation column, which narrows as its right panel opens or resizes.
     const root = window.document.documentElement
     let column: Element | null = null
@@ -85,7 +85,7 @@ export function NativeConversation() {
     }
     const resize = nativeDocument.defaultView ? new nativeDocument.defaultView.ResizeObserver(center) : null
     const read = () => {
-      scheduled = 0
+      queued = false
       const nextColumn = nativeDocument.querySelector('[data-chat-column-maximized-away]')
       if (nextColumn !== column) { if (column) resize?.unobserve(column); column = nextColumn; if (column) resize?.observe(column) }
       center()
@@ -95,12 +95,13 @@ export function NativeConversation() {
       setNativeModal(nativeDocument.querySelector('[data-slot$="dialog-backdrop"]:not([data-closed])') !== null)
       setSlots(previous => previous.length === next.length && previous.every((slot, index) => slot.element === next[index].element && slot.identity === next[index].identity) ? previous : next)
     }
-    const observer = new MutationObserver(() => { if (!scheduled) scheduled = requestAnimationFrame(read) })
+    // Slot discovery must also run while a native window or browser tab is not painting.
+    const observer = new MutationObserver(() => { if (!queued) { queued = true; queueMicrotask(() => { if (!disposed) read() }) } })
     const outside = () => window.dispatchEvent(new Event('tot-conversation-interaction'))
     nativeDocument.addEventListener('pointerdown', outside, true)
     observer.observe(nativeDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tot-workarea-slot', 'data-chat-column-maximized-away'] })
     read()
-    return () => { observer.disconnect(); resize?.disconnect(); setNativeModal(false); root.style.removeProperty('--tot-conversation-center'); cancelAnimationFrame(scheduled); nativeDocument.removeEventListener('pointerdown', outside, true) }
+    return () => { observer.disconnect(); resize?.disconnect(); setNativeModal(false); root.style.removeProperty('--tot-conversation-center'); disposed = true; nativeDocument.removeEventListener('pointerdown', outside, true) }
   }, [nativeDocument])
   useEffect(() => {
     const receive = (event: MessageEvent) => {
