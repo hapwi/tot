@@ -413,6 +413,15 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean })[];
+  [key: `resume-run:${string}`]: {
+    environmentId?: string;
+    credentialId?: string;
+    threadId: string;
+    runId: string;
+    clientRequestId: string;
+    accepted?: T3ToolOutput<"t3_thread_send">;
+  };
   [key: `push-run:${string}`]: {
     status: string;
     done?: boolean;

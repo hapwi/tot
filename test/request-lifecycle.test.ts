@@ -12,10 +12,10 @@ function fixture(t: test.TestContext                  ) {
   const dir = mkdtempSync(join(tmpdir(), 'tot-requests-'));
   let store = new Store(dir);
   store.set('selection', { providerId: 'codex', modelId: 'model' });
-  const discovery = { projects: [{ id: 'project-a', title: 'Project A' }], providers: [{ providerInstanceId: 'codex', canRunChildTask: true, driverKind: 'codex', models: [{ id: 'model' }] }] };
+  const discovery = { environmentId: 'test-environment', projects: [{ id: 'project-a', title: 'Project A' }], providers: [{ providerInstanceId: 'codex', canRunChildTask: true, driverKind: 'codex', models: [{ id: 'model' }] }] };
   store.set('discovery', discovery);
   const calls = []; const runs = new Map(); let workerStatus = 'running';
-  const t3 = { discover: async () => discovery, connection: () => ({ credentialId: 'test', environmentId: 'test-environment' }), async call(name: string|undefined                  , args) {
+  const t3 = { selectionKey: 'selection', catalog: () => store.get('discovery'), discover: async () => discovery, connection: () => ({ credentialId: 'test', environmentId: 'test-environment' }), async call(name: string|undefined                  , args) {
     calls.push({ name, args });
     if (name === 't3_thread_launch') return { threadId: 'coordinator', projectId: 'scratch' };
     if (name === 't3_thread_send') return { runId: `run-${args.clientRequestId}`, status: 'running' };
