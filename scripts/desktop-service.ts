@@ -11,6 +11,7 @@ import {
   readdir,
   readlink,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -186,18 +187,19 @@ export async function prepareDesktopService({
     try {
       stat = await lstat(unitPath);
     } catch (error) {
-      if (isRecord(error) && error.code === "ENOENT") return false;
+      if (isRecord(error) && error.code === "ENOENT") return null;
       throw error;
     }
-    if (
-      !stat.isFile() ||
-      stat.uid !== process.getuid?.() ||
-      (await readFile(unitPath, "utf8")) !== text
-    )
+    if (!stat.isFile() || stat.uid !== process.getuid?.())
       throw new Error(
         "An unrelated or customized tot-local.service already exists. It was preserved. Reuse its existing configuration or resolve the service ownership explicitly before installing.",
       );
-    return true;
+    const installed = await readFile(unitPath, "utf8");
+    if (installed === text) return "current";
+    if (installed === legacyText) return "legacy";
+    throw new Error(
+      "An unrelated or customized tot-local.service already exists. It was preserved. Reuse its existing configuration or resolve the service ownership explicitly before installing.",
+    );
   }
   let shown;
   try {
@@ -308,6 +310,9 @@ export async function prepareDesktopService({
   }
   const values: NodeJS.ProcessEnv = { ...environment, HOME: home, PATH: servicePath };
   const text = `${marker}\n[Unit]\nDescription=Tot local companion service\n\n[Service]\nType=simple\nWorkingDirectory=${root.replaceAll("%", "%%")}\n${assigned.map((key) => `Environment=${quote(`${key}=${values[key]}`)}`).join("\n")}\nUnsetEnvironment=${settings.filter((key) => environment[key] === undefined).join(" ")}\nExecStart=${[node, `--env-file-if-exists=${envFile}`, join(root, "src/server.ts")].map((value, index) => quote(value, index > 0)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
+  const legacyText = text.replace(quote(join(root, "src/server.ts"), true), () =>
+    quote(join(root, "src/server.js"), true),
+  );
   await checkFile();
   return {
     origin,
@@ -318,7 +323,24 @@ export async function prepareDesktopService({
     dataDir: config.data,
     async apply() {
       await mkdir(join(configHome, "systemd/user"), { recursive: true });
-      if (!(await checkFile())) {
+      const installed = await checkFile();
+      let migratedUnitBackup: string | null = null;
+      if (installed === "legacy") {
+        const staged = `${unitPath}.next-${randomUUID()}`;
+        try {
+          await writeFile(staged, text, { mode: 0o600, flag: "wx" });
+          if ((await checkFile()) === "legacy") {
+            const backup = `${unitPath}.backup-${randomUUID()}`;
+            await writeFile(backup, legacyText, { mode: 0o600, flag: "wx" });
+            if ((await checkFile()) === "legacy") {
+              await rename(staged, unitPath);
+              migratedUnitBackup = backup;
+            }
+          }
+        } finally {
+          await rm(staged, { force: true });
+        }
+      } else if (!installed) {
         const staged = `${unitPath}.next-${randomUUID()}`;
         try {
           await writeFile(staged, text, { mode: 0o600, flag: "wx" });
@@ -346,6 +368,7 @@ export async function prepareDesktopService({
         root,
         node,
         service: origin,
+        migratedUnitBackup,
         activation: "On desktop open; installer does not start or restart the service.",
       };
     },

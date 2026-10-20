@@ -145,6 +145,45 @@ test("repeated desktop install retains the same unit inode and existing referenc
   );
 });
 
+test("the exact managed JavaScript unit migrates to TypeScript with a private backup and no restart", async (t) => {
+  const f = await fixture(t);
+  await (await prepareDesktopService(f.options)).apply();
+  const current = await readFile(f.unitPath, "utf8");
+  const legacy = current.replace('src/server.ts"', 'src/server.js"');
+  assert.notEqual(current, legacy);
+  await writeFile(f.unitPath, legacy);
+  f.show(`LoadState=loaded\nTransient=no\nFragmentPath=${f.unitPath}\nDropInPaths=\nMainPID=0\n`);
+  const prepared = await prepareDesktopService(f.options);
+  assert.equal(await readFile(f.unitPath, "utf8"), legacy);
+  const installed = await prepared.apply();
+  assert.equal(await readFile(f.unitPath, "utf8"), current);
+  assert.ok(installed.migratedUnitBackup);
+  assert.equal(await readFile(installed.migratedUnitBackup, "utf8"), legacy);
+  assert.equal((await stat(installed.migratedUnitBackup)).mode & 0o777, 0o600);
+  assert.equal(
+    await readFile(join(f.data, "work-reference.txt"), "utf8"),
+    "existing-work-13614567",
+  );
+  assert.ok(f.commands.every(([, args]) => !args.includes("restart") && !args.includes("start")));
+  const again = await (await prepareDesktopService(f.options)).apply();
+  assert.equal(again.migratedUnitBackup, null);
+});
+
+test("a customized legacy unit or a change after preparation is preserved", async (t) => {
+  const f = await fixture(t);
+  await (await prepareDesktopService(f.options)).apply();
+  const legacy = (await readFile(f.unitPath, "utf8")).replace('src/server.ts"', 'src/server.js"');
+  const customized = `${legacy}# operator change\n`;
+  await writeFile(f.unitPath, customized);
+  await assert.rejects(prepareDesktopService(f.options), /unrelated or customized/);
+  assert.equal(await readFile(f.unitPath, "utf8"), customized);
+  await writeFile(f.unitPath, legacy);
+  const prepared = await prepareDesktopService(f.options);
+  await writeFile(f.unitPath, customized);
+  await assert.rejects(prepared.apply(), /unrelated or customized/);
+  assert.equal(await readFile(f.unitPath, "utf8"), customized);
+});
+
 test("concurrent provisioning converges on one durable unit without replacing it", async (t) => {
   const f = await fixture(t);
   const [a, b] = await Promise.all([
