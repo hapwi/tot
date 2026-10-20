@@ -3,19 +3,32 @@ import { taskTarget, versionedTitle } from "./task-target.ts";
 import { orderAgents } from "./agent-order.ts";
 import type { Store } from "./store.ts";
 import type { T3Item, WorkerRecord } from "./shared/settings.ts";
-import { isRecord } from "./shared/json.ts";
+import { isRecord, errorMessage } from "./shared/json.ts";
+import type { T3ToolOutput } from "./shared/t3-contracts.ts";
+import type { PendingInput } from "../web/src/lib/api.ts";
+type AgentRow = T3ToolOutput<"t3_thread_list">["threads"][number] & {
+  projectId: string;
+  projectTitle: string;
+  targetVersion?: string;
+  startedAt?: string | null;
+  requestedAt?: string | null;
+  runId?: string | null;
+};
 const running = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
-export async function agents(t3: T3, store: Store, pendingInputs = []) {
+export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[] = []) {
   const environmentId = t3.connection()?.environmentId ?? null;
   const discovery = store.get("discovery");
   const fresh =
     discovery?.environmentId === environmentId &&
     Date.now() - Date.parse(discovery.checkedAt ?? "") < 60000;
   const projects = fresh ? [...discovery.projects] : [];
-  let cursor = 0;
+  let cursor: number | null = 0;
   while (!fresh) {
-    const page = await t3.call("t3_project_list", { limit: 100, cursor });
+    const page: T3ToolOutput<"t3_project_list"> = await t3.call("t3_project_list", {
+      limit: 100,
+      cursor,
+    });
     projects.push(...page.projects);
     cursor = page.nextCursor;
     if (cursor == null) break;
@@ -26,8 +39,8 @@ export async function agents(t3: T3, store: Store, pendingInputs = []) {
       .map((c) => c.thread_id)
       .filter(Boolean),
   );
-  const rows = [];
-  const errors = [];
+  const rows: AgentRow[] = [];
+  const errors: { projectId: string; message: string }[] = [];
   const providers = store.get("discovery")?.providers ?? [];
   const questionThreads = new Set(
     pendingInputs.filter((input) => input.status === "pending").map((input) => input.threadId),
@@ -36,9 +49,9 @@ export async function agents(t3: T3, store: Store, pendingInputs = []) {
     await Promise.all(
       projects.slice(index, index + 4).map(async (project) => {
         try {
-          let next = 0;
+          let next: number | null = 0;
           do {
-            const page = await t3.call("t3_thread_list", {
+            const page: T3ToolOutput<"t3_thread_list"> = await t3.call("t3_thread_list", {
               projectId: project.id,
               includeSubagents: true,
               limit: 100,
@@ -54,13 +67,13 @@ export async function agents(t3: T3, store: Store, pendingInputs = []) {
             next = page.nextCursor;
           } while (next != null);
         } catch (error) {
-          errors.push({ projectId: project.id, message: error.message });
+          errors.push({ projectId: project.id, message: errorMessage(error) });
         }
       }),
     );
   }
   const owned = new Set(coordinators),
-    targets = new Map();
+    targets = new Map<string, NonNullable<ReturnType<typeof taskTarget>>>();
   for (const work of store.all("work"))
     for (const worker of store.get(`workers:${work.id}`, [])) {
       owned.add(worker.threadId);
@@ -76,7 +89,7 @@ export async function agents(t3: T3, store: Store, pendingInputs = []) {
         owned.add(row.threadId);
         changed = true;
       }
-      const parentTarget = targets.get(row.parentThreadId);
+      const parentTarget = row.parentThreadId ? targets.get(row.parentThreadId) : undefined;
       if (!targets.has(row.threadId) && parentTarget?.projectId === row.projectId) {
         targets.set(row.threadId, parentTarget);
         changed = true;
@@ -91,7 +104,7 @@ export async function agents(t3: T3, store: Store, pendingInputs = []) {
       row.title = versionedTitle(row.title, target.version);
     }
   }
-  const latestByProject = new Map();
+  const latestByProject = new Map<string, string>();
   for (const row of rows) {
     if (coordinators.has(row.threadId) || (!row.latestRunId && !row.itemCount)) continue;
     const at = Date.parse(row.updatedAt ?? "");
@@ -165,10 +178,10 @@ export async function agents(t3: T3, store: Store, pendingInputs = []) {
             return {
               ...saved,
               title: versionedTitle(
-                saved.title,
-                target?.projectId === saved.projectId ? target.version : null,
+                saved.title ?? "Project work",
+                target && target.projectId === saved.projectId ? target.version : null,
               ),
-              targetVersion: target?.projectId === saved.projectId ? target.version : null,
+              targetVersion: target && target.projectId === saved.projectId ? target.version : null,
               ownedByTot: true,
             };
           }
@@ -218,7 +231,7 @@ export function workerReferences(
 ) {
   return [...new Set(workerAssignments(items).map((worker) => worker.threadId))];
 }
-export function workerAssignments(items: T3Item[]) {
+export function workerAssignments(items: Pick<T3Item, "type" | "text">[]) {
   const ids = new Set<string>();
   const assignments = new Map<string, Pick<WorkerRecord, "threadId" | "runId" | "taskId">>();
   function output(value: unknown, depth = 0): void {

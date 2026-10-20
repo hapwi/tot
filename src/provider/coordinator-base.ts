@@ -330,7 +330,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       if (!this.pendingInputs)
         throw new Error("The native worker question connection is unavailable.");
       const workers = this.store.get(`workers:${binding.workId}`, []);
-      const allowed = (record: PendingInput) =>
+      const allowed = (record: Pick<PendingInput, "environmentId" | "threadId">) =>
         record.environmentId === this.worker.connection()?.environmentId &&
         workers.some(
           (worker) =>

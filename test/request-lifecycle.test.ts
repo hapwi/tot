@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { Engine } from '../src/engine.ts';
+import { T3 } from '../src/t3.ts';
 import { agents, workerReferences } from '../src/agents.ts';
 import { resumeAgent } from '../src/job-control.ts';
 
@@ -53,12 +54,14 @@ test('visual-only completion is a durable result without a missing-assistant war
 
 test('active job order stays stable as tool events change thread update times', async t => {
   const f = fixture(t); let reverse = false, partial = false, added = false;
-  const t3 = { async call(name: string        , args: { threadId: string; }                       ) {
+  const t3 = new T3(f.store);
+  t.mock.method(t3, 'connection', f.t3.connection);
+  t.mock.method(t3, 'call', async (name: string, args: Record<string, unknown>) => {
     if (name === 't3_project_list') return { projects: [{ id: 'project-a', title: 'A' }] };
     if (name === 't3_thread_list') return { threads: (added ? ['c','b','a'] : reverse ? ['b','a'] : ['a','b']).map((threadId, index) => ({ threadId, title: threadId, status: 'running', latestRunId: threadId, updatedAt: String(reverse ? index : 2 - index) })) };
     if (partial && args.threadId === 'a') throw new Error('Partial refresh');
     return { thread: { activeRunId: args.threadId, status: 'running' }, recentRuns: [{ runId: args.threadId, status: 'running', startedAt: `2026-10-17T0${args.threadId === 'a' ? 0 : args.threadId === 'b' ? 1 : 2}:00:00Z` }] };
-  } };
+  });
   assert.deepEqual((await agents(t3, f.store)).agents.map(a => a.threadId), ['a', 'b']);
   reverse = true;
   assert.deepEqual((await agents(t3, f.store)).agents.map(a => a.threadId), ['a', 'b']);
