@@ -1,3 +1,7 @@
+import { isRecord } from "../src/shared/json.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
+import type { DiscoveryRecord } from "../src/shared/settings.ts";
+import type { Model } from "../web/src/lib/api.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,9 +16,14 @@ import { readMemory } from "../src/memory.ts";
 import { uploadPhoto, pendingPhotos, discardPhoto } from "../src/photos.ts";
 
 const selection = { scope: "workspace", providerId: "provider", modelId: "real-model" };
-const discovery = {
+const discovery: DiscoveryRecord = {
   providers: [
-    { providerInstanceId: "provider", canRunChildTask: true, models: [{ id: "real-model" }] },
+    {
+      providerInstanceId: "provider",
+      driverKind: "codex",
+      canRunChildTask: true,
+      models: [{ id: "real-model" }],
+    },
   ],
   projects: [
     { id: "p1", title: "Project one", workspaceRoot: "/projects/one" },
@@ -26,7 +35,13 @@ function fixture(t: test.TestContext) {
   let store = new Store(dir);
   store.set("selection", selection);
   store.set("discovery", discovery);
-  store.set("connection", { credentialId: "credential-one", environmentId: "env-test" });
+  store.set("connection", {
+    endpoint: "http://127.0.0.1:3773",
+    token: "fixture-token",
+    expiresAt: Date.now() + 60000,
+    credentialId: "credential-one",
+    environmentId: "env-test",
+  });
   t.after(() => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -49,23 +64,40 @@ async function settled(engine: Engine, id: string) {
   }
   throw new Error("Engine did not settle");
 }
-function fakeT3(store: Store, overrides = {}) {
-  const calls = [];
+type Call = { name: T3ToolName; args: Record<string, unknown> };
+type TestMethods = {
+  connection?: () => unknown;
+  discover?: () => unknown;
+  call?: (name: T3ToolName, args: Record<string, unknown>) => unknown;
+  fetch?: typeof fetch;
+};
+function testClient(t: test.TestContext, store: Store, methods: TestMethods) {
+  const client = new T3(store, methods.fetch ? { fetchImpl: methods.fetch } : {});
+  if (methods.connection) t.mock.method(client, "connection", methods.connection);
+  if (methods.discover) t.mock.method(client, "discover", methods.discover);
+  if (methods.call) t.mock.method(client, "call", methods.call);
+  return client;
+}
+function fakeT3(
+  t: test.TestContext,
+  store: Store,
+  overrides: Partial<Record<T3ToolName, (args: Record<string, unknown>) => unknown>> = {},
+) {
+  const calls: Call[] = [];
   let sent = false;
-  let prompt;
-  return {
-    calls,
-    selectionKey: "selection",
-    catalog: () => store.get("discovery"),
+  let prompt = "";
+  const client = testClient(t, store, {
     discover: async () => discovery,
-    connection: () => store.get("connection"),
-    async call(name: string, args) {
+    async call(name, args) {
       calls.push({ name, args });
-      if (overrides[name]) return overrides[name](args);
+      const override = overrides[name];
+      if (override) return override(args);
       if (name === "t3_thread_launch")
         return { threadId: "thread-one", projectId: "scratch-project" };
       if (name === "t3_thread_send") {
         sent = true;
+        assert.ok(typeof args.message === "string");
+        assert.ok(typeof args.message === "string");
         prompt = args.message;
         return { runId: "run-one", messageId: "message-one", status: "running" };
       }
@@ -92,25 +124,32 @@ function fakeT3(store: Store, overrides = {}) {
         };
       throw new Error(`Unexpected call ${name}`);
     },
-  };
+  });
+  return Object.assign(client, { calls });
 }
 
 test("catalog options reject invented values and preserve unknown defaults", () => {
-  const model = {
+  const model: Pick<Model, "options"> = {
     options: [
       {
         id: "reasoningEffort",
         label: "Reasoning",
         type: "select",
         currentValue: "low",
-        options: [{ id: "low", isDefault: true }, { id: "high" }],
+        options: [
+          { id: "low", label: "low", isDefault: true },
+          { id: "high", label: "high" },
+        ],
       },
       {
         id: "serviceTier",
         label: "Speed",
         type: "select",
         currentValue: "default",
-        options: [{ id: "default" }, { id: "priority" }],
+        options: [
+          { id: "default", label: "default" },
+          { id: "priority", label: "priority" },
+        ],
       },
       { id: "fastMode", label: "Fast", type: "boolean" },
     ],
@@ -164,18 +203,21 @@ test("complete history retrieves the first message and older facts without cross
     updated_at: "2026-10-17T00:00:00Z",
   });
   const page = readMemory(f.store, { limit: 10 });
-  assert.equal(page.firstUserMessage.id, "p1-fact");
+  assert.equal(page.firstUserMessage!.id, "p1-fact");
   assert.equal(page.totalMessages, 36);
   assert.equal(readMemory(f.store, { query: "hi" }).results[0].text, "hi");
-  assert.equal(readMemory(f.store, { before: page.nextCursor, limit: 50 }).results.length, 26);
+  assert.equal(
+    readMemory(f.store, { before: page.nextCursor ?? undefined, limit: 50 }).results.length,
+    26,
+  );
   assert.equal(readMemory(f.store, { projectId: "p2", query: "private" }).results.length, 0);
-  assert.match(readMemory(f.store, { query: "Next.js vp Bun" }).storedNotes[0].text, /Bun/);
+  assert.match(String(readMemory(f.store, { query: "Next.js vp Bun" }).storedNotes[0].text), /Bun/);
   assert.equal(
     readMemory(f.store, { projectId: "p2", query: "Cursor Origin" }).storedNotes.length,
     0,
   );
   assert.match(
-    readMemory(f.store, { projectId: "p1", query: "Cursor Origin" }).storedNotes[0].source,
+    String(readMemory(f.store, { projectId: "p1", query: "Cursor Origin" }).storedNotes[0].source),
     /not a fresh live check/,
   );
   assert.throws(() => readMemory(f.store, { projectId: "unauthorized" }), /authorized/);
@@ -185,11 +227,11 @@ test("parent completion waits for project workers and follows up once without re
   const f = fixture(t);
   let workerRunning = true;
   let latest = "parent-run";
-  const calls: never[] = [];
-  const t3 = {
+  const calls: Call[] = [];
+  const t3 = testClient(t, f.store, {
     discover: async () => discovery,
     connection: () => f.store.get("connection"),
-    async call(name: string, args: { threadId: string }) {
+    async call(name: T3ToolName, args: Record<string, unknown>) {
       calls.push({ name, args });
       if (name === "t3_thread_launch") return { threadId: "parent", projectId: "scratch-project" };
       if (name === "t3_thread_send") {
@@ -199,11 +241,18 @@ test("parent completion waits for project workers and follows up once without re
       if (name === "t3_thread_read" && args.threadId === "worker")
         return {
           thread: {
+            threadId: "worker",
+            projectId: "p1",
+            latestRunId: "worker-run",
+            activeRunId: workerRunning ? "worker-run" : null,
             title: "Actual project execution",
             status: workerRunning ? "running" : "completed",
             providerInstanceId: "provider",
             model: "real-model",
           },
+          recentRuns: [{ runId: "worker-run", status: workerRunning ? "running" : "completed" }],
+          items: [],
+          hasMore: false,
         };
       if (name === "t3_thread_read")
         return {
@@ -218,7 +267,7 @@ test("parent completion waits for project workers and follows up once without re
                     runId: latest,
                     text: JSON.stringify({
                       toolName: "mcp__t3_code__t3_thread_launch",
-                      output: { threadId: "worker" },
+                      output: { threadId: "worker", runId: "worker-run" },
                     }),
                   },
                 ]
@@ -234,7 +283,7 @@ test("parent completion waits for project workers and follows up once without re
         };
       throw new Error(`Unexpected call ${name}`);
     },
-  };
+  });
   const engine = new Engine(f.store, t3);
   engine.stopped = true;
   const id = "worker-followup-0001";
@@ -250,15 +299,15 @@ test("parent completion waits for project workers and follows up once without re
   assert.equal(calls.filter((call) => call.name === "t3_thread_launch").length, 1);
   assert.equal(calls.filter((call) => call.name === "t3_thread_send").length, 1);
   assert.match(
-    calls.find((call) => call.name === "t3_thread_send").args.clientRequestId,
+    String(calls.find((call) => call.name === "t3_thread_send")!.args.clientRequestId),
     /^tot-workers-/,
   );
 });
 
-test("idle coordinator archives and unarchives the same thread for the next message", async (t) => {
+test("idle coordinator stays open and reopens only the recorded archived thread", async (t) => {
   const f = fixture(t);
-  const organization: unknown = [];
-  const t3 = fakeT3(f.store, {
+  const organization: unknown[] = [];
+  const t3 = fakeT3(t, f.store, {
     t3_thread_organize(args) {
       organization.push(args.action);
       return {};
@@ -267,37 +316,45 @@ test("idle coordinator archives and unarchives the same thread for the next mess
   const engine = new Engine(f.store, t3);
   await engine.submit("First.", "archive-request-0001");
   await settled(engine, "archive-request-0001");
+  assert.deepEqual(organization, []);
+  f.store.set("coordinator-archived:thread-one", true);
   await engine.submit("Second.", "archive-request-0002");
   await settled(engine, "archive-request-0002");
-  assert.deepEqual(organization, ["archive", "unarchive", "archive"]);
+  assert.deepEqual(organization, ["unarchive"]);
   assert.equal(t3.calls.filter((call) => call.name === "t3_thread_launch").length, 1);
 });
 
 test("photo upload uses T3 signed transport and rejects unsupported image data", async (t) => {
   const f = fixture(t);
-  const sent = [];
-  const t3 = {
+  const sent: {
+    name?: T3ToolName;
+    args?: Record<string, unknown>;
+    url?: string;
+    bytes?: number;
+  }[] = [];
+  const t3 = testClient(t, f.store, {
     connection: () => ({ endpoint: "http://127.0.0.1:3773", credentialId: "credential-one" }),
     call: async (name, args) => {
       sent.push({ name, args });
       return { attachmentId: "t3-pending-photo", relativeUrl: "/signed-upload?signature=test" };
     },
     fetch: async (url, args) => {
+      assert.ok(args && Buffer.isBuffer(args.body));
       sent.push({ url: String(url), bytes: args.body.length });
-      return { ok: true };
+      return new Response(null, { status: 200 });
     },
-  };
+  });
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jK1cAAAAASUVORK5CYII=",
     "base64",
   );
   const photo = await uploadPhoto(t3, f.store, tmpdir(), "image/png", "photo.png", png);
-  const photoPath = f.store.get(`photo:${photo.id}`).path;
+  const photoPath = f.store.get(`photo:${photo.id}`)!.path;
   t.after(() => rmSync(photoPath, { force: true }));
   assert.equal(sent[0].name, "t3_attachment_prepare_upload");
-  assert.match(sent[1].url, /^http:\/\/127\.0\.0\.1:3773\/signed-upload/);
+  assert.match(String(sent[1].url), /^http:\/\/127\.0\.0\.1:3773\/signed-upload/);
   assert.equal(sent[1].bytes, png.length);
-  assert.equal(f.store.get(`photo:${photo.id}`).attachmentId, "t3-pending-photo");
+  assert.equal(f.store.get(`photo:${photo.id}`)!.attachmentId, "t3-pending-photo");
   await assert.rejects(
     uploadPhoto(t3, f.store, tmpdir(), "image/png", "bad.png", Buffer.from("not an image")),
     /do not match/,
@@ -305,10 +362,10 @@ test("photo upload uses T3 signed transport and rejects unsupported image data",
   const large = Buffer.alloc(9 * 1024 * 1024);
   png.copy(large);
   const largePhoto = await uploadPhoto(t3, f.store, tmpdir(), "image/png", "large.png", large);
-  const largePath = f.store.get(`photo:${largePhoto.id}`).path;
+  const largePath = f.store.get(`photo:${largePhoto.id}`)!.path;
   t.after(() => rmSync(largePath, { force: true }));
   assert.equal(
-    sent.at(-1).bytes,
+    sent.at(-1)!.bytes,
     large.length,
     "signed upload has exact raw bytes, no multipart or base64 overhead",
   );
@@ -327,7 +384,7 @@ test("photo upload uses T3 signed transport and rejects unsupported image data",
 
 test("photo send keeps its real T3 attachment identity and never retries an uncertain send", async (t) => {
   const f = fixture(t);
-  const calls: { args: { attachments: unknown } }[] = [];
+  const calls: Call[] = [];
   f.store.set("photo:photo-one", {
     id: "photo-one",
     attachmentId: "signed-t3-attachment",
@@ -337,16 +394,19 @@ test("photo send keeps its real T3 attachment identity and never retries an unce
     uploadedAt: Date.now(),
     credentialId: "credential-one",
   });
-  const engine = new Engine(f.store, {
-    discover: async () => discovery,
-    connection: () => f.store.get("connection"),
-    async call(name: string, args) {
-      calls.push({ name, args });
-      if (name === "t3_thread_send_attachments") throw new Error("Connection lost after send");
-      if (name === "t3_thread_read") return { items: [], hasMore: false, nextPosition: null };
-      throw new Error(`Unexpected ${name}`);
-    },
-  });
+  const engine = new Engine(
+    f.store,
+    testClient(t, f.store, {
+      discover: async () => discovery,
+      connection: () => f.store.get("connection"),
+      async call(name: T3ToolName, args) {
+        calls.push({ name, args });
+        if (name === "t3_thread_send_attachments") throw new Error("Connection lost after send");
+        if (name === "t3_thread_read") return { items: [], hasMore: false, nextPosition: null };
+        throw new Error(`Unexpected ${name}`);
+      },
+    }),
+  );
   engine.watch = () => {};
   const id = "photo-delivery-0001";
   await engine.submit("Here is the screenshot.", id, ["photo-one"]);
@@ -368,15 +428,15 @@ test("photo send keeps its real T3 attachment identity and never retries an unce
 
 test("attachment counts, total size and discard follow T3 pending-upload ownership", async (t) => {
   const f = fixture(t);
-  const calls = [];
+  const calls: Call[] = [];
   const photoDir = mkdtempSync(join(tmpdir(), "tot-discard-"));
   t.after(() => rmSync(photoDir, { recursive: true, force: true }));
-  const t3 = {
+  const t3 = testClient(t, f.store, {
     connection: () => f.store.get("connection"),
     async call(name, args) {
       calls.push({ name, args });
     },
-  };
+  });
   const ids = Array.from({ length: 9 }, (_, i) => `image-${i}`);
   for (const id of ids)
     f.store.set(`photo:${id}`, {
@@ -410,7 +470,9 @@ test("attachment counts, total size and discard follow T3 pending-upload ownersh
 
 test("prepared photo and caption become one persisted attached T3 message", async (t) => {
   const f = fixture(t);
-  let sent: { message: string; attachments: { id: unknown }[] } | null = null;
+  const delivery: { sent: { message: string; attachments: Record<string, unknown>[] } | null } = {
+    sent: null,
+  };
   f.store.set("photo:prepared-image", {
     id: "prepared-image",
     attachmentId: "t3-uploaded-image",
@@ -420,19 +482,29 @@ test("prepared photo and caption become one persisted attached T3 message", asyn
     uploadedAt: Date.now(),
     credentialId: "credential-one",
   });
-  const t3 = fakeT3(f.store, {
+  const t3 = fakeT3(t, f.store, {
     t3_thread_send_attachments: async (args) => {
-      sent = args;
+      assert.ok(
+        typeof args.message === "string" &&
+          Array.isArray(args.attachments) &&
+          args.attachments.every(isRecord),
+      );
+      delivery.sent = { message: args.message, attachments: args.attachments };
       return { runId: "image-run", messageId: "image-message", status: "running" };
     },
     t3_thread_read: async () => ({
-      thread: { projectId: "scratch-project", status: sent ? "completed" : "idle" },
-      recentRuns: sent ? [{ runId: "image-run", status: "completed" }] : [],
+      thread: { projectId: "scratch-project", status: delivery.sent ? "completed" : "idle" },
+      recentRuns: delivery.sent ? [{ runId: "image-run", status: "completed" }] : [],
       hasMore: false,
       nextPosition: null,
-      items: sent
+      items: delivery.sent
         ? [
-            { itemId: "image-message", runId: "image-run", createdBy: "user", text: sent.message },
+            {
+              itemId: "image-message",
+              runId: "image-run",
+              createdBy: "user",
+              text: delivery.sent.message,
+            },
             {
               itemId: "result",
               runId: "image-run",
@@ -451,8 +523,9 @@ test("prepared photo and caption become one persisted attached T3 message", asyn
   await settled(engine, id);
   assert.equal(engine.work(id).status, "completed");
   assert.equal(engine.work(id).message_id, "image-message");
-  assert.equal(sent.attachments[0].id, "t3-uploaded-image");
-  assert.match(sent.message, /Keep my caption: screenshot context/);
+  assert.ok(delivery.sent);
+  assert.equal(delivery.sent.attachments[0].id, "t3-uploaded-image");
+  assert.match(String(delivery.sent.message), /Keep my caption: screenshot context/);
   assert.deepEqual(f.store.get(`message-photos:${id}`), ["prepared-image"]);
   assert.equal(f.store.all("messages", "id=?", id)[0].text, "Keep my caption: screenshot context");
   await engine.submit("Keep my caption: screenshot context", id, ["prepared-image"]);
@@ -468,40 +541,46 @@ test("follow-ups reuse context after restart and launch with explicit options an
       id: "reasoningEffort",
       label: "Reasoning",
       type: "select",
-      options: [{ id: "low", isDefault: true }, { id: "high" }],
+      options: [
+        { id: "low", label: "low", isDefault: true },
+        { id: "high", label: "high" },
+      ],
     },
   ];
   f.store.set("selection", { ...selection, options: { reasoningEffort: "high" } });
   f.store.set("preferences", { hapstack: true, customInstructions: "Report concise evidence." });
-  const t3 = fakeT3(f.store);
+  const t3 = fakeT3(t, f.store);
   t3.discover = async () => d;
   t3.connection = () => f.store.get("connection");
   let engine = new Engine(f.store, t3);
   await engine.submit("First request.", "context-request-0001");
   await settled(engine, "context-request-0001");
   const launch = t3.calls.find((c) => c.name === "t3_thread_launch");
+  assert.ok(launch);
   assert.equal(launch.args.runtimeMode, "full-access");
+  assert.ok(isRecord(launch.args.modelSelection));
   assert.deepEqual(launch.args.modelSelection.options, [{ id: "reasoningEffort", value: "high" }]);
   assert.match(
-    t3.calls.find((c) => c.name === "t3_thread_send").args.message,
+    String(t3.calls.find((c) => c.name === "t3_thread_send")!.args.message),
     /Report concise evidence/,
   );
   const store = f.reopen();
+  t.mock.method(t3, "catalog", () => f.store.get("discovery"));
   engine = new Engine(store, t3);
   await engine.submit("Continue the discussion.", "context-request-0002");
   await settled(engine, "context-request-0002");
-  const followup = t3.calls.filter((c) => c.name === "t3_thread_send").at(-1).args.message;
+  const followup = t3.calls.filter((c) => c.name === "t3_thread_send").at(-1)!.args.message;
   assert.doesNotMatch(
-    followup,
+    String(followup),
     /Tot coordinator instructions|recentConversation|Hapstack .*included/,
   );
-  assert.match(followup, /Continue the discussion/);
+  assert.match(String(followup), /Continue the discussion/);
   assert.equal(t3.calls.filter((c) => c.name === "t3_thread_launch").length, 1);
   store.set("preferences", { hapstack: false, customInstructions: "Report concise evidence." });
   await engine.submit("Use the changed policy.", "context-request-0003");
   await settled(engine, "context-request-0003");
   assert.match(
-    t3.calls.filter((c) => c.name === "t3_thread_send").at(-1).args.message,
+    String(t3.calls.filter((c) => c.name === "t3_thread_send").at(-1)!.args.message),
     /Hapstack is disabled/,
   );
 });
@@ -517,7 +596,7 @@ test("agents inventory excludes coordinator and completed threads while retainin
     launch_state: "ready",
   });
   const data = await agents(
-    {
+    testClient(t, f.store, {
       async call(name: string, _args) {
         if (name === "t3_project_list") return { projects: [{ id: "p1", title: "One" }] };
         return {
@@ -541,7 +620,7 @@ test("agents inventory excludes coordinator and completed threads while retainin
           ],
         };
       },
-    },
+    }),
     f.store,
   );
   assert.equal(data.agents.length, 1);
@@ -565,7 +644,7 @@ test("agents inventory excludes coordinator and completed threads while retainin
 
 test("bounded assignment, model selection, durable result and workspace memory survive restart", async (t) => {
   const f = fixture(t);
-  const t3 = fakeT3(f.store);
+  const t3 = fakeT3(t, f.store);
   const e = new Engine(f.store, t3);
   const id = "assignment-00000001";
   await e.submit("Inspect the README without editing.", id);
@@ -573,12 +652,11 @@ test("bounded assignment, model selection, durable result and workspace memory s
   assert.equal(e.work(id).status, "completed");
   assert.equal(e.work(id).result, "README inspected.");
   assert.equal(f.store.all("knowledge")[0].project_id, WORKSPACE_ID);
-  assert.equal(t3.calls.find((c) => c.name === "t3_thread_launch").args.scratch, true);
-  assert.equal(t3.calls.find((c) => c.name === "t3_thread_launch").args.projectId, undefined);
-  assert.equal(
-    t3.calls.find((c) => c.name === "t3_thread_launch").args.modelSelection.model,
-    "real-model",
-  );
+  assert.equal(t3.calls.find((c) => c.name === "t3_thread_launch")!.args.scratch, true);
+  assert.equal(t3.calls.find((c) => c.name === "t3_thread_launch")!.args.projectId, undefined);
+  const launchedModel = t3.calls.find((c) => c.name === "t3_thread_launch")!.args.modelSelection;
+  assert.ok(isRecord(launchedModel));
+  assert.equal(launchedModel.model, "real-model");
   const s = f.reopen();
   const resumed = new Engine(s, t3);
   resumed.recover();
@@ -589,9 +667,10 @@ test("bounded assignment, model selection, durable result and workspace memory s
 
 test("lost send response reconciles durable message after process restart without resending", async (t) => {
   const f = fixture(t);
-  let prompt;
-  const broken = fakeT3(f.store, {
+  let prompt = "";
+  const broken = fakeT3(t, f.store, {
     t3_thread_send(args) {
+      assert.ok(typeof args.message === "string");
       prompt = args.message;
       throw new Error("Transport lost after acceptance");
     },
@@ -602,7 +681,7 @@ test("lost send response reconciles durable message after process restart withou
   await settled(first, id);
   assert.equal(first.work(id).status, "recovering");
   const store = f.reopen();
-  const recovered = fakeT3(store, {
+  const recovered = fakeT3(t, store, {
     t3_thread_read() {
       return {
         thread: { projectId: "scratch-project", status: "completed" },
@@ -631,7 +710,7 @@ test("lost send response reconciles durable message after process restart withou
 
 test("ambiguous launch is never blindly retried", async (t) => {
   const f = fixture(t);
-  const firstT3 = fakeT3(f.store, {
+  const firstT3 = fakeT3(t, f.store, {
     t3_thread_launch() {
       throw new Error("Lost launch response");
     },
@@ -640,7 +719,7 @@ test("ambiguous launch is never blindly retried", async (t) => {
   const id = "assignment-00000003";
   await first.submit("Inspect.", id);
   await settled(first, id);
-  const secondT3 = fakeT3(f.store, {
+  const secondT3 = fakeT3(t, f.store, {
     t3_thread_list() {
       return { threads: [], nextCursor: null };
     },
@@ -652,12 +731,12 @@ test("ambiguous launch is never blindly retried", async (t) => {
     secondT3.calls.some((c) => c.name === "t3_thread_launch"),
     false,
   );
-  assert.match(second.work(id).error, /will not launch a duplicate/);
+  assert.match(String(second.work(id).error), /will not launch a duplicate/);
 });
 
 test("Hapstack toggle affects future prompts and project histories stay scoped", (t) => {
   const f = fixture(t);
-  const e = new Engine(f.store, fakeT3(f.store));
+  const e = new Engine(f.store, fakeT3(t, f.store));
   f.store.put("messages", {
     id: "private",
     project_id: "other-project",
@@ -668,33 +747,40 @@ test("Hapstack toggle affects future prompts and project histories stay scoped",
   assert.match(e.prompt("id", discovery.projects[0], "Do work"), /included and enabled/);
   f.store.set("preferences", { hapstack: false });
   const prompt = e.prompt("id", discovery.projects[0], "Do work");
-  assert.match(prompt, /Hapstack is disabled/);
-  assert.doesNotMatch(prompt, /Unrelated private history/);
+  assert.match(String(prompt), /Hapstack is disabled/);
+  assert.doesNotMatch(String(prompt), /Unrelated private history/);
 });
 
 test("response preferences change standing context without reinjecting it every turn", (t) => {
   const f = fixture(t);
-  const e = new Engine(f.store, fakeT3(f.store));
-  const project = { id: WORKSPACE_ID };
-  const coordinator = { id: "coordinator", selection: "{}" };
+  const e = new Engine(f.store, fakeT3(t, f.store));
+  const project = { id: WORKSPACE_ID, title: "Workspace" };
+  const coordinator = {
+    id: "coordinator",
+    selection: "{}",
+    project_id: WORKSPACE_ID,
+    title: "Tot",
+    thread_id: null,
+    launch_state: "new",
+  };
   const first = e.preparePrompt("one", project, "Hello", discovery, coordinator);
-  assert.match(first.prompt, /Keep replies concise/);
+  assert.match(String(first.prompt), /Keep replies concise/);
   f.store.set("coordinator-context:coordinator", first.snapshot);
   assert.doesNotMatch(
-    e.preparePrompt("two", project, "Continue", discovery, coordinator).prompt,
+    String(e.preparePrompt("two", project, "Continue", discovery, coordinator).prompt),
     /Response preferences:/,
   );
   f.store.set("preferences", { detailedReplies: true, progressUpdates: false });
   const changed = e.preparePrompt("three", project, "Continue", discovery, coordinator);
-  assert.match(changed.prompt, /Give detailed replies/);
-  assert.match(changed.prompt, /Keep routine progress narration quiet/);
-  assert.doesNotMatch(changed.prompt, /"recentConversation":/);
+  assert.match(String(changed.prompt), /Give detailed replies/);
+  assert.match(String(changed.prompt), /Keep routine progress narration quiet/);
+  assert.doesNotMatch(String(changed.prompt), /"recentConversation":/);
   assert.notEqual(changed.snapshot.policy, first.snapshot.policy);
 });
 
 test("duplicate browser submit does not create another work record", async (t) => {
   const f = fixture(t);
-  const t3 = fakeT3(f.store);
+  const t3 = fakeT3(t, f.store);
   const e = new Engine(f.store, t3);
   const id = "assignment-00000004";
   await e.submit("Read README.", id);
@@ -706,7 +792,7 @@ test("duplicate browser submit does not create another work record", async (t) =
 
 test("T3 errors are failures, never successful results", async (t) => {
   const f = fixture(t);
-  const t3 = fakeT3(f.store, {
+  const t3 = fakeT3(t, f.store, {
     t3_thread_read() {
       return {
         thread: { projectId: "scratch-project" },
@@ -730,7 +816,7 @@ test("T3 errors are failures, never successful results", async (t) => {
   await e.submit("Inspect.", id);
   await settled(e, id);
   assert.equal(e.work(id).status, "failed");
-  assert.match(e.work(id).result, /Provider authentication failed/);
+  assert.match(String(e.work(id).result), /Provider authentication failed/);
 });
 
 test("MCP OAuth callback validates state and issuer before accepting any token", async (t) => {
@@ -762,15 +848,17 @@ test("external MCP initializes before tool calls and retains its negotiated HTTP
     expiresAt: Date.now() + 60000,
     environmentId: "env",
   });
-  const calls = [];
+  const calls: { payload: Record<string, unknown>; headers: Headers }[] = [];
   const t3 = new T3(f.store, {
     fetchImpl: async (url, options) => {
       if (String(url).includes(".well-known"))
         return new Response(
           JSON.stringify({ environmentId: "env", orchestrationProtocolVersion: 2 }),
         );
-      const payload = JSON.parse(options.body);
-      calls.push({ payload, headers: options.headers });
+      assert.ok(options && typeof options.body === "string");
+      const payload: unknown = JSON.parse(options.body);
+      assert.ok(isRecord(payload));
+      calls.push({ payload, headers: new Headers(options.headers) });
       return new Response(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -788,7 +876,7 @@ test("external MCP initializes before tool calls and retains its negotiated HTTP
   assert.equal(calls[0].payload.method, "initialize");
   assert.equal(calls[1].payload.method, "notifications/initialized");
   assert.equal(calls[2].payload.method, "tools/call");
-  assert.equal(calls[2].headers["mcp-session-id"], "session-one");
+  assert.equal(calls[2].headers.get("mcp-session-id"), "session-one");
   assert.equal(
     validateEndpoint("https://example.test", "https://example.test"),
     "https://example.test",
@@ -804,7 +892,7 @@ test("a T3 restart reopens the MCP session with the same authorization", async (
     expiresAt: Date.now() + 60000,
     environmentId: "env",
   });
-  const calls = [];
+  const calls: { method: unknown; session: string | null }[] = [];
   let ready = false;
   const t3 = new T3(f.store, {
     fetchImpl: async (url, options) => {
@@ -812,8 +900,13 @@ test("a T3 restart reopens the MCP session with the same authorization", async (
         return new Response(
           JSON.stringify({ environmentId: "env", orchestrationProtocolVersion: 2 }),
         );
-      const payload = JSON.parse(options.body);
-      calls.push({ method: payload.method, session: options.headers["mcp-session-id"] ?? null });
+      assert.ok(options && typeof options.body === "string");
+      const payload: unknown = JSON.parse(options.body);
+      assert.ok(isRecord(payload));
+      calls.push({
+        method: payload.method,
+        session: new Headers(options.headers).get("mcp-session-id"),
+      });
       if (payload.method === "notifications/initialized")
         return new Response(null, { status: 202 });
       if (!ready && payload.method !== "initialize")
@@ -834,7 +927,7 @@ test("a T3 restart reopens the MCP session with the same authorization", async (
   });
   t3.credentialId = "own-credential";
   t3.sessionId = "session-old";
-  t3.initializing = Promise.resolve();
+  t3.initializing = Promise.resolve({});
   t3.verifiedAt = Date.now();
   assert.deepEqual(await t3.call("t3_pending_request_list", { threadId: "thread" }), { ok: true });
   assert.deepEqual(
@@ -862,20 +955,20 @@ test("model-only setup includes all authorized projects and keeps project memory
     text: "Private unavailable project history",
     created_at: new Date().toISOString(),
   });
-  const e = new Engine(f.store, fakeT3(f.store));
+  const e = new Engine(f.store, fakeT3(t, f.store));
   const id = "workspace-request-0001";
   await e.submit("Plan the next step for Project two.", id);
   await settled(e, id);
   assert.equal(e.work(id).project_id, WORKSPACE_ID);
-  assert.match(e.work(id).prompt, /projects\/one/);
-  assert.match(e.work(id).prompt, /projects\/two/);
-  assert.match(e.work(id).prompt, /Project two uses its own release rules/);
-  assert.doesNotMatch(e.work(id).prompt, /Private unavailable project history/);
+  assert.match(String(e.work(id).prompt), /projects\/one/);
+  assert.match(String(e.work(id).prompt), /projects\/two/);
+  assert.match(String(e.work(id).prompt), /Project two uses its own release rules/);
+  assert.doesNotMatch(String(e.work(id).prompt), /Private unavailable project history/);
 });
 
 test("workspace results persist project facts only for authorized project IDs", async (t) => {
   const f = fixture(t);
-  const t3 = fakeT3(f.store, {
+  const t3 = fakeT3(t, f.store, {
     t3_thread_send() {
       return { runId: "run-one", messageId: "m", status: "completed" };
     },
