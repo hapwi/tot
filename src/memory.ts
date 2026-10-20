@@ -5,7 +5,7 @@ import type { Store } from './store.ts';
 export { exportPersonalMemory };
 
 // Durable history retrieval is independent of a finite provider context window.
-export function readMemory(store: Store       , { projectId = WORKSPACE_ID, query = '', before, limit = 20 } = {}) {
+export function readMemory(store: Store       , { projectId = WORKSPACE_ID, query = '', before, limit = 20 }: {projectId?: string; query?: string; before?: string; limit?: number} = {}) {
   const authorized = new Set(store.get('discovery')?.projects?.map((p) => p.id) ?? []);
   if (projectId !== WORKSPACE_ID && !authorized.has(projectId)) throw new Error('This project is not in the authorized T3 inventory.');
   const scopes = projectId === WORKSPACE_ID ? [WORKSPACE_ID, ...authorized] : [projectId];

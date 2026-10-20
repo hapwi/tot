@@ -127,7 +127,7 @@ export class TaskLifecycle {
     if (environmentId !== this.t3.connection()?.environmentId || this.store.get('pending-input-records', []).some((input) => ['pending', 'unverified'].includes(input.status) && workers.some((worker) => worker.environmentId === input.environmentId && worker.threadId === input.threadId))) throw new Error('The connection or pending decisions changed.');
     return checked;
   }
-  async command(input, authority = { kind: 'host-user' }) {
+  async command(input, authority: {kind?: string; workId?: string; source?: unknown; evidence?: string} = { kind: 'host-user' }) {
     const { store } = this;
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestId ?? '') || typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 3000) throw new Error('Provide a stable request id and bounded evidence explaining this lifecycle change.');
     const fingerprint = hash([input, authority]), key = `task-lifecycle-command:${input.requestId}` as const, prior = store.get(key);

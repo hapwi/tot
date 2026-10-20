@@ -1,59 +1,91 @@
-import type { ChatProviderSession } from '../shared/settings.ts';
-import { taskReference } from '../autonomous-coordination.ts';
-import { requestWorkflow } from '../hapstack-context.ts';
-import { version } from '../version.ts';
-import { writeSessionInstructions } from './session-instructions.ts';
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile, realpath, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { localProviderDirectory } from '../provider/host-source.ts';
-import { ProviderCoordinator, coordinatorTools } from '../provider/coordinator.ts';
-import { providerInstructions } from '../provider/instructions.ts';
-import { pendingPhotos } from '../photos.ts';
-import { normalizeReplyTarget, replyReference } from '../replies.ts';
-import { finishQueuedWork } from '../queue.ts';
-import { factEnvelope } from '../personal-memory.ts';
-import { rememberMedia } from '../artifacts.ts';
-import { T3ChatClient } from './t3-client.ts';
-import { stopRun } from '../run-stop.ts';
-import { publicChatActivity } from './activity.ts';
-import { LiveThread } from './live.ts';
-import { WorkerMcp } from './worker-mcp.ts';
-import { NativeMcp, isNativeUiTool } from './native-mcp.ts';
-import { stopOrderedWork } from '../ordered-work.ts';
-import { acknowledgeTaskReports } from '../task-reports.ts';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Store } from '../store.ts';
+import type { WorkRow } from "../shared/records.ts";
+import { CoordinatorBase } from "../provider/coordinator-base.ts";
+import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { ChatProviderSession } from "../shared/settings.ts";
+import { taskReference } from "../autonomous-coordination.ts";
+import { requestWorkflow } from "../hapstack-context.ts";
+import { version } from "../version.ts";
+import { writeSessionInstructions } from "./session-instructions.ts";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFile, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { localProviderDirectory } from "../provider/host-source.ts";
+import { coordinatorTools } from "../provider/coordinator.ts";
+import { providerInstructions } from "../provider/instructions.ts";
+import { pendingPhotos } from "../photos.ts";
+import { normalizeReplyTarget, replyReference } from "../replies.ts";
+import { finishQueuedWork } from "../queue.ts";
+import { factEnvelope } from "../personal-memory.ts";
+import { rememberMedia } from "../artifacts.ts";
+import { T3ChatClient } from "./t3-client.ts";
+import { stopRun } from "../run-stop.ts";
+import { publicChatActivity } from "./activity.ts";
+import { LiveThread } from "./live.ts";
+import { WorkerMcp } from "./worker-mcp.ts";
+import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
+import { stopOrderedWork } from "../ordered-work.ts";
+import { acknowledgeTaskReports } from "../task-reports.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Store } from "../store.ts";
 
 const now = () => new Date().toISOString();
-const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const terminal = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
-const notificationModeError = 'Notifications must be server- or provider-created queued messages.';
-const actor = { createdBy: 'user', creationSource: 'web' };
+const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
+const notificationModeError = "Notifications must be server- or provider-created queued messages.";
+const actor = { createdBy: "user", creationSource: "web" };
 
-export class T3ChatCoordinator extends ProviderCoordinator {
+export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
+  discovery: Promise<{
+    environmentId?: string;
+    checkedAt: string;
+    providers: ChatMethods["server.getConfig"]["output"]["providers"];
+    sourceError: string | null;
+    hostSetupNotice: string | null;
+  }> | null = null;
   rpc;
   live;
   workerMcp;
   instructionUnsubscribe;
   nativeMcp;
 
-  constructor(store: Store       , worker, directory: string        , origin: string        , notify) {
+  constructor(store: Store, worker, directory: string, origin: string, notify) {
     super(store, worker, directory, origin, notify);
     this.rpc = new T3ChatClient(store);
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
-    this.instructionUnsubscribe = store.subscribe((table: string        , key: string        ) => {
-      if (table !== 'settings' || !['preferences', 'hapstack-effective'].includes(key) || !this.active() || this.session()?.state !== 'idle') return;
-      queueMicrotask(() => { if (!this.closed && this.session()?.state === 'idle') void this.refreshInstructions().catch((error) => { store.set('chat-instruction-error', error.message); this.notify(['connection']); }); });
+    this.instructionUnsubscribe = store.subscribe((table: string, key: string) => {
+      if (
+        table !== "settings" ||
+        !["preferences", "hapstack-effective"].includes(key) ||
+        !this.active() ||
+        this.session()?.state !== "idle"
+      )
+        return;
+      queueMicrotask(() => {
+        if (!this.closed && this.session()?.state === "idle")
+          void this.refreshInstructions().catch((error) => {
+            store.set("chat-instruction-error", error.message);
+            this.notify(["connection"]);
+          });
+      });
     });
     this.nativeMcp = new NativeMcp(this);
   }
-  active() { return this.store.get('coordinator-backend') === 'tot-t3'; }
-  owns(work) { return this.store.get(`work-source:${work?.id}`)?.backend === 'tot-t3'; }
-  session(id: string | null | undefined = this.store.get('chat-current-session')) { return id ? this.store.get(`chat-session:${id}`) : null; }
-  saveSession(session: ChatProviderSession) { this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() }); }
-  configuration() { return this.store.get('chat-config'); }
+  active() {
+    return this.store.get("coordinator-backend") === "tot-t3";
+  }
+  owns(work) {
+    return this.store.get(`work-source:${work?.id}`)?.backend === "tot-t3";
+  }
+  session(id: string | null | undefined = this.store.get("chat-current-session")) {
+    return id ? this.store.get(`chat-session:${id}`) : null;
+  }
+  saveSession(session: ChatProviderSession) {
+    this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() });
+  }
+  configuration() {
+    return this.store.get("chat-config");
+  }
   async discover() {
     if (this.discovery) return this.discovery;
     this.discovery = (async () => {
@@ -64,124 +96,351 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       // and native settings mutation, rather than asking for another Tot setup.
       // Provider logins stay in their existing CLI homes; redacted secrets cannot
       // be transferred through this public interface.
-      if (this.stream?.view().authenticated) try {
-        const source = await this.stream.providerConfig();
-        const directory = await localProviderDirectory(source, this.worker.connection());
-        if (!directory) hostSetupNotice = 'T3 provider execution settings belong to a separate or unverified host. Configure and authenticate Tot Chat providers once on the Tot Linux host. The remote T3 API does not provision this runtime or export provider credentials. All authorized clients share the host setup.';
-        const supported = new Set(config.providers.map((provider) => provider.driver));
-        const unavailable = [];
-        for (const [instanceId, instance] of Object.entries(source.settings?.providerInstances ?? {})) {
-          if (!directory) continue;
-          if (!supported.has(instance.driver)) { if (instance.enabled !== false) unavailable.push(instanceId); continue; }
-          const redacted = (value: unknown)          => value && typeof value === 'object' && Object.entries(value).some(([key, item]) => (/redacted$/i.test(key) && item === true) || redacted(item));
-          if (redacted(instance)) { if (instance.enabled !== false) unavailable.push(instanceId); continue; }
-          if (JSON.stringify(config.settings?.providerInstances?.[instanceId]) === JSON.stringify(instance)) continue;
-          const session = this.session();
-          // Provider settings affect the running native session: defer changes to
-          // its idle boundary, without switching its selected model or effort.
-          if (session && (session.activeInputId || session.activeRunId || session.state !== 'idle') || this.blockingPending().length) continue;
-          await this.rpc.request('server.updateSettings', { patch: {}, providerInstanceMutation: { operation: 'upsert', instanceId, instance } }, { mutation: true });
+      if (this.stream?.view().authenticated)
+        try {
+          const source = await this.stream.providerConfig();
+          const directory = await localProviderDirectory(source, this.worker.connection());
+          if (!directory)
+            hostSetupNotice =
+              "T3 provider execution settings belong to a separate or unverified host. Configure and authenticate Tot Chat providers once on the Tot Linux host. The remote T3 API does not provision this runtime or export provider credentials. All authorized clients share the host setup.";
+          const supported = new Set(config.providers.map((provider) => provider.driver));
+          const unavailable = [];
+          for (const [instanceId, instance] of Object.entries(
+            source.settings?.providerInstances ?? {},
+          )) {
+            if (!directory) continue;
+            if (!supported.has(instance.driver)) {
+              if (instance.enabled !== false) unavailable.push(instanceId);
+              continue;
+            }
+            const redacted = (value: unknown) =>
+              value &&
+              typeof value === "object" &&
+              Object.entries(value).some(
+                ([key, item]) => (/redacted$/i.test(key) && item === true) || redacted(item),
+              );
+            if (redacted(instance)) {
+              if (instance.enabled !== false) unavailable.push(instanceId);
+              continue;
+            }
+            if (
+              JSON.stringify(config.settings?.providerInstances?.[instanceId]) ===
+              JSON.stringify(instance)
+            )
+              continue;
+            const session = this.session();
+            // Provider settings affect the running native session: defer changes to
+            // its idle boundary, without switching its selected model or effort.
+            if (
+              (session &&
+                (session.activeInputId || session.activeRunId || session.state !== "idle")) ||
+              this.blockingPending().length
+            )
+              continue;
+            await this.rpc.request(
+              "server.updateSettings",
+              {
+                patch: {},
+                providerInstanceMutation: { operation: "upsert", instanceId, instance },
+              },
+              { mutation: true },
+            );
+          }
+          config = await this.rpc.config();
+          let credentialsDirectory = null;
+          // A same-host T3 source can share its native persistent provider-account
+          // binding. Verify the public environment identity on disk, never copy keys
+          // or share the server's own OAuth/session authorization store.
+          if (directory)
+            try {
+              credentialsDirectory = await realpath(join(directory, "secrets"));
+            } catch (error) {
+              if (error.code !== "ENOENT") throw error;
+            }
+          this.store.set("chat-provider-source", {
+            environmentId: source.environment.environmentId,
+            checkedAt: now(),
+            local: Boolean(directory),
+            unavailable,
+            credentialsDirectory,
+          });
+          if (unavailable.length)
+            hostSetupNotice = `Configure these providers once on the Tot host: ${unavailable.join(", ")}. Their driver or redacted credentials cannot be imported from T3. All authorized clients share the host setup.`;
+        } catch (error) {
+          // The worker connection must not disable Tot's already configured chat.
+          // Return the actual native catalog and surface the source refresh failure.
+          sourceError = `Could not refresh T3 provider settings: ${error.message}`;
         }
-        config = await this.rpc.config();
-        let credentialsDirectory = null;
-        // A same-host T3 source can share its native persistent provider-account
-        // binding. Verify the public environment identity on disk, never copy keys
-        // or share the server's own OAuth/session authorization store.
-        if (directory) try {
-          credentialsDirectory = await realpath(join(directory, 'secrets'));
-        } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        this.store.set('chat-provider-source', { environmentId: source.environment.environmentId, checkedAt: now(), local: Boolean(directory), unavailable, credentialsDirectory });
-        if (unavailable.length) hostSetupNotice = `Configure these providers once on the Tot host: ${unavailable.join(', ')}. Their driver or redacted credentials cannot be imported from T3. All authorized clients share the host setup.`;
-      } catch (error) {
-        // The worker connection must not disable Tot's already configured chat.
-        // Return the actual native catalog and surface the source refresh failure.
-        sourceError = `Could not refresh T3 provider settings: ${error.message}`;
-      }
-      const catalog = { environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers: config.providers, sourceError, hostSetupNotice };
-      this.store.set('chat-catalog', catalog); this.notify(['connection']); return catalog;
-    })().finally(() => { this.discovery = null; });
+      const catalog = {
+        environmentId: this.rpc.runtime().environmentId,
+        checkedAt: now(),
+        providers: config.providers,
+        sourceError,
+        hostSetupNotice,
+      };
+      this.store.set("chat-catalog", catalog);
+      this.notify(["connection"]);
+      return catalog;
+    })().finally(() => {
+      this.discovery = null;
+    });
     return this.discovery;
   }
   async select(input) {
     const session = this.session();
-    if (session && (session.activeInputId || session.state !== 'idle') || this.blockingPending().length) throw new Error('Finish the current Tot Chat turn and decisions before changing its model.');
+    if (
+      (session && (session.activeInputId || session.state !== "idle")) ||
+      this.blockingPending().length
+    )
+      throw new Error("Finish the current Tot Chat turn and decisions before changing its model.");
     const catalog = await this.discover();
     const provider = catalog.providers.find((provider) => provider.instanceId === input.providerId);
     const model = provider?.models.find((model) => model.slug === input.modelId);
-    if (!provider?.enabled || !model) throw new Error('Choose the exact provider and model from Tot Chat’s own T3 catalog.');
+    if (!provider?.enabled || !model)
+      throw new Error("Choose the exact provider and model from Tot Chat’s own T3 catalog.");
     const descriptors = model.capabilities?.optionDescriptors ?? [];
-    const options = Object.entries(input.options ?? Object.fromEntries(descriptors.filter((option: { type: string; currentValue: undefined; })                                             => option.type === 'boolean' ? typeof option.currentValue === 'boolean' : option.currentValue !== undefined).map((option) => [option.id, option.currentValue]))).map(([id, value]) => {
-      const descriptor = descriptors.find((option: { id: string; })                  => option.id === id);
-      if (!descriptor || (descriptor.type === 'boolean' ? typeof value !== 'boolean' : !descriptor.options?.some((option: { id: unknown; })                   => option.id === value))) throw new Error('Choose an option from the exact Tot Chat model catalog.');
+    const options = Object.entries(
+      input.options ??
+        Object.fromEntries(
+          descriptors
+            .filter((option: { type: string; currentValue: undefined }) =>
+              option.type === "boolean"
+                ? typeof option.currentValue === "boolean"
+                : option.currentValue !== undefined,
+            )
+            .map((option) => [option.id, option.currentValue]),
+        ),
+    ).map(([id, value]) => {
+      const descriptor = descriptors.find((option: { id: string }) => option.id === id);
+      if (
+        !descriptor ||
+        (descriptor.type === "boolean"
+          ? typeof value !== "boolean"
+          : !descriptor.options?.some((option: { id: unknown }) => option.id === value))
+      )
+        throw new Error("Choose an option from the exact Tot Chat model catalog.");
       return { id, value };
     });
-    const runtimeMode = input.runtimeMode ?? session?.selection.runtimeMode ?? this.store.get('chat-selection')?.runtimeMode;
-    if (!['approval-required', 'auto-accept-edits', 'auto', 'full-access'].includes(runtimeMode)) throw new Error('Choose the intended Tot Chat access policy explicitly.');
-    const rank = (value: string)         => ['approval-required', 'auto-accept-edits', 'auto', 'full-access'].indexOf(value);
-    const ceiling = this.store.get('chat-access-ceiling', 'approval-required');
-    if (!(provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'auto', 'full-access']).includes(runtimeMode) || rank(runtimeMode) > rank(ceiling)) throw new Error('This access exceeds the explicitly authorized Tot Chat ceiling.');
-    const selection = { providerId: provider.instanceId, modelId: model.slug, modelTitle: model.name ?? model.label ?? model.slug, options: Object.fromEntries(options.map(option => [option.id, option.value])), runtimeMode, environmentId: catalog.environmentId };
+    const runtimeMode =
+      input.runtimeMode ??
+      session?.selection.runtimeMode ??
+      this.store.get("chat-selection")?.runtimeMode;
+    if (!["approval-required", "auto-accept-edits", "auto", "full-access"].includes(runtimeMode))
+      throw new Error("Choose the intended Tot Chat access policy explicitly.");
+    const rank = (value: string) =>
+      ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
+    const ceiling = this.store.get("chat-access-ceiling", "approval-required");
+    if (
+      !(
+        provider.supportedRuntimeModes?.length
+          ? provider.supportedRuntimeModes
+          : ["approval-required", "auto-accept-edits", "auto", "full-access"]
+      ).includes(runtimeMode) ||
+      rank(runtimeMode) > rank(ceiling)
+    )
+      throw new Error("This access exceeds the explicitly authorized Tot Chat ceiling.");
+    const selection = {
+      providerId: provider.instanceId,
+      modelId: model.slug,
+      modelTitle: model.name ?? model.label ?? model.slug,
+      options: Object.fromEntries(options.map((option) => [option.id, option.value])),
+      runtimeMode,
+      environmentId: catalog.environmentId,
+    };
     if (session?.threadId) {
-      await this.command({ type: 'thread.model-selection.set', commandId: randomUUID(), threadId: session.threadId, modelSelection: this.modelSelection(selection) });
-      if (runtimeMode !== session.selection.runtimeMode) await this.command({ type: 'thread.runtime-mode.set', commandId: randomUUID(), threadId: session.threadId, runtimeMode });
+      await this.command({
+        type: "thread.model-selection.set",
+        commandId: randomUUID(),
+        threadId: session.threadId,
+        modelSelection: this.modelSelection(selection),
+      });
+      if (runtimeMode !== session.selection.runtimeMode)
+        await this.command({
+          type: "thread.runtime-mode.set",
+          commandId: randomUUID(),
+          threadId: session.threadId,
+          runtimeMode,
+        });
       this.saveSession({ ...session, selection });
     }
-    this.store.set('chat-selection', selection); this.notify(['connection']); return selection;
+    this.store.set("chat-selection", selection);
+    this.notify(["connection"]);
+    return selection;
   }
   composerCatalog() {
-    const catalog = this.store.get('chat-catalog');
+    const catalog = this.store.get("chat-catalog");
     if (!catalog) return null;
-    return { environmentId: catalog.environmentId, checkedAt: catalog.checkedAt, runtimeMode: this.store.get('chat-access-ceiling', 'full-access'), projects: [], providers: catalog.providers.map((provider) => ({
-      providerInstanceId: provider.instanceId, driverKind: provider.driver, displayName: provider.displayName ?? provider.instanceId,
-      canRunChildTask: Boolean(provider.enabled && provider.installed), runtimeModes: provider.supportedRuntimeModes?.length ? provider.supportedRuntimeModes : ['approval-required', 'auto-accept-edits', 'auto', 'full-access'],
-      models: provider.models.map((model) => ({ id: model.slug, label: model.name ?? model.label ?? model.slug, options: (model.capabilities?.optionDescriptors ?? []).map((option) => ({ ...option, currentValue: option.currentValue, options: option.options?.map((choice) => ({ ...choice, isDefault: choice.id === option.currentValue })) })) }))
-    })) };
+    return {
+      environmentId: catalog.environmentId,
+      checkedAt: catalog.checkedAt,
+      runtimeMode: this.store.get("chat-access-ceiling", "full-access"),
+      projects: [],
+      providers: catalog.providers.map((provider) => ({
+        providerInstanceId: provider.instanceId,
+        driverKind: provider.driver,
+        displayName: provider.displayName ?? provider.instanceId,
+        canRunChildTask: Boolean(provider.enabled && provider.installed),
+        runtimeModes: provider.supportedRuntimeModes?.length
+          ? provider.supportedRuntimeModes
+          : ["approval-required", "auto-accept-edits", "auto", "full-access"],
+        models: provider.models.map((model) => ({
+          id: model.slug,
+          label: model.name ?? model.label ?? model.slug,
+          options: (model.capabilities?.optionDescriptors ?? []).map((option) => ({
+            ...option,
+            currentValue: option.currentValue,
+            options: option.options?.map((choice) => ({
+              ...choice,
+              isDefault: choice.id === option.currentValue,
+            })),
+          })),
+        })),
+      })),
+    };
   }
-  modelSelection(selection) { return { instanceId: selection.providerId, model: selection.modelId, options: Object.entries(selection.options ?? {}).map(([id, value]) => ({ id, value })) }; }
-  command(command) { return this.rpc.request('orchestration.dispatchCommand', command, { mutation: true }); }
+  modelSelection(selection) {
+    return {
+      instanceId: selection.providerId,
+      model: selection.modelId,
+      options: Object.entries(selection.options ?? {}).map(([id, value]) => ({ id, value })),
+    };
+  }
+  command(command) {
+    return this.rpc.request("orchestration.dispatchCommand", command, { mutation: true });
+  }
   refreshInstructions() {
     if (this.instructionRefresh) return this.instructionRefresh;
     this.instructionRefresh = (async () => {
-      const session = this.session(), policy = providerInstructions(this.store), runtime = this.rpc.runtime();
+      const session = this.session(),
+        policy = providerInstructions(this.store),
+        runtime = this.rpc.runtime();
       if (!session || session.instructionHash === policy.hash) return;
-      if (session.activeInputId || session.state !== 'idle' || this.blockingPending().length) throw new Error('Tot Chat identity refresh waits for an idle conversation boundary.');
+      if (session.activeInputId || session.state !== "idle" || this.blockingPending().length)
+        throw new Error("Tot Chat identity refresh waits for an idle conversation boundary.");
       await writeSessionInstructions(runtime, policy);
       // Native intake can arrive while files are written: retain its live state.
-      this.saveSession({ ...this.session(session.id), instructionHash: policy.hash, instructionVersion: policy.version, workflow: policy.workflow });
-      this.store.set('chat-instruction-error', null);
-    })().finally(() => { this.instructionRefresh = null; });
+      this.saveSession({
+        ...this.session(session.id),
+        instructionHash: policy.hash,
+        instructionVersion: policy.version,
+        workflow: policy.workflow,
+      });
+      this.store.set("chat-instruction-error", null);
+    })().finally(() => {
+      this.instructionRefresh = null;
+    });
     return this.instructionRefresh;
   }
-  async submit(text: string        , id: string        , photos = [], replyInput = null) {
-    if (typeof text !== 'string' || (!text.trim() && !photos.length) || text.length > 30000 || !/^[a-zA-Z0-9-]{16,80}$/.test(id ?? '')) throw new Error('A bounded user message and stable message ID are required.');
-    const session = this.session(), replyTarget = normalizeReplyTarget(replyInput);
-    if (!session || !this.active()) throw new Error('Complete Tot Chat’s acknowledged backend migration first.');
+  async submit(text: string, id: string, photos = [], replyInput = null) {
+    if (
+      typeof text !== "string" ||
+      (!text.trim() && !photos.length) ||
+      text.length > 30000 ||
+      !/^[a-zA-Z0-9-]{16,80}$/.test(id ?? "")
+    )
+      throw new Error("A bounded user message and stable message ID are required.");
+    const session = this.session(),
+      replyTarget = normalizeReplyTarget(replyInput);
+    if (!session || !this.active())
+      throw new Error("Complete Tot Chat’s acknowledged backend migration first.");
     const previous = this.work(id);
     if (previous) {
-      if (!this.owns(previous) || previous.request !== text || hash(this.store.get(`message-photos:${id}`, [])) !== hash(photos) || hash(this.store.get(`message-reply-target:${id}`)) !== hash(replyTarget)) throw new Error('This message ID belongs to different saved input.');
+      if (
+        !this.owns(previous) ||
+        previous.request !== text ||
+        hash(this.store.get(`message-photos:${id}`, [])) !== hash(photos) ||
+        hash(this.store.get(`message-reply-target:${id}`)) !== hash(replyTarget)
+      )
+        throw new Error("This message ID belongs to different saved input.");
       return previous;
     }
-    if (this.store.get(`chat-steer:${id}`) || this.store.all('messages', 'id=?', id).length) throw new Error('This message already has a saved delivery identity. Reconcile its receipt instead of sending it again.');
-    if (!this.synchronized || session.nativeChildGate || ['unverified', 'sending'].includes(session.state)) throw new Error('Tot Chat is reconnecting or starting its turn. Your draft is retained; it has not been queued.');
-    if (this.blockingPending().length) throw new Error('Answer Tot’s pending question or permission request before sending another message. Your draft is retained.');
-    const activeInput = session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
+    if (this.store.get(`chat-steer:${id}`) || this.store.all("messages", "id=?", id).length)
+      throw new Error(
+        "This message already has a saved delivery identity. Reconcile its receipt instead of sending it again.",
+      );
+    if (
+      !this.synchronized ||
+      session.nativeChildGate ||
+      ["unverified", "sending"].includes(session.state)
+    )
+      throw new Error(
+        "Tot Chat is reconnecting or starting its turn. Your draft is retained; it has not been queued.",
+      );
+    if (this.blockingPending().length)
+      throw new Error(
+        "Answer Tot’s pending question or permission request before sending another message. Your draft is retained.",
+      );
+    const activeInput =
+      session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
     const steering = session.activeRunId && activeInput;
-    if (steering && (session.state !== 'running' || this.store.get(`stop:${activeInput.workId}`) || this.store.get(`stopped-run:${session.activeRunId}`))) throw new Error('The current Tot turn is stopped or cannot accept steering. Your draft is retained.');
+    if (
+      steering &&
+      (session.state !== "running" ||
+        this.store.get(`stop:${activeInput.workId}`) ||
+        this.store.get(`stopped-run:${session.activeRunId}`))
+    )
+      throw new Error(
+        "The current Tot turn is stopped or cannot accept steering. Your draft is retained.",
+      );
     const attachments = pendingPhotos(this.store, photos, this.worker, session.id);
     const reply = replyReference(this.store, this.worker, this.worker.catalog(), replyTarget);
-    const work = { id, project_id: '__workspace__', coordinator_id: `tot-t3:${session.id}`, request: text, prompt: '', status: 'sending', thread_id: session.threadId, run_id: null, message_id: id, credential_id: null, result: null, error: null, activity: '[]', created_at: now(), updated_at: now() };
+    const work = {
+      id,
+      project_id: "__workspace__",
+      coordinator_id: `tot-t3:${session.id}`,
+      request: text,
+      prompt: "",
+      status: "sending",
+      thread_id: session.threadId,
+      run_id: null,
+      message_id: id,
+      credential_id: null,
+      result: null,
+      error: null,
+      activity: "[]",
+      created_at: now(),
+      updated_at: now(),
+    };
     this.store.transaction(() => {
-      this.store.put('coordinators', { id: work.coordinator_id, project_id: '__workspace__', title: `${providerInstructions(this.store).name}, your Tot Bot`, thread_id: session.threadId, selection: JSON.stringify(session.selection), launch_state: 'tot-chat-owned' });
-      this.store.put('work', work);
-      this.store.set(`work-source:${id}`, { backend: 'tot-t3', sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId });
+      this.store.put("coordinators", {
+        id: work.coordinator_id,
+        project_id: "__workspace__",
+        title: `${providerInstructions(this.store).name}, your Tot Bot`,
+        thread_id: session.threadId,
+        selection: JSON.stringify(session.selection),
+        launch_state: "tot-chat-owned",
+      });
+      this.store.put("work", work);
+      this.store.set(`work-source:${id}`, {
+        backend: "tot-t3",
+        sessionId: session.id,
+        epoch: session.epoch,
+        environmentId: session.environmentId,
+        threadId: session.threadId,
+      });
       this.store.set(`work-environment:${id}`, session.environmentId);
       this.store.set(`coordinator-environment:${work.coordinator_id}`, session.environmentId);
-      this.store.set(`work-worker-environment:${id}`, this.worker.connection()?.environmentId ?? null);
-      this.store.put('messages', { id, project_id: '__workspace__', role: 'user', text, work_id: id, created_at: work.created_at });
-      this.store.set(`message-reply-target:${id}`, replyTarget); this.store.set(`message-photos:${id}`, photos);
-      for (const photo of attachments) this.store.set(`photo:${photo.id}`, { ...photo, claimed: id });
+      this.store.set(
+        `work-worker-environment:${id}`,
+        this.worker.connection()?.environmentId ?? null,
+      );
+      this.store.put("messages", {
+        id,
+        project_id: "__workspace__",
+        role: "user",
+        text,
+        work_id: id,
+        created_at: work.created_at,
+      });
+      this.store.set(`message-reply-target:${id}`, replyTarget);
+      this.store.set(`message-photos:${id}`, photos);
+      for (const photo of attachments)
+        this.store.set(`photo:${photo.id}`, { ...photo, claimed: id });
       if (reply) this.store.set(`message-reply:${id}`, reply.messageId);
-      this.store.set(`chat-intake:${id}`, { delivery: steering ? 'steer' : 'start', createdAt: work.created_at });
+      this.store.set(`chat-intake:${id}`, {
+        delivery: steering ? "steer" : "start",
+        createdAt: work.created_at,
+      });
     });
     if (steering) {
       await this.sendSteering(work, session.activeRunId);
@@ -189,13 +448,28 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     }
     // A genuine new message after a confirmed stop starts a new turn. It does
     // not resume the stopped run or replay older held messages.
-    if (session.state === 'waiting' && !session.activeInputId && !session.activeRunId) this.saveSession({ ...session, state: 'idle' });
+    if (session.state === "waiting" && !session.activeInputId && !session.activeRunId)
+      this.saveSession({ ...session, state: "idle" });
     await this.dispatch(work);
-    this.notify(); return this.work(id);
+    this.notify();
+    return this.work(id);
   }
   async sendSteering(work, targetRunId) {
-    const session = this.session(), commandId = `tot-chat:${work.id}`;
-    const input = { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: work.id, commandId, kind: 'user', delivery: 'steer', targetRunId, phase: 'preparing', createdAt: now() };
+    const session = this.session(),
+      commandId = `tot-chat:${work.id}`;
+    const input = {
+      backend: "tot-t3",
+      id: work.id,
+      workId: work.id,
+      sessionId: session.id,
+      messageId: work.id,
+      commandId,
+      kind: "user",
+      delivery: "steer",
+      targetRunId,
+      phase: "preparing",
+      createdAt: now(),
+    };
     this.store.set(`provider-input:${work.id}`, input);
     this.store.set(`chat-message-work:${session.id}:${work.id}`, work.id);
     this.store.set(`chat-message-input:${session.id}:${work.id}`, work.id);
@@ -204,23 +478,46 @@ export class T3ChatCoordinator extends ProviderCoordinator {
       const attachments = [];
       for (const photoId of this.store.get(`message-photos:${work.id}`, [])) {
         const photo = this.store.get(`photo:${photoId}`);
-        if (photo?.claimed !== work.id) throw new Error('The saved attachment binding changed.');
+        if (photo?.claimed !== work.id) throw new Error("The saved attachment binding changed.");
         attachments.push(await this.rpc.upload(photo, session.id));
       }
-      if (this.store.get(`stopped-run:${targetRunId}`) || this.store.get(`stop:${work.id}`) || this.blockingPending().length) throw new Error('The target turn stopped or needs a decision. This message was not sent.');
-      this.store.set(`provider-input:${work.id}`, { ...input, phase: 'dispatching' });
+      if (
+        this.store.get(`stopped-run:${targetRunId}`) ||
+        this.store.get(`stop:${work.id}`) ||
+        this.blockingPending().length
+      )
+        throw new Error("The target turn stopped or needs a decision. This message was not sent.");
+      this.store.set(`provider-input:${work.id}`, { ...input, phase: "dispatching" });
       // T3 resolves a completed-target race into a new turn under its thread lock.
       // There is no queue-after-active or interrupt/restart fallback.
-      const receipt = await this.command({ type: 'message.dispatch', commandId, threadId: session.threadId, messageId: work.id, text: work.request, attachments, dispatchMode: { type: 'steer_active', targetRunId }, ...actor });
+      const receipt = await this.command({
+        type: "message.dispatch",
+        commandId,
+        threadId: session.threadId,
+        messageId: work.id,
+        text: work.request,
+        attachments,
+        dispatchMode: { type: "steer_active", targetRunId },
+        ...actor,
+      });
       const current = this.store.get(`provider-input:${work.id}`);
-      this.store.set(`provider-input:${work.id}`, { ...current, phase: current.phase === 'terminal' ? 'terminal' : 'accepted', commandSequence: receipt.sequence });
+      this.store.set(`provider-input:${work.id}`, {
+        ...current,
+        phase: current.phase === "terminal" ? "terminal" : "accepted",
+        commandSequence: receipt.sequence,
+      });
     } catch (error) {
       const current = this.store.get(`provider-input:${work.id}`);
-      this.store.set(`provider-input:${work.id}`, { ...current, phase: current.phase === 'preparing' ? 'rejected' : 'uncertain' });
-      this.update(work.id, { status: 'recovering', error: error.message });
-      this.saveSession({ ...this.session(), state: 'unverified' });
+      this.store.set(`provider-input:${work.id}`, {
+        ...current,
+        phase: current.phase === "preparing" ? "rejected" : "uncertain",
+      });
+      this.update(work.id, { status: "recovering", error: error.message });
+      this.saveSession({ ...this.session(), state: "unverified" });
       throw error;
-    } finally { this.notify(); }
+    } finally {
+      this.notify();
+    }
   }
   recover() {
     if (!this.active() || this.closed) return;
@@ -228,91 +525,247 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (!session) return;
     if (!this.catalogSubscription) {
       this.catalogSubscription = true;
-      void this.rpc.request('subscribeServerConfig', {}, { onItem: (event) => {
-        if (!this.active()) return;
-        const providers = event.type === 'snapshot' ? event.config?.providers : event.type === 'providerStatuses' ? event.payload?.providers : null;
-        if (!providers) return;
-        const catalog = this.store.get('chat-catalog');
-        if (JSON.stringify(catalog?.providers) === JSON.stringify(providers)) return;
-        this.store.set('chat-catalog', { ...catalog, environmentId: this.rpc.runtime().environmentId, checkedAt: now(), providers });
-        this.notify(['connection']);
-      } }).catch(() => { this.catalogSubscription = false; });
+      void this.rpc
+        .request(
+          "subscribeServerConfig",
+          {},
+          {
+            onItem: (event) => {
+              if (!this.active()) return;
+              const providers =
+                event.type === "snapshot"
+                  ? event.config?.providers
+                  : event.type === "providerStatuses"
+                    ? event.payload?.providers
+                    : null;
+              if (!providers) return;
+              const catalog = this.store.get("chat-catalog");
+              if (JSON.stringify(catalog?.providers) === JSON.stringify(providers)) return;
+              this.store.set("chat-catalog", {
+                ...catalog,
+                environmentId: this.rpc.runtime().environmentId,
+                checkedAt: now(),
+                providers,
+              });
+              this.notify(["connection"]);
+            },
+          },
+        )
+        .catch(() => {
+          this.catalogSubscription = false;
+        });
     }
-    for (const work of this.store.all('work')) if ((this.owns(work) || this.controlFor(work.id)) && this.store.get(`stop:${work.id}`) && !this.store.get(`stop:${work.id}`).completed) void this.finishStop(work.id).catch(() => {});
+    for (const work of this.store.all("work"))
+      if (
+        (this.owns(work) || this.controlFor(work.id)) &&
+        this.store.get(`stop:${work.id}`) &&
+        !this.store.get(`stop:${work.id}`).completed
+      )
+        void this.finishStop(work.id).catch(() => {});
     if (!this.subscription) {
       this.subscription = true;
-      void this.rpc.request('orchestration.subscribeThread', { threadId: session.threadId, afterSequence: this.store.get(`chat-cursor:${session.id}`, 0), requestCompletionMarker: true, acceptBoundedSnapshot: true, acceptCompactTurnItems: true }, { onItem: (item) => this.receive(item) }).catch(() => {
-        this.subscription = false; this.synchronized = false;
-        this.store.set('chat-connection-error', 'Tot Chat disconnected. Its accepted message IDs and stream cursor are retained.'); this.notify(['connection']);
-      });
+      void this.rpc
+        .request(
+          "orchestration.subscribeThread",
+          {
+            threadId: session.threadId,
+            afterSequence: this.store.get(`chat-cursor:${session.id}`, 0),
+            requestCompletionMarker: true,
+            acceptBoundedSnapshot: true,
+            acceptCompactTurnItems: true,
+          },
+          { onItem: (item) => this.receive(item) },
+        )
+        .catch(() => {
+          this.subscription = false;
+          this.synchronized = false;
+          this.store.set(
+            "chat-connection-error",
+            "Tot Chat disconnected. Its accepted message IDs and stream cursor are retained.",
+          );
+          this.notify(["connection"]);
+        });
     }
-    if (session.nativeChildGate || !this.synchronized || session.activeInputId || this.dispatches.size || session.state !== 'idle' || this.blockingPending().length) return;
-    const work = this.store.all('work', "status='sending' ORDER BY created_at,rowid").find((work) => this.owns(work) && this.store.get(`chat-intake:${work.id}`)?.delivery === 'start' && !this.store.get(`provider-input:${work.id}`) && !this.store.get(`stop:${work.id}`));
+    if (
+      session.nativeChildGate ||
+      !this.synchronized ||
+      session.activeInputId ||
+      this.dispatches.size ||
+      session.state !== "idle" ||
+      this.blockingPending().length
+    )
+      return;
+    const work = this.store
+      .all("work", "status='sending' ORDER BY created_at,rowid")
+      .find(
+        (work) =>
+          this.owns(work) &&
+          this.store.get(`chat-intake:${work.id}`)?.delivery === "start" &&
+          !this.store.get(`provider-input:${work.id}`) &&
+          !this.store.get(`stop:${work.id}`),
+      );
     if (work) void this.dispatch(work).catch(() => {});
   }
-  async send(session, work, eventBatch: null      ) {
+  async send(session: ChatProviderSession, work: WorkRow, eventBatch: unknown[] | null) {
     const id = eventBatch ? `worker:${hash(eventBatch)}` : work.id;
     const previous = this.store.get(`provider-input:${id}`);
-    const retry = eventBatch && previous?.phase === 'rejected' && [notificationModeError, 'empty-worker-notification'].includes(previous.rejection);
-    if (previous && !retry) throw new Error('Reconcile the exact recorded T3 command before another send.');
-    if (!this.synchronized || session.activeInputId || session.state !== 'idle' || this.store.get(`stop:${work.id}`)) throw new Error('The Tot Chat conversation is busy, unverified or stopped.');
-    await this.refreshInstructions(); session = this.session(session.id);
+    const retry =
+      eventBatch &&
+      previous?.phase === "rejected" &&
+      [notificationModeError, "empty-worker-notification"].includes(previous.rejection);
+    if (previous && !retry)
+      throw new Error("Reconcile the exact recorded T3 command before another send.");
+    if (
+      !this.synchronized ||
+      session.activeInputId ||
+      session.state !== "idle" ||
+      this.store.get(`stop:${work.id}`)
+    )
+      throw new Error("The Tot Chat conversation is busy, unverified or stopped.");
+    await this.refreshInstructions();
+    session = this.session(session.id);
     const attachments = [];
     for (const photoId of this.store.get(`message-photos:${work.id}`, [])) {
       const photo = this.store.get(`photo:${photoId}`);
-      if (photo?.claimed !== work.id) throw new Error('The saved attachment binding changed.');
+      if (photo?.claimed !== work.id) throw new Error("The saved attachment binding changed.");
       attachments.push(await this.rpc.upload(photo, session.id));
     }
     session = this.session(session.id);
-    if (!this.synchronized || session.state !== 'idle' || session.activeInputId || this.store.get(`stop:${work.id}`)) throw Object.assign(new Error('The Tot Chat conversation became busy, unverified or stopped before dispatch.'), { nonAccepted: true });
-    const messageId = eventBatch ? `tot-event:${hash(eventBatch)}${retry ? `:retry-${hash(previous.commandId).slice(0, 12)}` : ''}` : work.id;
-    const commandId = `tot-chat:${messageId}${retry ? ':queued-v1' : ''}`;
-    const input = { ...(retry ? { rejectedAttempt: previous } : {}), backend: 'tot-t3', id, workId: work.id, assignmentWorkId: this.store.get(`work-source:${work.id}`)?.assignmentWorkId, sessionId: session.id, messageId, commandId, phase: 'dispatching', kind: eventBatch ? 'tool-result' : 'user', createdAt: now() };
-    this.store.transaction(() => { this.store.set(`provider-input:${id}`, input); this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id); this.store.set(`chat-message-input:${session.id}:${messageId}`, id); this.saveSession({ ...session, activeInputId: id, state: 'sending' }); this.update(work.id, { status: 'sending', error: null }); });
+    if (
+      !this.synchronized ||
+      session.state !== "idle" ||
+      session.activeInputId ||
+      this.store.get(`stop:${work.id}`)
+    )
+      throw Object.assign(
+        new Error("The Tot Chat conversation became busy, unverified or stopped before dispatch."),
+        { nonAccepted: true },
+      );
+    const messageId = eventBatch
+      ? `tot-event:${hash(eventBatch)}${retry ? `:retry-${hash(previous.commandId).slice(0, 12)}` : ""}`
+      : work.id;
+    const commandId = `tot-chat:${messageId}${retry ? ":queued-v1" : ""}`;
+    const input = {
+      ...(retry ? { rejectedAttempt: previous } : {}),
+      backend: "tot-t3",
+      id,
+      workId: work.id,
+      assignmentWorkId: this.store.get(`work-source:${work.id}`)?.assignmentWorkId,
+      sessionId: session.id,
+      messageId,
+      commandId,
+      phase: "dispatching",
+      kind: eventBatch ? "tool-result" : "user",
+      createdAt: now(),
+    };
+    this.store.transaction(() => {
+      this.store.set(`provider-input:${id}`, input);
+      this.store.set(`chat-message-work:${session.id}:${messageId}`, work.id);
+      this.store.set(`chat-message-input:${session.id}:${messageId}`, id);
+      this.saveSession({ ...session, activeInputId: id, state: "sending" });
+      this.update(work.id, { status: "sending", error: null });
+    });
     try {
-      const command = { type: 'message.dispatch', commandId, threadId: session.threadId, messageId, text: eventBatch ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}` : work.request, attachments, dispatchMode: { type: 'start_immediately' }, ...actor };
-      if (eventBatch) Object.assign(command, { dispatchMode: { type: 'queue_after_active' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Project work update', detail: JSON.stringify(eventBatch) } });
+      const command = {
+        type: "message.dispatch",
+        commandId,
+        threadId: session.threadId,
+        messageId,
+        text: eventBatch
+          ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}`
+          : work.request,
+        attachments,
+        dispatchMode: { type: "start_immediately" },
+        ...actor,
+      };
+      if (eventBatch)
+        Object.assign(command, {
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Project work update",
+            detail: JSON.stringify(eventBatch),
+          },
+        });
       // Persist the exact command for recovery, including future payload versions.
-      if (eventBatch) this.store.set(`provider-input:${id}`, { ...this.store.get(`provider-input:${id}`), command });
+      if (eventBatch)
+        this.store.set(`provider-input:${id}`, {
+          ...this.store.get(`provider-input:${id}`),
+          command,
+        });
       const receipt = await this.command(command);
       const current = this.store.get(`provider-input:${id}`);
-      if (current.phase === 'dispatching') this.store.set(`provider-input:${id}`, { ...current, phase: 'accepted', commandSequence: receipt.sequence });
+      if (current.phase === "dispatching")
+        this.store.set(`provider-input:${id}`, {
+          ...current,
+          phase: "accepted",
+          commandSequence: receipt.sequence,
+        });
     } catch (error) {
       const current = this.store.get(`provider-input:${id}`);
-      if (!current.runId) this.store.set(`provider-input:${id}`, { ...current, phase: error.nonAccepted ? 'rejected' : 'uncertain' });
-      this.saveSession({ ...this.session(session.id), state: 'unverified' });
-      this.update(work.id, { status: 'recovering', error: error.message }); throw error;
-    } finally { this.notify(); }
+      if (!current.runId)
+        this.store.set(`provider-input:${id}`, {
+          ...current,
+          phase: error.nonAccepted ? "rejected" : "uncertain",
+        });
+      this.saveSession({ ...this.session(session.id), state: "unverified" });
+      this.update(work.id, { status: "recovering", error: error.message });
+      throw error;
+    } finally {
+      this.notify();
+    }
   }
   receive(item) {
     const session = this.session();
     if (!session || !this.active()) return;
-    if (item.kind === 'synchronized') { this.synchronized = true; this.store.set('chat-connection-error', null); this.notify(['connection']); this.recover(); return; }
-    const sequence = item.kind === 'snapshot' ? item.snapshotSequence : item.sequence;
+    if (item.kind === "synchronized") {
+      this.synchronized = true;
+      this.store.set("chat-connection-error", null);
+      this.notify(["connection"]);
+      this.recover();
+      return;
+    }
+    const sequence = item.kind === "snapshot" ? item.snapshotSequence : item.sequence;
     if (!Number.isSafeInteger(sequence) || sequence < 0) return;
-    if (item.kind !== 'snapshot' && sequence <= this.store.get(`chat-cursor:${session.id}`, 0)) return;
+    if (item.kind !== "snapshot" && sequence <= this.store.get(`chat-cursor:${session.id}`, 0))
+      return;
     // The browser gets the event first, directly; Tot's durable bookkeeping follows.
-    try { this.live.apply(item, session, (id) => id ? this.store.get(`chat-message-work:${session.id}:${id}`) : null); } catch {}
+    try {
+      this.live.apply(item, session, (id) =>
+        id ? this.store.get(`chat-message-work:${session.id}:${id}`) : null,
+      );
+    } catch {}
     this.store.transaction(() => {
-      if (item.kind === 'snapshot') {
-        if (item.projection?.thread?.id !== session.threadId) throw new Error('Tot Chat snapshot identity changed.');
+      if (item.kind === "snapshot") {
+        if (item.projection?.thread?.id !== session.threadId)
+          throw new Error("Tot Chat snapshot identity changed.");
         this.observeNativeSelection(item.projection.thread);
         this.receiveNativeChildren(item.projection.subagents ?? []);
-        for (const run of item.projection.runs ?? []) this.store.set(`chat-run:${session.id}:${run.id}`, { id: run.id, userMessageId: run.userMessageId, status: run.status });
+        for (const run of item.projection.runs ?? [])
+          this.store.set(`chat-run:${session.id}:${run.id}`, {
+            id: run.id,
+            userMessageId: run.userMessageId,
+            status: run.status,
+          });
         for (const message of item.projection.messages ?? []) this.adoptNativeMessage(message);
         for (const run of item.projection.runs ?? []) this.receiveRun(run);
         for (const message of item.projection.messages ?? []) this.receiveMessage(message);
         for (const request of item.projection.runtimeRequests ?? []) this.receiveRequest(request);
-        for (const turnItem of item.projection.turnItems ?? []) this.receiveActivity(turnItem, sequence);
+        for (const turnItem of item.projection.turnItems ?? [])
+          this.receiveActivity(turnItem, sequence);
         this.settleProjection(item.projection);
       } else {
         const event = item.event;
-        if (event?.type === 'thread.updated') this.observeNativeSelection(event.payload);
-        if (event?.type === 'subagent.updated') this.receiveNativeChildren([event.payload]);
-        if (event?.type === 'run.created' || event?.type === 'run.updated') this.receiveRun(event.payload);
-        if (event?.type === 'message.updated') this.receiveMessage(event.payload);
-        if (event?.type === 'runtime-request.updated') this.receiveRequest(event.payload);
-        if (event?.type === 'turn-item.updated') this.receiveActivity(event.payload, sequence);
+        if (event?.type === "thread.updated") this.observeNativeSelection(event.payload);
+        if (event?.type === "subagent.updated") this.receiveNativeChildren([event.payload]);
+        if (event?.type === "run.created" || event?.type === "run.updated")
+          this.receiveRun(event.payload);
+        if (event?.type === "message.updated") this.receiveMessage(event.payload);
+        if (event?.type === "runtime-request.updated") this.receiveRequest(event.payload);
+        if (event?.type === "turn-item.updated") this.receiveActivity(event.payload, sequence);
       }
       this.store.set(`chat-cursor:${session.id}`, sequence);
     });
@@ -320,395 +773,1190 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   receiveNativeChildren(children) {
     const session = this.session();
-    for (const child of children) if (child.origin === 'provider_native') this.store.set(`chat-native-child:${session.id}:${child.id}`, { id: child.id, environmentId: session.environmentId, threadId: session.threadId, runId: child.runId, status: child.status });
-    const active = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE ?").all(`chat-native-child:${session.id}:%`).map((row: { value: string; })                     => JSON.parse(row.value)).filter((child: { status: string; })                      => !['completed', 'failed', 'cancelled', 'interrupted'].includes(child.status));
-    if (active.length) this.saveSession({ ...this.session(), nativeChildGate: true, state: 'unverified' });
+    for (const child of children)
+      if (child.origin === "provider_native")
+        this.store.set(`chat-native-child:${session.id}:${child.id}`, {
+          id: child.id,
+          environmentId: session.environmentId,
+          threadId: session.threadId,
+          runId: child.runId,
+          status: child.status,
+        });
+    const active = this.store.db
+      .prepare("SELECT value FROM settings WHERE key LIKE ?")
+      .all(`chat-native-child:${session.id}:%`)
+      .map((row: { value: string }) => JSON.parse(row.value))
+      .filter(
+        (child: { status: string }) =>
+          !["completed", "failed", "cancelled", "interrupted"].includes(child.status),
+      );
+    if (active.length)
+      this.saveSession({ ...this.session(), nativeChildGate: true, state: "unverified" });
   }
   receiveRun(run) {
-    const session = this.session(), workId = this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`), work = workId && this.work(workId);
+    const session = this.session(),
+      workId = this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`),
+      work = workId && this.work(workId);
     if (run.threadId !== session.threadId) return;
-    this.store.set(`chat-run:${session.id}:${run.id}`, { id: run.id, userMessageId: run.userMessageId, status: run.status });
+    this.store.set(`chat-run:${session.id}:${run.id}`, {
+      id: run.id,
+      userMessageId: run.userMessageId,
+      status: run.status,
+    });
     if (!work) return;
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
     const input = inputId && this.store.get(`provider-input:${inputId}`);
     if (input && input.messageId !== run.userMessageId) return;
-    if (!input || input.workId !== workId || input.runId && input.runId !== run.id) throw new Error('Tot Chat run acceptance changed.');
+    if (!input || input.workId !== workId || (input.runId && input.runId !== run.id))
+      throw new Error("Tot Chat run acceptance changed.");
     const finished = terminal.has(run.status);
-    if (['interrupted', 'cancelled'].includes(run.status)) this.store.set(`stopped-run:${run.id}`, true);
-    this.store.set(`provider-input:${input.id}`, { ...input, phase: finished ? 'terminal' : 'accepted', runId: run.id, status: run.status });
+    if (["interrupted", "cancelled"].includes(run.status))
+      this.store.set(`stopped-run:${run.id}`, true);
+    this.store.set(`provider-input:${input.id}`, {
+      ...input,
+      phase: finished ? "terminal" : "accepted",
+      runId: run.id,
+      status: run.status,
+    });
     const source = this.store.get(`work-source:${workId}`);
-    this.store.set(`work-source:${workId}`, { ...source, runId: run.id, messageId: run.userMessageId });
-    this.update(workId, { run_id: run.id, status: finished ? run.status : run.status === 'waiting' ? 'waiting' : 'running', ...(run.error ? { error: String(run.error.message ?? 'The provider reported a run failure.').slice(0, 2000) } : {}) });
-    this.store.set(`run-state:${workId}`, { backend: 'tot-t3', runId: run.id, status: run.status, observedAt: now() });
-    for (const steered of this.store.all('work', 'run_id=?', run.id)) {
+    this.store.set(`work-source:${workId}`, {
+      ...source,
+      runId: run.id,
+      messageId: run.userMessageId,
+    });
+    this.update(workId, {
+      run_id: run.id,
+      status: finished ? run.status : run.status === "waiting" ? "waiting" : "running",
+      ...(run.error
+        ? {
+            error: String(run.error.message ?? "The provider reported a run failure.").slice(
+              0,
+              2000,
+            ),
+          }
+        : {}),
+    });
+    this.store.set(`run-state:${workId}`, {
+      backend: "tot-t3",
+      runId: run.id,
+      status: run.status,
+      observedAt: now(),
+    });
+    for (const steered of this.store.all("work", "run_id=?", run.id)) {
       const followup = this.store.get(`provider-input:${steered.id}`);
-      if (!this.owns(steered) || followup?.delivery !== 'steer' || steered.id === workId) continue;
-      this.store.set(`provider-input:${steered.id}`, { ...followup, phase: finished ? 'terminal' : 'accepted', status: run.status });
-      const workers = this.store.get(`workers:${steered.id}`, []), outcome = this.store.get(`provider-outcome:${steered.id}`);
-      const status = finished && run.status === 'completed' && workers.length
-        ? outcome?.source?.runId === run.id && workers.every((worker: { status: string; })                      => terminal.has(worker.status)) ? outcome.status : 'waiting_for_workers'
-        : run.status;
-      this.update(steered.id, { status, ...(run.error ? { error: String(run.error.message ?? 'The provider reported a run failure.').slice(0, 2000) } : {}) });
-      this.store.set(`run-state:${steered.id}`, { backend: 'tot-t3', runId: run.id, status: run.status, observedAt: now() });
+      if (!this.owns(steered) || followup?.delivery !== "steer" || steered.id === workId) continue;
+      this.store.set(`provider-input:${steered.id}`, {
+        ...followup,
+        phase: finished ? "terminal" : "accepted",
+        status: run.status,
+      });
+      const workers = this.store.get(`workers:${steered.id}`, []),
+        outcome = this.store.get(`provider-outcome:${steered.id}`);
+      const status =
+        finished && run.status === "completed" && workers.length
+          ? outcome?.source?.runId === run.id &&
+            workers.every((worker: { status: string }) => terminal.has(worker.status))
+            ? outcome.status
+            : "waiting_for_workers"
+          : run.status;
+      this.update(steered.id, {
+        status,
+        ...(run.error
+          ? {
+              error: String(run.error.message ?? "The provider reported a run failure.").slice(
+                0,
+                2000,
+              ),
+            }
+          : {}),
+      });
+      this.store.set(`run-state:${steered.id}`, {
+        backend: "tot-t3",
+        runId: run.id,
+        status: run.status,
+        observedAt: now(),
+      });
     }
     if (finished) {
-      this.event(session, input, 'terminal', { runId: run.id, status: run.status }, `${session.id}:${run.id}:terminal`);
+      this.event(
+        session,
+        input,
+        "terminal",
+        { runId: run.id, status: run.status },
+        `${session.id}:${run.id}:terminal`,
+      );
       const workers = this.store.get(`workers:${workId}`, []);
       const savedOutcome = this.store.get(`provider-outcome:${workId}`);
-      const outcome = savedOutcome?.source?.runId === run.id && (savedOutcome.status !== 'completed' || workers.every((worker: { status: string; })                      => terminal.has(worker.status))) ? savedOutcome : null;
-      if (workers.length && run.status === 'completed' && !outcome) this.update(workId, { status: 'waiting_for_workers' });
+      const outcome =
+        savedOutcome?.source?.runId === run.id &&
+        (savedOutcome.status !== "completed" ||
+          workers.every((worker: { status: string }) => terminal.has(worker.status)))
+          ? savedOutcome
+          : null;
+      if (workers.length && run.status === "completed" && !outcome)
+        this.update(workId, { status: "waiting_for_workers" });
       else {
-        finishQueuedWork(this.store, workId, run.status, outcome ? `<tot-outcome work-id="${workId}" status="${outcome.status}">${outcome.evidence}</tot-outcome>` : work.result ?? '');
-        if (outcome && run.status === 'completed') this.update(workId, { status: outcome.status });
+        finishQueuedWork(
+          this.store,
+          workId,
+          run.status,
+          outcome
+            ? `<tot-outcome work-id="${workId}" status="${outcome.status}">${outcome.evidence}</tot-outcome>`
+            : (work.result ?? ""),
+        );
+        if (outcome && run.status === "completed") this.update(workId, { status: outcome.status });
       }
-      if (session.activeInputId === input.id || session.activeRunId === run.id) this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : this.blockingPending().length ? 'waiting' : 'idle', activeInputId: null, activeRunId: null });
-      if (this.session().state === 'idle' && this.rpc?.runtime) void this.refreshInstructions().catch((error) => { this.store.set('chat-instruction-error', error.message); this.notify(['connection']); });
+      if (session.activeInputId === input.id || session.activeRunId === run.id)
+        this.saveSession({
+          ...session,
+          state: session.nativeChildGate
+            ? "unverified"
+            : this.blockingPending().length
+              ? "waiting"
+              : "idle",
+          activeInputId: null,
+          activeRunId: null,
+        });
+      if (this.session().state === "idle" && this.rpc?.runtime)
+        void this.refreshInstructions().catch((error) => {
+          this.store.set("chat-instruction-error", error.message);
+          this.notify(["connection"]);
+        });
       queueMicrotask(() => this.recover());
     } else {
-      const currentInput = session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
-      this.saveSession({ ...session, state: session.nativeChildGate ? 'unverified' : run.status === 'waiting' ? 'waiting' : 'running', activeInputId: currentInput?.runId === run.id ? currentInput.id : input.id, activeRunId: run.id });
+      const currentInput =
+        session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
+      this.saveSession({
+        ...session,
+        state: session.nativeChildGate
+          ? "unverified"
+          : run.status === "waiting"
+            ? "waiting"
+            : "running",
+        activeInputId: currentInput?.runId === run.id ? currentInput.id : input.id,
+        activeRunId: run.id,
+      });
     }
   }
   adoptNativeMessage(message) {
-    const session = this.session(), enabledAt = this.store.get('chat-native-client-since');
-    if (!enabledAt || !session || message.threadId !== session.threadId || message.role !== 'user' || message.createdBy !== 'user' || !['web', 'mobile'].includes(message.creationSource)
-      || Date.parse(message.createdAt) < Date.parse(enabledAt) || this.store.get(`chat-message-work:${session.id}:${message.id}`)) return;
-    if (typeof message.text !== 'string' || message.text.length > 500000 || this.work(message.id)) throw new Error('The native user message has an invalid or conflicting identity.');
+    const session = this.session(),
+      enabledAt = this.store.get("chat-native-client-since");
+    if (
+      !enabledAt ||
+      !session ||
+      message.threadId !== session.threadId ||
+      message.role !== "user" ||
+      message.createdBy !== "user" ||
+      !["web", "mobile"].includes(message.creationSource) ||
+      Date.parse(message.createdAt) < Date.parse(enabledAt) ||
+      this.store.get(`chat-message-work:${session.id}:${message.id}`)
+    )
+      return;
+    if (typeof message.text !== "string" || message.text.length > 500000 || this.work(message.id))
+      throw new Error("The native user message has an invalid or conflicting identity.");
     const run = message.runId && this.store.get(`chat-run:${session.id}:${message.runId}`);
     const steering = run && run.userMessageId !== message.id;
     const reference = taskReference(this.store, message.text);
-    const work = { id: message.id, project_id: '__workspace__', coordinator_id: `tot-t3:${session.id}`, request: reference.text, prompt: '', status: 'queued', thread_id: session.threadId, run_id: message.runId ?? null, message_id: message.id, credential_id: null, result: null, error: null, activity: '[]', created_at: message.createdAt, updated_at: message.updatedAt ?? message.createdAt };
-    this.store.put('work', work);
-    const workflow = session.workflow ?? requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));
+    const work = {
+      id: message.id,
+      project_id: "__workspace__",
+      coordinator_id: `tot-t3:${session.id}`,
+      request: reference.text,
+      prompt: "",
+      status: "queued",
+      thread_id: session.threadId,
+      run_id: message.runId ?? null,
+      message_id: message.id,
+      credential_id: null,
+      result: null,
+      error: null,
+      activity: "[]",
+      created_at: message.createdAt,
+      updated_at: message.updatedAt ?? message.createdAt,
+    };
+    this.store.put("work", work);
+    const workflow =
+      session.workflow ??
+      requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));
     this.store.set(`work-hapstack-state:${work.id}`, workflow);
     if (workflow.enabled) this.store.set(`work-hapstack:${work.id}`, workflow.bundle);
-    this.store.put('messages', { id: work.id, project_id: work.project_id, role: 'user', text: work.request, work_id: work.id, created_at: work.created_at });
-    this.store.set(`work-source:${work.id}`, { backend: 'tot-t3', sessionId: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, runId: message.runId, messageId: message.id, primaryMessageId: run?.userMessageId ?? message.id });
+    this.store.put("messages", {
+      id: work.id,
+      project_id: work.project_id,
+      role: "user",
+      text: work.request,
+      work_id: work.id,
+      created_at: work.created_at,
+    });
+    this.store.set(`work-source:${work.id}`, {
+      backend: "tot-t3",
+      sessionId: session.id,
+      epoch: session.epoch,
+      environmentId: session.environmentId,
+      threadId: session.threadId,
+      runId: message.runId,
+      messageId: message.id,
+      primaryMessageId: run?.userMessageId ?? message.id,
+    });
     this.store.set(`work-environment:${work.id}`, session.environmentId);
-    this.store.set(`work-worker-environment:${work.id}`, this.worker.connection()?.environmentId ?? null);
+    this.store.set(
+      `work-worker-environment:${work.id}`,
+      this.worker.connection()?.environmentId ?? null,
+    );
     this.store.set(`chat-message-work:${session.id}:${message.id}`, work.id);
     this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
-    this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true, observedAt: now() });
+    this.store.set(`provider-input:${work.id}`, {
+      backend: "tot-t3",
+      id: work.id,
+      workId: work.id,
+      sessionId: session.id,
+      messageId: message.id,
+      kind: "user",
+      delivery: steering ? "steer" : "start",
+      phase: "accepted",
+      runId: message.runId,
+      createdAt: work.created_at,
+      nativeClient: true,
+      observedAt: now(),
+    });
     // The task the user attached in Tot's list; the same exact ids reached the provider as context.
     const taskId = reference.taskId;
-    if (taskId && this.work(taskId)) this.store.set(`message-task:${work.id}`, { taskId, goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId });
-    if (run && !terminal.has(run.status)) this.saveSession({ ...session, activeInputId: work.id, activeRunId: run.id, state: run.status === 'waiting' ? 'waiting' : 'running' });
+    if (taskId && this.work(taskId))
+      this.store.set(`message-task:${work.id}`, {
+        taskId,
+        goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId,
+      });
+    if (run && !terminal.has(run.status))
+      this.saveSession({
+        ...session,
+        activeInputId: work.id,
+        activeRunId: run.id,
+        state: run.status === "waiting" ? "waiting" : "running",
+      });
     // Observe native intake; never dispatch, queue or steer a second copy.
   }
   observeNativeSelection(thread) {
     const session = this.session();
-    if (!this.store.get('chat-native-client-since') || thread?.id !== session?.threadId || !thread.modelSelection) return;
-    const selection = { ...session.selection, providerId: thread.modelSelection.instanceId, modelId: thread.modelSelection.model, options: Object.fromEntries((thread.modelSelection.options ?? []).map((option) => [option.id, option.value])), runtimeMode: thread.runtimeMode };
+    if (
+      !this.store.get("chat-native-client-since") ||
+      thread?.id !== session?.threadId ||
+      !thread.modelSelection
+    )
+      return;
+    const selection = {
+      ...session.selection,
+      providerId: thread.modelSelection.instanceId,
+      modelId: thread.modelSelection.model,
+      options: Object.fromEntries(
+        (thread.modelSelection.options ?? []).map((option) => [option.id, option.value]),
+      ),
+      runtimeMode: thread.runtimeMode,
+    };
     if (hash(selection) === hash(session.selection)) return;
-    this.store.set('chat-selection', selection);
+    this.store.set("chat-selection", selection);
     this.saveSession({ ...session, selection });
   }
   receiveMessage(message) {
     const session = this.session();
-    if (message.threadId !== session.threadId || typeof message.text !== 'string') return;
-    if (message.role === 'user') {
+    if (message.threadId !== session.threadId || typeof message.text !== "string") return;
+    if (message.role === "user") {
       this.adoptNativeMessage(message);
-      const workId = this.store.get(`chat-message-work:${session.id}:${message.id}`), input = workId && this.store.get(`provider-input:${workId}`);
-      if (input?.delivery !== 'steer' || !message.runId) return;
-      const work = this.work(workId), run = this.store.get(`chat-run:${session.id}:${message.runId}`);
-      if (!this.owns(work) || work.request !== message.text || input.runId && input.runId !== message.runId) throw new Error('The steering acknowledgement changed message or run identity.');
-      const status = run?.status ?? 'running';
-      this.store.set(`provider-input:${workId}`, { ...input, runId: message.runId, phase: terminal.has(status) ? 'terminal' : 'accepted', status });
-      this.store.set(`work-source:${workId}`, { ...this.store.get(`work-source:${workId}`), runId: message.runId, messageId: message.id, primaryMessageId: run?.userMessageId ?? message.id });
+      const workId = this.store.get(`chat-message-work:${session.id}:${message.id}`),
+        input = workId && this.store.get(`provider-input:${workId}`);
+      if (input?.delivery !== "steer" || !message.runId) return;
+      const work = this.work(workId),
+        run = this.store.get(`chat-run:${session.id}:${message.runId}`);
+      if (
+        !this.owns(work) ||
+        work.request !== message.text ||
+        (input.runId && input.runId !== message.runId)
+      )
+        throw new Error("The steering acknowledgement changed message or run identity.");
+      const status = run?.status ?? "running";
+      this.store.set(`provider-input:${workId}`, {
+        ...input,
+        runId: message.runId,
+        phase: terminal.has(status) ? "terminal" : "accepted",
+        status,
+      });
+      this.store.set(`work-source:${workId}`, {
+        ...this.store.get(`work-source:${workId}`),
+        runId: message.runId,
+        messageId: message.id,
+        primaryMessageId: run?.userMessageId ?? message.id,
+      });
       this.update(workId, { run_id: message.runId, status, error: null });
-      this.store.set(`run-state:${workId}`, { backend: 'tot-t3', runId: message.runId, status, observedAt: now() });
-      if (!terminal.has(status) && session.activeRunId === message.runId) this.saveSession({ ...session, activeInputId: input.id });
+      this.store.set(`run-state:${workId}`, {
+        backend: "tot-t3",
+        runId: message.runId,
+        status,
+        observedAt: now(),
+      });
+      if (!terminal.has(status) && session.activeRunId === message.runId)
+        this.saveSession({ ...session, activeInputId: input.id });
       return;
     }
-    if (message.role !== 'assistant') return;
-    const oldId = `tot-chat-message:${session.environmentId}:${message.id}`, saved = this.store.all('messages', 'id=?', oldId)[0];
+    if (message.role !== "assistant") return;
+    const oldId = `tot-chat-message:${session.environmentId}:${message.id}`,
+      saved = this.store.all("messages", "id=?", oldId)[0];
     const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
-    const primaryWorkId = run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
-    const candidates = this.store.all('work', 'run_id=?', message.runId).filter((work: { created_at: number; })                          => this.owns(work) && work.created_at <= message.createdAt);
-    const work = primaryWorkId ? this.work(primaryWorkId) : saved ? this.work(saved.work_id) : candidates.length === 1 ? candidates[0] : null;
-    if (!work || !this.owns(work) || work.run_id !== message.runId || message.text.length > 500000) return;
-    const id = `tot-chat-message:${session.environmentId}:${message.id}`, old = this.store.all('messages', 'id=?', id)[0], text = factEnvelope(message.text).text;
-    this.store.put('messages', { id, project_id: work.project_id, role: 'assistant', text, work_id: work.id, created_at: old?.created_at ?? message.createdAt });
-    this.store.set(`message-source:${id}`, { backend: 'tot-t3', sessionId: session.id, environmentId: session.environmentId, threadId: session.threadId, messageId: message.id, runId: message.runId, streaming: message.streaming });
+    const primaryWorkId =
+      run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
+    const candidates = this.store
+      .all("work", "run_id=?", message.runId)
+      .filter(
+        (work: { created_at: number }) => this.owns(work) && work.created_at <= message.createdAt,
+      );
+    const work = primaryWorkId
+      ? this.work(primaryWorkId)
+      : saved
+        ? this.work(saved.work_id)
+        : candidates.length === 1
+          ? candidates[0]
+          : null;
+    if (!work || !this.owns(work) || work.run_id !== message.runId || message.text.length > 500000)
+      return;
+    const id = `tot-chat-message:${session.environmentId}:${message.id}`,
+      old = this.store.all("messages", "id=?", id)[0],
+      text = factEnvelope(message.text).text;
+    this.store.put("messages", {
+      id,
+      project_id: work.project_id,
+      role: "assistant",
+      text,
+      work_id: work.id,
+      created_at: old?.created_at ?? message.createdAt,
+    });
+    this.store.set(`message-source:${id}`, {
+      backend: "tot-t3",
+      sessionId: session.id,
+      environmentId: session.environmentId,
+      threadId: session.threadId,
+      messageId: message.id,
+      runId: message.runId,
+      streaming: message.streaming,
+    });
     rememberMedia(this.store, id, text);
     if (!message.streaming) acknowledgeTaskReports(this.store, id);
     if (!message.streaming) this.update(work.id, { result: text });
   }
   receiveActivity(item, sequence) {
-    if (item.type === 'error' && item.failure?.message && item.threadId === this.session()?.threadId) {
-      for (const work of this.store.all('work', 'run_id=?', item.runId)) if (this.owns(work)) this.update(work.id, { error: String(item.failure.message).slice(0, 2000) });
+    if (
+      item.type === "error" &&
+      item.failure?.message &&
+      item.threadId === this.session()?.threadId
+    ) {
+      for (const work of this.store.all("work", "run_id=?", item.runId))
+        if (this.owns(work))
+          this.update(work.id, { error: String(item.failure.message).slice(0, 2000) });
       return;
     }
-    if (item.type === 'assistant_message') {
-      this.receiveMessage({ id: item.messageId, threadId: item.threadId, runId: item.runId, role: 'assistant', text: item.text, streaming: item.streaming, createdAt: item.startedAt ?? item.updatedAt });
+    if (item.type === "assistant_message") {
+      this.receiveMessage({
+        id: item.messageId,
+        threadId: item.threadId,
+        runId: item.runId,
+        role: "assistant",
+        text: item.text,
+        streaming: item.streaming,
+        createdAt: item.startedAt ?? item.updatedAt,
+      });
       return;
     }
-    if (item.type === 'approval_request' || item.type === 'user_input_request') {
+    if (item.type === "approval_request" || item.type === "user_input_request") {
       const request = this.store.get(`chat-request:${item.requestId}`);
-      if (request) this.store.set(`chat-request:${item.requestId}`, { ...request, publicPrompt: String(item.prompt ?? '').slice(0, 2000), questions: item.questions });
+      if (request)
+        this.store.set(`chat-request:${item.requestId}`, {
+          ...request,
+          publicPrompt: String(item.prompt ?? "").slice(0, 2000),
+          questions: item.questions,
+        });
       return;
     }
-    const session = this.session(), input = session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
+    const session = this.session(),
+      input = session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
     if (!input || item.threadId !== session.threadId || item.runId !== session.activeRunId) return;
-    const work = this.work(input.workId), activity = JSON.parse(work.activity);
+    const work = this.work(input.workId),
+      activity = JSON.parse(work.activity);
     const previous = activity.find((entry) => entry.itemId === item.id);
     const entry = publicChatActivity(item, previous, now());
     if (!entry) return;
     if (JSON.stringify(previous) !== JSON.stringify(entry)) {
-      const next = previous ? activity.map((saved) => saved.itemId === entry.itemId ? entry : saved) : [...activity, entry];
+      const next = previous
+        ? activity.map((saved) => (saved.itemId === entry.itemId ? entry : saved))
+        : [...activity, entry];
       this.update(work.id, { activity: JSON.stringify(next.slice(-160)) });
     }
-    if (item.type === 'reasoning') return;
-    this.event(session, input, item.type === 'todo_list' || item.type === 'proposed_plan' ? 'plan' : 'tool', { itemId: item.id, kind: item.type, status: item.status ?? null }, `${session.id}:${sequence}:${item.id}`);
+    if (item.type === "reasoning") return;
+    this.event(
+      session,
+      input,
+      item.type === "todo_list" || item.type === "proposed_plan" ? "plan" : "tool",
+      { itemId: item.id, kind: item.type, status: item.status ?? null },
+      `${session.id}:${sequence}:${item.id}`,
+    );
   }
   receiveRequest(request) {
     const session = this.session();
     if (request.threadId && request.threadId !== session.threadId) return;
-    this.store.set(`chat-request:${request.id}`, { ...this.store.get(`chat-request:${request.id}`), ...request, sessionId: session.id, threadId: session.threadId });
-    if (this.blockingPending().length) this.saveSession({ ...session, state: 'waiting' });
-    else if (!this.blockingPending().length && session.state === 'waiting') this.saveSession({ ...session, state: session.activeInputId ? 'running' : 'idle' });
+    this.store.set(`chat-request:${request.id}`, {
+      ...this.store.get(`chat-request:${request.id}`),
+      ...request,
+      sessionId: session.id,
+      threadId: session.threadId,
+    });
+    if (this.blockingPending().length) this.saveSession({ ...session, state: "waiting" });
+    else if (!this.blockingPending().length && session.state === "waiting")
+      this.saveSession({ ...session, state: session.activeInputId ? "running" : "idle" });
   }
   pending() {
-    return this.store.db.prepare("SELECT value FROM settings WHERE key LIKE 'chat-request:%'").all().map((row: { value: string; })                     => JSON.parse(row.value)).filter((request) => request.sessionId === this.session()?.id && request.status === 'pending').map((request) => ({ key: request.id, kind: request.kind === 'user_input' ? 'question' : 'permission', blocking: !(request.kind === 'user_input' && request.responseCapability?.type === 'message'), status: this.store.get(`chat-decision:${request.id}`) ? 'responding' : 'pending', live: Boolean(this.synchronized && request.responseCapability?.type !== 'not_resumable'), sessionId: request.sessionId, summary: request.publicPrompt || 'Tot Chat is waiting for your decision.', questions: request.questions }));
+    return this.store.db
+      .prepare("SELECT value FROM settings WHERE key LIKE 'chat-request:%'")
+      .all()
+      .map((row: { value: string }) => JSON.parse(row.value))
+      .filter((request) => request.sessionId === this.session()?.id && request.status === "pending")
+      .map((request) => ({
+        key: request.id,
+        kind: request.kind === "user_input" ? "question" : "permission",
+        blocking: !(
+          request.kind === "user_input" && request.responseCapability?.type === "message"
+        ),
+        status: this.store.get(`chat-decision:${request.id}`) ? "responding" : "pending",
+        live: Boolean(this.synchronized && request.responseCapability?.type !== "not_resumable"),
+        sessionId: request.sessionId,
+        summary: request.publicPrompt || "Tot Chat is waiting for your decision.",
+        questions: request.questions,
+      }));
   }
-  blockingPending() { return this.pending().filter((request) => request.blocking); }
+  blockingPending() {
+    return this.pending().filter((request) => request.blocking);
+  }
   settleProjection(projection) {
     const session = this.session();
-    if (session.nativeChildGate || projection.runs.some((run: { status: string; })                      => !terminal.has(run.status)) || this.blockingPending().length) return;
-    const uncertain = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'").all().map((row: { value: string; })                     => JSON.parse(row.value)).some((input) => input.sessionId === session.id && ['preparing', 'dispatching', 'uncertain'].includes(input.phase));
-    if (!uncertain) this.saveSession({ ...session, state: 'idle', activeInputId: null, activeRunId: null });
+    if (
+      session.nativeChildGate ||
+      projection.runs.some((run: { status: string }) => !terminal.has(run.status)) ||
+      this.blockingPending().length
+    )
+      return;
+    const uncertain = this.store.db
+      .prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'")
+      .all()
+      .map((row: { value: string }) => JSON.parse(row.value))
+      .some(
+        (input) =>
+          input.sessionId === session.id &&
+          ["preparing", "dispatching", "uncertain"].includes(input.phase),
+      );
+    if (!uncertain)
+      this.saveSession({ ...session, state: "idle", activeInputId: null, activeRunId: null });
   }
   async answer({ key, decision, answers }) {
-    const session = this.session(), request = this.store.get(`chat-request:${key}`);
-    if (!request || request.status !== 'pending' || request.threadId !== session.threadId || (!this.synchronized || request.responseCapability?.type === 'not_resumable')) throw new Error('Choose the exact live Tot Chat decision.');
+    const session = this.session(),
+      request = this.store.get(`chat-request:${key}`);
+    if (
+      !request ||
+      request.status !== "pending" ||
+      request.threadId !== session.threadId ||
+      !this.synchronized ||
+      request.responseCapability?.type === "not_resumable"
+    )
+      throw new Error("Choose the exact live Tot Chat decision.");
     const keyId = `chat-decision:${key}`;
-    if (this.store.get(keyId)) throw new Error('This decision was already sent or its acceptance is uncertain. Reconcile before another response.');
-    this.store.set(keyId, { phase: 'dispatching', requestId: key, sessionId: session.id });
-    try { await this.command({ type: 'runtime-request.respond', commandId: `tot-decision:${key}:${hash({ decision, answers })}`, threadId: session.threadId, requestId: key, ...(decision === undefined ? {} : { decision }), ...(answers === undefined ? {} : { answers }) });
-    this.store.set(keyId, { ...this.store.get(keyId), phase: 'accepted' });
-    } catch (error) { this.store.set(keyId, { ...this.store.get(keyId), phase: 'uncertain' }); throw error; }
-    return { state: 'awaiting-provider-ack' };
+    if (this.store.get(keyId))
+      throw new Error(
+        "This decision was already sent or its acceptance is uncertain. Reconcile before another response.",
+      );
+    this.store.set(keyId, { phase: "dispatching", requestId: key, sessionId: session.id });
+    try {
+      await this.command({
+        type: "runtime-request.respond",
+        commandId: `tot-decision:${key}:${hash({ decision, answers })}`,
+        threadId: session.threadId,
+        requestId: key,
+        ...(decision === undefined ? {} : { decision }),
+        ...(answers === undefined ? {} : { answers }),
+      });
+      this.store.set(keyId, { ...this.store.get(keyId), phase: "accepted" });
+    } catch (error) {
+      this.store.set(keyId, { ...this.store.get(keyId), phase: "uncertain" });
+      throw error;
+    }
+    return { state: "awaiting-provider-ack" };
   }
   async reconcile(sessionId) {
     const session = this.session(sessionId);
-    if (!session?.threadId || sessionId !== this.store.get('chat-current-session')) throw new Error('Choose the exact Tot Chat session.');
-    const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
-    if (projection.thread.id !== session.threadId) throw new Error('Tot Chat projection identity changed.');
+    if (!session?.threadId || sessionId !== this.store.get("chat-current-session"))
+      throw new Error("Choose the exact Tot Chat session.");
+    const projection = await this.rpc.request("orchestration.getThreadProjection", {
+      threadId: session.threadId,
+    });
+    if (projection.thread.id !== session.threadId)
+      throw new Error("Tot Chat projection identity changed.");
     this.receiveNativeChildren(projection.subagents ?? []);
-    const children = this.store.db.prepare("SELECT value FROM settings WHERE key LIKE ?").all(`chat-native-child:${session.id}:%`).map((row: { value: string; })                     => JSON.parse(row.value));
-    if (session.nativeChildGate && children.length && children.every((child: { status: string; })                      => terminal.has(child.status))) this.saveSession({ ...this.session(), nativeChildGate: false, state: this.session().activeInputId ? 'running' : 'idle' });
+    const children = this.store.db
+      .prepare("SELECT value FROM settings WHERE key LIKE ?")
+      .all(`chat-native-child:${session.id}:%`)
+      .map((row: { value: string }) => JSON.parse(row.value));
+    if (
+      session.nativeChildGate &&
+      children.length &&
+      children.every((child: { status: string }) => terminal.has(child.status))
+    )
+      this.saveSession({
+        ...this.session(),
+        nativeChildGate: false,
+        state: this.session().activeInputId ? "running" : "idle",
+      });
     for (const run of projection.runs) this.receiveRun(run);
     for (const message of projection.messages) this.receiveMessage(message);
     for (const request of projection.runtimeRequests) this.receiveRequest(request);
-    for (const item of projection.turnItems) this.receiveActivity(item, this.store.get(`chat-cursor:${session.id}`, 0));
+    for (const item of projection.turnItems)
+      this.receiveActivity(item, this.store.get(`chat-cursor:${session.id}`, 0));
     this.queueRejectedNotifications();
     this.recoverEmptyNotification(projection);
     await this.recoverRejectedNotification(projection);
     this.settleProjection(projection);
-    this.recover(); this.notify();
+    this.recover();
+    this.notify();
   }
   queueRejectedNotifications() {
-    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='rejected'").all();
+    const rows = this.store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='rejected'",
+      )
+      .all();
     for (const row of rows) {
-      const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`);
-      if (input?.sessionId === this.session().id && input.phase === 'rejected' && input.rejection === notificationModeError) this.store.set(row.key, { ...wake, phase: 'pending' });
+      const wake = JSON.parse(row.value),
+        input = this.store.get(`provider-input:${wake.inputId}`);
+      if (
+        input?.sessionId === this.session().id &&
+        input.phase === "rejected" &&
+        input.rejection === notificationModeError
+      )
+        this.store.set(row.key, { ...wake, phase: "pending" });
     }
   }
   recoverEmptyNotification(projection) {
     const session = this.session();
-    const rows = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='accepted'").all();
+    const rows = this.store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='accepted'",
+      )
+      .all();
     for (const row of rows) {
-      const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`);
-      if (input?.sessionId !== session.id || input.phase !== 'terminal' || input.status !== 'failed' || !input.commandId.endsWith(':queued-v1') || input.rejectedAttempt?.rejection !== notificationModeError) continue;
+      const wake = JSON.parse(row.value),
+        input = this.store.get(`provider-input:${wake.inputId}`);
+      if (
+        input?.sessionId !== session.id ||
+        input.phase !== "terminal" ||
+        input.status !== "failed" ||
+        !input.commandId.endsWith(":queued-v1") ||
+        input.rejectedAttempt?.rejection !== notificationModeError
+      )
+        continue;
       const message = projection.messages.find((message) => message.id === input.messageId);
-      const notification = projection.turnItems.find((item) => item.type === 'notification' && item.runId === input.runId && item.id === `turn-item:message:${encodeURIComponent(input.messageId)}`);
+      const notification = projection.turnItems.find(
+        (item) =>
+          item.type === "notification" &&
+          item.runId === input.runId &&
+          item.id === `turn-item:message:${encodeURIComponent(input.messageId)}`,
+      );
       const attempts = projection.attempts.filter((attempt) => attempt.runId === input.runId);
-      if ((!message?.notification && !notification) || (message && (message.text !== '' || message.attachments.length)) || !attempts.length || attempts.some((attempt) => attempt.status !== 'failed' || attempt.providerTurnId)) continue;
+      if (
+        (!message?.notification && !notification) ||
+        (message && (message.text !== "" || message.attachments.length)) ||
+        !attempts.length ||
+        attempts.some((attempt) => attempt.status !== "failed" || attempt.providerTurnId)
+      )
+        continue;
       this.store.transaction(() => {
-        this.store.set(`provider-input:${input.id}`, { ...input, phase: 'rejected', rejection: 'empty-worker-notification', reconciledAt: now() });
-        this.store.set(row.key, { ...wake, phase: 'pending' });
-        this.update(input.workId, { status: 'waiting_for_workers', error: null });
+        this.store.set(`provider-input:${input.id}`, {
+          ...input,
+          phase: "rejected",
+          rejection: "empty-worker-notification",
+          reconciledAt: now(),
+        });
+        this.store.set(row.key, { ...wake, phase: "pending" });
+        this.update(input.workId, { status: "waiting_for_workers", error: null });
       });
     }
   }
   async recoverRejectedNotification(projection) {
-    const session = this.session(), input = this.store.get(`provider-input:${session.activeInputId}`);
-    if (input?.kind !== 'tool-result' || input.phase !== 'uncertain' || input.runId || input.sessionId !== session.id) return;
+    const session = this.session(),
+      input = this.store.get(`provider-input:${session.activeInputId}`);
+    if (
+      input?.kind !== "tool-result" ||
+      input.phase !== "uncertain" ||
+      input.runId ||
+      input.sessionId !== session.id
+    )
+      return;
     const work = this.work(input.workId);
-    if (work?.error !== notificationModeError || this.store.get(`message-photos:${work.id}`, []).length) return;
-    if (projection.messages.some((message) => message.id === input.messageId) || projection.runs.some((run) => run.userMessageId === input.messageId)) return;
-    const row = this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.inputId')=?").get(input.id);
+    if (
+      work?.error !== notificationModeError ||
+      this.store.get(`message-photos:${work.id}`, []).length
+    )
+      return;
+    if (
+      projection.messages.some((message) => message.id === input.messageId) ||
+      projection.runs.some((run) => run.userMessageId === input.messageId)
+    )
+      return;
+    const row = this.store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.inputId')=?",
+      )
+      .get(input.id);
     if (!row) return;
     const saved = JSON.parse(row.value);
     const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
-    const events = saved.event ? [saved.event] : [{ key, environmentId, threadId, runId, workId, sequence, status, observedAt }];
-    if (input.id !== `worker:${hash(events)}` || !input.commandId.startsWith(`tot-chat:${input.messageId}`)) return;
+    const events = saved.event
+      ? [saved.event]
+      : [{ key, environmentId, threadId, runId, workId, sequence, status, observedAt }];
+    if (
+      input.id !== `worker:${hash(events)}` ||
+      !input.commandId.startsWith(`tot-chat:${input.messageId}`)
+    )
+      return;
     // Replay the exact original command ID/payload to read T3's durable receipt.
     // Only a confirmed rejection permits a corrected command with a new ID.
     try {
-      const receipt = await this.command(input.command ?? { type: 'message.dispatch', commandId: input.commandId, threadId: session.threadId, messageId: input.messageId, text: input.messageId.endsWith(':content-v1') ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(events)}` : '', attachments: [], dispatchMode: { type: input.messageId.endsWith(':content-v1') ? 'queue_after_active' : 'start_immediately' }, createdBy: 'agent', creationSource: 'server', notification: { source: { kind: 'background_task' }, outcome: 'updated', summary: 'Accepted project worker activity changed.', detail: JSON.stringify(events) } });
-      this.store.set(`provider-input:${input.id}`, { ...input, phase: 'accepted', commandSequence: receipt.sequence });
+      const receipt = await this.command(
+        input.command ?? {
+          type: "message.dispatch",
+          commandId: input.commandId,
+          threadId: session.threadId,
+          messageId: input.messageId,
+          text: input.messageId.endsWith(":content-v1")
+            ? `Accepted project worker activity changed. Inspect the referenced worker result and report the verified outcome to the user. Worker event data: ${JSON.stringify(events)}`
+            : "",
+          attachments: [],
+          dispatchMode: {
+            type: input.messageId.endsWith(":content-v1")
+              ? "queue_after_active"
+              : "start_immediately",
+          },
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Accepted project worker activity changed.",
+            detail: JSON.stringify(events),
+          },
+        },
+      );
+      this.store.set(`provider-input:${input.id}`, {
+        ...input,
+        phase: "accepted",
+        commandSequence: receipt.sequence,
+      });
     } catch (error) {
-      if (error.publicTag !== 'OrchestrationV2DispatchCommandError' || !error.message.startsWith(`Command ${input.commandId} was previously rejected:`)) throw error;
+      if (
+        error.publicTag !== "OrchestrationV2DispatchCommandError" ||
+        !error.message.startsWith(`Command ${input.commandId} was previously rejected:`)
+      )
+        throw error;
       this.store.transaction(() => {
-        this.store.set(`provider-input:${input.id}`, { ...input, phase: 'rejected', rejection: notificationModeError, reconciledAt: now() });
-        this.store.set(row.key, { ...saved, phase: 'rejected' });
-        this.update(work.id, { status: 'waiting_for_workers', error: null });
+        this.store.set(`provider-input:${input.id}`, {
+          ...input,
+          phase: "rejected",
+          rejection: notificationModeError,
+          reconciledAt: now(),
+        });
+        this.store.set(row.key, { ...saved, phase: "rejected" });
+        this.update(work.id, { status: "waiting_for_workers", error: null });
       });
     }
   }
   async canRetryReport(input) {
     const session = this.session();
     if (input.sessionId !== session?.id || !input.runId || !input.messageId) return false;
-    const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
+    const projection = await this.rpc.request("orchestration.getThreadProjection", {
+      threadId: session.threadId,
+    });
     const run = projection.runs?.find((run) => run.id === input.runId);
-    if (projection.thread?.id !== session.threadId || run?.userMessageId !== input.messageId || !['completed', 'failed'].includes(run?.status)) return false;
-    for (const message of projection.messages ?? []) if (message.runId === input.runId) this.receiveMessage(message);
-    return !(projection.messages ?? []).some((message) => message.runId === input.runId && message.streaming);
+    if (
+      projection.thread?.id !== session.threadId ||
+      run?.userMessageId !== input.messageId ||
+      !["completed", "failed"].includes(run?.status)
+    )
+      return false;
+    for (const message of projection.messages ?? [])
+      if (message.runId === input.runId) this.receiveMessage(message);
+    return !(projection.messages ?? []).some(
+      (message) => message.runId === input.runId && message.streaming,
+    );
   }
   retainedEventWork(event) {
-    const original = this.work(event.workId), session = this.session(), transfer = this.store.get(`runtime-handoff:${original?.coordinator_id}:tot-t3:${session?.id}`);
+    const original = this.work(event.workId),
+      session = this.session(),
+      transfer = this.store.get(
+        `runtime-handoff:${original?.coordinator_id}:tot-t3:${session?.id}`,
+      );
     const source = original && this.store.get(`work-source:${original.id}`);
-    const current = source?.backend === 'tot-t3' && source.sessionId === session?.id && source.epoch === session?.epoch;
+    const current =
+      source?.backend === "tot-t3" &&
+      source.sessionId === session?.id &&
+      source.epoch === session?.epoch;
     const report = event.reportOnly && event.reportKey && this.store.get(event.reportKey);
-    const pendingReport = report && report.phase !== 'delivered' && report.event.workId === original?.id && report.event.threadId === event.threadId && report.event.runId === event.runId;
-    if (!original || !session || !current && (transfer?.phase !== 'active' || transfer.epoch !== session.epoch || !transfer.workIds.includes(original.id)) || this.store.get(`stop:${original.id}`) || this.store.get(`stopped-run:${event.runId}`) || ['cancelled', 'interrupted', 'rolled_back'].includes(original.status) || original.status === 'completed' && !pendingReport) throw new Error('This worker event has no live acknowledged Tot Chat ownership transfer.');
+    const pendingReport =
+      report &&
+      report.phase !== "delivered" &&
+      report.event.workId === original?.id &&
+      report.event.threadId === event.threadId &&
+      report.event.runId === event.runId;
+    if (
+      !original ||
+      !session ||
+      (!current &&
+        (transfer?.phase !== "active" ||
+          transfer.epoch !== session.epoch ||
+          !transfer.workIds.includes(original.id))) ||
+      this.store.get(`stop:${original.id}`) ||
+      this.store.get(`stopped-run:${event.runId}`) ||
+      ["cancelled", "interrupted", "rolled_back"].includes(original.status) ||
+      (original.status === "completed" && !pendingReport)
+    )
+      throw new Error("This worker event has no live acknowledged Tot Chat ownership transfer.");
     // Cutover preserves historical notifications without reviving old backlog. Only a
     // route accepted by this new source can wake a retained assignment automatically.
-    const worker = this.store.get(`workers:${original.id}`, []).find((worker) => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
+    const worker = this.store
+      .get(`workers:${original.id}`, [])
+      .find(
+        (worker) =>
+          worker.environmentId === event.environmentId &&
+          worker.threadId === event.threadId &&
+          worker.runId === event.runId,
+      );
     const route = worker?.routingReceipt && this.store.get(worker.routingReceipt);
-    const routeSource = route?.source?.workId && this.store.get(`work-source:${route.source.workId}`);
-    if (!worker || !current && (route?.phase !== 'accepted' || routeSource?.backend !== 'tot-t3' || routeSource.sessionId !== session.id || routeSource.epoch !== session.epoch || route.source.environmentId !== session.environmentId || route.source.threadId !== session.threadId)) throw new Error('This retained notification remains historical until genuine new work adopts the assignment through Tot Chat.');
-    const id = `control-${hash([session.epoch, event.key]).slice(0, 48)}`, existing = this.work(id);
+    const routeSource =
+      route?.source?.workId && this.store.get(`work-source:${route.source.workId}`);
+    if (
+      !worker ||
+      (!current &&
+        (route?.phase !== "accepted" ||
+          routeSource?.backend !== "tot-t3" ||
+          routeSource.sessionId !== session.id ||
+          routeSource.epoch !== session.epoch ||
+          route.source.environmentId !== session.environmentId ||
+          route.source.threadId !== session.threadId))
+    )
+      throw new Error(
+        "This retained notification remains historical until genuine new work adopts the assignment through Tot Chat.",
+      );
+    const id = `control-${hash([session.epoch, event.key]).slice(0, 48)}`,
+      existing = this.work(id);
     if (existing) return existing;
-    const work = { id, project_id: original.project_id, coordinator_id: `tot-t3:${session.id}`, request: '', prompt: '', status: 'queued', thread_id: session.threadId, run_id: null, message_id: null, credential_id: null, result: null, error: null, activity: '[]', created_at: now(), updated_at: now() };
+    const work = {
+      id,
+      project_id: original.project_id,
+      coordinator_id: `tot-t3:${session.id}`,
+      request: "",
+      prompt: "",
+      status: "queued",
+      thread_id: session.threadId,
+      run_id: null,
+      message_id: null,
+      credential_id: null,
+      result: null,
+      error: null,
+      activity: "[]",
+      created_at: now(),
+      updated_at: now(),
+    };
     this.store.transaction(() => {
-      this.store.put('work', work); this.store.set(`work-kind:${id}`, 'provider-control');
-      this.store.set(`worker-control:${id}`, { workId: original.id, environmentId: event.environmentId, threadId: event.threadId, runId: event.runId, eventKey: event.key, reportKey: event.reportKey });
-      this.store.set(`work-source:${id}`, { backend: 'tot-t3', sessionId: session.id, epoch: session.epoch, assignmentWorkId: pendingReport ? null : original.id, environmentId: session.environmentId, threadId: session.threadId });
+      this.store.put("work", work);
+      this.store.set(`work-kind:${id}`, "provider-control");
+      this.store.set(`worker-control:${id}`, {
+        workId: original.id,
+        environmentId: event.environmentId,
+        threadId: event.threadId,
+        runId: event.runId,
+        eventKey: event.key,
+        reportKey: event.reportKey,
+      });
+      this.store.set(`work-source:${id}`, {
+        backend: "tot-t3",
+        sessionId: session.id,
+        epoch: session.epoch,
+        assignmentWorkId: pendingReport ? null : original.id,
+        environmentId: session.environmentId,
+        threadId: session.threadId,
+      });
       if (pendingReport) this.store.set(`report-only:${id}`, event.reportKey);
       this.store.set(`work-environment:${id}`, session.environmentId);
-      this.store.set(`work-worker-environment:${id}`, this.store.get(`work-worker-environment:${original.id}`));
-      this.store.set(`provider-current-control:${original.id}`, id); this.store.set(`work-activity-provider-session:${original.id}`, session.id);
+      this.store.set(
+        `work-worker-environment:${id}`,
+        this.store.get(`work-worker-environment:${original.id}`),
+      );
+      this.store.set(`provider-current-control:${original.id}`, id);
+      this.store.set(`work-activity-provider-session:${original.id}`, session.id);
     });
     return work;
   }
   async steer(id, text, clientId) {
-    const session = this.session(), work = this.work(id), binding = this.store.get(`work-source:${id}`);
-    if (!work || !this.owns(work) || binding.runId !== session.activeRunId || session.state !== 'running' || this.store.get(`stop:${id}`)) throw new Error('Choose the exact active Tot Chat run.');
+    const session = this.session(),
+      work = this.work(id),
+      binding = this.store.get(`work-source:${id}`);
+    if (
+      !work ||
+      !this.owns(work) ||
+      binding.runId !== session.activeRunId ||
+      session.state !== "running" ||
+      this.store.get(`stop:${id}`)
+    )
+      throw new Error("Choose the exact active Tot Chat run.");
     return this.submit(text, clientId);
   }
   async stop(id, runId) {
-    const original = this.work(id), control = this.controlFor(id), work = this.owns(original) ? original : control;
-    if (!work || !this.owns(work) || runId && ![work.run_id, original.run_id].includes(runId)) throw new Error('Choose the exact Tot Chat work/run to stop.');
+    const original = this.work(id),
+      control = this.controlFor(id),
+      work = this.owns(original) ? original : control;
+    if (!work || !this.owns(work) || (runId && ![work.run_id, original.run_id].includes(runId)))
+      throw new Error("Choose the exact Tot Chat work/run to stop.");
     stopOrderedWork(this.store, id);
     this.store.set(`stop:${id}`, { requestedAt: now(), runId: original.run_id, completed: false });
     this.store.set(`stop:${work.id}`, { requestedAt: now(), runId: work.run_id, completed: false });
     if (work.run_id) {
       this.store.set(`stopped-run:${work.run_id}`, true);
-      await this.command({ type: 'run.interrupt', commandId: `tot-stop:${work.id}:${hash(work.run_id)}`, threadId: this.session().threadId, runId: work.run_id, holdQueue: true, reason: 'User requested stop in Tot.' });
+      await this.command({
+        type: "run.interrupt",
+        commandId: `tot-stop:${work.id}:${hash(work.run_id)}`,
+        threadId: this.session().threadId,
+        runId: work.run_id,
+        holdQueue: true,
+        reason: "User requested stop in Tot.",
+      });
     }
-    for (const worker of this.store.get(`workers:${id}`, [])) if (!terminal.has(worker.status) && worker.runId) await stopRun(this.store, this.worker, worker, true);
-    await this.finishStop(id); this.notify(); return this.store.get(`stop:${id}`)?.completed ? 'interrupted' : 'waiting';
+    for (const worker of this.store.get(`workers:${id}`, []))
+      if (!terminal.has(worker.status) && worker.runId)
+        await stopRun(this.store, this.worker, worker, true);
+    await this.finishStop(id);
+    this.notify();
+    return this.store.get(`stop:${id}`)?.completed ? "interrupted" : "waiting";
   }
   async finishStop(id) {
-    const original = this.work(id), control = this.controlFor(id), work = this.owns(original) ? original : control;
+    const original = this.work(id),
+      control = this.controlFor(id),
+      work = this.owns(original) ? original : control;
     if (!work || this.store.get(`stop:${id}`)?.completed) return;
-    const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: this.session().threadId });
+    const projection = await this.rpc.request("orchestration.getThreadProjection", {
+      threadId: this.session().threadId,
+    });
     const run = work.run_id && projection.runs.find((run) => run.id === work.run_id);
     if (work.run_id && (!run || !terminal.has(run.status))) return;
-    for (const worker of this.store.get(`workers:${id}`, [])) if (!terminal.has(worker.status)) {
-      const result = await stopRun(this.store, this.worker, worker, false);
-      if (result.status !== 'confirmed') return;
-      this.store.set(`workers:${id}`, this.store.get(`workers:${id}`, []).map((saved) => saved.runId === worker.runId && saved.threadId === worker.threadId ? { ...saved, status: result.runStatus } : saved));
-    }
+    for (const worker of this.store.get(`workers:${id}`, []))
+      if (!terminal.has(worker.status)) {
+        const result = await stopRun(this.store, this.worker, worker, false);
+        if (result.status !== "confirmed") return;
+        this.store.set(
+          `workers:${id}`,
+          this.store
+            .get(`workers:${id}`, [])
+            .map((saved) =>
+              saved.runId === worker.runId && saved.threadId === worker.threadId
+                ? { ...saved, status: result.runStatus }
+                : saved,
+            ),
+        );
+      }
     this.store.set(`stop:${id}`, { ...this.store.get(`stop:${id}`), completed: true });
     this.store.set(`stop:${work.id}`, { ...this.store.get(`stop:${work.id}`), completed: true });
-    this.update(id, { status: 'interrupted' }); this.update(work.id, { status: 'interrupted' });
+    this.update(id, { status: "interrupted" });
+    this.update(work.id, { status: "interrupted" });
   }
   source({ workId, coordinatorRunId, sourceWorkId = workId, completedOutcome = false }) {
-    const source = this.work(sourceWorkId), target = this.work(workId), binding = this.store.get(`work-source:${sourceWorkId}`);
+    const source = this.work(sourceWorkId),
+      target = this.work(workId),
+      binding = this.store.get(`work-source:${sourceWorkId}`);
     const assertCurrent = () => {
-      const current = this.store.get(`work-source:${sourceWorkId}`), session = this.session(binding?.sessionId);
+      const current = this.store.get(`work-source:${sourceWorkId}`),
+        session = this.session(binding?.sessionId);
       const currentTarget = this.work(workId);
-      if (!source || !target || !currentTarget || !this.active() || binding?.backend !== 'tot-t3' || hash(current) !== hash(binding) || session?.environmentId !== binding.environmentId || session.threadId !== binding.threadId || session.activeRunId !== coordinatorRunId || binding.runId !== coordinatorRunId || session.state !== 'running' || session.nativeChildGate || !this.synchronized || this.store.get(`stop:${workId}`) || this.store.get(`stop:${sourceWorkId}`) || this.store.get(`stopped-run:${coordinatorRunId}`)) throw new Error('The Tot Chat source is no longer the exact active environment/thread/run.');
+      if (
+        !source ||
+        !target ||
+        !currentTarget ||
+        !this.active() ||
+        binding?.backend !== "tot-t3" ||
+        hash(current) !== hash(binding) ||
+        session?.environmentId !== binding.environmentId ||
+        session.threadId !== binding.threadId ||
+        session.activeRunId !== coordinatorRunId ||
+        binding.runId !== coordinatorRunId ||
+        session.state !== "running" ||
+        session.nativeChildGate ||
+        !this.synchronized ||
+        this.store.get(`stop:${workId}`) ||
+        this.store.get(`stop:${sourceWorkId}`) ||
+        this.store.get(`stopped-run:${coordinatorRunId}`)
+      )
+        throw new Error(
+          "The Tot Chat source is no longer the exact active environment/thread/run.",
+        );
       if (workId !== sourceWorkId) {
-        const transfer = this.store.get(`runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`);
-        const original = this.store.get(`work-source:${workId}`), event = this.store.get(`worker-control:${sourceWorkId}`);
-        const accepted = this.store.get(`provider-input:${workId}`), currentInput = this.store.get(`provider-input:${sourceWorkId}`);
-        const sameTurnRequest = accepted?.nativeClient && currentInput?.nativeClient && accepted.phase === 'accepted' && currentInput.phase === 'accepted'
-          && accepted.runId === coordinatorRunId && currentInput.runId === coordinatorRunId && currentTarget.run_id === coordinatorRunId
-          && original?.backend === 'tot-t3' && original.sessionId === session.id && original.epoch === session.epoch
-          && original.environmentId === binding.environmentId && original.threadId === binding.threadId
-          && (original.primaryMessageId ?? original.messageId) === (binding.primaryMessageId ?? binding.messageId);
-        const sameSessionControl = this.store.get(`work-kind:${sourceWorkId}`) === 'provider-control' && binding.assignmentWorkId === workId && original?.backend === 'tot-t3' && original.sessionId === session.id && original.epoch === session.epoch
-          && event?.workId === workId && event.environmentId === this.worker.connection()?.environmentId && !this.store.get(`stopped-run:${event.runId}`)
-          && this.store.get(`workers:${workId}`, []).some((worker) => worker.environmentId === event.environmentId && worker.threadId === event.threadId && worker.runId === event.runId);
-        const assessment = this.store.get(`assessment-source:${workId}`), outcome = this.store.get(`provider-outcome:${workId}`);
-        const completedBySource = completedOutcome && sameSessionControl && currentTarget.status === 'completed' && assessment?.workId === sourceWorkId
-          && hash(assessment.source) === hash(binding) && outcome?.status === 'completed' && hash(outcome.source) === hash(binding);
-        if (!sameTurnRequest && !sameSessionControl && (transfer?.phase !== 'active' || transfer.to?.sessionId !== session.id || !transfer.workIds.includes(workId)) || ['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(currentTarget.status) && !completedBySource) throw new Error('This retained outcome has no current Tot Chat ownership transfer.');
+        const transfer = this.store.get(
+          `runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`,
+        );
+        const original = this.store.get(`work-source:${workId}`),
+          event = this.store.get(`worker-control:${sourceWorkId}`);
+        const accepted = this.store.get(`provider-input:${workId}`),
+          currentInput = this.store.get(`provider-input:${sourceWorkId}`);
+        const sameTurnRequest =
+          accepted?.nativeClient &&
+          currentInput?.nativeClient &&
+          accepted.phase === "accepted" &&
+          currentInput.phase === "accepted" &&
+          accepted.runId === coordinatorRunId &&
+          currentInput.runId === coordinatorRunId &&
+          currentTarget.run_id === coordinatorRunId &&
+          original?.backend === "tot-t3" &&
+          original.sessionId === session.id &&
+          original.epoch === session.epoch &&
+          original.environmentId === binding.environmentId &&
+          original.threadId === binding.threadId &&
+          (original.primaryMessageId ?? original.messageId) ===
+            (binding.primaryMessageId ?? binding.messageId);
+        const sameSessionControl =
+          this.store.get(`work-kind:${sourceWorkId}`) === "provider-control" &&
+          binding.assignmentWorkId === workId &&
+          original?.backend === "tot-t3" &&
+          original.sessionId === session.id &&
+          original.epoch === session.epoch &&
+          event?.workId === workId &&
+          event.environmentId === this.worker.connection()?.environmentId &&
+          !this.store.get(`stopped-run:${event.runId}`) &&
+          this.store
+            .get(`workers:${workId}`, [])
+            .some(
+              (worker) =>
+                worker.environmentId === event.environmentId &&
+                worker.threadId === event.threadId &&
+                worker.runId === event.runId,
+            );
+        const assessment = this.store.get(`assessment-source:${workId}`),
+          outcome = this.store.get(`provider-outcome:${workId}`);
+        const completedBySource =
+          completedOutcome &&
+          sameSessionControl &&
+          currentTarget.status === "completed" &&
+          assessment?.workId === sourceWorkId &&
+          hash(assessment.source) === hash(binding) &&
+          outcome?.status === "completed" &&
+          hash(outcome.source) === hash(binding);
+        if (
+          (!sameTurnRequest &&
+            !sameSessionControl &&
+            (transfer?.phase !== "active" ||
+              transfer.to?.sessionId !== session.id ||
+              !transfer.workIds.includes(workId))) ||
+          (["completed", "cancelled", "interrupted", "rolled_back"].includes(
+            currentTarget.status,
+          ) &&
+            !completedBySource)
+        )
+          throw new Error("This retained outcome has no current Tot Chat ownership transfer.");
       }
     };
     assertCurrent();
-    return { source, target, assertCurrent, verify: async () => {
-      const session = this.session(binding.sessionId);
-      const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
-      assertCurrent();
-      const run = projection.runs.find((run) => run.id === coordinatorRunId);
-      if (projection.thread.id !== session.threadId || !run || terminal.has(run.status) || run.userMessageId !== (binding.primaryMessageId ?? binding.messageId)) throw new Error('The Tot Chat source run is no longer live.');
-      return { thread: { threadId: session.threadId, runtimeMode: session.selection.runtimeMode, interactionMode: 'default' }, provenance: { workId: sourceWorkId, environmentId: session.environmentId, threadId: session.threadId, runId: coordinatorRunId } };
-    } };
+    return {
+      source,
+      target,
+      assertCurrent,
+      verify: async () => {
+        const session = this.session(binding.sessionId);
+        const projection = await this.rpc.request("orchestration.getThreadProjection", {
+          threadId: session.threadId,
+        });
+        assertCurrent();
+        const run = projection.runs.find((run) => run.id === coordinatorRunId);
+        if (
+          projection.thread.id !== session.threadId ||
+          !run ||
+          terminal.has(run.status) ||
+          run.userMessageId !== (binding.primaryMessageId ?? binding.messageId)
+        )
+          throw new Error("The Tot Chat source run is no longer live.");
+        return {
+          thread: {
+            threadId: session.threadId,
+            runtimeMode: session.selection.runtimeMode,
+            interactionMode: "default",
+          },
+          provenance: {
+            workId: sourceWorkId,
+            environmentId: session.environmentId,
+            threadId: session.threadId,
+            runId: coordinatorRunId,
+          },
+        };
+      },
+    };
   }
-  async handleMcp(req: IncomingMessage                 , res: ServerResponse<IncomingMessage>&{ req: IncomingMessage; }                                                           , body) {
-    const reply = (status: number        , value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(value ? JSON.stringify(value) : ''); };
+  async handleMcp(
+    req: IncomingMessage,
+    res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+    body,
+  ) {
+    const reply = (status: number, value) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(value ? JSON.stringify(value) : "");
+    };
     try {
-      const token = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/);
-      if (!token || req.headers.origin || req.method !== 'POST') return reply(403, { error: 'No scoped Tot Chat tool connection.' });
-      const runtime = this.rpc.runtime(), secret = (await readFile(runtime.secretFile, 'utf8')).trim();
-      const expected = createHmac('sha256', secret).update(token[1]).digest();
-      if (!timingSafeEqual(expected, Buffer.from(token[2], 'base64url'))) return reply(403, { error: 'Invalid Tot Chat tool identity.' });
-      const claims = JSON.parse(Buffer.from(token[1], 'base64url').toString()), session = this.session();
-      if (!session || !this.active() || claims.environmentId !== session.environmentId || claims.threadId !== session.threadId) return reply(403, { error: 'This tool connection belongs to another Tot Chat environment or thread.' });
+      const token = req.headers.authorization?.match(
+        /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/,
+      );
+      if (!token || req.headers.origin || req.method !== "POST")
+        return reply(403, { error: "No scoped Tot Chat tool connection." });
+      const runtime = this.rpc.runtime(),
+        secret = (await readFile(runtime.secretFile, "utf8")).trim();
+      const expected = createHmac("sha256", secret).update(token[1]).digest();
+      if (!timingSafeEqual(expected, Buffer.from(token[2], "base64url")))
+        return reply(403, { error: "Invalid Tot Chat tool identity." });
+      const claims = JSON.parse(Buffer.from(token[1], "base64url").toString()),
+        session = this.session();
+      if (
+        !session ||
+        !this.active() ||
+        claims.environmentId !== session.environmentId ||
+        claims.threadId !== session.threadId
+      )
+        return reply(403, {
+          error: "This tool connection belongs to another Tot Chat environment or thread.",
+        });
       if (body.id == null) return reply(202);
       let result;
-      if (body.method === 'initialize') result = { protocolVersion: body.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'tot-chat', version } };
-      else if (body.method === 'ping') result = {};
-      else if (body.method === 'tools/list') result = { tools: [...(await this.workerMcp.tools()).filter((tool) => !isNativeUiTool(tool.name)), ...await this.nativeMcp.tools(claims), ...coordinatorTools.filter(tool => !['tot_chat_handoff_ack', 'tot_route'].includes(tool.name))] };
-      else if (body.method === 'tools/call') {
-        const projection = await this.rpc.request('orchestration.getThreadProjection', { threadId: session.threadId });
-        if (this.store?.get('chat-native-client-since')) {
+      if (body.method === "initialize")
+        result = {
+          protocolVersion: body.params?.protocolVersion ?? "2025-03-26",
+          capabilities: { tools: {} },
+          serverInfo: { name: "tot-chat", version },
+        };
+      else if (body.method === "ping") result = {};
+      else if (body.method === "tools/list")
+        result = {
+          tools: [
+            ...(await this.workerMcp.tools()).filter((tool) => !isNativeUiTool(tool.name)),
+            ...(await this.nativeMcp.tools(claims)),
+            ...coordinatorTools.filter(
+              (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),
+            ),
+          ],
+        };
+      else if (body.method === "tools/call") {
+        const projection = await this.rpc.request("orchestration.getThreadProjection", {
+          threadId: session.threadId,
+        });
+        if (this.store?.get("chat-native-client-since")) {
           this.observeNativeSelection(projection.thread);
-          for (const current of projection.runs ?? []) this.store.set(`chat-run:${session.id}:${current.id}`, { id: current.id, userMessageId: current.userMessageId, status: current.status });
+          for (const current of projection.runs ?? [])
+            this.store.set(`chat-run:${session.id}:${current.id}`, {
+              id: current.id,
+              userMessageId: current.userMessageId,
+              status: current.status,
+            });
           for (const message of projection.messages ?? []) this.adoptNativeMessage(message);
-          for (const current of projection.runs ?? []) if (!terminal.has(current.status)) this.receiveRun(current);
+          for (const current of projection.runs ?? [])
+            if (!terminal.has(current.status)) this.receiveRun(current);
         }
         const run = projection.runs.find((run) => run.id === this.session().activeRunId);
-        const providerThread = run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
-        if (!run || claims.providerInstanceId !== (providerThread?.providerInstanceId ?? this.session().selection.providerId) || terminal.has(run.status) || !claims.runtimeProviderSessionId || providerThread?.providerSessionId !== claims.runtimeProviderSessionId) throw new Error('The signed provider session is not the exact live Tot Chat source.');
-        if (coordinatorTools.some(tool => tool.name === body.params.name)) {
-          const value = await this.tool(session.id, body.params.name, body.params.arguments ?? {}), text = JSON.stringify(value);
-          if (Buffer.byteLength(text ?? '') > 32000) throw new Error('Retrieve a smaller scoped result.');
-          result = { content: [{ type: 'text', text }] };
+        const providerThread =
+          run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
+        if (
+          !run ||
+          claims.providerInstanceId !==
+            (providerThread?.providerInstanceId ?? this.session().selection.providerId) ||
+          terminal.has(run.status) ||
+          !claims.runtimeProviderSessionId ||
+          providerThread?.providerSessionId !== claims.runtimeProviderSessionId
+        )
+          throw new Error("The signed provider session is not the exact live Tot Chat source.");
+        if (coordinatorTools.some((tool) => tool.name === body.params.name)) {
+          const value = await this.tool(session.id, body.params.name, body.params.arguments ?? {}),
+            text = JSON.stringify(value);
+          if (Buffer.byteLength(text ?? "") > 32000)
+            throw new Error("Retrieve a smaller scoped result.");
+          result = { content: [{ type: "text", text }] };
         } else {
-          const input = this.store.get(`provider-input:${this.session().activeInputId}`), work = input && this.work(input.workId);
-          if (!work) throw new Error('No accepted native Tot input owns this tool call.');
-          const binding = { workId: input.assignmentWorkId ?? work.id, sourceWorkId: work.id, coordinatorRunId: run.id };
+          const input = this.store.get(`provider-input:${this.session().activeInputId}`),
+            work = input && this.work(input.workId);
+          if (!work) throw new Error("No accepted native Tot input owns this tool call.");
+          const binding = {
+            workId: input.assignmentWorkId ?? work.id,
+            sourceWorkId: work.id,
+            coordinatorRunId: run.id,
+          };
           result = isNativeUiTool(body.params.name)
-            ? await this.nativeMcp.call(binding, claims, body.params.name, body.params.arguments ?? {})
+            ? await this.nativeMcp.call(
+                binding,
+                claims,
+                body.params.name,
+                body.params.arguments ?? {},
+              )
             : await this.workerMcp.call(binding, body.params.name, body.params.arguments ?? {});
         }
-      }
-      else return reply(200, { jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Unsupported Tot Chat tool method.' } });
-      return reply(200, { jsonrpc: '2.0', id: body.id, result });
+      } else
+        return reply(200, {
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32601, message: "Unsupported Tot Chat tool method." },
+        });
+      return reply(200, { jsonrpc: "2.0", id: body.id, result });
     } catch (error) {
-      const message = String(error.message ?? 'Tot Chat rejected this tool operation.').split(/\r?\n/)[0].replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, '[redacted]').slice(0, 1000);
-      return reply(200, { jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text: message }] } });
+      const message = String(error.message ?? "Tot Chat rejected this tool operation.")
+        .split(/\r?\n/)[0]
+        .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
+        .slice(0, 1000);
+      return reply(200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { isError: true, content: [{ type: "text", text: message }] },
+      });
     }
   }
   view() {
     const session = this.session();
-    return { backend: 'tot-t3', nativeClient: this.store.get('chat-native-client-ready', false), providerAccess: this.store.get('chat-catalog')?.providers.map((provider) => ({ instanceId: provider.instanceId, name: provider.displayName ?? provider.instanceId, enabled: provider.enabled, installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status })), composerCatalog: this.composerCatalog(), runtime: this.store.get('chat-t3-runtime') ? this.rpc.view() : null, catalog: this.store.get('chat-catalog'), selection: this.store.get('chat-selection'), session: session ? { id: session.id, epoch: session.epoch, environmentId: session.environmentId, threadId: session.threadId, state: session.state, activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null, activeRunId: session.activeRunId, instructionHash: session.instructionHash, instructionVersion: session.instructionVersion, workflow: session.workflow } : null, pending: this.pending(), policy: { ...providerInstructions(this.store), text: undefined }, handoff: this.store.get('chat-handoff'), error: this.store.get('chat-connection-error') };
+    return {
+      backend: "tot-t3",
+      nativeClient: this.store.get("chat-native-client-ready", false),
+      providerAccess: this.store.get("chat-catalog")?.providers.map((provider) => ({
+        instanceId: provider.instanceId,
+        name: provider.displayName ?? provider.instanceId,
+        enabled: provider.enabled,
+        installed: provider.installed,
+        version: provider.version,
+        status: provider.status,
+        auth: provider.auth.status,
+      })),
+      composerCatalog: this.composerCatalog(),
+      runtime: this.store.get("chat-t3-runtime") ? this.rpc.view() : null,
+      catalog: this.store.get("chat-catalog"),
+      selection: this.store.get("chat-selection"),
+      session: session
+        ? {
+            id: session.id,
+            epoch: session.epoch,
+            environmentId: session.environmentId,
+            threadId: session.threadId,
+            state: session.state,
+            activeWorkId: this.store.get(`provider-input:${session.activeInputId}`)?.workId ?? null,
+            activeRunId: session.activeRunId,
+            instructionHash: session.instructionHash,
+            instructionVersion: session.instructionVersion,
+            workflow: session.workflow,
+          }
+        : null,
+      pending: this.pending(),
+      policy: { ...providerInstructions(this.store), text: undefined },
+      handoff: this.store.get("chat-handoff"),
+      error: this.store.get("chat-connection-error"),
+    };
   }
-  close() { this.instructionUnsubscribe?.(); this.closed = true; this.rpc.close(); }
+  close() {
+    this.instructionUnsubscribe?.();
+    this.closed = true;
+    this.rpc.close();
+  }
 }

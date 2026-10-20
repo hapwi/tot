@@ -16,7 +16,7 @@ function fixture(t: test.TestContext                  ) {
   const directory = mkdtempSync(join(tmpdir(), 'tot-policy-'));
   const store = new Store(directory), calls = [];
   store.set('discovery', discovery);
-  const t3 = { connection: () => ({ environmentId: 'fixture' }), async call(name, args) { calls.push({ name, args }); return { runId: 'update-run', messageId: 'update-message', status: 'running' }; } };
+  const t3 = { selectionKey: 'selection', catalog: () => store.get('discovery'), connection: () => ({ environmentId: 'fixture' }), async call(name, args) { calls.push({ name, args }); return { runId: 'update-run', messageId: 'update-message', status: 'running' }; } };
   const engine = new Engine(store, t3, () => {}, { memoryOrigin: 'http://127.0.0.1:4317' });
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
   return { store, calls, engine };
@@ -41,12 +41,19 @@ function assertBoundaries(prompt: string        ) {
   assert.match(prompt, /do not bypass it with raw T3 sends, launches or unsettles/);
 }
 function assertReceipts(prompt: string        ) {
-  for (const endpoint of ['/api/work/reference', '/api/releases/receipt', '/api/work/route']) assert.equal(prompt.split(endpoint).length - 1, 1);
+  for (const endpoint of ['/api/work/reference', '/api/releases/receipt', '/api/work/route']) assert.equal([...prompt.matchAll(new RegExp(`${endpoint}(?![\\w/])`, 'g'))].length, 1);
   for (const field of ['workId', 'coordinatorRunId', 'itemId', 'threadId', 'runId', 'projectId', 'repository', 'commit', 'version', 'summary', 'changes:string[]', 'checks:string[]']) assert.ok(prompt.includes(field), field);
   assert.match(prompt, /Origin: http:\/\/127\.0\.0\.1:4317, x-tot-request: 1/);
   assert.match(prompt, /stage: 'release'/);
   assert.match(prompt, /Registration must succeed before promising monitoring; report failures and retain ownership/);
   assert.match(prompt, /Never submit an active run as its own terminal receipt/);
+}
+function assertRuntimeContract(prompt: string) {
+  assert.match(prompt, /http:\/\/127\.0\.0\.1:4317\/api\/runtime\/instructions/);
+  assert.match(prompt, /exact work\/environment\/thread\/run identities/);
+  assert.match(prompt, /stop and permission gates/);
+  assert.match(prompt, /verified terminal receipts/);
+  assert.match(prompt, /Register accepted work before promising monitoring/);
 }
 test('bootstrap and continuation carry the same routing boundaries, without full-role repetition', t => {
   const f = fixture(t);
@@ -55,7 +62,7 @@ test('bootstrap and continuation carry the same routing boundaries, without full
   f.store.set('coordinator-context:coordinator', first.snapshot);
   const request = 'Use direct Grok, not another provider with a Grok model. Do not use Claude or any additional agents.';
   const next = f.engine.preparePrompt('next', { id: WORKSPACE_ID }, request, discovery, coordinator);
-  assertBoundaries(next.prompt); assertReceipts(next.prompt);
+  assertBoundaries(next.prompt); assertRuntimeContract(next.prompt);
   assert.ok(next.prompt.includes(request)); assert.match(next.prompt, /Current assignment ID: next\n/);
   assert.ok(next.prompt.includes(reminder));
   assert.ok(next.prompt.startsWith('<tot-live-context>'));
@@ -93,14 +100,14 @@ test('history and project memory remain scoped and requests retain separate asse
   assert.match(prompt, /each request's original work ID and finish criteria distinct/);
   assert.match(prompt, /<tot-outcome work-id="EXACT_ID"/);
 });
-test('lifecycle wake-up restores the same capsule and one receipt schema, then deduplicates', async t => {
+test('lifecycle wake-up retains the same capsule and linked receipt contract, then deduplicates', async t => {
   const f = fixture(t);
   const work = { id: 'work-a', project_id: project.id, coordinator_id: 'coordinator', request: 'Deliver A.', prompt: '', thread_id: 'coordinator-thread', run_id: 'request-run', status: 'waiting_for_workers', created_at: '2026-10-18T00:00:00Z', updated_at: '2026-10-18T00:00:00Z' };
   f.store.put('work', work);
   const workers = [{ threadId: 'owner', runId: 'owner-run', status: 'waiting' }];
   await f.engine.publishWorkerUpdate(work, workers);
   const sent = f.calls[0]; assert.equal(sent.name, 't3_thread_send'); assert.equal(sent.args.mode, 'queue');
-  assertBoundaries(sent.args.message); assertReceipts(sent.args.message);
+  assertBoundaries(sent.args.message); assertRuntimeContract(sent.args.message);
   assert.match(sent.args.message, /waiting status alone does not mean approval/);
   assert.match(sent.args.message, /Do not launch or restart work/);
   assert.equal(await f.engine.publishWorkerUpdate(work, workers), null);

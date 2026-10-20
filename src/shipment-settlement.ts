@@ -53,7 +53,7 @@ export class ShipmentSettlement {
     return this.flushing;
   }
   close() { this.closed = true; this.unsubscribe?.(); }
-  reconcile(releaseId) {
+  reconcile(releaseId?: string) {
     return (async () => {
       const results = [];
       for (const release of releaseEvents(this.store, this.t3.connection()?.environmentId).filter((item) => !releaseId || item.id === releaseId)) {

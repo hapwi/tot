@@ -1,4 +1,4 @@
-import type { CoordinatorCatalog } from '../provider/catalog.ts';
+import type { CoordinatorCatalog } from "../provider/catalog.ts";
 import type {
   Discovery,
   Preferences,
@@ -125,8 +125,8 @@ export interface GoalRecord {
     ownerWorkId: string;
     next?: string | null;
     blocker?: string | null;
-    evidence?: string | {text: string; evidence: SourceLink & {itemId: string}} | null;
-    source?: {workId: string; runId: string; requestId: string};
+    evidence?: string | { text: string; evidence: SourceLink & { itemId: string } } | null;
+    source?: { workId: string; runId: string; requestId: string };
   }[];
   source?: Record<string, unknown>;
 }
@@ -187,12 +187,15 @@ export type SessionRecord = {
   nativeChildGate?: boolean;
   modelMismatch?: boolean;
   effectivePolicy?: Record<string, unknown>;
-  workflow?: Record<string, unknown>;
+  workflow?: WorkflowPin;
   readiness?: Record<string, unknown>;
 };
 
-export type NativeProviderSession = SessionRecord & {backend: 'tot-provider'; selection: ProviderSelection};
-export type ChatProviderSession = SessionRecord & {backend: 'tot-t3'; selection: Selection};
+export type NativeProviderSession = SessionRecord & {
+  backend: "tot-provider";
+  selection: ProviderSelection;
+};
+export type ChatProviderSession = SessionRecord & { backend: "tot-t3"; selection: Selection };
 export type ProviderSession = NativeProviderSession | ChatProviderSession;
 export interface ProviderConfiguration {
   executable: string;
@@ -203,7 +206,70 @@ export interface ProviderConfiguration {
   customModels: unknown[];
   profileId: string;
   protocol: Record<string, string>;
-  source: {kind: string; providerInstanceId?: string; environmentId?: string; settingsMode?: string; providerVersion?: string; configuredModelCount?: number; requestedModel?: {slug: string; isCustom: boolean; capabilities?: unknown} | null; settingsHash?: string};
+  source: {
+    kind: string;
+    providerInstanceId?: string;
+    environmentId?: string;
+    settingsMode?: string;
+    providerVersion?: string;
+    configuredModelCount?: number;
+    requestedModel?: { slug: string; isCustom: boolean; capabilities?: unknown } | null;
+    settingsHash?: string;
+  };
+}
+
+export interface HapstackBundle {
+  version: string;
+  commit: string;
+  entryPath: string;
+  source: string;
+  root?: string;
+  name?: string;
+  repository?: string;
+  license?: string;
+}
+export type WorkflowPin = { enabled: false } | { enabled: true; bundle: HapstackBundle };
+export interface ChatHandoffRecord {
+  epoch: string;
+  phase: string;
+  createdAt: string;
+  commandId: string;
+  selectionHash: string;
+  workIds: string[];
+  from: Partial<RuntimeSource> & { backend: string };
+  to: RuntimeSource & {
+    sessionId: string;
+    coordinatorId: string;
+    environmentId: string;
+    threadId: string;
+    projectId: string;
+  };
+  sourceAck?: {
+    kind?: string;
+    acknowledgedAt?: string;
+    at?: string;
+    workId?: string;
+    inputId?: string;
+    runId?: string;
+    nativeTurnId?: string;
+    guidanceHash?: string;
+    provenance?: unknown;
+    [key: string]: unknown;
+  } | null;
+  targetAck?: {
+    environmentId: string;
+    threadId: string;
+    importedNativeThreadId: string | null;
+    selection: unknown;
+    runtimeMode?: string;
+    instructionHash: string;
+    at: string;
+  };
+  userRequestedAt?: string;
+  acknowledgedAt?: string;
+  activatedAt?: string;
+  error?: string;
+  observedAt?: string;
 }
 
 export interface RuntimeRecord {
@@ -267,10 +333,25 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
-  [key: `chat-upload:${string}`]: {attachmentId: string; relativeUrl: string; expiresAt: number | 'Infinity' | '-Infinity' | 'NaN'; phase: string};
+  [key: `chat-upload:${string}`]: {
+    attachmentId: string;
+    relativeUrl: string;
+    expiresAt: number | "Infinity" | "-Infinity" | "NaN";
+    phase: string;
+  };
   [key: `worker-stream-cursor:${string}`]: number;
-  "worker-stream-auth": {environmentId: string; endpoint: string; accessToken: string; expiresAt: number; grantId: string};
-  "worker-stream-state": {phase: string; observedAt?: string; reason?: string; threadId?: string};
+  "worker-stream-auth": {
+    environmentId: string;
+    endpoint: string;
+    accessToken: string;
+    expiresAt: number;
+    grantId: string;
+  };
+  "worker-stream-state": { phase: string; observedAt?: string; reason?: string; threadId?: string };
+  "hapstack-effective": HapstackBundle;
+  [key: `work-hapstack:${string}`]: HapstackBundle;
+  [key: `work-hapstack-state:${string}`]: WorkflowPin;
+  "chat-handoff": ChatHandoffRecord;
   "managed-runtime": ManagedRuntimeRecord;
   "chat-t3-runtime": ChatRuntimeRecord;
   "chat-t3-auth": {

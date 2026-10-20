@@ -2,7 +2,7 @@ import type { Coordinators } from './chat/coordinators.ts';
 import type { WorkArea } from './work-area.ts';
 import type { HapstackUpdates } from './hapstack-updates.ts';
 import type { WorkRow, CoordinatorRow } from './shared/records.ts';
-import type { WorkerRecord, T3Item } from './shared/settings.ts';
+import type { WorkerRecord, T3Item, HapstackBundle } from './shared/settings.ts';
 type EngineOptions = {memoryOrigin?: string; hapstackManager?: Pick<HapstackUpdates, 'current'>; workArea?: WorkArea};
 import type { T3 } from './t3.ts';
 import { botName } from './bot-name.ts';
@@ -34,7 +34,7 @@ export const WORKSPACE_ID = '__workspace__';
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering']);
 const stamp = () => new Date().toISOString();
 const digest = (value: unknown) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
-export const hapstack = JSON.parse(readFileSync(new URL('../vendor/hapstack/SOURCE.json', import.meta.url), 'utf8'));
+export const hapstack: Pick<HapstackBundle, "name" | "version" | "repository" | "commit" | "license"> = JSON.parse(readFileSync(new URL('../vendor/hapstack/SOURCE.json', import.meta.url), 'utf8'));
 const bundlePath = fileURLToPath(new URL('../vendor/hapstack/skills/hap-mode/SKILL.md', import.meta.url));
 const coordinatorInstructions = readFileSync(new URL('./coordinator.md', import.meta.url), 'utf8');
 const coordinatorReminder = coordinatorInstructions.split('\n## Operating details\n')[0];
@@ -92,7 +92,7 @@ export class Engine {
 ${preferences?.customInstructions?.trim() ? `User's persistent custom instructions (preserve repository rules and action-specific approvals):\n${preferences.customInstructions.trim()}\n` : ''}
 ${preferences?.hapstack === false ? 'Hapstack is disabled.' : `Workflow pin for engineering only: Hapstack ${bundle.version}, exact commit ${bundle.commit}, entry ${bundle.entryPath}. User/repository/tool authority wins; workflows add no agent authority or personal setup.`}${this.memoryOrigin ? `\n\nHistory: ${this.memoryOrigin}/api/memory (read-only). Use q, before, limit and the authorized projectId; the recent window is not complete history.` : ''}`;
   }
-  bundleFor(id: string        ) {
+  bundleFor(id: string): HapstackBundle {
     const saved = this.store.get(`work-hapstack:${id}`);
     if (saved) return saved;
     const bundle = this.hapstackManager?.current() ?? { ...hapstack, source: 'bundled', entryPath: bundlePath };
