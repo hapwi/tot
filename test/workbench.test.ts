@@ -39,7 +39,8 @@ test('desktop controls reject guest/subframe IPC and unsafe navigation; clamp gu
   assert.throws(() => trustedSender({ sender: wc, senderFrame: { url: frame.url } }, wc, 'http://127.0.0.1:4317'));
   for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'https://u:p@example.com', 'http://127.0.0.1:4317', 'http://localhost:4317']) assert.throws(() => browserUrl(url, 'http://127.0.0.1:4317'));
   assert.equal(browserUrl('localhost:5173'), 'http://localhost:5173/');
-  assert.throws(() => serviceOrigin('https://example.com')); assert.equal(serviceOrigin('http://127.0.0.1:4317'), 'http://127.0.0.1:4317');
+  assert.equal(serviceOrigin('https://example.com'), 'https://example.com');
+  for (const origin of ['http://example.com', 'https://u:p@example.com', 'https://example.com/path', 'https://example.com/?query=1', 'https://example.com/#fragment']) assert.throws(() => serviceOrigin(origin)); assert.equal(serviceOrigin('http://127.0.0.1:4317'), 'http://127.0.0.1:4317');
   assert.deepEqual(previewBounds({ x: -3, y: 50, width: 4000, height: 4000 }, [1000, 700]), { x: 0, y: 50, width: 1000, height: 650 });
   assert.throws(() => previewBounds({ x: 0, y: 0, width: NaN, height: 10 }, [1000, 700]));
 });
