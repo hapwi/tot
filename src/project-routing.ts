@@ -18,7 +18,7 @@ import {
 } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
 
-function workspaceBinding(value: unknown): WorkspaceBinding {
+export function workspaceBinding(value: unknown): WorkspaceBinding {
   if (!isRecord(value)) throw new Error("Provide an explicit native workspaceStrategy.");
   if (value.type === "root") return value as { type: "root" };
   if (typeof value.branch !== "string" || !value.branch)

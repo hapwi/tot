@@ -1,3 +1,4 @@
+import type { DeveloperBrief, NativeMcpReceipt } from "./worker-mcp.ts";
 import type { WorkAreaRecord } from "./work-area.ts";
 import type { DurableWake } from "../autonomous-coordination.ts";
 import type { WorkerWake } from "./worker-events.ts";
@@ -87,7 +88,7 @@ export interface WorkerRecord {
   consumedTasks?: string[];
   modelSelection?: {
     instanceId: string;
-    model: string;
+    model: string | null;
     options?: { id: string; value: string | boolean }[];
   };
 }
@@ -411,6 +412,10 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `developer-brief:${string}`]: DeveloperBrief;
+  [key: `message-task:${string}`]: { taskId: string; goalWorkId: string };
+  [key: `native-mcp:${string}`]: NativeMcpReceipt;
+  [key: `native-mcp-pending:${string}`]: `native-mcp:${string}`;
   "work-area-actions": WorkAreaRecord[];
   [key: `work-client:${string}`]: { clientId: string; bootId: string; environmentId?: string };
   [key: `task-wake:${string}`]: DurableWake;
