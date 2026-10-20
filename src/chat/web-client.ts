@@ -109,7 +109,12 @@ export class NativeWebClient {
     if (!binding) throw new Error("Open Tot Code through its authorized application.");
     return binding;
   }
-  associateInput(req: IncomingMessage, input: unknown, access: BrowserAccess, workArea: WorkArea) {
+  associateInput(
+    req: Pick<IncomingMessage, "headers">,
+    input: unknown,
+    access: BrowserAccess,
+    workArea: WorkArea,
+  ) {
     if (
       !isRecord(input) ||
       typeof input.id !== "string" ||
