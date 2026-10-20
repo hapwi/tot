@@ -1,3 +1,10 @@
+import { isRecord } from "../src/shared/json.ts";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { WorkRow } from "../src/shared/records.ts";
+import type { OrderedContinuationEvent } from "../src/shared/task-records.ts";
+import type { TotToolArguments } from "../src/shared/tool-contracts.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -25,7 +32,12 @@ const alpha3Thread = "mcp:2b6f0d02-7d0b-458a-bee3-dd971e8dc124";
 const devThread = "mcp:da4bc02c-7ace-4193-b1ea-68c2e86c77d2";
 const request =
   "Ship alpha3 first, then check whether I am ready for the isolated dev/hot-reload/reset/preview task. Keep that worker stopped and hold README and distribution.";
-const task = (id: string, gate = "continue", workId = null) => ({
+type TaskInput = NonNullable<TotToolArguments["tot_followthrough"]["items"]>[number];
+const task = (
+  id: string,
+  gate: TaskInput["gate"] = "continue",
+  workId: string | null = null,
+): TaskInput => ({
   id,
   title: id,
   request: `Complete ${id}`,
@@ -42,7 +54,11 @@ function fixture(t: test.TestContext) {
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const source = {
+  const source: WorkRow = {
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
     id: "user",
     project_id: "__workspace__",
     coordinator_id: "tot-t3:chat",
@@ -81,18 +97,38 @@ function fixture(t: test.TestContext) {
     status: "completed",
     evidence: "Exact result inspected.",
   });
-  const session = {
+  const session: ChatProviderSession = {
+    backend: "tot-t3",
+    projectId: "tot",
+    selection: {
+      providerId: "codex",
+      providerTitle: "Codex",
+      modelId: "fixture",
+      modelTitle: "Fixture",
+    },
+    createdAt: source.created_at,
+    updatedAt: source.updated_at,
     id: "chat",
     epoch: "epoch",
     environmentId: "native",
     threadId: "main",
     state: "idle",
   };
-  const deliveries = [],
-    calls = [];
+  const deliveries: { control: WorkRow; events: OrderedContinuationEvent[] }[] = [],
+    calls: { name: T3ToolName; input: Record<string, unknown> }[] = [];
   let lost = false,
-    afterRead: () => void;
-  const pages = new Map([
+    afterRead: (() => void) | null = null;
+  type Page = {
+    thread: {
+      threadId: string;
+      projectId: string;
+      latestRunId: string;
+      activeRunId: string | null;
+      pendingRequestCount: number;
+    };
+    recentRuns: { runId: string; status: string }[];
+  };
+  const pages = new Map<string, Page>([
     [
       alpha3Thread,
       {
@@ -107,48 +143,48 @@ function fixture(t: test.TestContext) {
       },
     ],
   ]);
-  const worker = {
-    connection: () => ({ environmentId: "regular" }),
-    catalog: () => ({ projects: [{ id: "tot" }] }),
-    call: async (name: string | undefined, input: { threadId: string }) => {
-      calls.push({ name, input });
-      if (name === "t3_thread_read") {
-        const page = pages.get(input.threadId);
-        afterRead?.();
-        return page;
-      }
-      if (name === "t3_pending_request_list") return { requestIds: [] };
-      if (name === "t3_queue_list") return { items: [], nextCursor: null };
-      throw Error(name);
+  const worker = new T3({
+    get get() {
+      return store.get.bind(store);
     },
-  };
-  const chat = Object.create(T3ChatCoordinator.prototype);
-  Object.assign(chat, {
-    store,
-    worker,
-    session: () => session,
-    active: () => true,
-    pending: () => [],
-    notify() {},
-    source: () => ({
-      assertCurrent() {},
-      verify: async () => ({ thread: { runtimeMode: "full-access" }, provenance: {} }),
-    }),
-    dispatch: async (control, events) => {
-      deliveries.push({ control, events });
-      const delivery = orderedWork(store).items.find(
-        (item) => item.id === events[0].itemId,
-      ).delivery;
-      store.set(`provider-input:${delivery.inputId}`, {
-        id: delivery.inputId,
-        workId: control.id,
-        phase: lost ? "uncertain" : "accepted",
-      });
-      if (lost) throw Error("Acknowledgement lost");
-    },
+    set: (key, value) => store.set(key, value),
+  });
+  t.mock.method(worker, "call", async (name: T3ToolName, input: Record<string, unknown>) => {
+    calls.push({ name, input });
+    if (name === "t3_thread_read") {
+      assert.ok(typeof input.threadId === "string");
+      const page = pages.get(input.threadId);
+      afterRead?.();
+      return page;
+    }
+    if (name === "t3_pending_request_list") return { requestIds: [] };
+    if (name === "t3_queue_list") return { items: [], nextCursor: null };
+    throw Error(name);
+  });
+  const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  t.after(() => chat.close());
+  t.mock.method(chat, "session", () => session);
+  t.mock.method(chat, "active", () => true);
+  t.mock.method(chat, "pending", () => []);
+  t.mock.method(chat, "source", () => ({
+    assertCurrent() {},
+    verify: async () => ({ thread: { runtimeMode: "full-access" }, provenance: {} }),
+  }));
+  t.mock.method(chat, "dispatch", async (control: WorkRow, events: OrderedContinuationEvent[]) => {
+    deliveries.push({ control, events });
+    const delivery = orderedWork(store).items.find(
+      (item) => item.id === events[0].itemId,
+    )?.delivery;
+    assert.ok(delivery);
+    store.set(`provider-input:${delivery.inputId}`, {
+      id: delivery.inputId,
+      workId: control.id,
+      phase: lost ? "uncertain" : "accepted",
+    });
+    if (lost) throw Error("Acknowledgement lost");
   });
   const service = () => new OrderedFollowThrough(store, worker, chat);
-  const update = (items) =>
+  const update = (items: TaskInput[]) =>
     updateOrderedWork(store, source, {
       version: orderedWork(store).version,
       evidence: request,
@@ -221,9 +257,9 @@ test("alpha3 verified shipment surfaces stopped isolated development once across
     })),
     [{ kind: "ordered-next", itemId: "dev", action: "ask", workId: "dev" }],
   );
-  assert.equal(f.store.get("workers:dev")[0].threadId, devThread);
-  assert.equal(f.store.get("stop:dev").completed, true);
-  assert.equal(f.deliveries[0].events[0].prerequisite.title, "alpha3");
+  assert.equal(f.store.get("workers:dev")![0].threadId, devThread);
+  assert.equal(f.store.get("stop:dev")!.completed, true);
+  assert.equal(f.deliveries[0].events[0].prerequisite!.title, "alpha3");
   assert.throws(() => assertOrderedContinuation(f.store, f.deliveries[0].control.id), /stopped/);
   f.restart();
   await f.service().pump();
@@ -273,7 +309,7 @@ test("an isolated stop stays quiet; a prerequisite can make it ready to discuss,
   f.update([task("alpha3", "continue", "alpha3"), task("dev", "continue", "dev")]);
   await f.service().pump();
   assert.equal(f.deliveries[0].events[0].action, "ask");
-  assert.equal(f.store.get("stop:dev").completed, true);
+  assert.equal(f.store.get("stop:dev")!.completed, true);
 });
 
 test("an accepted owner bound during prerequisite verification is never overwritten or launched again", async (t) => {
@@ -311,6 +347,7 @@ test("terminal turns, unverified shipments, newer runs, questions and queued fol
       const f = fixture(t);
       f.update([task("alpha3", "continue", "alpha3"), task("next", "check")]);
       const page = f.pages.get(alpha3Thread);
+      assert.ok(page);
       if (condition === "no-assessment" || condition === "coordinator-response")
         f.store.set("provider-outcome:alpha3", null);
       if (condition === "coordinator-response")
@@ -327,8 +364,9 @@ test("terminal turns, unverified shipments, newer runs, questions and queued fol
         ]);
       if (condition === "queue") {
         const call = f.worker.call;
-        f.worker.call = (name, args) =>
-          name === "t3_queue_list" ? { items: [{ id: "queued" }] } : call(name, args);
+        t.mock.method(f.worker, "call", (name: T3ToolName, args: Record<string, unknown>) =>
+          name === "t3_queue_list" ? { items: [{ id: "queued" }] } : call(name, args),
+        );
       }
       if (condition === "failed-run") page.recentRuns[0].status = "failed";
       if (condition === "unfinished-part")
@@ -352,14 +390,15 @@ test("terminal turns, unverified shipments, newer runs, questions and queued fol
       });
       page.recentRuns[0].status = "completed";
       if (condition === "queue")
-        f.worker.call = async (name) =>
+        t.mock.method(f.worker, "call", async (name: T3ToolName) =>
           name === "t3_thread_read"
             ? page
             : name === "t3_queue_list"
               ? { items: [] }
-              : { requestIds: [] };
+              : { requestIds: [] },
+        );
       await f.service().pump();
-      assert.equal(f.deliveries.at(-1).events[0].itemId, "next");
+      assert.equal(f.deliveries.at(-1)!.events[0].itemId, "next");
     });
 });
 
@@ -402,30 +441,35 @@ test("uncertain dispatch and a crash before input preparation reuse durable deli
   f.restart();
   await f.service().pump();
   assert.equal(f.deliveries.length, 1);
-  assert.equal(orderedWork(f.store).items[0].delivery.phase, "uncertain");
+  assert.equal(orderedWork(f.store).items[0].delivery!.phase, "uncertain");
   const g = fixture(t);
   g.update([task("next", "check")]);
-  g.chat.dispatch = async () => {
+  t.mock.method(g.chat, "dispatch", async () => {
     throw Error("Crash before input preparation");
-  };
+  });
   await g.service().pump();
   const plan = orderedWork(g.store);
-  plan.items[0].delivery.phase = "dispatching";
+  plan.items[0].delivery!.phase = "dispatching";
   g.store.set("ordered-work", plan);
-  let retry;
-  g.chat.dispatch = async (control, events) => {
-    retry = { control, events };
-  };
+  const retried: { delivery?: { control: WorkRow; events: OrderedContinuationEvent[] } } = {};
+  t.mock.method(
+    g.chat,
+    "dispatch",
+    async (control: WorkRow, events: OrderedContinuationEvent[]) => {
+      retried.delivery = { control, events };
+    },
+  );
   g.restart();
   for (const row of g.store.db
     .prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:ordered-*'")
     .all()) {
-    const wake = JSON.parse(row.value);
-    g.store.set(row.key, { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
+    const wake = JSON.parse(String(row.value));
+    g.store.set(String(row.key), { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
   }
   await g.service().pump();
-  assert.equal(retry.control.id, plan.items[0].delivery.controlWorkId);
-  assert.equal(retry.events[0].itemId, "next");
+  assert.ok(retried.delivery);
+  assert.equal(retried.delivery.control.id, plan.items[0].delivery!.controlWorkId);
+  assert.equal(retried.delivery.events[0].itemId, "next");
 });
 
 test("a confirmed native notification rejection retries the same delivery through existing recovery receipts", async (t) => {
@@ -433,6 +477,7 @@ test("a confirmed native notification rejection retries the same delivery throug
   f.update([task("next", "check")]);
   await f.service().pump();
   const receipt = orderedWork(f.store).items[0].delivery;
+  assert.ok(receipt);
   f.store.set(`provider-input:${receipt.inputId}`, {
     phase: "rejected",
     rejection: "empty-worker-notification",
@@ -445,8 +490,9 @@ test("a confirmed native notification rejection retries the same delivery throug
   const wake = f.store.db
     .prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:ordered-%'")
     .get();
-  assert.equal(JSON.parse(wake.value).inputId, receipt.inputId);
-  assert.equal(JSON.parse(wake.value).phase, "accepted");
+  assert.ok(wake);
+  assert.equal(JSON.parse(String(wake.value)).inputId, receipt.inputId);
+  assert.equal(JSON.parse(String(wake.value)).phase, "accepted");
 });
 
 test("the live tool saves exact user ordering idempotently; notification authority cannot rewrite it", async (t) => {
@@ -455,6 +501,7 @@ test("the live tool saves exact user ordering idempotently; notification authori
   f.store.set("provider-input:user", { workId: "user" });
   const input = { version: 0, evidence: request, items: [task("next", "check")] };
   const receipt = await f.chat.tool("chat", "tot_followthrough", input);
+  assert.ok(receipt && "version" in receipt);
   assert.equal(receipt.version, 1);
   assert.deepEqual(await f.chat.tool("chat", "tot_followthrough", input), receipt);
   await assert.rejects(
@@ -482,7 +529,9 @@ test("the live tool saves exact user ordering idempotently; notification authori
     }),
     /current user/,
   );
-  assert.equal((await f.chat.tool("chat", "tot_followthrough", {})).items[0].gate, "check");
+  const saved = await f.chat.tool("chat", "tot_followthrough", {});
+  assert.ok(saved && "items" in saved && Array.isArray(saved.items) && saved.items.every(isRecord));
+  assert.equal(saved.items[0].gate, "check");
 });
 
 test("readiness cannot launch a worker; authorized continuation keeps the accepted goal owner", async (t) => {
@@ -503,7 +552,7 @@ test("readiness cannot launch a worker; authorized continuation keeps the accept
       },
     };
   };
-  const binding = (control) => ({
+  const binding = (control: WorkRow) => ({
     workId: control.id,
     sourceWorkId: control.id,
     coordinatorRunId: "control-run",
@@ -518,16 +567,17 @@ test("readiness cannot launch a worker; authorized continuation keeps the accept
   assert.equal(routed, 0);
   f.update([task("next")]);
   await f.service().pump();
-  f.chat.modelSelection = () => ({ instanceId: "codex", model: "model" });
-  f.session.selection = { runtimeMode: "full-access" };
+  f.chat.modelSelection = () => ({ instanceId: "codex", model: "model", options: [] });
+  f.session.selection = { ...f.session.selection, runtimeMode: "full-access" };
   const call = f.worker.call;
-  f.worker.call = (name, args) =>
-    name === "orchestrator_capabilities" ? { runtimeMode: "full-access" } : call(name, args);
-  const control = f.deliveries.at(-1).control;
+  t.mock.method(f.worker, "call", (name: T3ToolName, args: Record<string, unknown>) =>
+    name === "orchestrator_capabilities" ? { runtimeMode: "full-access" } : call(name, args),
+  );
+  const control = f.deliveries.at(-1)!.control;
   await bridge.call(binding(control), "t3_thread_launch", { projectId: "tot", message: "Do next" });
   assert.equal(routed, 1);
   assert.equal(orderedWork(f.store).items[0].workId, control.id);
-  assert.equal(f.store.get(`goal:${control.id}`).ownerWorkId, control.id);
+  assert.equal(f.store.get(`goal:${control.id}`)!.ownerWorkId, control.id);
   await f.service().pump();
   assert.equal(f.deliveries.length, 2);
 });
@@ -537,9 +587,9 @@ test("initial user routing binds the ordered task before a subsequent wake can l
   f.update([task("first"), task("held", "deferred")]);
   const bridge = new WorkerMcp(f.chat);
   bridge.tools = async () => [{ name: "t3_thread_launch" }];
-  f.chat.modelSelection = () => ({ instanceId: "codex", model: "model" });
-  f.session.selection = { runtimeMode: "full-access" };
-  f.worker.call = async () => ({ runtimeMode: "full-access" });
+  f.chat.modelSelection = () => ({ instanceId: "codex", model: "model", options: [] });
+  f.session.selection = { ...f.session.selection, runtimeMode: "full-access" };
+  t.mock.method(f.worker, "call", async () => ({ runtimeMode: "full-access" }));
   f.worker.rpc = async () => ({
     structuredContent: {
       threadId: "initial-worker",
@@ -556,7 +606,7 @@ test("initial user routing binds the ordered task before a subsequent wake can l
   assert.equal(orderedWork(f.store).items[0].workId, "user");
   await f.service().pump();
   assert.equal(f.deliveries.length, 0);
-  assert.equal(f.store.get("workers:user")[0].threadId, "initial-worker");
+  assert.equal(f.store.get("workers:user")![0].threadId, "initial-worker");
 });
 
 test("authoritative policy and generated compatibility files retain bounded ordered context", async (t) => {
@@ -629,6 +679,8 @@ test("a successful route binds its accepted owner without a receipt phase on the
     dispatch: async () => ({
       threadId: "accepted-owner",
       runId: "accepted-run",
+      delivery: "started",
+      messageId: "accepted-message",
       status: "running",
     }),
   };
@@ -639,6 +691,7 @@ test("a successful route binds its accepted owner without a receipt phase on the
     intent: "new",
     message: "Complete next",
   });
+  assert.ok(result && "threadId" in result);
   assert.equal(result.threadId, "accepted-owner");
   assert.equal(orderedWork(f.store).items[0].workId, "user");
   assert.equal(orderedWork(f.store).items[1].gate, "deferred");

@@ -196,3 +196,17 @@ export interface ShipmentSettlementRecord {
   verifiedAt?: string;
   attemptedAt?: string;
 }
+
+export interface OrderedContinuationEvent {
+  key: string;
+  kind: "ordered-next";
+  itemId: string;
+  revision: number;
+  action: "continue" | "ask";
+  title: string;
+  request: string;
+  finishCriteria: string;
+  workId: string | null;
+  prerequisite: Pick<OrderedItem, "title" | "workId" | "completion"> | null;
+  guidance: string;
+}

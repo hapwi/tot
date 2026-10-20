@@ -63,7 +63,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   notify: (topics?: string[]) => void;
   workspace: string;
   engine!: Engine;
-  router!: ProjectRouter;
+  router!: Pick<ProjectRouter, "dispatch">;
   stream!: WorkerStream;
   pendingInputs?: PendingInputConnections;
   taskLifecycle?: TaskLifecycle;

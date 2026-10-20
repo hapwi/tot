@@ -1,3 +1,4 @@
+import type { OrderedContinuationEvent } from "./shared/task-records.ts";
 import { retryWake } from "./autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { workById } from "./coordinator-source.ts";
@@ -346,10 +347,14 @@ export function stopOrderedWork(store: Store, workId: string) {
 export class OrderedFollowThrough {
   store: Store;
   worker: T3;
-  coordinator: Coordinators;
+  coordinator: Pick<Coordinators, "session" | "active" | "pending" | "dispatch">;
   pumping: Promise<void> | null = null;
 
-  constructor(store: Store, worker: T3, coordinator: Coordinators) {
+  constructor(
+    store: Store,
+    worker: T3,
+    coordinator: Pick<Coordinators, "session" | "active" | "pending" | "dispatch">,
+  ) {
     this.store = store;
     this.worker = worker;
     this.coordinator = coordinator;
@@ -448,7 +453,7 @@ export class OrderedFollowThrough {
     const token = hash([session.id, session.epoch, item.id, item.revision]);
     const id = `ordered-${token.slice(0, 48)}`;
     const prerequisite = prior.at(-1);
-    const events = [
+    const events: OrderedContinuationEvent[] = [
       {
         key: token,
         kind: "ordered-next",
