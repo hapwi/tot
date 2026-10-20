@@ -1,3 +1,4 @@
+import { isRecord, parseJson } from "../src/shared/json.ts";
 import type { DesktopVerification } from "./types.ts";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
@@ -50,10 +51,22 @@ export async function verifyWorkbench({
   const capture = async (name: string) => {
     await delay(250); // Let the native compositor paint newly attached guest views.
     const { stdout } = await exec("hyprctl", ["clients", "-j"]);
-    const client = JSON.parse(stdout).find(
-      (c: { pid: number; title: string }) => c.pid === process.pid && c.title === "Tot",
+    const windows = parseJson(stdout);
+    if (!Array.isArray(windows))
+      throw new Error("The desktop returned an invalid window inventory.");
+    const client: unknown = windows.find(
+      (c: unknown) => isRecord(c) && c.pid === process.pid && c.title === "Tot",
     );
-    if (!client) throw new Error("Own desktop window not found for capture.");
+    if (
+      !isRecord(client) ||
+      !Array.isArray(client.at) ||
+      client.at.length !== 2 ||
+      !client.at.every((n) => typeof n === "number") ||
+      !Array.isArray(client.size) ||
+      client.size.length !== 2 ||
+      !client.size.every((n) => typeof n === "number")
+    )
+      throw new Error("Own desktop window not found for capture.");
     await exec("grim", [
       "-g",
       `${client.at[0]},${client.at[1]} ${client.size[0]}x${client.size[1]}`,

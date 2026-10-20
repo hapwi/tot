@@ -153,6 +153,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                   <FieldLabel htmlFor="tot-client-access">Access</FieldLabel>
                   <select
                     id="tot-client-access"
+                    aria-label="Access"
                     className="h-9 rounded-md border bg-background px-3 text-sm"
                     value={access}
                     onChange={(event) => setAccess(event.target.value)}

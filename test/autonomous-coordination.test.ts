@@ -252,6 +252,36 @@ test("focused tracks allow isolated writers and reject duplicate scopes, checkou
   );
 });
 
+test("a damaged focused reservation blocks new writers without replacing the saved evidence", (t) => {
+  const f = fixture(t);
+  const scope: FocusedScope = {
+    key: "ui",
+    files: ["web/"],
+    integrationOwnerWorkId: "task",
+    dependsOn: [],
+  };
+  const damaged = { receiptKey: "route:backend", workId: "task", workspace: { type: "unknown" } };
+  f.store.set("focused-scope:damaged", damaged);
+  assert.throws(
+    () =>
+      reserveFocusedScope(f.store, {
+        receiptKey: "route:ui",
+        workId: "task",
+        projectId: "tot",
+        environmentId: "regular",
+        scope,
+        workspace: { type: "worktree", branch: "ui", baseRef: "checkpoint" },
+      }),
+    /saved focused scope is invalid/,
+  );
+  assert.deepEqual(f.store.get("focused-scope:damaged"), damaged);
+  assert.equal(
+    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'focused-scope:*'").get()
+      ?.n,
+    1,
+  );
+});
+
 test("composer task suffix keeps canonical ownership without trusting supplied thread or authority", (t) => {
   const f = fixture(t);
   f.store.set("work-goal:other", "task");

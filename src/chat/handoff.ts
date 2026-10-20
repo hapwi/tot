@@ -2,7 +2,7 @@ import type { ChatHandoffRecord, ChatProviderSession, InputReceipt } from "../sh
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { ChatCommand } from "./contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
-import { errorMessage, isRecord } from "../shared/json.ts";
+import { errorMessage, isRecord, objectJson } from "../shared/json.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -587,10 +587,8 @@ export class TotChatHandoff {
           "SELECT value FROM settings WHERE key LIKE 'provider-input:%' AND json_extract(value,'$.sessionId')=? ORDER BY json_extract(value,'$.createdAt') DESC LIMIT 1",
         )
         .get(native.id);
-      if (
-        !latest ||
-        (JSON.parse(String(latest.value)) as InputReceipt).id !== record.sourceAck.inputId
-      )
+      const latestInput = latest ? objectJson(String(latest.value)) : null;
+      if (!latestInput || latestInput.id !== record.sourceAck.inputId)
         throw new Error(
           "The source advanced after its acknowledgement. Obtain a new exact-source handoff.",
         );

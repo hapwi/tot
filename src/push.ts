@@ -1,7 +1,7 @@
 import type { T3 } from "./t3.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
 import type { PairedDevice } from "./shared/pairing.ts";
-import { isRecord } from "./shared/json.ts";
+import { isRecord, objectJson } from "./shared/json.ts";
 type PushAccess = { device?: Pick<PairedDevice, "deviceId"> | null };
 type Subscription = webpush.PushSubscription & { expirationTime: number | null };
 type SubscriptionRow = {
@@ -180,10 +180,12 @@ export class PushNotifications {
     return {
       configured: this.enabled,
       publicKey: this.enabled ? (this.vapid?.publicKey ?? null) : null,
-      subscriptions: rows.map((row) => ({
-        id: String(row.id),
-        endpoint: (JSON.parse(String(row.subscription)) as Subscription).endpoint,
-      })),
+      subscriptions: rows.map((row) => {
+        const subscription = objectJson(String(row.subscription));
+        if (typeof subscription.endpoint !== "string")
+          throw new Error("The saved push subscription has no endpoint.");
+        return { id: String(row.id), endpoint: subscription.endpoint };
+      }),
     };
   }
   subscribe(owner: string, origin: string, access: PushAccess, input: { subscription: unknown }) {

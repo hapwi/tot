@@ -136,6 +136,7 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
             <FieldLabel htmlFor="provider-model">Coordinator model</FieldLabel>
             <select
               id="provider-model"
+              aria-label="Coordinator model"
               className="h-9 rounded-md border bg-background px-2 text-sm"
               value={modelId}
               onChange={(event) => {
@@ -157,6 +158,7 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
             <FieldLabel htmlFor="provider-effort">Reasoning effort</FieldLabel>
             <select
               id="provider-effort"
+              aria-label="Reasoning effort"
               className="h-9 rounded-md border bg-background px-2 text-sm"
               value={effort}
               onChange={(event) => setEffort(event.target.value)}
@@ -173,6 +175,7 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
             <FieldLabel htmlFor="provider-tier">Service tier</FieldLabel>
             <select
               id="provider-tier"
+              aria-label="Service tier"
               className="h-9 rounded-md border bg-background px-2 text-sm"
               value={tier}
               onChange={(event) => setTier(event.target.value)}
@@ -189,6 +192,7 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
             <FieldLabel htmlFor="provider-access">Coordinator access</FieldLabel>
             <select
               id="provider-access"
+              aria-label="Coordinator access"
               className="h-9 rounded-md border bg-background px-2 text-sm"
               value={access}
               onChange={(event) => setAccess(event.target.value)}

@@ -1,4 +1,4 @@
-import { isRecord } from "./shared/json.ts";
+import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import { taskLifecycle } from "./task-lifecycle.ts";
@@ -133,9 +133,69 @@ export function reserveFocusedScope(store: Store, input: Omit<Reservation, "reco
       throw new Error("A focused prerequisite has not reached assessed delivery.");
   const records = store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
-    .all();
-  for (const row of records) {
-    const previous = JSON.parse(String(row.value)) as Reservation;
+    .all()
+    .map((row) => {
+      const value = objectJson(String(row.value));
+      if (
+        typeof value.receiptKey !== "string" ||
+        typeof value.workId !== "string" ||
+        typeof value.projectId !== "string" ||
+        typeof value.environmentId !== "string" ||
+        typeof value.recordedAt !== "string" ||
+        !isRecord(value.scope) ||
+        typeof value.scope.key !== "string" ||
+        typeof value.scope.integrationOwnerWorkId !== "string" ||
+        !Array.isArray(value.scope.files) ||
+        !value.scope.files.every((path) => typeof path === "string") ||
+        !Array.isArray(value.scope.dependsOn) ||
+        !value.scope.dependsOn.every((id) => typeof id === "string") ||
+        !isRecord(value.workspace)
+      )
+        throw new Error(
+          "The saved focused scope is invalid. Reconcile its owner before reserving another writer.",
+        );
+      const workspace = value.workspace;
+      const binding: WorkspaceBinding =
+        workspace.type === "root"
+          ? { type: "root" }
+          : workspace.type === "worktree" &&
+              typeof workspace.branch === "string" &&
+              typeof workspace.baseRef === "string"
+            ? {
+                type: "worktree",
+                branch: workspace.branch,
+                baseRef: workspace.baseRef,
+                ...(typeof workspace.startFromOrigin === "boolean"
+                  ? { startFromOrigin: workspace.startFromOrigin }
+                  : {}),
+              }
+            : workspace.type === "existing_worktree" &&
+                typeof workspace.branch === "string" &&
+                typeof workspace.worktreePath === "string"
+              ? {
+                  type: "existing_worktree",
+                  branch: workspace.branch,
+                  worktreePath: workspace.worktreePath,
+                }
+              : (() => {
+                  throw new Error("The saved focused workspace is invalid.");
+                })();
+      return {
+        receiptKey: value.receiptKey,
+        workId: value.workId,
+        projectId: value.projectId,
+        environmentId: value.environmentId,
+        recordedAt: value.recordedAt,
+        scope: {
+          key: value.scope.key,
+          integrationOwnerWorkId: value.scope.integrationOwnerWorkId,
+          files: value.scope.files,
+          dependsOn: value.scope.dependsOn,
+        },
+        workspace: binding,
+      } satisfies Reservation;
+    });
+  for (const previous of records) {
     if (previous.environmentId !== input.environmentId || previous.receiptKey === input.receiptKey)
       continue;
     const receipt = store.get<Receipt>(previous.receiptKey);
@@ -165,9 +225,8 @@ export function reserveFocusedScope(store: Store, input: Omit<Reservation, "reco
           !worker.delegatedFrom &&
           ["preparing", "queued", "starting", "running", "waiting"].includes(worker.status) &&
           !records.some(
-            (row) =>
-              store.get<Receipt>((JSON.parse(String(row.value)) as Reservation).receiptKey)
-                ?.accepted?.threadId === worker.threadId,
+            (reservation) =>
+              store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === worker.threadId,
           )
         )
           throw new Error(

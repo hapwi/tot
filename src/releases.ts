@@ -149,6 +149,12 @@ export async function recordRelease(
     .update(JSON.stringify([environmentId, project.id, repository, input.commit, input.version]))
     .digest("hex")
     .slice(0, 32)}`;
+  const [repositoryOwner, repositoryName] = repo.full_name.split("/");
+  const repositoryUrl = new URL(
+    `${encodeURIComponent(repositoryOwner)}/${encodeURIComponent(repositoryName)}`,
+    "https://github.com/",
+  ).href;
+  const commitUrl = new URL(`commit/${encodeURIComponent(input.commit)}`, `${repositoryUrl}/`).href;
   const event = {
     id,
     workId: work.id,
@@ -160,9 +166,9 @@ export async function recordRelease(
     summary: input.summary.trim(),
     changes: input.changes.map((value: string) => value.trim()),
     checks: input.checks.map((value: string) => value.trim()),
-    repositoryUrl: `https://github.com/${repo.full_name}`,
+    repositoryUrl,
     commit: input.commit,
-    commitUrl: `https://github.com/${repo.full_name}/commit/${input.commit}`,
+    commitUrl,
   };
   if (readiness !== (await verifyFocusedReadiness(store, t3, work.id)))
     throw new Error("The focused contribution owners changed during release verification.");

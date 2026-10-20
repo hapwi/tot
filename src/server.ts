@@ -9,7 +9,7 @@ import {
   objectInput,
   optionalBoolean,
 } from "./http-input.ts";
-import { errorMessage, isRecord } from "./shared/json.ts";
+import { errorMessage, isRecord, objectJson } from "./shared/json.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { ThreadFrame } from "./shared/live-thread.ts";
 import { runtimeSource } from "./runtime-source.ts";
@@ -173,9 +173,12 @@ nativeProvider.autonomy = workerStream.autonomy;
 chatProvider.autonomy = workerStream.autonomy;
 taskLifecycle.autonomy = workerStream.autonomy;
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
-const serviceVersion = JSON.parse(
+const servicePackage = objectJson(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-).version;
+);
+if (typeof servicePackage.version !== "string")
+  throw new Error("The installed Tot package has no version.");
+const serviceVersion = servicePackage.version;
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
 const nativeWebDir = fileURLToPath(new URL("../out/tot-native-web/", import.meta.url));
