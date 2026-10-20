@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow a verified fresh-source chat handoff to activate without a prior native session ID, while preserving the exact target conversation, saved history and uncertainty gates.
+
 - Bind the ordered task owner after confirmed project routing, preserving the native acceptance result and uncertain-send gates.
 
 - Keep a newly accepted task owner when prerequisite checks overlap its binding. Follow-through rechecks the complete saved plan before recording another continuation.

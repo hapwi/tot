@@ -205,7 +205,7 @@ export type SessionRecord = {
   activeInputId?: string | null;
   activeTurnId?: string | null;
   activeRunId?: string | null;
-  importedNativeThreadId?: string;
+  importedNativeThreadId?: string | null;
   instructionHash?: string;
   instructionVersion?: number;
   createdAt: string;
@@ -399,7 +399,8 @@ export interface ProviderRequestRecord {
   sentAt?: string;
   resolvedAt?: string;
 }
-export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
+export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "direction"> {
+  direction?: string;
   from: RuntimeSource;
 }
 
@@ -578,7 +579,7 @@ export interface Settings {
     | { requestedAt?: string; observedAt?: string; reason?: string }
     | boolean;
   [key: `release-required:${string}`]: boolean;
-  [key: `runtime-retired:${string}`]: boolean;
+  [key: `runtime-retired:${string}`]: boolean | { epoch: string; acknowledgedAt?: string };
   [key: `coordinator-archived:${string}`]: boolean;
   [key: `goal:${string}`]: GoalRecord;
   [key: `provider-input:${string}`]: InputReceipt;
