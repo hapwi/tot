@@ -5,4 +5,5 @@ export const nativeColorTokens = [
   'accent', 'accent-foreground', 'destructive', 'border', 'input', 'ring',
   'sidebar', 'sidebar-foreground', 'sidebar-primary', 'sidebar-primary-foreground',
   'sidebar-accent', 'sidebar-accent-foreground', 'sidebar-border', 'sidebar-ring',
+  'tot-waiting', 'tot-settled',
 ] as const

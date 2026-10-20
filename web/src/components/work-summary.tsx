@@ -19,7 +19,7 @@ function StateMark({ state }: { state: WorkSummaryState }) {
   const icon = 'size-3.5 shrink-0'
   if (state === 'working') return <span aria-hidden className="flex size-3.5 items-center justify-center"><span data-motion={animate ? 'on' : 'off'} className="tot-agent-dot size-1.5 rounded-full bg-primary" /></span>
   if (state === 'needs-input') return <MessageCircleQuestionIcon aria-hidden className={cn(icon, 'text-(--tot-waiting)')} />
-  if (state === 'ready-to-test') return <CircleDotIcon aria-hidden className={cn(icon, 'text-primary')} />
+  if (state === 'ready-to-test') return <CircleDotIcon aria-hidden className={cn(icon, 'text-(--tot-settled)')} />
   if (state === 'blocked' || state === 'failed') return <CircleAlertIcon aria-hidden className={cn(icon, 'text-destructive')} />
   if (state === 'held') return <CirclePauseIcon aria-hidden className={cn(icon, 'text-muted-foreground/70')} />
   if (state === 'done' || state === 'shipped') return <CircleCheckIcon aria-hidden className={cn(icon, 'text-muted-foreground/70')} />
