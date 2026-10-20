@@ -5,6 +5,7 @@
 - Recover Tot's guarded controls after replaying a task-linked steering message, preserving its exact accepted content and active conversation identity.
 - Attach a task to the current draft when selecting it; keep details on the task attachment. Move saved drafts into the existing composer toolbar without a separate Stash row.
 - Remove the redundant running dot from the Agents control; its provider icons, count and popover are unchanged.
+- Show the canonical task, friendly name and truthful working status inline on assistant replies that start, update or report its work, without requiring a task attachment.
 
 ## 0.4.0-alpha.8 - 2026-10-20
 

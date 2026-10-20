@@ -4,6 +4,7 @@ import { post, type WorkSummaryItem } from "@/lib/api";
 import { useTotStore } from "@/state/tot-store";
 import { useAgentsSummary, useDiscoveryProjects } from "@/state/selectors";
 import { WorkSummary, useWorkSummary } from "@/components/work-summary";
+import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import {
   useCallback,
@@ -369,6 +370,39 @@ function useComposerRelay(
   }, [frame, environmentId, threadId]);
 }
 
+/** Tells the native client which chat runs belong to which task, so replies show their task and its live status. */
+function useTaskContextRelay(frame: NativeFrame) {
+  const items = useWorkSummary();
+  const lastSent = useRef("");
+  const publish = useCallback(() => {
+    const message = JSON.stringify({
+      type: "tot-task-context",
+      tasks: items
+        .filter((item) => item.chatRuns?.length)
+        .map((item) => ({
+          reference: taskReference(item),
+          runs: item.chatRuns,
+          status: taskStatus(item),
+          working: taskWorking(item),
+          label: item.label,
+        })),
+    });
+    if (message === lastSent.current) return;
+    lastSent.current = message;
+    toNative(frame, JSON.parse(message));
+  }, [frame, items]);
+  useEffect(() => {
+    publish();
+    const ready = (event: MessageEvent) => {
+      if (!fromNative(frame, event) || event.data?.type !== "tot-client-ready") return;
+      lastSent.current = "";
+      publish();
+    };
+    window.addEventListener("message", ready);
+    return () => window.removeEventListener("message", ready);
+  }, [frame, publish]);
+}
+
 function NativeWorkAreaSlot({ slot }: { slot: Element }) {
   const workArea = useContext(NativeWorkAreaContext);
   const harnessPending = useStoreSelector((state) => state.meta?.harnessPending === true);
@@ -413,6 +447,7 @@ export function NativeConversation() {
   useWorkAreaTab(frame, nativeDocument, nativeReady, harnessPending);
   useNativeInputLinks(frame, environmentId, threadId, navigation);
   useComposerRelay(frame, environmentId, threadId);
+  useTaskContextRelay(frame);
   if (error && !url)
     return (
       <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm">

@@ -966,7 +966,7 @@
        <div className="relative min-w-0 px-1 py-0.5">
 -        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
 +        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
-+        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} />}
++        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} assistant />}
 +        {environmentId && row.message.attachments?.filter(isImageAttachment).map(image => (
 +          <ChatMarkdownAssetImage
 +            key={image.id}
