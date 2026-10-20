@@ -100,6 +100,7 @@ async function displayable(blob: Blob) {
 
 async function load(key: string, project: Project) {
   try {
+    if (key !== iconKey(project)) return;
     const path = `/api/project-icon?projectId=${encodeURIComponent(project.id)}`;
     const signal = AbortSignal.timeout(TIMEOUT_MS);
     // Local icons skip apiFetch's credential-less pool: the app's long-lived streams hold its sockets and would queue every icon behind them.

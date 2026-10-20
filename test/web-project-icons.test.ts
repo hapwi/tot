@@ -48,3 +48,90 @@ test("icons are fetched once per project and asset, and never shared across proj
     globalThis.fetch = realFetch;
   }
 });
+
+test("queued icons keep their machine and persisted icons paint before revalidation", async () => {
+  const { selectMachine } = await import("../web/src/lib/machines.ts");
+  const storage = new Map<string, string>();
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+  });
+  const realFetch = globalThis.fetch;
+  const calls: { url: string; instance: string | null; credentials?: RequestCredentials }[] = [];
+  const pending: (() => void)[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const instance = new Headers(init?.headers).get("X-Tot-Instance");
+    calls.push({ url: String(input), instance, credentials: init?.credentials });
+    return new Promise<Response>((resolve) => {
+      pending.push(() =>
+        resolve(
+          new Response(png, {
+            headers: {
+              "content-type": "image/png",
+              ...(instance ? { "x-tot-instance": instance } : {}),
+            },
+          }),
+        ),
+      );
+    });
+  }) as typeof fetch;
+  const machine = (id: string) => ({
+    instanceId: id,
+    endpoint: "http://localhost:5197",
+    origin: "http://localhost:5197",
+    label: id,
+    deviceLabel: "Fixture",
+    deviceId: id,
+    accessToken: "fixture-only",
+    scopes: [],
+    expiresAt: Date.now() + 60000,
+  });
+  const projects = Array.from({ length: 5 }, (_, index) => ({
+    id: `machine-${index}`,
+    title: "Fixture",
+    faviconPath: "/icon.png",
+  }));
+  try {
+    const icons: typeof import("../web/src/lib/project-icons.ts") = await import(
+      new URL("../web/src/lib/project-icons.ts?machine-boundary", import.meta.url).href
+    );
+    selectMachine(machine("A"));
+    icons.prefetchProjectIcons(projects);
+    assert.equal(calls.length, 4);
+    selectMachine(machine("B"));
+    for (const finish of pending.splice(0)) finish();
+    await settle();
+    assert.equal(calls.length, 4, "the queued A request must not fetch from B");
+    assert.equal(icons.peekProjectIcon(projects[0]).status, "loading");
+    selectMachine(machine("A"));
+    icons.prefetchProjectIcons([projects[4]]);
+    assert.equal(calls.at(-1)?.instance, "A");
+    assert.equal(calls.at(-1)?.credentials, "omit");
+    for (const finish of pending.splice(0)) finish();
+    await settle();
+    assert.equal(icons.peekProjectIcon(projects[4]).status, "ready");
+    const refreshed: typeof import("../web/src/lib/project-icons.ts") = await import(
+      new URL("../web/src/lib/project-icons.ts?persisted-refresh", import.meta.url).href
+    );
+    assert.equal(refreshed.peekProjectIcon(projects[4]).status, "ready");
+    assert.equal(calls.length, 5, "the refresh cache is ready before any fetch");
+    selectMachine(null);
+    assert.equal(refreshed.peekProjectIcon(projects[4]).status, "loading");
+    icons.prefetchProjectIcons([projects[4]]);
+    assert.equal(calls.at(-1)?.url, "/api/project-icon?projectId=machine-4");
+    assert.equal(calls.at(-1)?.instance, null);
+    assert.equal(calls.at(-1)?.credentials, undefined);
+    for (const finish of pending.splice(0)) finish();
+    await settle();
+  } finally {
+    selectMachine(null);
+    globalThis.fetch = realFetch;
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});

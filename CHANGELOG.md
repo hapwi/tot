@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep queued project-icon requests with their original machine when switching paired machines, so another machine's icon cannot enter the original cache.
 - Close the Agents popover with Escape while focus is inside the conversation iframe, respecting keys already handled by the conversation.
 - Recover Tot's guarded controls after replaying a task-linked steering message, preserving its exact accepted content and active conversation identity.
 - Attach a task to the current draft when selecting it; keep details on the task attachment. Move saved drafts into the existing composer toolbar without a separate Stash row.
