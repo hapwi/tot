@@ -15,7 +15,7 @@ test('worker Markdown preview and images keep the verified worktree across reloa
   execFileSync('git', ['init', '-q', root]); execFileSync('git', ['-C', root, 'add', '.']); execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'baseline']);
   execFileSync('git', ['-C', root, 'worktree', 'add', '-qb', 'docs', tree]);
   await mkdir(join(tree, 'images')); await writeFile(join(tree, 'README.md'), '# Revised README\n![Demo](images/demo.png)'); await writeFile(join(tree, 'images/demo.png'), Buffer.from([137,80,78,71]));
-  const data = new Map([['connection', { environmentId: 'env' }], ['discovery', { environmentId: 'env', projects: [{ id: 'project', workspaceRoot: root }] }], ['work-worker-environment:owner', 'env'], ['workers:owner', [{ threadId: 'worker', runId: 'run', environmentId: 'env', projectId: 'project' }]]]);
+  const data = new Map([['connection', { environmentId: 'env', endpoint: 'http://127.0.0.1:3773' }], ['discovery', { environmentId: 'env', projects: [{ id: 'project', workspaceRoot: root }] }], ['work-worker-environment:owner', 'env'], ['workers:owner', [{ threadId: 'worker', runId: 'run', environmentId: 'env', projectId: 'project' }]]]);
   const store = { get: (key: string        , fallback) => data.get(key) ?? fallback, set: (key: string        , value) => data.set(key, structuredClone(value)) };
   const worker = { connection: () => data.get('connection'), call: async () => ({ thread: { threadId: 'worker', projectId: 'project', worktreePath: tree }, items: [{ itemId: 'result', runId: 'run', sourceThreadId: 'worker', visibility: 'local', type: 'assistant_message', text: 'Review README.md with images.' }] }) };
   const receipt = await showResultPreview(store, worker, 'tot-reply', { workId: 'owner', threadId: 'worker', runId: 'run', itemId: 'result', path: 'README.md', title: 'Read the updated README' });
@@ -23,7 +23,7 @@ test('worker Markdown preview and images keep the verified worktree across reloa
   assert.deepEqual((await readResultPreview(store, worker, receipt.id)).workspace, { kind: 'thread', threadId: 'worker' });
   assert.equal((await projectContent(store, 'project', 'images/demo.png', { t3: worker, threadId: 'worker' })).bytes.length, 4);
   assert.equal(resultPreviews(store, 'env')[0].displayWorkId, 'tot-reply');
-  data.set('connection', { environmentId: 'other' });
+  data.set('connection', { environmentId: 'other', endpoint: 'http://127.0.0.1:3773' });
   await assert.rejects(readResultPreview(store, worker, receipt.id), /no longer available/);
   assert.equal(resultPreviews(store, 'other').length, 0);
 });

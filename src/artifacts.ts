@@ -1,3 +1,17 @@
+import { isRecord } from "./shared/json.ts";
+import type { WorkRow, MessageRow } from "./shared/records.ts";
+type ArtifactItem = {
+  itemId: string;
+  type: string;
+  status?: string | null;
+  text?: string | null;
+  nextTextOffset?: number | null;
+  sourceThreadId?: string;
+  runId?: string | null;
+  position?: number;
+  createdAt?: unknown;
+  updatedAt?: string;
+};
 import type { T3 } from "./t3.ts";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, sep } from "node:path";
@@ -6,7 +20,7 @@ import { homedir } from "node:os";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import type { Store } from "./store.ts";
 
-const types = {
+const types: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -16,8 +30,9 @@ const types = {
   ".mp4": "video/mp4",
   ".webm": "video/webm",
 };
-export function localMediaPath(source: string | URL) {
+export function localMediaPath(source: unknown) {
   try {
+    if (typeof source !== "string") return null;
     const path = source.startsWith("file:") ? new URL(source).pathname : source;
     const decoded = decodeURIComponent(path);
     return isAbsolute(decoded) && types[extname(decoded).toLowerCase()] ? decoded : null;
@@ -36,7 +51,7 @@ export function rememberMedia(store: Store, messageId: string, text: string) {
     store.set(`media-message:${messageId}`, paths);
 }
 
-function mediaFile(store: Store, source) {
+function mediaFile(store: Store, source: unknown) {
   const path = localMediaPath(source);
   if (!path) throw new Error("Unsupported media reference.");
   const real = realpathSync(path);
@@ -48,7 +63,7 @@ function mediaFile(store: Store, source) {
     "/tmp",
     `${homedir()}/.codex/generated_images`,
     `${homedir()}/.t3/userdata/attachments`,
-  ].filter(Boolean);
+  ].filter((root): root is string => typeof root === "string" && Boolean(root));
   if (!roots.some((root) => real.startsWith(root.replace(/\/$/, "") + sep)))
     throw new Error("This media is outside the connected local workspaces.");
   const info = statSync(real);
@@ -62,7 +77,7 @@ function mediaFile(store: Store, source) {
 
 export function readMedia(store: Store, messageId: string | null, source: string | null) {
   const message = store.all("messages", "id=? AND role='assistant'", messageId)[0];
-  if (message) rememberMedia(store, messageId, message.text);
+  if (message) rememberMedia(store, message.id, message.text);
   if (
     !localMediaPath(source) ||
     !store
@@ -72,14 +87,14 @@ export function readMedia(store: Store, messageId: string | null, source: string
     throw new Error("This media was not published in the selected message.");
   const backend = message && store.get(`work-source:${message.work_id}`)?.backend;
   if (
-    !["tot-t3", "tot-provider"].includes(backend) &&
+    !["tot-t3", "tot-provider"].includes(backend ?? "") &&
     !localWorkerConnection(store.get("connection"))
   )
     throw new Error("Remote T3 media paths are not files on the Tot host.");
   return mediaFile(store, source);
 }
 
-function toolOutput(value: string) {
+function toolOutput(value: unknown): Record<string, unknown> | null {
   if (typeof value === "string") {
     try {
       return toolOutput(JSON.parse(value));
@@ -87,10 +102,11 @@ function toolOutput(value: string) {
       return null;
     }
   }
-  if (!value || typeof value !== "object") return null;
-  if (value.htmlRender) return value.htmlRender;
+  if (!isRecord(value)) return null;
+  if (isRecord(value.htmlRender)) return value.htmlRender;
   if (value.structuredContent) return toolOutput(value.structuredContent);
-  for (const entry of value.content ?? []) {
+  for (const entry of Array.isArray(value.content) ? value.content : []) {
+    if (!isRecord(entry)) continue;
     const found = toolOutput(entry.text);
     if (found) return found;
   }
@@ -98,17 +114,22 @@ function toolOutput(value: string) {
 }
 
 // Read the supported html_render tool's published input/output, without T3 private storage access.
-export function captureArtifacts(store: Store, workId: string, items) {
+export function captureArtifacts(store: Store, workId: string, items: ArtifactItem[]) {
   const refs = new Map(store.get(`artifacts:${workId}`, []).map((a) => [a.id, a]));
   for (const item of items) {
     if (item.type !== "dynamic_tool" || !/completed|succeeded/.test(item.status ?? "")) continue;
-    let tool;
+    let tool: unknown;
     try {
-      tool = JSON.parse(item.text);
+      tool = JSON.parse(item.text ?? "");
     } catch {
       continue;
     }
-    if (!/(?:^|[_.:/-])html_render$/.test(tool.toolName ?? "")) continue;
+    if (
+      !isRecord(tool) ||
+      typeof tool.toolName !== "string" ||
+      !/(?:^|[_.:/-])html_render$/.test(tool.toolName)
+    )
+      continue;
     let input = tool.input;
     if (typeof input === "string") {
       try {
@@ -118,7 +139,13 @@ export function captureArtifacts(store: Store, workId: string, items) {
       }
     }
     const published = toolOutput(tool.output);
-    if (!published?.attachmentId || typeof input?.html !== "string" || input.html.length > 512000)
+    if (
+      typeof published?.attachmentId !== "string" ||
+      !published.attachmentId ||
+      !isRecord(input) ||
+      typeof input.html !== "string" ||
+      input.html.length > 512000
+    )
       continue;
     const old = [...refs.values()].find((ref) => ref.itemId === item.itemId);
     const id =
@@ -126,7 +153,7 @@ export function captureArtifacts(store: Store, workId: string, items) {
       createHash("sha256")
         .update(`${item.sourceThreadId ?? workId}:${published.attachmentId}`)
         .digest("hex");
-    if (refs.has(id) && refs.get(id).attachmentId) continue;
+    if (refs.has(id) && refs.get(id)?.attachmentId) continue;
     // Match T3's self-contained-document contract for local image references.
     const html = input.html.replace(
       /(?:file:\/\/)?\/(?:[^\s"'<>`()[\]{};]+\/)*[^\s"'<>`()[\]{};]+\.(?:png|jpe?g|webp|gif|svg)\b/gi,
@@ -145,10 +172,10 @@ export function captureArtifacts(store: Store, workId: string, items) {
     const heights = Array.isArray(published.heights)
       ? published.heights
           .filter(
-            (pair) =>
+            (pair): pair is [number, number] =>
               Array.isArray(pair) &&
               pair.length === 2 &&
-              pair.every(Number.isFinite) &&
+              pair.every((value) => typeof value === "number" && Number.isFinite(value)) &&
               pair[0] > 0,
           )
           .slice(0, 24)
@@ -161,7 +188,7 @@ export function captureArtifacts(store: Store, workId: string, items) {
       runId: item.runId,
       position: item.position,
       threadId: item.sourceThreadId,
-      createdAt: item.createdAt ?? item.updatedAt,
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : item.updatedAt,
       title: String(published.title ?? input.title ?? "Visualization").slice(0, 200),
       height: Math.min(2000, Math.max(80, Number(published.height) || 480)),
       ...(heights?.length ? { heights } : {}),
@@ -204,9 +231,7 @@ export function persistArtifactMessages(store: Store, work: WorkRow, environment
 export function messageArtifacts(store: Pick<Store, "get">, message: MessageRow) {
   if (message.role !== "assistant" || !message.work_id) return [];
   const ids = new Set(store.get(`message-artifacts:${message.id}`, []));
-  return store
-    .get(`artifacts:${message.work_id}`, [])
-    .filter((artifact: { id: unknown }) => ids.has(artifact.id));
+  return store.get(`artifacts:${message.work_id}`, []).filter((artifact) => ids.has(artifact.id));
 }
 
 export async function readPublishedArtifacts(
@@ -214,7 +239,7 @@ export async function readPublishedArtifacts(
   t3: T3,
   workId: string,
   threadId: string,
-  items,
+  items: ArtifactItem[],
 ) {
   const visuals = [];
   for (const item of items) {
@@ -225,7 +250,7 @@ export async function readPublishedArtifacts(
       store.get(`artifact-item:${workId}:${item.itemId}`)
     )
       continue;
-    let full = { ...item };
+    let full = { ...item, text: item.text };
     while (full.nextTextOffset != null && full.text.length < 1100000) {
       const page = await t3.call("t3_thread_read", {
         threadId,

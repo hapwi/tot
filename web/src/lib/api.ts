@@ -82,7 +82,7 @@ export type VisualArtifact = {
   id: string;
   itemId?: string;
   attachmentId?: string;
-  runId?: string;
+  runId?: string | null;
   position?: number;
   title: string;
   height: number;

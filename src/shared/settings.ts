@@ -1,3 +1,4 @@
+import type { ResultPreview } from "./result-preview.ts";
 import type { InstalledHapstackBundle, HapstackUpdate } from "./hapstack.ts";
 import type { PairedDevice } from "./pairing.ts";
 import type { DeveloperBrief, NativeMcpReceipt } from "./worker-mcp.ts";
@@ -414,6 +415,9 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  "chat-result-previews": ResultPreview[];
+  [key: `thread-visual:${string}`]: string;
+  [key: `artifact:${string}`]: { html: string };
   "hapstack-active": InstalledHapstackBundle;
   "hapstack-previous": InstalledHapstackBundle;
   "hapstack-update": HapstackUpdate;
