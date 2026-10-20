@@ -15,6 +15,8 @@
 - Show project icons in the Tasks bar, sidebar and task views as soon as they are displayed: icons are prefetched once discovery lists them, cached per project and file, and keep a fixed box so nothing shifts. Missing icons fall back to the folder icon.
 - Match the right-panel expand and sidebar controls to the neighboring Agents and Changes controls in size, icon scale and alignment.
 - Close the Agents popover when clicking or tapping in the conversation, not only in the surrounding shell.
+- Keep a selected task reference with the message it was sent with: the draft chip clears when the send starts and returns if the send fails, a later plain message in the same run no longer shows or inherits the task, and the reference chip is a compact pill.
+- Let a completed successor that continued past its recorded run receive superseded scope, so an interrupted predecessor can be retired with verified successor evidence without marking its run complete.
 
 ## 0.4.0-alpha.8 - 2026-10-20
 

@@ -265,15 +265,17 @@ function TaskStatusMark({ live }: { live: TotTaskLive }) {
 export function TotMessageTask({
   text,
   runId,
+  messageId,
   assistant = false,
 }: {
   text: string;
   runId?: string | null;
+  messageId?: string | null;
   assistant?: boolean;
 }) {
   "use no memo"; // reads module state the compiler cannot see change; the version below re-renders it
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
-  const task = liveTotTask(text, runId);
+  const task = liveTotTask(text, runId, messageId);
   if (!task) return null;
   const { reference, live } = task;
   const status = assistant && live ? live : null;

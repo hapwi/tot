@@ -109,9 +109,9 @@
      reportFailure: false,
    });
 +  const startThreadTurn = useCallback<typeof startNativeThreadTurn>(async (input) => {
-+    const selectedTask = import.meta.env.VITE_TOT_CHAT === "1" ? readTotTask(input.input.threadId) : null;
++    const selectedTask = import.meta.env.VITE_TOT_CHAT === "1" && input.input.message?.text.includes("<tot-task-reference>") ? readTotTask(input.input.threadId) : null; if (selectedTask) setTotTask(input.input.threadId, null);
 +    const result = await startNativeThreadTurn(input);
-+    if (result._tag !== "Failure" && selectedTask && input.input.message?.text.includes("<tot-task-reference>") && readTotTask(input.input.threadId) === selectedTask) setTotTask(input.input.threadId, null);
++    if (result._tag === "Failure" && selectedTask && !readTotTask(input.input.threadId)) setTotTask(input.input.threadId, selectedTask);
 +    const reference = nativeDispatchReference(input);
 +    if (result._tag !== "Failure" && import.meta.env.VITE_TOT_CHAT === "1" && reference) window.parent.postMessage({ type: "tot-native-input", ...reference }, location.origin);
 +    return result;
@@ -847,7 +847,7 @@
        : paintedExpandedAttemptIds;
  
 +  if (import.meta.env.VITE_TOT_CHAT === "1") for (const entry of timelineEntries) {
-+    if (entry.kind === "message" && entry.message.runId) rememberTotTask(entry.message.runId, entry.message.text, entry.message.role === "assistant");
++    if (entry.kind === "message") rememberTotTask(entry.message);
 +  }
    const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
      timelineEntries,
@@ -930,7 +930,7 @@
        ) : null}
        <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-message-foreground">
          <MessageAuthorHeading>You</MessageAuthorHeading>
-+        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} />}
++        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} messageId={row.message.id} />}
          {(regularImages.length > 0 || userVideos.length > 0) && (
            <div className="mb-2 grid max-w-[210px] grid-cols-2 gap-2">
              {regularImages.map((image) => (
@@ -966,7 +966,7 @@
        <div className="relative min-w-0 px-1 py-0.5">
 -        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
 +        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
-+        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} assistant />}
++        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} messageId={row.message.id} assistant />}
 +        {environmentId && row.message.attachments?.filter(isImageAttachment).map(image => (
 +          <ChatMarkdownAssetImage
 +            key={image.id}
@@ -1283,10 +1283,10 @@
 +}
 +
 +:root[data-tot-embedded] [data-workspace-titlebar-controls] { top: var(--tot-shell-safe-top, 0px); }
-+[data-tot-task-attachment] { flex: 0 1 auto; border-radius: 0.5rem; background: var(--muted); }
++[data-tot-task-attachment] { flex: 0 1 auto; align-self: flex-start; width: fit-content; max-width: 100%; }
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-width: 0; }
 +@media (max-width: 639px), (pointer: coarse) {
-+  [data-tot-task-attachment] button { position: relative; min-width: 2.75rem; min-height: 2.75rem; }
++  [data-tot-task-attachment] button { position: relative; } [data-tot-task-attachment] button:first-of-type::after { content: ""; position: absolute; inset: -0.5rem -0.25rem; }
 +  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "]::after { content: ""; position: absolute; inset: -0.625rem; }
 +}
 +

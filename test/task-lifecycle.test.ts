@@ -312,6 +312,48 @@ test("superseded blockers retire durably without rewriting failures and retain c
   assert.equal(f.summary().find((item) => item.id === "old")!.state, "working");
 });
 
+test("an interrupted predecessor is superseded by a successor that continued past its recorded run", async (t) => {
+  const f = fixture(t);
+  f.accepted("old", "interrupted");
+  f.accepted("owner");
+  const owner = f.pages.get("owner")!;
+  owner.thread.latestRunId = "run-owner-later";
+  owner.recentRuns.unshift({ runId: "run-owner-later", status: "completed" });
+  const command = f.command("old", {
+    action: "supersede",
+    successorWorkId: "owner",
+    transfers: [{ workId: "owner", scope: "Delivered and verified by the successor." }],
+    results: [{ threadId: "old", runId: "run-old" }],
+  });
+
+  owner.thread.pendingRequestCount = 1;
+  await assert.rejects(f.service.command(command), /active, changed, pending input/);
+  owner.thread.pendingRequestCount = 0;
+  owner.thread.projectId = "other";
+  await assert.rejects(f.service.command(command), /active, changed, pending input/);
+  owner.thread.projectId = "tot";
+  owner.recentRuns.shift();
+  await assert.rejects(f.service.command(command), /active, changed, pending input/);
+  owner.recentRuns.unshift({ runId: "run-owner-later", status: "completed" });
+  assert.equal(f.store.get("task-lifecycle:old"), null);
+
+  f.store.set("ordered-work", {
+    version: 1,
+    items: [{ id: "hold", gate: "deferred", workId: "old" }],
+  });
+  await assert.rejects(f.service.command(command), /holds, stops and user checks/);
+  f.store.set("ordered-work", { version: 2, items: [] });
+
+  const receipt = await f.service.command(command);
+  assert.equal(receipt.status, "superseded");
+  assert.equal(f.store.get("provider-outcome:old")!.status, "interrupted");
+  assert.equal(f.store.get("workers:old")![0].status, "interrupted");
+  assert.equal(
+    f.summary().some((item) => item.id === "old"),
+    false,
+  );
+});
+
 test("pending questions, changed native runs and unknown terminal items prevent retirement", async (t) => {
   const f = fixture(t);
   f.accepted("task");
