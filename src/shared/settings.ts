@@ -44,6 +44,7 @@ export interface SourceLink {
   itemId?: string;
 }
 export interface WorkerRecord {
+  targetVersion?: string;
   threadId: string;
   runId?: string | null;
   title?: string;
@@ -99,6 +100,7 @@ export interface WorkSource {
   assignmentWorkId?: string | null;
 }
 export interface QueueItem {
+  completedAt?: string;
   id: string;
   projectId: string;
   title: string;
@@ -132,6 +134,7 @@ export interface GoalRecord {
   createdAt: string;
   updatedAt?: string;
   parts?: {
+    reason?: string | null;
     id: string;
     label: string;
     state: string;
@@ -534,7 +537,11 @@ export interface Settings {
   "runtime-coordinator-role": "worker" | "managed";
   queue: QueueItem[];
   "release-events": ReleaseEvent[];
-  "pull-request-cards": PullRequest[];
+  "pull-request-cards": (PullRequest & {
+    linkedThreadId?: string;
+    linkedEnvironmentId?: string;
+    associations?: { workId: string; threadId: string; environmentId?: string }[];
+  })[];
   "pending-input-records": PendingInput[];
   "chat-current-session": string;
   "provider-current-session": string;
