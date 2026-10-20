@@ -12,6 +12,9 @@
 - Match the Agents trigger to its neighboring header controls and show the selected task reference as a compact removable chip; removing it detaches only the draft reference.
 - Stop adding colored emoji to Tot's generated task reports: they now lead with a plain **Done**, **Blocked** or similar line and leave the task name and live state to the inline task context. Older saved reports are shown with the same plain lead-in without changing their stored text, and the browser appearance menu marks its selection with a real icon.
 - Load an opened agent thread without waiting for the browser tab to be visible, and end a stalled read with a retryable message instead of an endless spinner.
+- Show project icons in the Tasks bar, sidebar and task views as soon as they are displayed: icons are prefetched once discovery lists them, cached per project and file, and keep a fixed box so nothing shifts. Missing icons fall back to the folder icon.
+- Match the right-panel expand and sidebar controls to the neighboring Agents and Changes controls in size, icon scale and alignment.
+- Close the Agents popover when clicking or tapping in the conversation, not only in the surrounding shell.
 
 ## 0.4.0-alpha.8 - 2026-10-20
 

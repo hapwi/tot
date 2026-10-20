@@ -1183,7 +1183,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,115 @@
+@@ -2367,3 +2367,113 @@
      }
    }
  }
@@ -1282,14 +1282,12 @@
 +  top: calc(var(--tot-shell-safe-top, 0px) + 6rem);
 +}
 +
-+:root[data-tot-embedded] [data-workspace-titlebar-controls] { top: calc(var(--tot-shell-safe-top, 0px) + 0.25rem); }
-+:root[data-tot-embedded] [data-workspace-titlebar-controls] button { min-width: 2rem; min-height: 2rem; }
++:root[data-tot-embedded] [data-workspace-titlebar-controls] { top: var(--tot-shell-safe-top, 0px); }
 +[data-tot-task-attachment] { flex: 0 1 auto; border-radius: 0.5rem; background: var(--muted); }
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-width: 0; }
 +@media (max-width: 639px), (pointer: coarse) {
 +  [data-tot-task-attachment] button { position: relative; min-width: 2.75rem; min-height: 2.75rem; }
 +  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "]::after { content: ""; position: absolute; inset: -0.625rem; }
-+  :root[data-tot-embedded] [data-workspace-titlebar-controls] button { min-width: 2.75rem; min-height: 2.75rem; }
 +}
 +
 +:root[data-tot-embedded] button[aria-label="Scroll tabs left"],

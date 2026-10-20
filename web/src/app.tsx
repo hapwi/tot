@@ -1,3 +1,4 @@
+import { usePrefetchProjectIcons } from "@/lib/project-icons";
 import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary } from "@/components/work-summary";
 import { NativeWorkAreaContext } from "@/lib/native-work-area";
@@ -679,6 +680,7 @@ function Shell() {
   // One derived activity value drives both the header companion and the chat's working line.
   const working = useTotWorking();
   const projects = useDiscoveryProjects();
+  usePrefetchProjectIcons(projects);
   const openWork = useCallback((workId: string) => open(surfaces.work(workId)), [open]);
   const openAgent = useCallback((agent: Agent) => open(surfaces.agent(agent)), [open]);
   const retryMessage = useCallback(

@@ -1,6 +1,6 @@
 // Inset, attached utility surface adapted from T3 Code ComposerBanner/ComposerTasksBadge
 // (MIT, see vendor/t3/LICENSE): one-line header with count and chevron above the composer.
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { probe } from "@/lib/profile-probe";
 import {
   ChevronDownIcon,
@@ -329,6 +329,18 @@ export function AgentsPopover() {
   const navigation = useContext(LocalNavigationContext);
   const error = useAgentsError();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    // The native chat is a same-origin frame, so its pointer events never reach Radix's document listener.
+    const frames = [...document.querySelectorAll("iframe")].flatMap((frame) =>
+      frame.contentDocument ? [frame.contentDocument] : [],
+    );
+    const close = () => setOpen(false);
+    for (const frame of frames) frame.addEventListener("pointerdown", close, true);
+    return () => {
+      for (const frame of frames) frame.removeEventListener("pointerdown", close, true);
+    };
+  }, [open]);
   if (!summary.count && !requests.length && !error) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
