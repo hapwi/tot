@@ -187,7 +187,9 @@ export async function recordRelease(
     if (!store.get(`shipment-cleanup:${id}`))
       store.set(`shipment-cleanup:${id}`, cleanupReceipt(store, event));
   });
-  return store.get("release-events", []).find((event: { id: string }) => event.id === id);
+  const recorded = store.get("release-events", []).find((event) => event.id === id);
+  if (!recorded) throw new Error("The verified release receipt could not be read back.");
+  return recorded;
 }
 
 export function releaseEvents(store: Pick<Store, "get">, environmentId: string | undefined) {

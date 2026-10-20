@@ -366,7 +366,13 @@ export interface RuntimeMigration {
   error?: string;
   acknowledgedAt?: string;
   activatedAt?: string;
-  handoff?: { phase: string; threadId?: string; runId?: string; messageId?: string };
+  handoff?: {
+    phase: string;
+    threadId?: string;
+    runId?: string;
+    messageId?: string;
+    clientRequestId?: string;
+  };
 }
 export interface ProviderHandoffRecord extends RuntimeMigration {
   to: RuntimeSource & { backend: "tot-provider"; sessionId: string };

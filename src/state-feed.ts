@@ -61,6 +61,7 @@ export const MESSAGE_WINDOW = 150;
 /** The embedded T3 client already owns chat activity and provider setup, including its history. */
 export function nativeStateView<
   T extends {
+    rev?: number;
     work?:
       | { id: string; kind?: string }[]
       | { upsert?: { id: string; kind?: string }[]; remove?: string[] };
