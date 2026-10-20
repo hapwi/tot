@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 import { Engine } from "../src/engine.ts";
 import { workExecution } from "../src/work-execution.ts";
 import { delegatedLineage } from "../src/worker-lineage.ts";
 const tool = (
-  position: string | number,
+  position: number,
   runId: string,
   name: string,
   input: { title?: string; taskId?: string },
@@ -56,9 +58,15 @@ const consumed = tool(
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-lineage-"));
   let store = new Store(directory);
-  const state = { childDone: false, ownerDone: false, archived: false, lostAck: false };
-  const calls = [];
-  const accepted = new Map();
+  const state = {
+    childDone: false,
+    ownerDone: false,
+    archived: false,
+    lostAck: false,
+    ambiguous: false,
+  };
+  const calls: { name: T3ToolName; args: Record<string, unknown> }[] = [];
+  const accepted = new Map<string, { runId: string; messageId: string; status: string }>();
   store.set("discovery", { projects: [{ id: "project" }], providers: [] });
   store.put("coordinators", {
     id: "coord",
@@ -93,118 +101,122 @@ function fixture(t: test.TestContext) {
   ]);
   store.set("waiting-workers:" + work.id + ":request", true);
   store.set("queue", [{ workId: work.id, kind: "request", status: "running" }]);
-  const t3 = {
-    catalog: () => store.get("discovery"),
-    connection: () => ({ environmentId: "env", credentialId: "fixture" }),
-    async call(name: string, args) {
-      calls.push({ name, args });
-      if (name === "list_thread_pull_requests") return { pullRequests: [] };
-      if (name === "t3_thread_send") {
-        assert.equal(args.threadId, "coordinator");
-        if (state.archived)
-          throw Error("Thread coordinator is archived and cannot receive messages.");
-        if (!accepted.has(args.clientRequestId))
-          accepted.set(args.clientRequestId, {
-            runId: "report",
-            messageId: args.clientRequestId,
-            status: "running",
-          });
-        if (state.lostAck) {
-          state.lostAck = false;
-          throw Error("Controlled lost ACK");
-        }
-        return accepted.get(args.clientRequestId);
+  const t3 = new T3({
+    get get() {
+      return store.get.bind(store);
+    },
+    set: (key, value) => store.set(key, value),
+  });
+  store.set("connection", { environmentId: "env", credentialId: "fixture" });
+  t.mock.method(t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    if (name === "list_thread_pull_requests") return { pullRequests: [] };
+    if (name === "t3_thread_send") {
+      assert.ok(typeof args.clientRequestId === "string");
+      assert.equal(args.threadId, "coordinator");
+      if (state.archived)
+        throw Error("Thread coordinator is archived and cannot receive messages.");
+      if (!accepted.has(args.clientRequestId))
+        accepted.set(args.clientRequestId, {
+          runId: "report",
+          messageId: args.clientRequestId,
+          status: "running",
+        });
+      if (state.lostAck) {
+        state.lostAck = false;
+        throw Error("Controlled lost ACK");
       }
-      if (name === "t3_thread_read") {
-        if (args.threadId === "owner")
-          return {
-            thread: {
-              projectId: "project",
-              title: "Owner",
-              latestRunId: state.childDone ? "unrelated-latest" : "owner-5",
-            },
-            recentRuns: [
-              { runId: "owner-5", status: "completed", completedAt: "2026-01-01T01:00:00Z" },
-              {
-                runId: "owner-6",
-                status: state.ownerDone ? "completed" : "running",
-                completedAt: state.ownerDone ? "2026-01-01T01:10:00Z" : null,
-              },
-              { runId: "unrelated-latest", status: "running" },
-            ],
-            items:
-              args.view === "activity"
-                ? [
-                    delegate,
-                    ...(state.childDone
-                      ? [
-                          notice,
-                          consumed,
-                          ...(state.ambiguous
-                            ? [
-                                {
-                                  position: 2,
-                                  runId: "owner-6",
-                                  type: "user_message",
-                                  text: "Separate request",
-                                },
-                              ]
-                            : []),
-                        ]
-                      : []),
-                  ]
-                : [],
-            hasMore: false,
-          };
-        if (args.threadId === "child")
-          return {
-            thread: {
-              projectId: "project",
-              parentThreadId: "owner",
-              relationshipToParent: "subagent",
-              title: "Child",
-            },
-            recentRuns: [
-              {
-                runId: "child-1",
-                status: state.childDone ? "completed" : "running",
-                completedAt: state.childDone ? "2026-01-01T01:05:00Z" : null,
-              },
-            ],
-            items: [],
-            hasMore: false,
-          };
+      return accepted.get(args.clientRequestId);
+    }
+    if (name === "t3_thread_read") {
+      if (args.threadId === "owner")
         return {
           thread: {
-            projectId: "scratch",
-            archived: state.archived,
-            status: "completed",
-            activeRunId: null,
+            projectId: "project",
+            title: "Owner",
+            latestRunId: state.childDone ? "unrelated-latest" : "owner-5",
           },
           recentRuns: [
-            { runId: "request", status: "completed" },
-            { runId: "report", status: "completed" },
+            { runId: "owner-5", status: "completed", completedAt: "2026-01-01T01:00:00Z" },
+            {
+              runId: "owner-6",
+              status: state.ownerDone ? "completed" : "running",
+              completedAt: state.ownerDone ? "2026-01-01T01:10:00Z" : null,
+            },
+            { runId: "unrelated-latest", status: "running" },
           ],
-          items: accepted.size
-            ? [
-                {
-                  itemId: "final",
-                  runId: "report",
-                  type: "assistant_message",
-                  createdBy: "agent",
-                  text: `Delivered. <tot-outcome work-id="${work.id}" status="completed">Integrated checks passed</tot-outcome>`,
-                  position: 10,
-                  updatedAt: "2026-01-01T02:00:00Z",
-                },
-              ]
-            : [],
+          items:
+            args.view === "activity"
+              ? [
+                  delegate,
+                  ...(state.childDone
+                    ? [
+                        notice,
+                        consumed,
+                        ...(state.ambiguous
+                          ? [
+                              {
+                                position: 2,
+                                runId: "owner-6",
+                                type: "user_message",
+                                text: "Separate request",
+                              },
+                            ]
+                          : []),
+                      ]
+                    : []),
+                ]
+              : [],
           hasMore: false,
         };
-      }
-      if (name === "t3_thread_wait") return { status: "completed" };
-      throw Error("Unexpected " + name);
-    },
-  };
+      if (args.threadId === "child")
+        return {
+          thread: {
+            projectId: "project",
+            parentThreadId: "owner",
+            relationshipToParent: "subagent",
+            title: "Child",
+          },
+          recentRuns: [
+            {
+              runId: "child-1",
+              status: state.childDone ? "completed" : "running",
+              completedAt: state.childDone ? "2026-01-01T01:05:00Z" : null,
+            },
+          ],
+          items: [],
+          hasMore: false,
+        };
+      return {
+        thread: {
+          projectId: "scratch",
+          archived: state.archived,
+          status: "completed",
+          activeRunId: null,
+        },
+        recentRuns: [
+          { runId: "request", status: "completed" },
+          { runId: "report", status: "completed" },
+        ],
+        items: accepted.size
+          ? [
+              {
+                itemId: "final",
+                runId: "report",
+                type: "assistant_message",
+                createdBy: "agent",
+                text: `Delivered. <tot-outcome work-id="${work.id}" status="completed">Integrated checks passed</tot-outcome>`,
+                position: 10,
+                updatedAt: "2026-01-01T02:00:00Z",
+              },
+            ]
+          : [],
+        hasMore: false,
+      };
+    }
+    if (name === "t3_thread_wait") return { status: "completed" };
+    throw Error("Unexpected " + name);
+  });
   t.after(() => {
     store.close();
     rmSync(directory, { recursive: true, force: true });
@@ -230,29 +242,23 @@ test("yielded parent keeps exact child and automatic continuation owned until de
   assert.equal(await e.readWork(e.work(f.work.id)), "waiting_for_workers");
   assert.equal(f.accepted.size, 0, "active child is not a terminal outcome");
   assert.equal(
-    workExecution({ ...e.work(f.work.id), workers: f.store.get("workers:" + f.work.id) }).phase,
+    workExecution({ ...e.work(f.work.id), workers: f.store.get(`workers:${f.work.id}`, []) }).phase,
     "running",
   );
   f.state.childDone = true;
   assert.equal(await e.readWork(e.work(f.work.id)), "waiting_for_workers");
   assert.equal(f.accepted.size, 0, "integration continuation is still executing");
-  assert.ok(
-    f.store.get("workers:" + f.work.id).some((w: { runId: string }) => w.runId === "owner-6"),
-  );
-  assert.ok(
-    !f.store
-      .get("workers:" + f.work.id)
-      .some((w: { runId: string }) => w.runId === "unrelated-latest"),
-  );
+  assert.ok(f.store.get(`workers:${f.work.id}`, []).some((w) => w.runId === "owner-6"));
+  assert.ok(!f.store.get(`workers:${f.work.id}`, []).some((w) => w.runId === "unrelated-latest"));
   f.state.ownerDone = true;
   f.state.archived = true;
   assert.equal(await e.readWork(e.work(f.work.id)), "waiting_for_workers");
   assert.equal(f.accepted.size, 0);
-  assert.ok(f.store.get("completion-intent:" + f.work.id)?.error);
+  assert.ok(f.store.get(`completion-intent:${f.work.id}`)?.error);
   assert.equal(
     workExecution(
-      { ...e.work(f.work.id), workers: f.store.get("workers:" + f.work.id) },
-      f.store.get("run-state:" + f.work.id),
+      { ...e.work(f.work.id), workers: f.store.get(`workers:${f.work.id}`, []) },
+      f.store.get(`run-state:${f.work.id}`),
     ).phase,
     "idle",
   );
@@ -271,8 +277,8 @@ test("yielded parent keeps exact child and automatic continuation owned until de
   await e.readWork(e.work(f.work.id));
   assert.equal(f.accepted.size, 1, "same persisted report ID after uncertain ACK");
   assert.equal(await e.readWork(e.work(f.work.id)), "completed");
-  assert.equal(f.store.get("queue")[0].status, "completed");
-  assert.equal(f.store.get("completion-intent:" + f.work.id).phase, "delivered");
+  assert.equal(f.store.get("queue", [])[0].status, "completed");
+  assert.equal(f.store.get(`completion-intent:${f.work.id}`)?.phase, "delivered");
   const messages = f.store.all("messages").length;
   await e.readWork(e.work(f.work.id));
   assert.equal(f.store.all("messages").length, messages);
@@ -286,7 +292,13 @@ test("ambiguous or user-initiated later turns cannot establish automatic ownersh
         delegate,
         notice,
         consumed,
-        { position: 2, runId: "owner-6", type: "user_message", text: "Unrelated work" },
+        {
+          itemId: "unrelated-input",
+          position: 2,
+          runId: "owner-6",
+          type: "user_message",
+          text: "Unrelated work",
+        },
       ],
       p,
     ).continuations.length,
@@ -324,7 +336,7 @@ test("unproven continuation stays visibly unknown and waiting work is never auto
   const e = new Engine(f.store, f.t3);
   assert.equal(await e.readWork(e.work(f.work.id)), "waiting_for_workers");
   assert.equal(
-    workExecution({ ...e.work(f.work.id), workers: f.store.get("workers:" + f.work.id) }).phase,
+    workExecution({ ...e.work(f.work.id), workers: f.store.get(`workers:${f.work.id}`, []) }).phase,
     "unknown",
   );
   assert.equal(f.accepted.size, 0);

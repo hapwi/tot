@@ -1,7 +1,8 @@
 import type { T3Item, WorkerRecord } from "./shared/settings.ts";
 import { isRecord } from "./shared/json.ts";
+type LineageItem = Pick<T3Item, "itemId" | "position" | "type" | "runId" | "text">;
 type Receipt = {
-  item: T3Item;
+  item: LineageItem;
   input: Record<string, unknown> | null;
   output: Record<string, unknown>;
 };
@@ -29,9 +30,9 @@ export type DelegatedLineage = {
 };
 
 // T3 activity exposes accepted tool receipts and server notifications, never user prose as ownership.
-function receipts(items: T3Item[], name: string) {
+function receipts(items: LineageItem[], name: string) {
   const found: Receipt[] = [];
-  const visit = (value: unknown, item: T3Item, depth = 0): void => {
+  const visit = (value: unknown, item: LineageItem, depth = 0): void => {
     if (depth > 8 || value == null) return;
     if (typeof value === "string") {
       try {
@@ -74,7 +75,7 @@ function receipts(items: T3Item[], name: string) {
 }
 
 export function delegatedLineage(
-  items: T3Item[],
+  items: LineageItem[],
   parent: Pick<WorkerRecord, "threadId" | "runId">,
 ): DelegatedLineage {
   if (!parent.runId) return { tasks: [], continuations: [], consumed: [] };
