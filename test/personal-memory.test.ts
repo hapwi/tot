@@ -4,6 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
+import type { WorkRow, CoordinatorRow } from "../src/shared/records.ts";
+import { isRecord } from "../src/shared/json.ts";
 import { Store } from "../src/store.ts";
 import {
   rememberFact,
@@ -121,15 +125,15 @@ test("additive migration preserves legacy text/details/messages, indexes history
   assert.equal(prior.text, "Original composer decision");
   assert.match(prior.details, /Kept/);
   assert.equal(
-    store.db.prepare("SELECT corrected FROM memory_facts WHERE key='old'").get().corrected,
+    store.db.prepare("SELECT corrected FROM memory_facts WHERE key='old'").get()?.corrected,
     1,
   );
   assert.equal(readMemory(store, { query: "composer" }).matchedHistory[0].id, "old");
-  assert.equal(store.db.prepare("SELECT count(*) n FROM knowledge_history").get().n, 1);
+  assert.equal(store.db.prepare("SELECT count(*) n FROM knowledge_history").get()?.n, 1);
   store.close();
   store = new Store(dir);
   assert.deepEqual(store.all("knowledge")[0], prior);
-  assert.equal(store.db.prepare("SELECT count(*) n FROM memory_journal").get().n, 1);
+  assert.equal(store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
 });
 test("keyed updates keep history and explicit corrections win over model memory and legacy merges", (t) => {
   const f = fixture(t);
@@ -150,7 +154,7 @@ test("keyed updates keep history and explicit corrections win over model memory 
     false,
   );
   assert.equal(
-    f.store.db.prepare("SELECT value FROM memory_revisions").get().value,
+    f.store.db.prepare("SELECT value FROM memory_revisions").get()?.value,
     "Short replies",
   );
   assert.equal(
@@ -179,7 +183,7 @@ test("keyed updates keep history and explicit corrections win over model memory 
   });
   f.reopen();
   assert.equal(
-    f.store.db.prepare("SELECT value FROM memory_facts WHERE key='build.command'").get().value,
+    f.store.db.prepare("SELECT value FROM memory_facts WHERE key='build.command'").get()?.value,
     "Use existing build script",
   );
   assert.match(exportPersonalMemory(f.store), /Prior fact values/);
@@ -238,8 +242,8 @@ test("grounded same-call candidates deduplicate; examples, secrets, moods, unsup
     rejected: 5,
   });
   assert.equal(applyMemoryCandidates(f.store, work, response, "final").saved, 0);
-  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_facts").get().n, 1);
-  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_journal").get().n, 1);
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_facts").get()?.n, 1);
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
   for (const text of ['api_key="private"', '{"password":"private"}', "Bearer abcdefghijklmnop"])
     assert.equal(safeMemoryText(text), false);
 });
@@ -262,7 +266,7 @@ test("automatic retrieval finds workspace discussion and project facts without c
   );
   const context = personalContext(f.store, { request: "What did we decide about composer?" });
   assert.equal(context.relevantHistory[0].id, "workspace");
-  assert.ok(context.memory.retrieved.some((row: { scope: string }) => row.scope === "p"));
+  assert.ok(context.memory.retrieved.some((row) => row.scope === "p"));
   assert.equal(readMemory(f.store, { projectId: "p", query: "composer" }).matchedHistory.length, 0);
   assert.throws(() => readMemory(f.store, { projectId: "not-authorized" }), /authorized/);
   assert.throws(() => exportPersonalMemory(f.store, { projectId: "not-authorized" }), /authorized/);
@@ -288,6 +292,7 @@ test("profile/journal budgets, correction source and dated runtime remain inspec
   assert.notEqual(first.runtime.observedAt, next.runtime.observedAt);
   assert.equal(first.identity.name, "Milo");
   assert.equal(first.identity.nature, "AI assistant");
+  assert.ok(isRecord(first.runtime.execution));
   assert.equal(first.runtime.execution.modelId, "actual-model");
   assert.equal(first.preferences.progressUpdates, false);
   assert.equal(first.runtime.openCommitments[0].key, "commitment.check");
@@ -301,15 +306,21 @@ test("profile/journal budgets, correction source and dated runtime remain inspec
 test("15 persona intents stay instructions and observations, not fake model scores, actions or output rewriting", (t) => {
   const f = fixture(t);
   let calls = 0;
-  const engine = new Engine(f.store, {
-    catalog: () => f.store.get("discovery"),
-    connection: () => ({ environmentId: "env" }),
-    call() {
-      calls++;
-      throw Error("No model/tool call");
-    },
+  const t3 = new T3(f.store);
+  f.store.set("connection", { environmentId: "env" });
+  t.mock.method(t3, "call", async () => {
+    calls++;
+    throw Error("No model/tool call");
   });
-  const coordinator = { id: "c", selection: '{"providerId":"codex","modelId":"actual"}' };
+  const engine = new Engine(f.store, t3);
+  const coordinator: CoordinatorRow = {
+    id: "c",
+    project_id: "p",
+    title: "Tot",
+    thread_id: "thread",
+    launch_state: "ready",
+    selection: '{"providerId":"codex","modelId":"actual"}',
+  };
   const cases = [
     "hey",
     "7 + 5",
@@ -327,12 +338,14 @@ test("15 persona intents stay instructions and observations, not fake model scor
     "Tell me when the real job finishes.",
     "Quote this em dash source verbatim.",
   ];
+  const discovery = f.store.get("discovery");
+  assert.ok(discovery);
   for (let i = 0; i < cases.length; i++) {
     const composed = engine.preparePrompt(
       "intent-" + i,
-      { id: WORKSPACE_ID },
+      { id: WORKSPACE_ID, title: "Workspace" },
       cases[i],
-      f.store.get("discovery"),
+      discovery,
       coordinator,
     );
     assert.ok(composed.prompt.includes(cases[i]));
@@ -378,7 +391,12 @@ test("real engine terminal path retains facts without displaying metadata or los
     title: "Tot",
     thread_id: "thread",
   });
-  const work = {
+  const work: WorkRow = {
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
     id: "memory-work",
     project_id: WORKSPACE_ID,
     coordinator_id: "c",
@@ -406,37 +424,35 @@ test("real engine terminal path retains facts without displaying metadata or los
       },
     ]) +
     "</tot-facts>";
-  const calls = [];
-  const t3 = {
-    catalog: () => f.store.get("discovery"),
-    connection: () => ({ environmentId: "env" }),
-    async call(name: string | undefined) {
-      calls.push(name);
-      if (name === "list_thread_pull_requests") return { pullRequests: [] };
-      if (name === "t3_thread_read")
-        return {
-          thread: { projectId: "scratch", status: "completed" },
-          recentRuns: [{ runId: "run", status: "completed" }],
-          items: [
-            {
-              itemId: "final",
-              runId: "run",
-              type: "assistant_message",
-              createdBy: "agent",
-              status: "completed",
-              position: 1,
-              text: answer,
-            },
-          ],
-          hasMore: false,
-        };
-      throw Error(name);
-    },
-  };
+  const calls: T3ToolName[] = [];
+  const t3 = new T3(f.store);
+  f.store.set("connection", { environmentId: "env" });
+  t.mock.method(t3, "call", async (name: T3ToolName) => {
+    calls.push(name);
+    if (name === "list_thread_pull_requests") return { pullRequests: [] };
+    if (name === "t3_thread_read")
+      return {
+        thread: { projectId: "scratch", status: "completed" },
+        recentRuns: [{ runId: "run", status: "completed" }],
+        items: [
+          {
+            itemId: "final",
+            runId: "run",
+            type: "assistant_message",
+            createdBy: "agent",
+            status: "completed",
+            position: 1,
+            text: answer,
+          },
+        ],
+        hasMore: false,
+      };
+    throw Error(name);
+  });
   const engine = new Engine(f.store, t3);
   assert.equal(await engine.readWork(engine.work(work.id)), "completed");
   assert.equal(
-    f.store.db.prepare("SELECT value FROM memory_facts WHERE key='reply.length'").get().value,
+    f.store.db.prepare("SELECT value FROM memory_facts WHERE key='reply.length'").get()?.value,
     "Prefers short replies",
   );
   assert.equal(f.store.all("messages")[0].text, "Got it.");
@@ -457,7 +473,12 @@ test("progress-off skips intermediate completion wakes but preserves real attent
     title: "Tot",
     thread_id: "thread",
   });
-  const work = {
+  const work: WorkRow = {
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
     id: "memory-work",
     project_id: WORKSPACE_ID,
     coordinator_id: "c",
@@ -471,20 +492,19 @@ test("progress-off skips intermediate completion wakes but preserves real attent
     updated_at: now,
   };
   f.store.put("work", work);
-  const sent = [];
-  const t3 = {
-    catalog: () => f.store.get("discovery"),
-    connection: () => ({ environmentId: "env", credentialId: "credential" }),
-    async call(name: string | undefined, args) {
-      if (name === "t3_thread_send") {
-        sent.push(args);
-        return { runId: "run", messageId: "message", status: "running" };
-      }
-      if (name === "t3_thread_read")
-        return { thread: { projectId: "scratch" }, recentRuns: [], items: [], hasMore: false };
-      throw Error(name);
-    },
-  };
+  const sent: { message: string }[] = [];
+  const t3 = new T3(f.store);
+  f.store.set("connection", { environmentId: "env", credentialId: "credential" });
+  t.mock.method(t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
+    if (name === "t3_thread_send") {
+      assert.ok(typeof args.message === "string");
+      sent.push({ message: args.message });
+      return { runId: "run", messageId: "message", status: "running" };
+    }
+    if (name === "t3_thread_read")
+      return { thread: { projectId: "scratch" }, recentRuns: [], items: [], hasMore: false };
+    throw Error(name);
+  });
   const engine = new Engine(f.store, t3);
   assert.equal(
     await engine.publishWorkerUpdate(work, [

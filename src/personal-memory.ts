@@ -379,7 +379,7 @@ export function factEnvelope(response: string) {
 }
 export function applyMemoryCandidates(
   store: Store,
-  work: WorkRow,
+  work: Pick<WorkRow, "id" | "project_id" | "request" | "run_id">,
   response: string,
   itemId?: string,
 ) {
