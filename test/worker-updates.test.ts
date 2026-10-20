@@ -272,10 +272,11 @@ test('interleaved projects wait for the conversation and retain distinct request
   const control = f.deliveries[1].control;
   chat.update(control.id, { run_id: 'login-report-run' });
   const prepared = prepareTaskReport(reopened, chat.work(control.id), { kind: 'result', status: 'failed', summary: 'Login verification failed.' });
-  assert.equal(prepared.text, '🔴 **Failed** · Other app · Fix login\n\nLogin verification failed.\n\n[Open the worker thread](https://workers.example/regular/login-worker)');
+  assert.equal(prepared.text, '🔴 **Failed** · Other app · Fix login\n\nLogin verification failed.');
   chat.receiveMessage({ id: 'login-report', threadId: 'main', runId: 'login-report-run', role: 'assistant', text: prepared.text, streaming: false, createdAt: new Date().toISOString() });
   assert.equal(reopened.get('message-reply:tot-chat-message:tot:login-report'), 'login-request');
   assert.equal(reopened.get('message-report:tot-chat-message:tot:login-report').projectId, 'other');
+  assert.deepEqual(reopened.get('message-report:tot-chat-message:tot:login-report').worker, { environmentId: 'regular', threadId: 'login-worker', runId: 'login-run' });
   assert.equal(chat.work('owner').run_id, 'original-tot-run');
 });
 
