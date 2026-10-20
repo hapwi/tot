@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep exact worker destinations in Agents with their authorized project, provider/model and run metadata, while retaining the persistent coordinator destination and client-window binding.
+
 - Verify an undelivered worker report retry through its original coordinator backend, including after a backend switch.
 
 - Allow a verified fresh-source chat handoff to activate without a prior native session ID, while preserving the exact target conversation, saved history and uncertainty gates.

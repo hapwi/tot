@@ -1,3 +1,4 @@
+import type { WorkAreaRecord } from "./work-area.ts";
 import type { DurableWake } from "../autonomous-coordination.ts";
 import type { WorkerWake } from "./worker-events.ts";
 import type { RouteReceipt, ContinuationLink } from "./routing.ts";
@@ -410,6 +411,8 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  "work-area-actions": WorkAreaRecord[];
+  [key: `work-client:${string}`]: { clientId: string; bootId: string; environmentId?: string };
   [key: `task-wake:${string}`]: DurableWake;
   [key: `worker-wake:${string}`]: WorkerWake;
   [key: `shipment-settlement:${string}`]: ShipmentSettlementRecord;
