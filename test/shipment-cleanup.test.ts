@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 import {
   ShipmentCleanup,
@@ -41,7 +43,15 @@ function fixture(t: test.TestContext) {
     taskId: "task",
   };
   store.set("workers:assignment", [worker]);
-  const thread = {
+  const thread: {
+    threadId: string;
+    projectId: string;
+    branch: string;
+    worktreePath?: string;
+    latestRunId: string;
+    pendingRequestCount: number;
+    activeRunId: string | null;
+  } = {
     threadId: "worker",
     projectId: "project",
     branch: "delivered",
@@ -50,22 +60,26 @@ function fixture(t: test.TestContext) {
     pendingRequestCount: 0,
     activeRunId: null,
   };
-  const calls = [];
-  const t3 = {
-    connection: () => ({ environmentId: "environment", endpoint: "http://127.0.0.1:3773" }),
-    call: async (name: unknown, args: { threadId: string }) => {
-      calls.push({ name, args });
-      assert.equal(name, "t3_thread_read");
-      return {
-        thread: {
-          ...thread,
-          threadId: args.threadId,
-          ...(args.threadId === "busy" ? { activeRunId: "new-run" } : {}),
-        },
-        recentRuns: [{ runId: "run", status: "completed" }],
-      };
+  const calls: { name: T3ToolName; args: { threadId: string } }[] = [];
+  const t3 = new T3({
+    get get() {
+      return store.get.bind(store);
     },
-  };
+    set: (key, value) => store.set(key, value),
+  });
+  store.set("connection", { environmentId: "environment", endpoint: "http://127.0.0.1:3773" });
+  t.mock.method(t3, "call", async (name: T3ToolName, args: { threadId: string }) => {
+    calls.push({ name, args });
+    assert.equal(name, "t3_thread_read");
+    return {
+      thread: {
+        ...thread,
+        threadId: args.threadId,
+        ...(args.threadId === "busy" ? { activeRunId: "new-run" } : {}),
+      },
+      recentRuns: [{ runId: "run", status: "completed" }],
+    };
+  });
   const inspect = async () => ({
     status: "blocked",
     head: "b".repeat(40),
@@ -94,6 +108,7 @@ test("a shipment and native settlement leave a required cleanup stage unfinished
   assert.equal(cleanupReceipt(f.store, f.release).status, "pending");
   f.store.set("shipment-settlement:release", { status: "settled" });
   const [receipt] = await f.service().reconcile("release");
+  assert.ok(receipt);
   assert.equal(receipt.required, true);
   assert.equal(receipt.status, "blocked");
   assert.deepEqual(receipt.candidates[0].owners, [
@@ -114,6 +129,7 @@ test("restarts and concurrent retries retain exact identities and send no destru
   f.reopen();
   await f.service().reconcile("release");
   const receipt = f.store.get("shipment-cleanup:release");
+  assert.ok(receipt);
   assert.equal(receipt.candidates.length, 1);
   assert.equal(receipt.candidates[0].owners.length, 1);
   assert.equal(receipt.candidates[0].observedHead, "b".repeat(40));
@@ -126,8 +142,12 @@ test("an active shared owner vetoes retention regardless of inspection order", a
       busy = { ...f.worker, threadId: "busy" };
     f.store.set("workers:assignment", busyFirst ? [busy, f.worker] : [f.worker, busy]);
     const [receipt] = await f.service().reconcile("release");
+    assert.ok(receipt);
     assert.equal(receipt.candidates[0].worktree.status, "retained");
-    assert.match(receipt.candidates[0].worktree.reason, /active, pending, newer or unfinished/);
+    assert.match(
+      receipt.candidates[0].worktree.reason ?? "",
+      /active, pending, newer or unfinished/,
+    );
   }
 });
 
@@ -137,6 +157,7 @@ test("missing native bindings fail closed and an automatic pass does not sweep h
   assert.deepEqual(await f.service().reconcile(), []);
   assert.equal(f.calls.length, 0);
   const [receipt] = await f.service().reconcile("release");
+  assert.ok(receipt);
   assert.equal(receipt.inventoryComplete, false);
   assert.match(receipt.reason, /omitted the worktree binding/);
 });
@@ -151,9 +172,9 @@ test("implementation scope requires exact accepted owners and remains deduplicat
   f.service().register("release", [owner]);
   f.reopen();
   f.service().register("release", [owner]);
-  assert.deepEqual(f.store.get("shipment-cleanup:release").scope, [owner]);
+  assert.deepEqual(f.store.get("shipment-cleanup:release")?.scope, [owner]);
   await f.service().reconcile("release");
-  assert.equal(f.store.get("shipment-cleanup:release").candidates.length, 1);
+  assert.equal(f.store.get("shipment-cleanup:release")?.candidates.length, 1);
 });
 
 test("the real Git boundary preserves primary checkout, unique files and ignored artifacts", async (t) => {
@@ -184,6 +205,7 @@ test("the real Git boundary preserves primary checkout, unique files and ignored
   writeFileSync(join(path, "build", "output.txt"), "artifact");
   const observed = await inspectCleanupCandidate(root, { path, branchRef: "refs/heads/delivered" });
   assert.equal(observed.status, "blocked");
+  assert.ok(observed.files);
   assert.equal(observed.files.changedOrUntracked, 1);
   assert.deepEqual(observed.files.ignoredGroups, { build: 1 });
   assert.equal(readFileSync(join(path, "unique.txt"), "utf8"), "unique");

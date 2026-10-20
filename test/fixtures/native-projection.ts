@@ -76,3 +76,27 @@ export function nativeProjection(overrides: Partial<ChatProjection> = {}): ChatP
     ...overrides,
   };
 }
+
+export function nativeProviderThread(
+  id: string,
+  overrides: Partial<ChatProjection["providerThreads"][number]> = {},
+): ChatProjection["providerThreads"][number] {
+  return {
+    id,
+    driver: "codex",
+    providerInstanceId: "fixture-provider",
+    providerSessionId: null,
+    appThreadId: "thread",
+    ownerNodeId: null,
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status: "idle",
+    firstRunOrdinal: 1,
+    lastRunOrdinal: 1,
+    handoffIds: [],
+    forkedFrom: null,
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
