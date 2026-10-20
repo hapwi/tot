@@ -1,38 +1,110 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { LiveThread } from '../src/chat/live.ts';
-import { applyThreadFrame, EMPTY_LIVE_THREAD, retireLiveThread } from '../web/src/lib/live-thread.ts';
+import type { ChatMessage } from "../web/src/lib/api.ts";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { LiveThread } from "../src/chat/live.ts";
+import {
+  applyThreadFrame,
+  EMPTY_LIVE_THREAD,
+  retireLiveThread,
+} from "../web/src/lib/live-thread.ts";
 
-test('native work start drives the timer; steering retains exact activity ownership', () => {
+test("native work start drives the timer; steering retains exact activity ownership", () => {
   const live = new LiveThread();
-  live.reset('thread');
-  const run = { id: 'run', threadId: 'thread', userMessageId: 'request', status: 'running', requestedAt: '2026-10-19T08:00:00Z', startedAt: '2026-10-19T09:00:00Z', workStartedAt: '2026-10-19T09:01:00Z' };
+  live.reset("thread");
+  const run = {
+    id: "run",
+    threadId: "thread",
+    userMessageId: "request",
+    status: "running",
+    requestedAt: "2026-10-19T08:00:00Z",
+    startedAt: "2026-10-19T09:00:00Z",
+    workStartedAt: "2026-10-19T09:01:00Z",
+  } as const;
   live.run(run, (id) => id);
-  live.message({ id: 'steer', threadId: 'thread', runId: 'run', role: 'user', text: 'correction' }, {}, (id) => id);
+  live.message(
+    {
+      id: "steer",
+      threadId: "thread",
+      runId: "run",
+      role: "user",
+      text: "correction",
+      streaming: false,
+      createdAt: "2026-10-19T09:01:00Z",
+    },
+    {},
+    (id) => id,
+  );
   live.run(run, (id) => id);
-  live.turnItem({ id: 'thinking', threadId: 'thread', runId: 'run', type: 'reasoning', text: 'private reasoning', status: 'running' }, {}, (id) => id);
+  live.turnItem(
+    {
+      id: "thinking",
+      threadId: "thread",
+      runId: "run",
+      type: "reasoning",
+      text: "private reasoning",
+      status: "running",
+    },
+    {},
+    (id) => id,
+  );
   assert.equal(live.snapshot().runs[0].startedAt, run.workStartedAt);
-  assert.equal(live.snapshot().activity[0].workId, 'steer');
-  assert.equal(JSON.stringify(live.snapshot()).includes('private reasoning'), false);
+  assert.equal(live.snapshot().activity[0].workId, "steer");
+  assert.equal(JSON.stringify(live.snapshot()).includes("private reasoning"), false);
 });
 
-test('hydrated live completion clears the run while retaining unsaved streaming output', () => {
-  const run = { id: 'run', userMessageId: 'request', workId: 'request', status: 'running' };
-  let state = applyThreadFrame(EMPTY_LIVE_THREAD, { type: 'snapshot', threadId: 'thread', runs: [run], replies: [], activity: [] });
+test("hydrated live completion clears the run while retaining unsaved streaming output", () => {
+  const run = { id: "run", userMessageId: "request", workId: "request", status: "running" };
+  let state = applyThreadFrame(EMPTY_LIVE_THREAD, {
+    type: "snapshot",
+    threadId: "thread",
+    runs: [run],
+    replies: [],
+    activity: [],
+  });
   assert.equal(state.ready, true);
   assert.equal(state.runs[0].restored, true);
-  const reply = { id: 'reply', runId: 'run', workId: 'request', text: 'Hey', streaming: true, createdAt: 'now' };
-  state = applyThreadFrame(state, { type: 'reply', reply });
-  state = applyThreadFrame(state, { type: 'append', id: 'reply', base: 3, text: '!' });
-  state = applyThreadFrame(state, { type: 'run', run: { ...run, status: 'completed' } });
+  const reply = {
+    id: "reply",
+    runId: "run",
+    workId: "request",
+    text: "Hey",
+    streaming: true,
+    createdAt: "now",
+  };
+  state = applyThreadFrame(state, { type: "reply", reply });
+  state = applyThreadFrame(state, { type: "append", id: "reply", base: 3, text: "!" });
+  state = applyThreadFrame(state, { type: "run", run: { ...run, status: "completed" } });
   assert.deepEqual(state.runs, []);
-  assert.equal(state.replies[0].text, 'Hey!');
+  assert.equal(state.replies[0].text, "Hey!");
   assert.equal(retireLiveThread(state, new Map(), []).replies.length, 1);
-  assert.equal(retireLiveThread(state, new Map([['reply', {}]]), []).replies.length, 0);
+  assert.equal(
+    retireLiveThread(
+      state,
+      new Map<string, ChatMessage>([
+        ["reply", { id: "reply", role: "assistant", text: "Hey!", created_at: "now" }],
+      ]),
+      [],
+    ).replies.length,
+    0,
+  );
 });
 
-test('finished activity retires against saved data regardless of its steering owner', () => {
-  const state = { ...EMPTY_LIVE_THREAD, activity: [{ itemId: 'thinking', runId: 'run', workId: 'steer', title: 'Thinking' }] };
+test("finished activity retires against saved data regardless of its steering owner", () => {
+  const state = {
+    ...EMPTY_LIVE_THREAD,
+    activity: [{ itemId: "thinking", runId: "run", workId: "steer", title: "Thinking" }],
+  };
   assert.equal(retireLiveThread(state, new Map(), []).activity.length, 1);
-  assert.equal(retireLiveThread(state, new Map(), [{ id: 'request', threadActivity: [{ itemId: 'thinking' }] }]).activity.length, 0);
+  assert.equal(
+    retireLiveThread(state, new Map(), [
+      {
+        id: "request",
+        request: "Retained request",
+        status: "completed",
+        activity: [],
+        threadActivity: [{ itemId: "thinking", title: "Thinking" }],
+      },
+    ]).activity.length,
+    0,
+  );
 });
