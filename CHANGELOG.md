@@ -2,6 +2,8 @@
 
 ## Unreleased (0.4.0-alpha.8)
 
+- Keep older fingerprinted shell assets available through updates so open windows can load their existing code without a forced reload.
+
 - Upgrade the exact Tot-managed Linux service entry to the TypeScript runtime with a private backup, preserving custom units and the running service.
 
 - Keep native follow-up actions available and reopen closed Tot work panels with their original resource and title.

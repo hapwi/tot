@@ -106,7 +106,7 @@ export default defineConfig({
   publicDir: false,
   plugins: [react(), tailwindcss(), companionAssets()],
   resolve: { alias: { "@": `${root}web/src` } },
-  build: { outDir: output, emptyOutDir: true, assetsDir: "static", chunkSizeWarningLimit: 1000 },
+  build: { outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
     proxy: {
