@@ -1498,16 +1498,13 @@ ${request}`;
         (!reference.runId
           ? [...workers.values()].find((worker) => worker.threadId === reference.threadId)
           : undefined);
+      const acceptedEnvironment =
+        previous?.environmentId ??
+        reference.environmentId ??
+        this.source(work).connection()?.environmentId;
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- worker matching depends on earlier updates in this pass
-        assertWorker(
-          this.store,
-          this.t3,
-          work.id,
-          previous ?? {
-            environmentId: reference.environmentId ?? this.source(work).connection()?.environmentId,
-          },
-        );
+        assertWorker(this.store, this.t3, work.id, { environmentId: acceptedEnvironment });
         const child = await this.t3.call("t3_thread_read", {
           threadId,
           limit: 1,
@@ -1601,6 +1598,7 @@ ${request}`;
         const worker = {
           ...reference,
           ...previous,
+          environmentId: acceptedEnvironment,
           title: previous?.title ?? "Project work",
           status: "unverified",
           error: "T3 worker status could not be verified.",

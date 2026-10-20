@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retain accepted worker ownership through temporary status-read failures so task verification can recover.
+
 - Save work and project notes by their stable IDs regardless of record-field order, preserving stored fields omitted from an update.
 
 - Keep task and preview navigation consistent during UI updates, retain streaming code colors, and stop native layout listeners when their frame closes.
