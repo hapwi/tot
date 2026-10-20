@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { workerEnvironment } from './connections.ts';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -9,7 +10,7 @@ import { type JsonValue } from './shared/json.ts';
 const execute = promisify(execFile);
 const shortText = (value: string        , limit: number        ) => typeof value === 'string' && value.trim() && value.length <= limit;
 
-export async function recordRelease(store: Store       , t3, input, { readRepository = async (project: { workspaceRoot: string; })                             => {
+export async function recordRelease(store: Store       , t3: T3, input, { readRepository = async (project: { workspaceRoot: string; })                             => {
   if (!localWorkerConnection(t3.connection())) throw new Error('Repository verification requires a local Tot-host checkout. Remote T3 filesystem paths cannot be read here.');
   return (await execute('git', ['-C', project.workspaceRoot, 'remote', 'get-url', 'origin'], { timeout: 5000 })).stdout.trim();
 }, readGithub = async (path: string)         => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
