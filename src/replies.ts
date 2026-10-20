@@ -116,14 +116,8 @@ export function replyReference(
       photos: store.get(`message-photos:${member.id}`, []).slice(0, 16),
     };
   });
-  return {
-    ...target,
-    workId: message.work_id,
-    projectId: message.project_id,
-    environmentId,
-    ...(target.kind === "message"
-      ? updates[0]
-      : { updates, totalUpdates: members.length, omittedUpdates: members.length - records.length }),
+  const scope = { workId: message.work_id, projectId: message.project_id, environmentId };
+  const provenance = {
     originalRequest: work?.request.slice(0, 1200),
     workers: work
       ? store
@@ -138,4 +132,14 @@ export function replyReference(
           }))
       : [],
   };
+  return target.kind === "message"
+    ? { ...target, ...scope, ...updates[0], ...provenance }
+    : {
+        ...target,
+        ...scope,
+        updates,
+        totalUpdates: members.length,
+        omittedUpdates: members.length - records.length,
+        ...provenance,
+      };
 }
