@@ -2,7 +2,8 @@ import { isRecord } from "../src/shared/json.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createServer, request } from "node:http";
+import { Socket } from "node:net";
+import { createServer, request, IncomingMessage, ServerResponse } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +13,11 @@ import { Pairing, pairingCommand } from "../src/pairing.ts";
 const frontend = "https://approved.example";
 async function freePort() {
   const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const port = address.port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
 async function instance(directory: string, name: string) {
@@ -49,7 +52,7 @@ async function instance(directory: string, name: string) {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("Isolated Tot did not start.")), 15000);
     child.once("exit", (code) => {
       clearTimeout(timeout);
@@ -67,16 +70,45 @@ async function instance(directory: string, name: string) {
     directory,
     child,
     close: () =>
-      new Promise((resolve) => {
-        child.once("exit", resolve);
+      new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
         child.kill("SIGTERM");
       }),
   };
 }
+type Instance = Awaited<ReturnType<typeof instance>>;
+interface PairedClient {
+  accessToken: string;
+  instanceId: string;
+  deviceId: string;
+}
+function pairedClient(value: unknown): PairedClient {
+  assert.ok(
+    isRecord(value) &&
+      typeof value.accessToken === "string" &&
+      typeof value.instanceId === "string" &&
+      typeof value.deviceId === "string",
+  );
+  return { accessToken: value.accessToken, instanceId: value.instanceId, deviceId: value.deviceId };
+}
 const call = (
-  instance,
+  instance: Pick<Instance, "endpoint">,
   path: string,
-  { record, origin = frontend, method = "GET", body, headers = {}, signal } = {},
+  {
+    record,
+    origin = frontend,
+    method = "GET",
+    body,
+    headers = {},
+    signal,
+  }: {
+    record?: PairedClient;
+    origin?: string;
+    method?: string;
+    body?: unknown;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+  } = {},
 ) =>
   fetch(`${instance.endpoint}${path}`, {
     method,
@@ -92,7 +124,7 @@ const call = (
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-async function pair(instance, access = "read") {
+async function pair(instance: Pick<Instance, "endpoint" | "directory">, access = "read") {
   const invitation = await pairingCommand(instance.directory, {
     command: "grant",
     origin: frontend,
@@ -107,16 +139,17 @@ async function pair(instance, access = "read") {
     });
   const response = await exchange();
   assert.equal(response.status, 201);
-  return { record: await response.json(), exchange };
+  return { record: pairedClient(await response.json()), exchange };
 }
 
 test("real Tot APIs isolate paired state and authenticate reads, mutations, media, and SSE", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-api-"));
-  let a;
-  let b;
+  const instances: Instance[] = [];
   try {
-    a = await instance(join(directory, "a"), "Aster");
-    b = await instance(join(directory, "b"), "Birch");
+    const a = await instance(join(directory, "a"), "Aster");
+    instances.push(a);
+    const b = await instance(join(directory, "b"), "Birch");
+    instances.push(b);
     assert.equal((await call(a, "/api/state")).status, 403);
     const { record: deviceA, exchange } = await pair(a, "control");
     const { record: deviceB } = await pair(b);
@@ -131,7 +164,7 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
       (await call(a, "/api/state?token=not-a-real-secret", { record: deviceA })).status,
       400,
     );
-    const hostStatus = await new Promise((resolve) => {
+    const hostStatus = await new Promise<number | undefined>((resolve) => {
       const req = request(
         `${a.endpoint}/api/state`,
         { headers: { Host: "rebound.example", Origin: frontend } },
@@ -188,7 +221,8 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     assert.equal(preflight.headers.get("access-control-allow-origin"), frontend);
     const stream = await readA("/api/events");
     assert.equal(stream.status, 200);
-    assert.match(stream.headers.get("content-type"), /text\/event-stream/);
+    assert.match(stream.headers.get("content-type") ?? "", /text\/event-stream/);
+    assert.ok(stream.body);
     const reader = stream.body.getReader();
     const initialData = /^data: (.+)$/m.exec(new TextDecoder().decode((await reader.read()).value));
     assert.ok(initialData);
@@ -205,13 +239,12 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     const disk = readFileSync(join(a.directory, "tot.sqlite"));
     assert.equal(disk.includes(Buffer.from(deviceA.accessToken)), false);
   } finally {
-    await a?.close();
-    await b?.close();
+    await Promise.all(instances.map((value) => value.close()));
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("pairing deadlines, persistent revocation, and route scopes fail closed", async () => {
+test("pairing deadlines, persistent revocation, and route scopes fail closed", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-expiry-"));
   const store = new Store(directory);
   let now = Date.now();
@@ -224,29 +257,30 @@ test("pairing deadlines, persistent revocation, and route scopes fail closed", a
     const grant = pairing.approve({ origin: frontend });
     now += 300001;
     let body = "";
-    const response = {
-      setHeader() {},
-      writeHead(status) {
-        this.status = status;
-      },
-      end(value: string) {
-        body = value;
-      },
-    };
-    const req = {
-      method: "POST",
-      headers: {
+    const requestFor = (code: string) => {
+      const req = new IncomingMessage(new Socket());
+      req.method = "POST";
+      req.headers = {
         origin: frontend,
         "x-tot-instance": pairing.instanceId,
         "content-type": "application/json",
-      },
-      async *[Symbol.asyncIterator]() {
-        yield JSON.stringify({ code: grant.code, deviceLabel: "Expired" });
-      },
+      };
+      req.push(JSON.stringify({ code, deviceLabel: "Disposable" }));
+      req.push(null);
+      return req;
+    };
+    const req = requestFor(grant.code);
+    const response = () => {
+      const reply = new ServerResponse(req);
+      t.mock.method(reply, "end", (value?: string) => {
+        body = value ?? "";
+        return reply;
+      });
+      return reply;
     };
     await assert.rejects(
-      pairing.guard(req, response, new URL("https://private.example/pairing/exchange")),
-      (error) => error.status === 403 || error.status === 401,
+      pairing.guard(req, response(), new URL("https://private.example/pairing/exchange")),
+      (error: unknown) => isRecord(error) && (error.status === 403 || error.status === 401),
     );
     assert.equal(body, "");
     const persisted = new Pairing(store, {
@@ -258,57 +292,52 @@ test("pairing deadlines, persistent revocation, and route scopes fail closed", a
     const fresh = pairing.approve({ origin: frontend });
     await assert.rejects(
       pairing.guard(
-        {
-          ...req,
+        Object.assign(new IncomingMessage(new Socket()), {
           method: "OPTIONS",
           headers: { ...req.headers, "access-control-request-method": ["GET"] },
-        },
-        response,
+        }),
+        response(),
         new URL("https://private.example/api/state"),
       ),
       /Preflight rejected/,
     );
-    const requestFor = (code: string) => ({
-      ...req,
-      async *[Symbol.asyncIterator]() {
-        yield JSON.stringify({ code, deviceLabel: "Disposable" });
-      },
-    });
     await pairing.guard(
       requestFor(fresh.code),
-      response,
+      response(),
       new URL("https://private.example/pairing/exchange"),
     );
-    const device = JSON.parse(body);
-    const authenticated = {
+    const device = pairedClient(JSON.parse(body));
+    const authenticated = Object.assign(new IncomingMessage(new Socket()), {
       method: "GET",
       headers: {
         origin: frontend,
         "x-tot-instance": device.instanceId,
         authorization: `Bearer ${device.accessToken}`,
       },
-    };
-    assert.equal(
-      (await pairing.guard(authenticated, response, new URL("https://private.example/api/state")))
-        .device.deviceId,
-      device.deviceId,
+    });
+    const access = await pairing.guard(
+      authenticated,
+      response(),
+      new URL("https://private.example/api/state"),
     );
+    assert.ok(access?.device);
+    assert.equal(access.device.deviceId, device.deviceId);
     pairing.revoke(device.deviceId);
     await assert.rejects(
-      persisted.guard(authenticated, response, new URL("https://private.example/api/state")),
-      (error) => error.status === 401,
+      persisted.guard(authenticated, response(), new URL("https://private.example/api/state")),
+      (error: unknown) => isRecord(error) && error.status === 401,
     );
     const other = pairing.approve({ origin: frontend });
     await pairing.guard(
       requestFor(other.code),
-      response,
+      response(),
       new URL("https://private.example/pairing/exchange"),
     );
-    authenticated.headers.authorization = `Bearer ${JSON.parse(body).accessToken}`;
+    authenticated.headers.authorization = `Bearer ${pairedClient(JSON.parse(body)).accessToken}`;
     now += 30 * 86400000 + 1;
     await assert.rejects(
-      pairing.guard(authenticated, response, new URL("https://private.example/api/state")),
-      (error) => error.status === 401,
+      pairing.guard(authenticated, response(), new URL("https://private.example/api/state")),
+      (error: unknown) => isRecord(error) && error.status === 401,
     );
   } finally {
     store.close();
