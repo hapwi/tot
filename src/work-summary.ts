@@ -12,6 +12,7 @@ import {
 } from "./task-lifecycle.ts";
 import { taskTarget } from "./task-target.ts";
 import type { ReadStore } from "./store.ts";
+import type { WorkerWake } from "./shared/worker-events.ts";
 import type { WorkRow } from "./shared/records.ts";
 import type { WorkerRecord, DiscoveryRecord, GoalRecord, Settings } from "./shared/settings.ts";
 import type {
@@ -267,7 +268,7 @@ export function workSummary(
       "SELECT value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase') IN ('retry-blocked','uncertain')",
     )
     .all()
-    .map((row) => JSON.parse(String(row.value)) as { workId?: string; error?: string });
+    .map((row) => JSON.parse(String(row.value)) as WorkerWake);
   const reports = new Map<string, ReportSummary>();
   for (const row of store.db
     .prepare(
@@ -431,7 +432,16 @@ export function workSummary(
       blockedPart?.blocker ??
       currentRows.find((row) => row.outcome?.status === "blocked")?.outcome?.evidence ??
       null;
-    const stalledWake = stalledWakes.find((wake) => wake.workId && workIds.has(wake.workId));
+    const stalledWake = stalledWakes.find(
+      (wake) =>
+        workIds.has(wake.workId) &&
+        threads.some(
+          (worker) =>
+            worker.environmentId === wake.environmentId &&
+            worker.threadId === wake.threadId &&
+            worker.runId === wake.runId,
+        ),
+    );
     const wakeBlocker = FINISHED.has(state)
       ? null
       : ((stalledWake

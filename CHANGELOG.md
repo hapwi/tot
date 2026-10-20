@@ -2,6 +2,8 @@
 
 ## Unreleased (0.4.0-alpha.8)
 
+- Recover the same accepted worker through a verified server restart followed by a native user continuation, without sending another turn or bypassing explicit stops.
+
 - Let assessed finished tasks leave the list after two minutes even when an older worker notification still needs delivery reconciliation.
 
 - Reconnect the Linux desktop after a service restart without reloading a healthy conversation page or disturbing its draft and scroll.

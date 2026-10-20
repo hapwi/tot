@@ -321,7 +321,8 @@ export async function userContinuedOwner(
     .sort((a: { ordinal: number }, b: { ordinal: number }) => a.ordinal - b.ordinal);
   if (
     chain.length !== latest.ordinal - original.ordinal + 1 ||
-    chain.some((run) => stopped.has(run.status) || store.get(`stopped-run:${run.runId}`))
+    stopped.has(latest.status) ||
+    chain.some((run) => store.get(`stopped-run:${run.runId}`))
   )
     return null;
   const retainedLinks = [
@@ -336,7 +337,8 @@ export async function userContinuedOwner(
   if (stoppedEvidence()) return null;
   const predecessors = firstBy(chain, (run) => run.ordinal);
   const needed = new Map(chain.slice(1).map((run) => [run.runId, run])),
-    evidence = [];
+    evidence = [],
+    restarts = [];
   let afterPosition: number | undefined;
   for (let page = 0; needed.size && page < 8; page++) {
     const read: T3ToolOutput<"t3_thread_read"> = await t3.call("t3_thread_read", {
@@ -380,6 +382,34 @@ export async function userContinuedOwner(
     if (!read.hasMore || read.nextPosition == null || read.nextPosition === afterPosition) break;
     afterPosition = read.nextPosition;
   }
+  for (const run of needed.values()) {
+    const previous = predecessors.get(run.ordinal - 1);
+    if (!previous) return null;
+    const itemId = `turn-item:message:${encodeURIComponent(`message:restart-continuation:${previous.runId}`)}`;
+    // eslint-disable-next-line react-doctor/async-await-in-loop -- verify each missing link before accepting the complete continuation chain
+    const read = await t3.call("t3_thread_read", {
+      threadId: owner.threadId,
+      itemId,
+      limit: 1,
+      runLimit: 1,
+      maxCharsPerItem: 200,
+    });
+    const item = read.items?.find((item) => item.itemId === itemId);
+    if (
+      read.thread.latestRunId !== thread.latestRunId ||
+      read.thread.projectId !== owner.projectId ||
+      item?.runId !== run.runId ||
+      item.visibility !== "local" ||
+      item.sourceThreadId !== owner.threadId ||
+      item.type !== "notification" ||
+      !item.text?.startsWith("T3 Code restarted and resumed this turn\n") ||
+      run.providerInstanceId !== previous.providerInstanceId ||
+      run.model !== previous.model
+    )
+      return null;
+    restarts.push({ from: previous.runId, to: run.runId, itemId });
+    needed.delete(run.runId);
+  }
   if (
     needed.size ||
     store.get(`stop:${work.id}`) ||
@@ -393,6 +423,7 @@ export async function userContinuedOwner(
     status: thread.status,
     providerInstanceId: latest.providerInstanceId,
     previousRunId: owner.runId,
+    continuations: [...(owner.continuations ?? []), ...restarts].slice(-50),
     userContinuations: [...(owner.userContinuations ?? []), ...evidence].slice(-50),
     userContinuationObservedAt: new Date().toISOString(),
   };

@@ -91,6 +91,81 @@ function fixture(t: test.TestContext) {
 const mutations = (f: ReturnType<typeof fixture>) =>
   f.calls.filter((call: { name: string }) => call.name !== "t3_thread_read");
 
+for (const invalid of [null, "missing-restart", "wrong-project", "stopped-run"])
+  test(`restart then user continuation preserves exact ownership (${invalid ?? "valid"})`, async (t) => {
+    const f = fixture(t);
+    const { projectOwner } = await import("../src/project-routing.ts");
+    const thread = f.threads.get("owner")!;
+    const old = {
+      runId: "owner-run",
+      ordinal: 1,
+      status: "cancelled",
+      providerInstanceId: "codex",
+      model: "sol",
+    };
+    const middle = { ...old, runId: "restarted", ordinal: 2, status: "completed" };
+    const latest = {
+      ...old,
+      runId: "user-run",
+      ordinal: 3,
+      status: "running",
+      requestedAt: "2026-10-20T13:38:00Z",
+    };
+    Object.assign(thread, {
+      latestRunId: latest.runId,
+      activeRunId: latest.runId,
+      providerInstanceId: "codex",
+      recentRuns: [latest, middle, old],
+    });
+    const itemId = `turn-item:message:${encodeURIComponent("message:restart-continuation:owner-run")}`;
+    const restart = {
+      itemId,
+      runId: middle.runId,
+      visibility: "local",
+      sourceThreadId: "owner",
+      type: "notification",
+      text: "T3 Code restarted and resumed this turn\nContinue the existing work.",
+    };
+    const user = {
+      itemId: "resume",
+      runId: latest.runId,
+      messageId: "resume",
+      visibility: "local",
+      sourceThreadId: "owner",
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      updatedAt: latest.requestedAt,
+    };
+    if (invalid === "stopped-run") f.store.set("stopped-run:owner-run", true);
+    f.setCall(async (_, args) => ({
+      thread:
+        args.itemId === itemId && invalid === "wrong-project"
+          ? { ...thread, projectId: "another-project" }
+          : thread,
+      recentRuns: thread.recentRuns,
+      items:
+        args.itemId === itemId
+          ? invalid === "missing-restart"
+            ? []
+            : [restart]
+          : args.view === "messages"
+            ? [user]
+            : [],
+      hasMore: false,
+    }));
+    if (invalid) {
+      await assert.rejects(projectOwner(f.store, f.t3, "prior", "owner"), /moved to another run/);
+      assert.equal(f.store.get("workers:prior", [])[0].runId, old.runId);
+    } else {
+      const result = await projectOwner(f.store, f.t3, "prior", "owner");
+      assert.equal(result.owner.runId, latest.runId);
+      assert.deepEqual(result.owner.continuations, [{ from: old.runId, to: middle.runId, itemId }]);
+      assert.equal(result.owner.userContinuations?.[0].from, middle.runId);
+    }
+    assert.equal(mutations(f).length, 0);
+  });
+
 test("native user run starts reconcile an unfinished owner across a provider switch, without sending", async (t) => {
   const f = fixture(t);
   const { projectOwner } = await import("../src/project-routing.ts");

@@ -89,6 +89,10 @@ test("a stale delivery retry cannot keep assessed finished work in the task list
     error: "The worker notification no longer matches its accepted source.",
   });
   assert.equal(task(store, "login").state, "blocked");
+  store.set("workers:login", [{ ...store.get("workers:login", [])[0], runId: "r3" }]);
+  assert.equal(task(store, "login").state, "checking");
+  assert.equal(task(store, "login").blocked, false);
+  store.set("workers:login", [{ ...store.get("workers:login", [])[0], runId: "r2" }]);
   const finishedAt = "2026-10-20T04:59:00Z";
   store.set("provider-outcome:login", { status: "completed", assessedAt: finishedAt });
   const finished = task(store, "login");
