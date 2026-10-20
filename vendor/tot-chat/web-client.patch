@@ -267,7 +267,7 @@
                  )
                : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-+            totMainWorkArea && "absolute inset-x-0 top-0 z-10 bg-transparent",
++            totMainWorkArea && "pointer-events-none absolute inset-x-0 top-0 z-10 bg-transparent",
            )}
          >
            {isElectron && rightPanelControlsAtRoot ? (
@@ -1720,3 +1720,17 @@
      history,
      context: {},
      defaultPreload: "intent",
+--- a/apps/web/src/components/chat/ComposerStashMenu.tsx
++++ b/apps/web/src/components/chat/ComposerStashMenu.tsx
+@@ -14,7 +14,10 @@
+ }
+ 
+ function stashEntrySnippet(entry: PromptStashEntry): string {
+-  const trimmed = assistantCitationsToPlainText(entry.prompt).trim().replace(/\s+/g, " ");
++  const trimmed = assistantCitationsToPlainText(entry.prompt)
++    .replace(/!?\[([^\]]*)\]\(t3-context:\/\/[^)]*\)/g, "$1")
++    .trim()
++    .replace(/\s+/g, " ");
+   if (trimmed.length > 0) {
+     return trimmed.length > SNIPPET_MAX_CHARS ? `${trimmed.slice(0, SNIPPET_MAX_CHARS)}…` : trimmed;
+   }
