@@ -37,7 +37,7 @@ test('a worker question, an assessed outcome, a completed report and a shipment 
   const { store } = fixture(t);
   assert.equal(workSummary(store, [{ status: 'pending', threadId: 'fix-thread' }], now).items[0].label, 'Needs your input');
   store.set('provider-outcome:login', { status: 'completed' });
-  assert.equal(workSummary(store, [], now).items.find(item => item.id === 'login').label, 'Ready to test');
+  assert.equal(workSummary(store, [], now).items.find(item => item.id === 'login').label, 'Done');
   store.set('worker-report:a', { event: { workId: 'login' }, phase: 'delivered', status: 'completed', deliveredAt: '2026-10-20T04:30:00Z' });
   assert.equal(workSummary(store, [], now).items.find(item => item.id === 'login').label, 'Done');
   store.set('release-events', [{ id: 'release', workId: 'login', projectId: 'app', status: 'shipped', version: '1.2.0' }]);
@@ -50,4 +50,22 @@ test('the summary is rebuilt from durable records after a restart and drops stal
   const reopened = new Store(directory); t.after(() => reopened.close());
   assert.deepEqual(lines(workSummary(reopened, [], now)), lines(workSummary(store, [], now)));
   assert.deepEqual(lines(workSummary(store, [], now + 13 * 60 * 60 * 1000)), [['Compact desktop send button', 'Tot', 'Working'], ['Install Tot on iPhone', '', 'On hold']]);
+});
+
+test('a concrete blocker stays yellow independently from active worker activity and exposes stable friendly wake data', t => {
+  const { store } = fixture(t);
+  store.set('goal:fix', { version: 1, parts: [{ id: 'device', label: 'Mobile keyboard', state: 'blocked', blocker: 'Physical phone check is pending.', next: 'Check the keyboard on the phone.' }] });
+  const item = workSummary(store, [], now).items.find(item => item.id === 'fix');
+  assert.deepEqual([item.isWorking, item.blocked, item.state, item.reason, item.next], [true, true, 'working', 'Physical phone check is pending.', 'Check the keyboard on the phone.']);
+  assert.equal(item.threads[0].link, 't3-thread://v1/fix-thread');
+});
+
+test('related owner handoff removes stale checking rows and routine completion has an authoritative finish time', t => {
+  const { store } = fixture(t);
+  store.set('workers:fix', [{ environmentId: 'regular', threadId: 'fix-thread', runId: 'old-run', projectId: 'tot', status: 'completed' }]);
+  store.set('workers:fix-steer', [{ environmentId: 'regular', threadId: 'fix-thread', runId: 'new-run', projectId: 'tot', status: 'completed' }]);
+  store.set('provider-outcome:fix-steer', { status: 'completed', runtimeAssessment: 2, evidence: 'Delivered the requested button changes.', assessedAt: '2026-10-20T04:59:00Z' });
+  const item = workSummary(store, [], now).items.find(item => item.id === 'fix');
+  assert.deepEqual([item.id, item.state, item.isWorking, item.finishedAt, item.result, item.versionState], ['fix', 'done', false, '2026-10-20T04:59:00Z', 'Delivered the requested button changes.', 'Unreleased']);
+  assert.equal(item.threads.length, 1);
 });

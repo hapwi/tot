@@ -156,7 +156,9 @@ test('uncertain dispatch and a crash before input preparation reuse durable deli
   const plan = orderedWork(g.store); plan.items[0].delivery.phase = 'dispatching'; g.store.set('ordered-work', plan);
   let retry;
   g.chat.dispatch = async (control, events) => { retry = { control, events }; };
-  g.restart(); await g.service().pump();
+  g.restart();
+  for (const row of g.store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:ordered-*'").all()) { const wake = JSON.parse(row.value); g.store.set(row.key, { ...wake, nextAttemptAt: '2000-01-01T00:00:00Z' }); }
+  await g.service().pump();
   assert.equal(retry.control.id, plan.items[0].delivery.controlWorkId);
   assert.equal(retry.events[0].itemId, 'next');
 });

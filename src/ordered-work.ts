@@ -1,9 +1,10 @@
+import { retryWake } from './autonomous-coordination.ts';
 import { createHash } from 'node:crypto';
 import { workById } from './coordinator-source.ts';
 import { workerEnvironment } from './connections.ts';
 import { taskLifecycle, taskResumeAuthorization } from './task-lifecycle.ts';
-import { Coordinators } from './chat/coordinators.ts';
-import { Store } from './store.ts';
+import { type Coordinators } from './chat/coordinators.ts';
+import { type Store } from './store.ts';
 
 const key = 'ordered-work';
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -39,8 +40,10 @@ export function updateOrderedWork(store: Store       , source, input) {
     if (workId && (!work || !store.get(`workers:${workId}`, []).length || workerEnvironment(store, workId) !== store.get('connection')?.environmentId)) throw new Error('Bind only an existing accepted assignment in the connected worker environment.');
     if (old?.workId && old.workId !== workId) throw new Error('Retain the task’s accepted owner and unfinished scope.');
     const gate = workId && stopped(store, workId) && ['continue', 'check'].includes(item.gate) ? 'stopped' : item.gate;
-    const value = { id: item.id, title: item.title.trim(), request: item.request.trim(), finishCriteria: item.finishCriteria.trim(), gate, completion: item.completion, workId };
-    const unchanged = old && Object.keys(value).every(field => value[field] === old[field]) && previous.items[index]?.id === item.id
+    const projectIds = item.projectIds ?? old?.projectIds ?? (workId ? [...new Set(store.get(`workers:${workId}`, []).map(worker => worker.projectId))] : []);
+    if (!Array.isArray(projectIds) || projectIds.length > 16 || projectIds.some(id => !store.get('discovery')?.projects.some(project => project.id === id))) throw new Error('Use authorized project identities for ordered scope.');
+    const value = { ...(projectIds.length ? { projectIds } : {}), id: item.id, title: item.title.trim(), request: item.request.trim(), finishCriteria: item.finishCriteria.trim(), gate, completion: item.completion, workId };
+    const unchanged = old && Object.keys(value).every(field => JSON.stringify(value[field]) === JSON.stringify(old[field])) && previous.items[index]?.id === item.id
       && input.items.slice(0, index).every((prior, position: string|number               ) => previous.items[position]?.id === prior.id);
     return { ...value, revision: unchanged ? old.revision : (old?.revision ?? 0) + 1, delivery: unchanged ? old.delivery : null };
   });
@@ -172,6 +175,8 @@ export class OrderedFollowThrough {
       guidance: action === 'ask' ? 'Name the verified prerequisite and this next task. Ask once whether the user is ready. Keep stopped work stopped.' : 'Name the verified prerequisite and continue this already-authorized task without asking for extra approval. Preserve all action-specific gates.' }];
     const inputId = `worker:${hash(events)}`;
     const wakeKey = `worker-wake:ordered-${token}`;
+    const retry = store.get(wakeKey);
+    if (retry?.phase === 'retry-blocked' || retry?.nextAttemptAt && Date.parse(retry.nextAttemptAt) > Date.now()) return;
     if (!store.get(`provider-input:${inputId}`)) store.transaction(() => {
       if (!workById(store, id)) store.put('work', { id, project_id: '__workspace__', coordinator_id: `${plan.source.backend}:${session.id}`, request: '', prompt: '', status: 'queued', thread_id: session.threadId ?? null, run_id: null, activity: '[]', created_at: stamp(), updated_at: stamp() });
       store.set(`work-kind:${id}`, 'followthrough-control');
@@ -179,7 +184,7 @@ export class OrderedFollowThrough {
       store.set(`work-environment:${id}`, session.environmentId ?? null);
       store.set(`ordered-control:${id}`, { version: plan.version, itemId: item.id, revision: item.revision, userCursor: cursor });
       item.delivery = { inputId, controlWorkId: id, phase: 'dispatching' }; store.set(key, plan);
-      store.set(wakeKey, { key: wakeKey, workId: id, event: events[0], inputId, phase: 'dispatching' });
+      store.set(wakeKey, { ...retry, key: wakeKey, workId: id, event: events[0], inputId, phase: 'dispatching' });
     });
     try {
       await coordinator.dispatch(workById(store, id), events);
@@ -188,7 +193,8 @@ export class OrderedFollowThrough {
       if (task?.delivery?.inputId === inputId) { task.delivery.phase = 'accepted'; store.set(key, current); }
     } catch (error) {
       const phase = store.get(`provider-input:${inputId}`) ? 'uncertain' : 'dispatching';
-      store.set(wakeKey, { ...store.get(wakeKey), phase });
+      if (phase === 'dispatching') retryWake(store, wakeKey, error);
+      else store.set(wakeKey, { ...store.get(wakeKey), phase });
       const current = orderedWork(store), task = current.items.find((task) => task.id === item.id);
       if (task?.delivery?.inputId === inputId) { task.delivery.phase = phase; task.delivery.error = error.message; store.set(key, current); }
     }

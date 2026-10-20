@@ -3,9 +3,11 @@ import { taskTarget, versionedTitle } from '../task-target.ts';
 import { createHash } from 'node:crypto';
 import { rememberNativePullRequests } from './result-cards.ts';
 import { ensureGoal } from '../goal-progress.ts';
+import { assertWriterAvailable, canonicalTaskId, continuationGate, reserveFocusedScope } from '../autonomous-coordination.ts';
+import { taskLifecycle } from '../task-lifecycle.ts';
 import { projectOwner } from '../project-routing.ts';
 import { assertOrderedContinuation, bindOrderedContinuation } from '../ordered-work.ts';
-import { T3ChatCoordinator } from './coordinator.ts';
+import { type T3ChatCoordinator } from './coordinator.ts';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const modes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];
@@ -43,6 +45,10 @@ export class WorkerMcp {
     const brief = store.get(`developer-brief:${binding.sourceWorkId}`);
     const selectedBrief = brief && brief.message === input.message && brief.runId === binding.coordinatorRunId ? brief : null;
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
+    const reference = store.get(`message-task:${requestWorkId}`);
+    const referencedTask = reference?.goalWorkId && canonicalTaskId(store, reference.goalWorkId);
+    const unfinishedReference = referencedTask && !['done', 'shipped', 'superseded'].includes(taskLifecycle(store, referencedTask)?.status);
+    if (launch && unfinishedReference) throw new Error('This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.');
     if (launch && selectedBrief?.projectId && selectedBrief.projectId !== args.projectId) throw new Error('The launch project differs from the selected request.');
     const ordered = store.get(`ordered-control:${binding.sourceWorkId}`);
     if (ordered && (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name))) assertOrderedContinuation(store, binding.sourceWorkId);
@@ -53,17 +59,25 @@ export class WorkerMcp {
     if (send) {
       const receipt = store.get(requestKey);
       if (receipt?.phase === 'accepted' && receipt.environmentId === environmentId) return receipt.result;
-      const ownerIds = new Set();
+      const ownerIds = new Set(), ownerships = [];
       for (const work of store.all('work')) for (const worker of store.get(`workers:${work.id}`, [])) {
         if (worker.threadId !== args.threadId || worker.environmentId !== environmentId) continue;
         // The receipt's exact assignment wins over a goal's latest revision.
-        ownerIds.add(worker.assignmentWorkId ?? work.id);
+        const anchor = worker.assignmentWorkId ?? work.id;
+        ownerIds.add(canonicalTaskId(store, anchor));
+        ownerships.push(store.get(`workers:${anchor}`, []).some(saved => saved.threadId === args.threadId && saved.runId === worker.runId) ? anchor : work.id);
       }
       const owners = [...ownerIds].map(id => chat.work(id)).filter(Boolean);
       if (owners.length > 1) throw new Error('This thread has ambiguous assignment ownership. Reconcile its original owner first.');
-      owner = owners[0];
-      if (notification && owner?.id !== binding.workId) throw new Error('A worker notification can continue only its exact accepted assignment.');
-      if (owner) ({ thread: target } = await projectOwner(store, worker, owner.id, args.threadId));
+      owner = ownerships.includes(owners[0]?.id) ? owners[0] : ownerships.map(id => chat.work(id)).filter(Boolean).at(-1);
+      if (unfinishedReference && owner && canonicalTaskId(store, owner.id) !== referencedTask) throw new Error('Continue the exact task selected in the composer.');
+      if (notification && (!owner || canonicalTaskId(store, owner.id) !== canonicalTaskId(store, binding.workId))) throw new Error('A worker notification can continue only its exact accepted assignment.');
+      if (owner) {
+        const gate = continuationGate(store, owner.id);
+        if (gate) throw new Error(gate);
+        assertWriterAvailable(store, owner.id, args.threadId);
+        ({ thread: target } = await projectOwner(store, worker, owner.id, args.threadId));
+      }
       else {
         const result = await worker.call('t3_thread_read', { threadId: args.threadId, limit: 1, maxCharsPerItem: 1 });
         target = result.thread;
@@ -72,6 +86,7 @@ export class WorkerMcp {
       }
       if (selectedBrief?.projectId && selectedBrief.projectId !== target.projectId) throw new Error('The worker project differs from the selected request.');
     }
+    if (send) args.clientRequestId ??= `tot-send-${hash([environmentId, requestWorkId, input]).slice(0, 40)}`;
     if ((launch || send) && typeof args.message === 'string') {
       const content = selectedBrief?.content ?? args.message;
       const workflowWorkId = owner?.id ?? requestWorkId;
@@ -97,9 +112,11 @@ export class WorkerMcp {
       const pending = store.get(slot);
       if (this.pending.has(slot) || pending && store.get(pending)?.phase === 'uncertain') throw new Error('T3 acceptance is uncertain. Inspect the saved native receipt and exact thread before retrying.');
       const goal = store.get(`goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`);
-      if (launch && goal && goal.projectId !== args.projectId) throw new Error('Select the independent accepted request for this project before launching.');
+      if (launch && goal && goal.projectId !== args.projectId && !selectedBrief?.coordination) throw new Error('Select the independent accepted request for this project before launching.');
+      if (launch) reserveFocusedScope(store, { workId: requestWorkId, projectId: args.projectId, environmentId, receiptKey: key,
+        workspace: args.workspaceStrategy ?? { type: 'root' }, scope: selectedBrief?.coordination ?? { key: requestWorkId, files: ['*'], dependsOn: [], integrationOwnerWorkId: requestWorkId } });
       this.pending.add(slot);
-      store.set(key, { phase: 'uncertain', environmentId, source: verified.provenance, tool: name, assignmentWorkId: owner?.id ?? requestWorkId, threadId: args.threadId, projectId: target?.projectId ?? args.projectId, workflow: store.get('preferences', {})?.hapstack === false ? { enabled: false } : store.get(`work-hapstack-state:${owner?.id ?? requestWorkId}`), brief: selectedBrief, createdAt: new Date().toISOString() });
+      store.set(key, { phase: 'uncertain', environmentId, source: verified.provenance, tool: name, assignmentWorkId: owner?.id ?? requestWorkId, threadId: args.threadId, projectId: target?.projectId ?? args.projectId, workspaceStrategy: args.workspaceStrategy ?? null, coordination: selectedBrief?.coordination ?? null, workflow: store.get('preferences', {})?.hapstack === false ? { enabled: false } : store.get(`work-hapstack-state:${owner?.id ?? requestWorkId}`), brief: selectedBrief, createdAt: new Date().toISOString() });
       store.set(slot, key);
     }
     let dispatchAttempted = false;
@@ -108,6 +125,11 @@ export class WorkerMcp {
       if (selectedBrief && selectedBrief.feedbackIds.some((id) => store.get(`stop:${id}`))) throw new Error('The selected task feedback was stopped.');
       if (ordered && (launch || send)) assertOrderedContinuation(store, binding.sourceWorkId);
       if (worker.connection()?.environmentId !== environmentId) throw new Error('The connected worker environment changed.');
+      if (send && owner) {
+        const gate = continuationGate(store, owner.id);
+        if (gate) throw new Error(gate);
+        assertWriterAvailable(store, owner.id, args.threadId);
+      }
       dispatchAttempted = true;
       const result = await worker.rpc('tools/call', { name, arguments: args });
       if (name === 'list_thread_pull_requests') rememberNativePullRequests(store, worker, binding.sourceWorkId, args.threadId, result);

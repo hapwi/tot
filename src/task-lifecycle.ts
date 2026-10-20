@@ -1,16 +1,21 @@
 import { createHash } from 'node:crypto';
 import { workById } from './coordinator-source.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stamp = () => new Date().toISOString();
 const terminal = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'rolled_back']);
 const root = (store, id) => store.get(`work-goal:${id}`) ?? id;
 export const taskRows = (store, id: unknown         ) => store.all('work').filter((work) => root(store, work.id) === root(store, id));
-const workersOf = (store, rows) => rows.flatMap((row) => store.get(`workers:${row.id}`, []));
+const workersOf = (store, rows) => [...new Map(rows.flatMap((row) => store.get(`workers:${row.id}`, [])).map(worker => [`${worker.environmentId}:${worker.threadId}`, worker])).values()];
 const bindings = (store, rows) => (store.get('ordered-work')?.items ?? []).filter((item) => rows.some((row) => row.id === item.workId) && item.gate !== 'cancelled');
 const held = (store, rows) => rows.some((row) => store.get(`stop:${row.id}`)) || bindings(store, rows).some((item: { gate: string; })                    => ['deferred', 'stopped', 'check'].includes(item.gate));
-const outcome = (store, row) => store.get(`provider-outcome:${row.id}`) ?? store.get('queue', []).find((entry) => entry.workId === row.id && entry.completion === 'assessed_outcome');
+export function taskOutcome(store, row) {
+  const saved = store.get(`provider-outcome:${row.id}`) ?? store.get('queue', []).find((entry) => entry.workId === row.id && entry.completion === 'assessed_outcome');
+  const identity = hash(store.get(`workers:${row.id}`, []).map(worker => [worker.environmentId, worker.threadId, worker.runId]));
+  return saved?.workersBasis && saved.workersBasis !== identity ? null : saved;
+}
+const outcome = taskOutcome;
 const readReports = (store) => store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.status') IS NOT NULL").all().map((row) => ({ key: row.key, ...JSON.parse(row.value) }));
 const reportsOf = (store, rows) => (store.lifecycleReports ?? readReports(store)).filter((report) => rows.some((row) => row.id === report.event?.workId) && report.phase !== 'dismissed')
   .sort((a, b) => String(b.deliveredAt ?? b.preparedAt ?? '').localeCompare(String(a.deliveredAt ?? a.preparedAt ?? '')));
@@ -35,7 +40,7 @@ export function taskLifecycle(store: Store       , id: unknown         ) {
   return receipt && receipt.basis === basis(store, id) ? receipt : null;
 }
 export function taskResumeAuthorization(store       , id) {
-  const authorization = store.get(`task-resume-authorization:${root(store, id)}`);
+  const authorization = store.get(`task-resume-authorization:${root(store, id)}`) ?? store.get(`task-budget-wait:${root(store, id)}`);
   return authorization && workersOf(store, taskRows(store, id)).some((worker) => worker.threadId === authorization.threadId && worker.runId === authorization.runId && worker.status === 'failed') ? authorization : null;
 }
 export function taskReview(store, id) {
@@ -65,7 +70,7 @@ function canComplete(store, id: unknown         ) {
   const rows = taskRows(store, id), workers = workersOf(store, rows);
   return workers.length && !held(store, rows) && !taskReview(store, id) && !openParts(store, id) && !taskCleanups(store, id).length
     && workers.every((worker: { status: string; })                      => worker.status === 'completed')
-    && rows.filter((row) => store.get(`workers:${row.id}`, []).length).every((row) => outcome(store, row)?.status === 'completed')
+    && workers.every(worker => rows.some(row => outcome(store, row)?.status === 'completed' && store.get(`workers:${row.id}`, []).some(saved => saved.environmentId === worker.environmentId && saved.threadId === worker.threadId && saved.runId === worker.runId)))
     && !store.get('pending-input-records', []).some((input) => ['pending', 'unverified'].includes(input.status) && workers.some((worker) => worker.environmentId === input.environmentId && worker.threadId === input.threadId));
 }
 
@@ -87,7 +92,7 @@ export class TaskLifecycle {
     for (const id of new Set(store.all('work').filter((work) => store.get(`workers:${work.id}`, []).length).map((work) => root(store, work.id)))) {
       if (taskLifecycle(store, id) || !canComplete(store, id)) continue;
       const rows = taskRows(store, id), releases = verifiedShipments(store, rows).filter((release) => !release.partial), report = reportsOf(store, rows)[0];
-      const assessed = rows.filter((row) => store.get(`workers:${row.id}`, []).length).every((row) => outcome(store, row)?.runtimeAssessment === 2);
+      const assessed = workersOf(store, rows).every(worker => rows.some(row => outcome(store, row)?.runtimeAssessment === 2 && store.get(`workers:${row.id}`, []).some(saved => saved.environmentId === worker.environmentId && saved.threadId === worker.threadId && saved.runId === worker.runId)));
       const required = rows.some((row) => store.get(`release-required:${row.id}`)) || bindings(store, rows).some((item: { completion: string; })                          => item.completion === 'shipment');
       if (required && !releases.length || !releases.length && !assessed && !(report?.phase === 'delivered' && report.status === 'completed')) continue;
       this.store.set(`task-lifecycle:${id}`, { workId: id, status: releases.length ? 'shipped' : 'done', completion: 'delivery',
@@ -155,6 +160,11 @@ export class TaskLifecycle {
         status: 'awaiting-native-control', armed: false, nativeRecovery: thread.limitRecovery ?? null, reason: input.reason,
         blocker: 'The native per-thread Resume at reset control is not exposed by the connected MCP catalog. The paired worker stream has orchestration:read only. No timer or dispatch was armed.',
         constraints: 'Same accepted provider only. Verify the owner, pending questions and exclusive root-writer availability before continuation. Preserve unrelated holds.', authority, recordedAt: stamp() };
+      const manualHold = held(store, rows);
+      if (this.autonomy && !manualHold) {
+        const wake = this.autonomy.schedule({ workId: rows.find(row => store.get(`workers:${row.id}`, []).some(saved => saved.threadId === worker.threadId && saved.runId === worker.runId)).id, threadId: worker.threadId, runId: worker.runId, kind: 'usage-reset', at: failure.resetAt, timeZone: 'UTC', identity: `usage-reset:${failure.resetAt}`, reason: input.reason });
+        receipt = { ...receipt, status: 'waiting-for-reset', armed: true, wakeKey: wake.key, blocker: null };
+      }
       store.transaction(() => { store.set(`task-resume-authorization:${id}`, receipt); store.set(key, { fingerprint, receipt }); });
       return receipt;
     }

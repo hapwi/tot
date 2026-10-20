@@ -1,3 +1,4 @@
+import { taskReference } from '../autonomous-coordination.ts';
 import { requestWorkflow } from '../hapstack-context.ts';
 import { version } from '../version.ts';
 import { writeSessionInstructions } from './session-instructions.ts';
@@ -20,8 +21,8 @@ import { WorkerMcp } from './worker-mcp.ts';
 import { NativeMcp, isNativeUiTool } from './native-mcp.ts';
 import { stopOrderedWork } from '../ordered-work.ts';
 import { acknowledgeTaskReports } from '../task-reports.ts';
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Store } from '../store.ts';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { type Store } from '../store.ts';
 
 const now = () => new Date().toISOString();
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -374,7 +375,8 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     if (typeof message.text !== 'string' || message.text.length > 500000 || this.work(message.id)) throw new Error('The native user message has an invalid or conflicting identity.');
     const run = message.runId && this.store.get(`chat-run:${session.id}:${message.runId}`);
     const steering = run && run.userMessageId !== message.id;
-    const work = { id: message.id, project_id: '__workspace__', coordinator_id: `tot-t3:${session.id}`, request: message.text, prompt: '', status: 'queued', thread_id: session.threadId, run_id: message.runId ?? null, message_id: message.id, credential_id: null, result: null, error: null, activity: '[]', created_at: message.createdAt, updated_at: message.updatedAt ?? message.createdAt };
+    const reference = taskReference(this.store, message.text);
+    const work = { id: message.id, project_id: '__workspace__', coordinator_id: `tot-t3:${session.id}`, request: reference.text, prompt: '', status: 'queued', thread_id: session.threadId, run_id: message.runId ?? null, message_id: message.id, credential_id: null, result: null, error: null, activity: '[]', created_at: message.createdAt, updated_at: message.updatedAt ?? message.createdAt };
     this.store.put('work', work);
     const workflow = session.workflow ?? requestWorkflow(this.store, work.id, () => this.engine?.bundleFor(work.id));
     this.store.set(`work-hapstack-state:${work.id}`, workflow);
@@ -387,7 +389,7 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
     this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true, observedAt: now() });
     // The task the user attached in Tot's list; the same exact ids reached the provider as context.
-    const taskId = message.text.match(/\]\(t3-context:\/\/v1\/tot-task\/tot-task_([A-Za-z0-9-]{1,100})\)/)?.[1];
+    const taskId = reference.taskId;
     if (taskId && this.work(taskId)) this.store.set(`message-task:${work.id}`, { taskId, goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId });
     if (run && !terminal.has(run.status)) this.saveSession({ ...session, activeInputId: work.id, activeRunId: run.id, state: run.status === 'waiting' ? 'waiting' : 'running' });
     // Observe native intake; never dispatch, queue or steer a second copy.
