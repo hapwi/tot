@@ -8,6 +8,7 @@ import { Store } from '../src/store.js';
 import { WorkerStream } from '../src/provider/worker-stream.js';
 import { T3ChatCoordinator } from '../src/chat/coordinator.js';
 import { PendingInputs } from '../src/pending-input.js';
+import { prepareTaskReport } from '../src/task-reports.js';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function fixture(t) {
@@ -40,7 +41,7 @@ function fixture(t) {
   stream.pendingInputs = pending;
   const target = { key: hash(['regular', 'worker']), environmentId: 'regular', threadId: 'worker', projectId: 'project' };
   const receive = async (next, sequence) => { status = next; stream.receive(target, { kind: 'event', sequence, event: { type: 'run.updated', payload: { id: runId, threadId: 'worker', status } } }); await stream.wake(); };
-  return { directory, store, chat, stream, worker, pending, deliveries, calls, receive, setRun: value => { runId = value }, question: () => { requestIds = ['question'] }, lose: () => { lost = true } };
+  return { directory, store, chat, stream, worker, pending, deliveries, calls, receive, setStatus: value => { status = value }, setRun: value => { runId = value }, question: () => { requestIds = ['question'] }, lose: () => { lost = true } };
 }
 
 test('waiting to completed and duplicate events report one terminal run, using separate internal control and durable evidence', async t => {
@@ -142,7 +143,7 @@ test('uncertain wake acceptance is retained across recovery without redispatch',
 test('a report is delivered only after its complete visible output is persisted, even with a newer user input', async t => {
   const f = await completedControl(t);
   const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'The local README change is ready. No release was shipped.' });
-  assert.equal(prepared.text, 'Tot · Prepare the README locally · result · completed\nThe local README change is ready. No release was shipped.');
+  assert.equal(prepared.text, '🟢 **Done** · Tot · Prepare the README locally\n\nThe local README change is ready. No release was shipped.\n\n- Not shipped');
   const reportKey = f.deliveries[0].events[0].reportKey;
   assert.equal(f.store.get(reportKey).phase, 'prepared');
   f.chat.receiveMessage({ id: 'partial', threadId: 'main', runId: 'monitor-run', role: 'assistant', text: prepared.text, streaming: true, createdAt: new Date().toISOString() });
@@ -217,7 +218,7 @@ test('a pending native question outlives an assessed completed owner and cannot 
   Object.assign(f.chat.session(), { activeRunId: 'question-run', activeInputId: inputId, state: 'running' });
   await assert.rejects(f.chat.tool('chat', 'tot_task_update', { kind: 'no-change' }), /must remain pending/);
   const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'input', status: 'needs-input', summary: 'Use the already authorized documentation-only scope?' });
-  assert.equal(prepared.text, 'project · Prepare the README locally · input · needs-input\nUse the already authorized documentation-only scope?');
+  assert.equal(prepared.text, '🟠 **Needs your input** · project · Prepare the README locally\n\nUse the already authorized documentation-only scope?');
 });
 
 test('canonical terminal projection recovers a delayed visible reply before dispatching another report', async t => {
@@ -243,4 +244,133 @@ test('a new accepted input during preparation keeps its active identity and prev
   assert.equal(f.chat.session().activeRunId, 'new-user-run');
   assert.equal(sent, 0);
   assert.equal(f.store.get('provider-input:owner'), null);
+});
+
+test('interleaved projects wait for the conversation and retain distinct request reports after restart', async t => {
+  const f = fixture(t);
+  f.store.set('connection', { environmentId: 'regular', endpoint: 'https://workers.example/mcp' });
+  f.store.set('discovery', { projects: [{ id: 'project', title: 'Tot' }, { id: 'other', title: 'Other app' }] });
+  f.store.put('work', { ...f.chat.work('owner'), id: 'other-owner', project_id: 'other', request: 'Fix login', run_id: 'other-tot-run' });
+  f.store.set('work-source:other-owner', { ...f.store.get('work-source:owner'), messageId: 'login-request' });
+  f.store.set('work-worker-environment:other-owner', 'regular');
+  f.store.set('workers:other-owner', [{ environmentId: 'regular', threadId: 'login-worker', runId: 'login-run', projectId: 'other', status: 'running' }]);
+  const call = f.worker.call;
+  f.worker.call = (name, input) => input.threadId === 'login-worker'
+    ? { thread: { threadId: 'login-worker', projectId: 'other' }, recentRuns: [{ runId: 'login-run', status: 'failed' }] }
+    : call(name, input);
+  Object.assign(f.chat.session(), { state: 'running', activeRunId: 'unrelated-conversation' });
+  await f.receive('completed', 1);
+  f.stream.receive({ key: hash(['regular', 'login-worker']), environmentId: 'regular', threadId: 'login-worker', projectId: 'other' }, { kind: 'event', sequence: 1, event: { type: 'run.updated', payload: { id: 'login-run', threadId: 'login-worker', status: 'failed' } } });
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 0);
+  Object.assign(f.chat.session(), { state: 'idle', activeRunId: null });
+  const reopened = new Store(f.directory); t.after(() => reopened.close());
+  const chat = Object.assign(Object.create(T3ChatCoordinator.prototype), f.chat, { store: reopened });
+  const restarted = new WorkerStream(reopened, f.worker, chat, () => {});
+  await restarted.wake(); await restarted.wake();
+  assert.deepEqual(f.deliveries.map(delivery => [delivery.events[0].workId, delivery.events[0].update.kind]), [['owner', 'completed'], ['other-owner', 'failed']]);
+  const control = f.deliveries[1].control;
+  chat.update(control.id, { run_id: 'login-report-run' });
+  const prepared = prepareTaskReport(reopened, chat.work(control.id), { kind: 'result', status: 'failed', summary: 'Login verification failed.' });
+  assert.equal(prepared.text, '🔴 **Failed** · Other app · Fix login\n\nLogin verification failed.\n\n[Open the worker thread](https://workers.example/regular/login-worker)');
+  chat.receiveMessage({ id: 'login-report', threadId: 'main', runId: 'login-report-run', role: 'assistant', text: prepared.text, streaming: false, createdAt: new Date().toISOString() });
+  assert.equal(reopened.get('message-reply:tot-chat-message:tot:login-report'), 'login-request');
+  assert.equal(reopened.get('message-report:tot-chat-message:tot:login-report').projectId, 'other');
+  assert.equal(chat.work('owner').run_id, 'original-tot-run');
+});
+
+test('a terminal worker question does not consume its completion report', async t => {
+  const f = fixture(t); f.question();
+  await f.receive('completed', 1);
+  assert.equal(f.deliveries[0].events[0].update.kind, 'question');
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  const [question] = f.pending.view();
+  await f.pending.respond({ key: question.key, schemaHash: question.schemaHash, answers: { q: 'Yes' } });
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  assert.deepEqual(f.deliveries.map(delivery => delivery.events[0].update.kind), ['question', 'completed']);
+  await f.stream.wake(); assert.equal(f.deliveries.length, 2);
+});
+
+test('native replies stay with the run input when a later steering request shares that run', t => {
+  const f = fixture(t);
+  f.store.put('work', { ...f.chat.work('owner'), id: 'steering', request: 'Now discuss a different project', created_at: '2026-10-19T00:01:00Z' });
+  f.store.set('work-source:steering', f.store.get('work-source:owner'));
+  f.store.set('chat-run:chat:original-tot-run', { userMessageId: 'original-message' });
+  f.store.set('chat-message-work:chat:original-message', 'owner');
+  f.chat.receiveMessage({ id: 'canonical-reply', threadId: 'main', runId: 'original-tot-run', role: 'assistant', text: 'The README result is ready.', streaming: false, createdAt: '2026-10-19T00:02:00Z' });
+  assert.equal(f.store.all('messages', 'id=?', 'tot-chat-message:tot:canonical-reply')[0].work_id, 'owner');
+  assert.equal(f.chat.work('owner').result, 'The README result is ready.');
+  assert.equal(f.chat.work('steering').result, null);
+});
+
+test('a report snapshots remaining scope and held order without changing gates on retry', async t => {
+  const f = await completedControl(t);
+  f.store.set('goal:owner', { version: 1, title: 'README correction', done: [{ text: 'Corrected setup' }], next: ['Physical phone testing'], parts: [{ label: 'Phone acceptance', state: 'local-review' }] });
+  f.store.set('ordered-work', { version: 7, items: [{ id: 'readme', workId: 'owner' }, { id: 'native', title: 'Mac app', gate: 'deferred' }, { id: 'dev', title: 'Isolated dev', gate: 'stopped' }] });
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'The code is ready for testing.' });
+  assert.equal(prepared.text, '🟢 **Done** · Tot · README correction\n> You asked: “Prepare the README locally”\n\nThe code is ready for testing.\n\n- Still open: Physical phone testing; Phone acceptance (ready for review)\n- Up next: Mac app (on hold); Isolated dev (stopped)\n- Not shipped');
+  const retry = await f.chat.tool('chat', 'tot_task_update', { kind: 'result', status: 'completed', summary: 'Different words must not create a second report.' });
+  assert.equal(retry.text, prepared.text);
+  assert.deepEqual(f.store.get('ordered-work').items.map(item => item.gate), [undefined, 'deferred', 'stopped']);
+});
+
+test('reports stay request-scoped while a legacy pending report keeps its delivery identity', async t => {
+  const f = fixture(t);
+  await f.receive('completed', 1);
+  const event = f.deliveries[0].events[0];
+  const legacyKey = `worker-report:${hash(['regular', 'worker', 'run1', 'completed', 'completed'])}`;
+  f.store.set(legacyKey, f.store.get(event.reportKey));
+  f.store.db.prepare('DELETE FROM settings WHERE key=?').run(event.reportKey);
+  const wake = (key, workId) => f.store.set(key, { key, workId, environmentId: 'regular', threadId: 'worker', runId: 'run1', status: 'completed', phase: 'pending' });
+  wake('worker-wake:old-owner', 'owner');
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.store.get('worker-wake:old-owner').reportKey, legacyKey);
+  f.store.put('work', { ...f.chat.work('owner'), id: 'correction', request: 'Correct the README example' });
+  f.store.set('work-source:correction', f.store.get('work-source:owner'));
+  f.store.set('workers:correction', f.store.get('workers:owner'));
+  f.store.set('work-worker-environment:correction', 'regular');
+  wake('worker-wake:correction', 'correction');
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 2);
+  assert.equal(f.deliveries[1].events[0].workId, 'correction');
+  assert.notEqual(f.deliveries[1].events[0].reportKey, legacyKey);
+});
+
+test('oversized worker snapshots recover completion through bounded reads without moving the stream cursor', async t => {
+  const f = fixture(t);
+  const targetKey = hash(['regular', 'worker']);
+  f.store.set(`worker-stream-bounded:${targetKey}`, { reason: 'Worker frame exceeds bound (5125205 bytes).' });
+  f.store.set(`worker-stream-cursor:${targetKey}`, 42);
+  f.setStatus('completed');
+  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  await restarted.recover();
+  assert.equal(f.deliveries[0].events[0].update.kind, 'completed');
+  assert.deepEqual(f.calls[0], { name: 't3_thread_read', input: { threadId: 'worker', view: 'activity', limit: 1, maxCharsPerItem: 1, runLimit: 50 } });
+  assert.equal(f.store.get('worker-stream-state').phase, 'bounded-polling');
+  assert.equal(f.store.get(`worker-stream-cursor:${targetKey}`), 42);
+  await restarted.recover(); await restarted.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.chat.work('owner').run_id, 'original-tot-run');
+});
+
+test('a terminal snapshot keeps its completion wake when later historical runs follow it', async t => {
+  const f = fixture(t); f.setStatus('completed');
+  const target = { key: hash(['regular', 'worker']), environmentId: 'regular', threadId: 'worker', projectId: 'project' };
+  f.stream.receive(target, { kind: 'snapshot', snapshotSequence: 25, projection: { thread: { id: 'worker', projectId: 'project' }, runs: [{ id: 'run1', threadId: 'worker', status: 'completed' }, { id: 'historical', threadId: 'worker', status: 'completed' }] } });
+  await f.stream.wake();
+  assert.equal(f.deliveries[0].events[0].update.kind, 'completed');
+  assert.equal(f.store.get(`worker-stream-cursor:${target.key}`), 25);
+  assert.equal(f.store.get('workers:owner')[0].status, 'completed');
+});
+
+test('a visible report reads as a short reply to the original request and keeps exact ids internal', async t => {
+  const f = await completedControl(t);
+  f.chat.update('owner', { request: 'Also, I feel like we need to make you handle projects better, cause like I’m following up a lot asking whether things got done ![image.png](t3-context://v1/image/image_1)' });
+  f.store.set('workers:owner', f.store.get('workers:owner').map(worker => ({ ...worker, title: 'Tot: Request-linked project updates' })));
+  const prepared = await f.chat.tool('chat', 'tot_task_update', { kind: 'review', status: 'local-review', summary: 'Project tracking is ready to try.' });
+  assert.equal(prepared.text, '🟡 **Review ready** · Tot · Request-linked project updates\n> You asked: “Also, I feel like we need to make you handle projects better, cause like I’m following up a lot asking…”\n\nProject tracking is ready to try.\n\n- Not shipped');
+  const report = f.store.get(f.deliveries[0].events[0].reportKey);
+  assert.deepEqual([report.context.workId, report.context.worker.threadId, report.context.worker.runId], ['owner', 'worker', 'run1']);
 });

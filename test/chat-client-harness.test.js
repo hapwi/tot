@@ -39,17 +39,17 @@ test('Tot browser tools use the native session, retain live-source checks and re
 test('native input connects to its originating authorized client without dispatching; older and wrong-thread inputs are rejected', () => {
   const receipt = { nativeClient: true, sessionId: 'session', observedAt: '2026-10-19T10:00:01Z' };
   const client = Object.create(NativeWebClient.prototype);
-  client.store = { get: () => receipt };
-  client.chat = { session: () => ({ id: 'session', environmentId: 'tot', threadId: 'main' }), work: () => ({}) };
+  client.store = { get: key => key.startsWith('provider-input:') ? receipt : undefined };
+  client.chat = { session: () => ({ id: 'session', environmentId: 'tot', threadId: 'main' }), work: () => ({ id: 'message' }) };
   client.check = () => ({ environmentId: 'tot' });
   let bound = 0;
-  const workArea = { session: () => ({ registeredAt: Date.parse('2026-10-19T10:00:00Z') }), bind: () => bound++ };
+  const workArea = { session: () => ({ registeredAt: Date.parse('2026-10-19T10:00:00Z') }), clientFor: () => null, bind: () => bound++ };
   const input = { id: 'message', environmentId: 'tot', threadId: 'main', clientToken: 'window' };
   assert.deepEqual(client.associateInput({}, input, {}, workArea), { associated: true });
   assert.equal(bound, 1);
   assert.throws(() => client.associateInput({}, { ...input, threadId: 'other' }, {}, workArea), /another conversation/);
   receipt.observedAt = '2026-10-19T09:59:59Z';
-  assert.throws(() => client.associateInput({}, input, {}, workArea), /earlier Tot window/);
+  assert.deepEqual(client.associateInput({}, input, {}, workArea), { associated: false, workId: 'message' });
   assert.equal(bound, 1);
 });
 

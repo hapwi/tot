@@ -35,7 +35,10 @@ export async function syncPullRequests(store, t3, work, { readGithub } = {}) {
       let id; try { id = pullRequestIdentity(pr); } catch { continue; }
       const previous = cards.find(card => card.id === id);
       if (previous?.host === 'origin.cursor.com' && pr.host === 'cursor.com') continue;
-      let card = { ...previous, ...pr, id, workId: previous?.workId ?? work.id, linkedThreadId: threadId, linkedEnvironmentId: client.connection()?.environmentId, checkedAt: new Date(now).toISOString(), source: 't3_snapshot', checks: null, review: null, mergeState: null };
+      const associations = [...new Map([...(previous?.associations ?? []), ...(previous?.linkedThreadId && !previous.associations?.some(link => link.threadId === previous.linkedThreadId && link.workId === previous.workId && link.environmentId === previous.linkedEnvironmentId) ? [{ workId: previous.workId, threadId: previous.linkedThreadId, environmentId: previous.linkedEnvironmentId }] : []),
+        { workId: work.id, threadId, environmentId: client.connection()?.environmentId, projectId: store.get(`workers:${work.id}`, []).find(worker => worker.threadId === threadId)?.projectId ?? work.project_id }]
+        .map(link => [JSON.stringify([link.environmentId, link.threadId, link.workId]), link])).values()];
+      let card = { ...previous, ...pr, id, workId: previous?.workId ?? work.id, linkedThreadId: threadId, linkedEnvironmentId: client.connection()?.environmentId, associations, checkedAt: new Date(now).toISOString(), source: 't3_snapshot', checks: null, review: null, mergeState: null };
       if (pr.host.toLowerCase() === 'github.com') {
         try {
           const read = readGithub ?? (async () => JSON.parse((await execute('gh', ['pr', 'view', String(pr.number), '--repo', pr.repository, '--json', 'title,state,isDraft,headRefName,baseRefName,statusCheckRollup,reviewDecision,mergeStateStatus,url'], { timeout: 10000, maxBuffer: 500000 })).stdout));

@@ -56,7 +56,9 @@ export class NativeWebClient {
     const client = workArea.session(input.clientToken, access);
     if (browser.environmentId !== session?.environmentId || input.environmentId !== session.environmentId || input.threadId !== session.threadId) throw new Error('The native Tot input belongs to another conversation.');
     const work = this.chat.work(input.id), receipt = this.store.get(`provider-input:${input.id}`);
-    if (work && (!receipt?.nativeClient || receipt.sessionId !== session.id || !receipt.observedAt || Date.parse(receipt.observedAt) < client.registeredAt)) throw new Error('This accepted message belongs to an earlier Tot window. Open its existing assignment from the agent bar.');
+    if (workArea.clientFor(input.id)) return { associated: true };
+    // The message stays sent and keeps its owner; this window may only open that assignment.
+    if (work && (this.store.get(`work-client:${input.id}`) || !receipt?.nativeClient || receipt.sessionId !== session.id || !receipt.observedAt || Date.parse(receipt.observedAt) < client.registeredAt)) return { associated: false, workId: work.id };
     workArea.bind(input.id, input.clientToken, access);
     return { associated: true };
   }

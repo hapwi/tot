@@ -28,15 +28,27 @@ export function PreferencesProvider({ saved: savedInput, children }: { saved: Pa
   const dark = prefs.theme === 'dark' || (prefs.theme !== 'light' && systemDark)
 
   useEffect(() => {
-    const root = document.documentElement
-    root.classList.toggle('dark', dark)
-    root.style.colorScheme = dark ? 'dark' : 'light'
-    root.style.backgroundColor = dark ? '#18191c' : '#f7f9fc'
-    document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
-      meta.removeAttribute('media')
-      meta.setAttribute('content', dark ? '#18191c' : '#f7f9fc')
-    })
-    document.querySelector('link[rel="manifest"]')?.setAttribute('href', dark ? '/manifest.webmanifest' : '/manifest-light.webmanifest')
+    const apply = () => {
+      const root = document.documentElement
+      const background = dark ? '#18191c' : '#f7f9fc'
+      root.classList.toggle('dark', dark)
+      root.style.colorScheme = dark ? 'dark' : 'light'
+      // iOS's translucent status bar samples the page behind the fixed shell.
+      root.style.backgroundColor = background
+      document.body.style.backgroundColor = background
+      document.querySelectorAll('meta[name="theme-color"]').forEach(meta => {
+        meta.removeAttribute('media')
+        meta.setAttribute('content', background)
+      })
+      document.querySelector('link[rel="manifest"]')?.setAttribute('href', dark ? '/manifest.webmanifest' : '/manifest-light.webmanifest')
+    }
+    apply()
+    window.addEventListener('pageshow', apply)
+    document.addEventListener('visibilitychange', apply)
+    return () => {
+      window.removeEventListener('pageshow', apply)
+      document.removeEventListener('visibilitychange', apply)
+    }
   }, [dark])
 
   // index.html reads this before React loads, so a reload paints the saved look without a flash.

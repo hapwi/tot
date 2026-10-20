@@ -93,7 +93,7 @@ test('readiness is bounded and never falls back to a different origin', async t 
   const service = connection(t, { origin, timeoutMs: 60, run: async () => { starts++; } });
   await assert.rejects(service.connect(), error => {
     assert.ok(error.message.includes(`did not become ready at ${origin}`));
-    assert.match(error.message, /matches TOT_DESKTOP_SERVICE exactly/);
+    assert.match(error.message, /systemctl --user status tot-local\.service/);
     return true;
   });
   assert.equal(starts, 0);
@@ -143,7 +143,7 @@ test('a different service on the configured port is not accepted or replaced', a
   const origin = await fixture(t, (_req, res) => res.end(JSON.stringify({ status: 'ok' })));
   let starts = 0;
   const service = connection(t, { origin, run: async () => { starts++; } });
-  await assert.rejects(service.connect(), /not a ready Tot workbench.*No service was replaced/);
+  await assert.rejects(service.connect(), /not a ready Tot workbench/);
   assert.equal(starts, 0);
 });
 
@@ -170,16 +170,25 @@ test('closing the desktop cancels readiness without stopping the persistent serv
   assert.deepEqual(commands, [['systemctl', ['--user', 'start', '--no-block', 'tot-local.service']]]);
 });
 
-test('an unavailable non-Linux installation reports the unsupported startup path', async t => {
+test('an unavailable non-Linux installation reports remote connection guidance', async t => {
   const managed = await managedFixture(t);
   let starts = 0;
   const service = connection(t, { origin: managed.origin, platform: 'darwin', run: async () => { starts++; } });
-  await assert.rejects(service.connect(), /Automatic startup requires the existing Linux user service/);
+  await assert.rejects(service.connect(), /did not become ready.*Connect this device.*Linux Tot service/);
   assert.equal(starts, 0);
 });
 
-test('non-loopback or inexact origins are rejected before any startup attempt', () => {
-  for (const origin of ['http://example.com', 'http://127.0.0.1:4317/path', 'http://user:secret@localhost:4317', 'https://localhost:4317']) {
-    assert.throws(() => serviceConnection({ origin }), /exact loopback/);
+test('insecure remote or inexact origins are rejected before any startup attempt', () => {
+  for (const origin of ['http://example.com', 'http://127.0.0.1:4317/path', 'http://user:secret@localhost:4317']) {
+    assert.throws(() => serviceConnection({ origin }), /exact HTTPS Tot service origin, or loopback HTTP/);
   }
+});
+
+test('an exact HTTPS service connects without starting a local service', async t => {
+  let starts = 0;
+  const requested = [];
+  const service = connection(t, { origin: 'https://tot.example', fetchService: async (url, options) => { requested.push([url, options.redirect]); return Response.json(capability); }, run: async () => { starts++; } });
+  await service.connect();
+  assert.deepEqual(requested, [['https://tot.example/api/workbench/capabilities', 'error']]);
+  assert.equal(starts, 0);
 });

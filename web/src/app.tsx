@@ -20,7 +20,6 @@ import { useWorkbenchCapabilities } from '@/hooks/use-workbench-capabilities'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { AgentThreadView } from '@/components/agent-thread'
 import { RunningAgents } from '@/components/running-agents'
@@ -70,11 +69,8 @@ function AppGate() {
             <AlertDescription>{error} Make sure the Tot service is running, then reload.</AlertDescription>
           </Alert>
         ) : (
-          <div className="flex w-full max-w-md flex-col items-center gap-4" aria-label="Loading Tot">
-            <Skeleton className="size-24 rounded-full" />
-            <Skeleton className="h-5 w-48" />
-            <Skeleton className="h-4 w-64" />
-          </div>
+          // Like T3's boot shell: the themed page alone, so no placeholder paints before the real shell.
+          <p role="status" className="sr-only">Loading Tot</p>
         )}
       </div>
     )
@@ -258,8 +254,9 @@ function Shell() {
     },
     thread: (threadId: string) => { void resolveLocalThread(threadId).then(target => { if (target.kind === 'conversation') returnConversation(); else if (target.kind !== 'preview') open(surfaceForTarget(target)) }).catch(error => showNotice(error.message)) },
     activity: (workId: string) => open(surfaces.coordinator(workId)),
+    work: openWork,
     refine: (workId: string, title: string) => { const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId }; setReplyTo(next); localStorage.setItem(REPLY_KEY, JSON.stringify(next)); returnConversation() },
-  }), [open, returnConversation, showNotice, REPLY_KEY])
+  }), [open, openWork, returnConversation, showNotice, REPLY_KEY])
   const pushReady = useStoreSelector(state => state.loaded && state.connected)
   const pushEnvironment = useStoreSelector(state => state.meta?.connection?.environmentId)
   const pushInstance = useStoreSelector(state => state.meta?.instanceId)

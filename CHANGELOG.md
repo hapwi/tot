@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Reconcile task delivery, verified shipment, remaining cleanup and explicit holds durably across restarts. Preserve original projects, thread and PR associations when task scope changes.
+- Treat assessed routine delivery as done and reserve user review for a named unresolved check or decision. Keep unknown release targets Unreleased and verify exact contribution coverage against shipped commits.
+
+- Stop the desktop app from showing "Tot could not connect" while the service is busy or restarting. A slow service no longer counts as unavailable, and a service restart now takes a few seconds instead of 90.
+- Stop the desktop app and the embedded chat from reloading on their own. A slow service check no longer reloads the desktop window, the service no longer stalls for seconds while it rechecks unfinished work, and an open chat keeps loading files from the build it started with after a newer build is installed.
+- Add a compact Tasks list above the composer. It shows each piece of requested T3 work once, with its project and a plain state: Needs your input, Working, Checking result, Ready to test, Blocked, On hold, Done or Shipped. Ordinary questions are left out, and finished work folds away. Select a task to open it.
+- Remove Assignments from the sidebar. Tasks, worker reports and the agent bar now open that work.
+- Make worker updates read as short replies: state, project, task, a quote of your original request, a plain summary and one link to the worker thread. Updates no longer show request IDs, internal status codes or long request excerpts.
+- Keep the desktop Send and Stop button at T3's compact size. Phones and touch screens keep the larger touch target.
+- Keep worker reports tied to their original project and request through interleaving, steering and restarts. Keep assessed outcomes, user acceptance and shipment separate.
+- Retain a terminal worker recheck when its completion first surfaces a pending question, so resolving that question cannot swallow the completion report. Preserve visible-delivery acknowledgement and request-scoped deduplication, including existing pending reports.
+- Recover oversized worker snapshots through bounded reads of exact accepted T3 runs instead of repeatedly disconnecting and missing their results. Keep the native stream cursor unchanged.
+- Let the embedded conversation fit Tot's viewport without adding T3's standalone top safe-area inset a second time. Preserve the visual viewport's height during keyboard pan and refresh layout and theme backgrounds on app resume.
+- In the installed iPhone app, extend the page as T3 does while the keyboard is closed, so the resting composer and Send button are no longer cut off a status-bar height above the bottom of the screen. Safari and the keyboard-open layout are unchanged.
+- Keep the image viewer and the file-drop outline inside the status-bar and home-indicator safe areas, and let open conversation dialogs cover Tot's floating header instead of sitting beneath its buttons.
+- Start on the themed background instead of gray placeholders, and show the conversation frame only once its own page has loaded, removing an intermittent blank frame during startup.
+- Use T3's smaller attachment remove button on phones; touch devices keep a 44px hit area.
+- Keep a sent message linked to the window that sent it after the phone suspends the page, instead of reporting it as belonging to an earlier Tot window. A different window still cannot take over the assignment, and no warning appears while the assignment's own window is connected.
+- Show a failed work-area link for a sent message as one dismissible toast below the header, with Retry link for connection failures or Open assignment when another window owns it, in place of the red paragraph under the composer.
+- Join reconnecting, syncing and task banners to the agent bar as one aligned stack above the composer.
+- Physical iPhone testing of these corrections is pending.
+
 ## 0.4.0-alpha.6 - 2026-10-19
 
 Delivered through [PR #7](https://github.com/hapwi/tot/pull/7) at `77e6f69e3edf2102ad3c23a77ee347b2d2ba9483`, with the chat-startup correction through [PR #8](https://github.com/hapwi/tot/pull/8) at `5764b44d0e28868ed4682b5d3b166cedd5ddeaa7`. Shipment, native thread settlement, and worktree/branch cleanup remain separate outcomes. Managed worktree removal remains blocked where the connected T3 API lacks a scoped guarded lifecycle. This source shipment supplies no new installers or release assets.

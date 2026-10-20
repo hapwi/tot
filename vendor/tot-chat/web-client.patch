@@ -1039,10 +1039,40 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,58 @@
+@@ -2367,3 +2367,97 @@
      }
    }
  }
++
++/* The shell owns the visual viewport and safe areas. The embedded app must fit
++   its frame, without T3's standalone top inset or a second viewport height. */
++:root[data-tot-embedded],
++:root[data-tot-embedded] body {
++  height: 100%;
++  min-height: 0;
++}
++:root[data-tot-embedded] #root { padding-top: 0; }
++:root[data-tot-embedded] [data-slot="sidebar-wrapper"],
++:root[data-tot-embedded] [data-slot="sidebar-inset"] {
++  height: 100% !important;
++  min-height: 0 !important;
++}
++
++/* The frame starts under the status bar and the shell's floating header. Drop and media
++   overlays stay inside the shell's safe areas; the shell lifts the frame over its header
++   while a dialog is open. */
++:root[data-tot-embedded] [data-chat-workspace-drop-overlay] {
++  top: calc(var(--tot-shell-safe-top, 0px) + 0.5rem);
++  bottom: calc(var(--tot-shell-safe-bottom, 0px) + 0.5rem);
++}
++:root[data-tot-embedded] [data-slot="dialog-viewport"].z-\[60\] {
++  padding-top: calc(var(--tot-shell-safe-top, 0px) + 1.5rem);
++  padding-bottom: calc(var(--tot-shell-safe-bottom, 0px) + 1.5rem);
++}
++:root[data-tot-embedded] [data-slot="dialog-viewport"].z-\[60\] > [data-slot="dialog-popup"] {
++  max-height: 100%;
++  --media-height: min(86vh, calc(100vh - 160px - var(--tot-shell-safe-top, 0px) - var(--tot-shell-safe-bottom, 0px)));
++}
 +
 +/* Tot keeps the native editor, attachment UI and action guards. */
 +[data-tot-main-composer] [data-testid="composer-editor"] {
@@ -1051,10 +1081,13 @@
 +  overflow-y: auto;
 +}
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-height: 2.5rem; }
-+[data-tot-main-composer] [data-chat-composer-transition-actions] button,
-+[data-tot-main-composer] [data-chat-composer-footer-controls] button {
-+  min-height: 2.5rem;
-+  min-width: 2.5rem;
++/* Touch-sized actions on phones and touch screens; desktop keeps T3's compact 32px controls. */
++@media (max-width: 639px), (pointer: coarse) {
++  [data-tot-main-composer] [data-chat-composer-transition-actions] button,
++  [data-tot-main-composer] [data-chat-composer-footer-controls] button {
++    min-height: 2.5rem;
++    min-width: 2.5rem;
++  }
 +}
 +[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.5rem; }
 +[data-tot-main-composer] [data-chat-composer-footer] { padding-bottom: 0.5rem; }
@@ -1065,15 +1098,10 @@
 +  overscroll-behavior: contain;
 +}
 +[data-tot-main-composer] [data-chat-composer-expanded-image] img { object-fit: contain; }
-+[data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] {
-+  width: 2rem;
-+  height: 2rem;
-+}
-+@media (pointer: coarse) {
-+  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] {
-+    width: 2.75rem;
-+    height: 2.75rem;
-+  }
++/* T3's wider-screen remove chip; the touch target stays 44px. */
++@media (max-width: 639px) {
++  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] { width: 1.5rem; height: 1.5rem; }
++  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] svg { width: 0.875rem; height: 0.875rem; }
 +}
 +
 +[data-tot-composer-stack="true"] { max-height: calc(100dvh - 5rem); }
@@ -1097,6 +1125,17 @@
 +}
 +[data-tot-composer-stack="true"]:has([data-question-card]) [data-testid="composer-editor"] {
 +  max-height: 20dvh;
++}
++/* Tot's agent bar is an attachment outside T3's form: T3's own seam rule cannot see it, so the
++   first banner beneath it (reconnecting, syncing, tasks) joins it the way T3 stacks banners. */
++div:has(> [data-tot-agent-dock]) + [data-chat-composer-form] > [data-slot="composer-banner-attachment"]:first-child [data-composer-banner-surface="attached"]::before {
++  border-top-left-radius: 0;
++  border-top-right-radius: 0;
++  border-top-width: 0;
++}
++/* T3's top toasts start below the shell's floating header and companion. */
++:root[data-tot-embedded] [data-slot="toast-viewport"][data-position*="top"] {
++  top: calc(var(--tot-shell-safe-top, 0px) + 6rem);
 +}
 --- a/apps/web/src/lib/imageCompression.ts
 +++ b/apps/web/src/lib/imageCompression.ts

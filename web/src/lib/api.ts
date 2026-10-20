@@ -255,6 +255,8 @@ export type TotState = {
     migration: { epoch: string; phase: string; direction: string; error?: string; activatedAt?: string } | null
   }
   releases?: ReleaseEvent[]
+  /** Tot's todo-style view of user-requested T3 work, derived by the service from durable records. */
+  workSummary?: { items: WorkSummaryItem[] }
   pendingInputs?: PendingInput[]
   pullRequests?: PullRequest[]
   connection: Connection
@@ -270,6 +272,8 @@ export type TotState = {
   connectionError: string | null
   dataDir?: string
 }
+export type WorkSummaryState = 'needs-input' | 'working' | 'checking' | 'queued' | 'ready-to-test' | 'blocked' | 'failed' | 'held' | 'done' | 'shipped'
+export type WorkSummaryItem = { id: string; title: string; project: string; state: WorkSummaryState; label: string; asked: string; updatedAt: string; threadId: string | null }
 export type CoordinatorStatus = {
   nativeClient?: boolean
   resultCardDisplays?: { workId: string; pullRequests: string[]; releases: string[] }[]

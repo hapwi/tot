@@ -19,12 +19,22 @@ export function useVisualViewport() {
       if (viewport.scale > 1.01) {
         return
       }
-      // A restored height and retained pan offset must share one viewport
-      // bound, including when standalone mode restores the keyboard.
-      const bounds = visualViewportBounds(window.innerHeight, viewport.height, viewport.offsetTop)
+      // clientHeight is the layout viewport. Safari can change innerHeight during
+      // keyboard/resume transitions; it is not a second bound on the visual viewport.
+      const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop)
+      root.toggleAttribute('data-keyboard', bounds.keyboard)
+      // At rest the stylesheet's T3 height applies. Standalone iOS reports a visual
+      // viewport that stops short of the screen by the status-bar inset.
+      if (!bounds.keyboard) {
+        // The resting standalone shell sits in a document taller than the viewport; a scroll left
+        // over from the keyboard would carry it off the top.
+        if (window.scrollY) window.scrollTo(0, 0)
+        root.style.removeProperty('--tot-viewport-height')
+        root.style.removeProperty('--tot-viewport-top')
+        return
+      }
       root.style.setProperty('--tot-viewport-height', `${bounds.height}px`)
       root.style.setProperty('--tot-viewport-top', `${bounds.top}px`)
-      root.toggleAttribute('data-keyboard', bounds.keyboard)
     }
     const schedule = () => {
       cancelAnimationFrame(frame)
@@ -35,6 +45,8 @@ export function useVisualViewport() {
     viewport.addEventListener('scroll', schedule)
     window.addEventListener('resize', schedule)
     window.addEventListener('pageshow', schedule)
+    window.addEventListener('focus', schedule)
+    document.addEventListener('visibilitychange', schedule)
     document.addEventListener('gesturestart', preventPageZoom, { passive: false })
     document.addEventListener('gesturechange', preventPageZoom, { passive: false })
     return () => {
@@ -43,6 +55,8 @@ export function useVisualViewport() {
       viewport.removeEventListener('scroll', schedule)
       window.removeEventListener('resize', schedule)
       window.removeEventListener('pageshow', schedule)
+      window.removeEventListener('focus', schedule)
+      document.removeEventListener('visibilitychange', schedule)
       document.removeEventListener('gesturestart', preventPageZoom)
       document.removeEventListener('gesturechange', preventPageZoom)
       root.style.removeProperty('--tot-viewport-height')

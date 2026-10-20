@@ -7,6 +7,7 @@ import { readThreadWindow } from './thread-window.js';
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering']);
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 1000;
 const deviceKey = access => access?.device?.deviceId ?? 'local';
+const renewableMs = 24 * 60 * 60 * 1000;
 export class WorkArea {
   constructor(store, t3, origin) { Object.assign(this, { store, t3, origin }); this.bootId = randomUUID(); this.clients = new Map(); this.opening = new Set(); }
   session(token, access) {
@@ -15,10 +16,14 @@ export class WorkArea {
     return client;
   }
   register(input, access) {
-    for (const [token, client] of this.clients) if (client.expiresAt <= Date.now()) this.clients.delete(token);
-    let client;
-    try { client = this.session(input.clientToken, access); } catch { /* A new session cannot adopt an old session's requests. */ }
+    const now = Date.now();
+    for (const [token, client] of this.clients) if (client.expiresAt <= now - renewableMs) this.clients.delete(token);
+    // A suspended phone page misses heartbeats but keeps its token: it renews as the same window.
+    // A page without that token is a new window and cannot adopt an older window's requests.
+    let client = this.clients.get(input.clientToken);
+    if (client && (client.device !== deviceKey(access) || client.environmentId !== this.t3.connection()?.environmentId)) client = null;
     if (!client) {
+      for (const [token, lapsed] of [...this.clients].sort((a, b) => a[1].expiresAt - b[1].expiresAt)) if (this.clients.size >= 64 && lapsed.expiresAt <= now) this.clients.delete(token);
       if (this.clients.size >= 64) throw new Error('Too many active Tot clients.');
       client = { clientToken: randomUUID(), clientId: randomUUID(), bootId: this.bootId, device: deviceKey(access), environmentId: this.t3.connection()?.environmentId, registeredAt: Date.now() };
       this.clients.set(client.clientToken, client);

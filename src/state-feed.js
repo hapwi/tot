@@ -6,6 +6,7 @@ import { messageArtifacts } from './artifacts.js';
 import { photoView } from './photos.js';
 import { releaseEvents } from './releases.js';
 import { workerEnvironment } from './connections.js';
+import { acceptedSelections, workSummary, workerIdentity } from './work-summary.js';
 
 export const MESSAGE_WINDOW = 150;
 
@@ -24,7 +25,7 @@ const fields = {
   messages: ['messages', 'history'], work: ['work'], agents: ['agents'], pendingInputs: ['pendingInputs'],
   pullRequests: ['pullRequests'], releases: ['releases'], knowledge: ['knowledge'], preferences: ['preferences'],
   connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'runtime', 'coordinator', 'local', 't3PublicEndpoint', 'dataDir'],
-  discovery: ['discovery'], hapstack: ['hapstack'],
+  discovery: ['discovery'], hapstack: ['hapstack'], workSummary: ['workSummary'],
 };
 const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
 export function pageLimit(value, fallback = MESSAGE_WINDOW) {
@@ -34,7 +35,8 @@ export function pageLimit(value, fallback = MESSAGE_WINDOW) {
 }
 function reader(store) {
   const settings = new Map();
-  return { ...store, db: store.db, all: store.all.bind(store), get(key, fallback = null) {
+  // One read's memo; `selections` is filled on first use.
+  return { ...store, selections: null, db: store.db, all: store.all.bind(store), get(key, fallback = null) {
     if (!settings.has(key)) settings.set(key, store.get(key));
     return settings.get(key) ?? fallback;
   } };
@@ -83,7 +85,11 @@ export class StateProjector {
   }
   work(row, store = reader(this.store), full = false) {
     const { prompt, credential_id, ...work } = row;
-    const workers = store.get(`workers:${row.id}`, []);
+    const selections = store.selections ??= acceptedSelections(store), providers = store.get('discovery')?.providers ?? [];
+    const workers = store.get(`workers:${row.id}`, []).map(worker => {
+      const { provider, model } = workerIdentity(worker, selections, providers);
+      return provider ? { ...worker, providerInstanceId: provider.instanceId, driverKind: provider.driverKind, providerName: provider.name, model } : worker;
+    });
     const activity = JSON.parse(row.activity);
     const controlId = store.get(`provider-current-control:${row.id}`), control = controlId && store.all('work', 'id=?', controlId)[0];
     return { ...work, kind: store.get(`goal:${row.id}`) || store.get(`work-goal:${row.id}`) || workers.length ? 'assignment' : 'chat', source: store.get(`work-source:${row.id}`), environmentId: store.get(`work-environment:${row.id}`), workerEnvironmentId: workerEnvironment(store, row.id), retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)), goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
@@ -101,6 +107,7 @@ export class StateProjector {
       if (topic === 'work') result.work = this.store.statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`).all().filter(row => store.get(`work-kind:${row.id}`) !== 'provider-control').map(row => this.work(row, store));
       if (topic === 'agents') result.agents = this.agents();
       if (topic === 'pendingInputs') result.pendingInputs = this.pendingInputs.view();
+      if (topic === 'workSummary') result.workSummary = workSummary(store, this.pendingInputs.view());
       if (topic === 'pullRequests') result.pullRequests = store.get('pull-request-cards', []);
       if (topic === 'releases') result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
       if (topic === 'knowledge') result.knowledge = store.all('knowledge');
@@ -146,7 +153,13 @@ function entities(before, after, patches = false) {
   }
   return { upsert, remove: before.filter(row => !next.has(row.id)).map(row => row.id), ...(textPatches.length ? { patches: textPatches } : {}) };
 }
+// The work summary derives from these records; see work-summary.js.
+const SUMMARY_SOURCES = /^(task-lifecycle:|task-review:|task-target:|task-cleanup-owner:|task-resume-authorization:|shipment-cleanup:|release-source:|release-coverages$|work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|pull-request-cards$|discovery$)/;
 export function changeTopics(table, key = '') {
+  const topics = feedTopics(table, key);
+  return table === 'work' || SUMMARY_SOURCES.test(key) ? [...topics, 'workSummary'] : topics;
+}
+function feedTopics(table, key) {
   if (table === 'messages') return ['messages'];
   if (table === 'work') return ['work', 'messages'];
   if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];

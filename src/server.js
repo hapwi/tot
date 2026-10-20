@@ -31,6 +31,8 @@ import { ProjectRouter, projectOwner } from './project-routing.js';
 import { recordRelease, releaseEvents } from './releases.js';
 import { ShipmentSettlement } from './shipment-settlement.js';
 import { ShipmentCleanup } from './shipment-cleanup.js';
+import { TaskLifecycle } from './task-lifecycle.js';
+import { recordReleaseCoverage } from './release-coverage.js';
 import { localExecutables } from './t3.js';
 import { Engine, terminal } from './engine.js';
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from './hapstack-updates.js';
@@ -42,6 +44,7 @@ import { projectIcon } from './project-icons.js';
 import { readMemory, exportPersonalMemory } from './memory.js';
 import { syncPullRequests } from './pull-requests.js';
 import { NativeWebClient, isNativeRequest } from './chat/web-client.js';
+import { nativeAssetPath } from './native-assets.js';
 import { stopAgent, resumeAgent } from './job-control.js';
 import { uploadPhoto, photoBytes, photoView, discardPhoto } from './photos.js';
 import { MAX_PHOTO_BYTES } from './photo-limits.ts';
@@ -76,6 +79,7 @@ const pendingInputs = new PendingInputConnections(store, connections, notify);
 const push = new PushNotifications(store, t3, pendingInputs, pairing);
 const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
 const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
+const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
@@ -83,6 +87,8 @@ const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider; engine.provider = provider; provider.engine = engine; provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
 shipmentSettlement.readControls = threadId => workerStream.threadControls(threadId);
+taskLifecycle.readControls = threadId => workerStream.threadControls(threadId);
+taskLifecycle.start();
 shipmentSettlement.start();
 workerStream.followthrough = new OrderedFollowThrough(store, t3, provider);
 workerStream.pendingInputs = pendingInputs;
@@ -92,6 +98,8 @@ nativeProvider.shipmentSettlement = shipmentSettlement;
 chatProvider.shipmentSettlement = shipmentSettlement;
 nativeProvider.shipmentCleanup = shipmentCleanup;
 chatProvider.shipmentCleanup = shipmentCleanup;
+nativeProvider.taskLifecycle = taskLifecycle;
+chatProvider.taskLifecycle = taskLifecycle;
 const providerHandoff = new ProviderHandoff(store, connections, nativeProvider, workerStream, notify);
 const chatRuntime = new TotChatRuntime(store, dataDir, fileURLToPath(new URL('../', import.meta.url)));
 const chatHandoff = new TotChatHandoff(store, connections, nativeProvider, chatProvider, chatRuntime, notify);
@@ -102,7 +110,7 @@ const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const nativeWebDir = fileURLToPath(new URL('../out/tot-native-web/', import.meta.url));
-store.set('chat-native-client-ready', existsSync(join(nativeWebDir, 'index.html')));
+const nativePackagesDir = fileURLToPath(new URL('../out/tot-web-package/', import.meta.url));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
 const appleIconPaths = new Set(['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/tot-icon.png', '/code/apple-touch-icon.png', '/code/apple-touch-icon-precomposed.png', '/code/tot-icon.png']);
 const pwaMetadataPaths = new Set(['/', '/code', '/code/', '/manifest.webmanifest', '/manifest-light.webmanifest', '/code/manifest.webmanifest']);
@@ -264,6 +272,14 @@ const server = createServer(async (req, res) => {
       if (url.pathname === '/api/work/owner/reconcile') { const { owner, thread } = await projectOwner(store, t3, input.workId, input.threadId); notify(['work']); return json(res, 200, { workId: input.workId, owner, threadId: thread.threadId, runId: owner.runId, status: thread.status }); }
       if (url.pathname === '/api/work/route/reconcile') return json(res, 200, await projectRouter.reconcileRejection(input));
       if (url.pathname === '/api/work/route') { const accepted = await projectRouter.dispatch(input); engine.recover(); notify(); return json(res, 200, accepted); }
+      if (url.pathname === '/api/tasks/lifecycle') {
+        if (!hostControls) return json(res, 403, { error: 'Task lifecycle reconciliation requires the Tot host owner.' });
+        return json(res, 200, await taskLifecycle.command(input));
+      }
+      if (url.pathname === '/api/releases/coverage') {
+        if (!hostControls) return json(res, 403, { error: 'Release coverage reconciliation requires the Tot host owner.' });
+        return json(res, 200, await recordReleaseCoverage(store, t3, input));
+      }
       if (url.pathname === '/api/releases/receipt') { const release = await recordRelease(store, t3, input); const settlement = await shipmentSettlement.reconcile(release.id); const cleanup = await shipmentCleanup.reconcile(release.id); notify(); return json(res, 200, { ...release, settlement, cleanup }); }
       if (url.pathname === '/api/reconcile') {
         if (chatProvider.active() && chatProvider.session()) await chatProvider.reconcile(chatProvider.session().id);
@@ -438,9 +454,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
       const directory = resolve(nativeWebDir);
       const name = url.pathname.slice('/code/'.length);
-      const path = resolve(directory, name || 'index.html');
-      if (!path.startsWith(directory + sep)) throw new Error('Invalid native client asset path.');
-      const file = existsSync(path) && extname(path) ? path : join(directory, 'index.html');
+      const file = nativeAssetPath(directory, nativePackagesDir, name);
+      if (!file) return json(res, 404, { error: 'Not found.' });
       res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
       res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }[extname(file)] ?? 'application/octet-stream');
       cacheClientAsset(res, file);
@@ -472,7 +487,7 @@ try {
   if (store.get('chat-t3-runtime')?.phase === 'ready') await chatProvider.rpc.provisionAuthorization();
   if (chatProvider.active()) await chatProvider.discover();
 } catch (error) { store.set('chat-connection-error', error.message); }
-server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
+server.listen(port, '127.0.0.1', () => { console.log(`Tot is ready at ${origin}`); engine.recover(); if (chatProvider.active() && chatProvider.session()?.state === 'idle') void chatProvider.refreshInstructions().catch(error => store.set('chat-instruction-error', error.message)); void pendingInputs.refresh(); void hapstackUpdates.check(); void engine.restoreReferences().catch(error => { store.set('tracking-recovery-error', error.message); notify(); }); });
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = frame => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const stopThread = chatProvider.live.subscribe(frame => { if (!chatProvider.active()) return; const text = threadFrame(frame); for (const response of clients) if (!nativeClients.has(response)) response.write(text); });
@@ -495,5 +510,9 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { shipmentSettlement.close(); push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { taskLifecycle.close(); shipmentSettlement.close(); push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); server.closeAllConnections();
+  // Durable writes are synchronous, so nothing is pending once the listener closes. Other clients' and
+  // upstream sockets would otherwise hold the process until systemd kills it 90s later, leaving the
+  // desktop app facing a refused port for longer than its readiness window.
+  setTimeout(() => process.exit(0), 2000).unref(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

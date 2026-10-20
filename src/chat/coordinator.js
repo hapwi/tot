@@ -378,6 +378,9 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.set(`chat-message-work:${session.id}:${message.id}`, work.id);
     this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
     this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true, observedAt: now() });
+    // The task the user attached in Tot's list; the same exact ids reached the provider as context.
+    const taskId = message.text.match(/\]\(t3-context:\/\/v1\/tot-task\/tot-task_([A-Za-z0-9-]{1,100})\)/)?.[1];
+    if (taskId && this.work(taskId)) this.store.set(`message-task:${work.id}`, { taskId, goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId });
     if (run && !terminal.has(run.status)) this.saveSession({ ...session, activeInputId: work.id, activeRunId: run.id, state: run.status === 'waiting' ? 'waiting' : 'running' });
     // Observe native intake; never dispatch, queue or steer a second copy.
   }
@@ -408,8 +411,11 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     }
     if (message.role !== 'assistant') return;
     const oldId = `tot-chat-message:${session.environmentId}:${message.id}`, saved = this.store.all('messages', 'id=?', oldId)[0];
-    const work = saved ? this.work(saved.work_id) : this.store.all('work', 'run_id=? ORDER BY created_at DESC,rowid DESC', message.runId).find(work => this.owns(work) && work.created_at <= message.createdAt);
-    if (!work || message.text.length > 500000) return;
+    const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
+    const primaryWorkId = run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
+    const candidates = this.store.all('work', 'run_id=?', message.runId).filter(work => this.owns(work) && work.created_at <= message.createdAt);
+    const work = primaryWorkId ? this.work(primaryWorkId) : saved ? this.work(saved.work_id) : candidates.length === 1 ? candidates[0] : null;
+    if (!work || !this.owns(work) || work.run_id !== message.runId || message.text.length > 500000) return;
     const id = `tot-chat-message:${session.environmentId}:${message.id}`, old = this.store.all('messages', 'id=?', id)[0], text = factEnvelope(message.text).text;
     this.store.put('messages', { id, project_id: work.project_id, role: 'assistant', text, work_id: work.id, created_at: old?.created_at ?? message.createdAt });
     this.store.set(`message-source:${id}`, { backend: 'tot-t3', sessionId: session.id, environmentId: session.environmentId, threadId: session.threadId, messageId: message.id, runId: message.runId, streaming: message.streaming });

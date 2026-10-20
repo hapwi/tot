@@ -122,7 +122,7 @@ export class WorkerMcp {
           store.set(key, { ...store.get(key), phase: 'accepted', accepted, result });
           const workers = store.get(`workers:${workId}`, []);
           const previous = workers.find(item => item.threadId === accepted.threadId);
-          store.set(`workers:${workId}`, [...workers.filter(item => item.threadId !== accepted.threadId), { ...previous, threadId: accepted.threadId, runId: accepted.runId ?? previous?.runId, projectId, environmentId, status: accepted.status ?? 'preparing', title: args.title ?? previous?.title, targetVersion: taskTarget(store, workId, projectId)?.version, originRunId: binding.coordinatorRunId, sourceEnvironmentId: verified.provenance.environmentId, assignmentWorkId: workId, routingReceipt: key }]);
+          store.set(`workers:${workId}`, [...workers.filter(item => item.threadId !== accepted.threadId), { ...previous, threadId: accepted.threadId, runId: accepted.runId ?? previous?.runId, ...(accepted.modelSelection?.instanceId ? { modelSelection: { instanceId: accepted.modelSelection.instanceId, model: accepted.modelSelection.model ?? null } } : {}), projectId, environmentId, status: accepted.status ?? 'preparing', title: args.title ?? previous?.title, targetVersion: taskTarget(store, workId, projectId)?.version, originRunId: binding.coordinatorRunId, sourceEnvironmentId: verified.provenance.environmentId, assignmentWorkId: workId, routingReceipt: key }]);
           store.set(`work-worker-environment:${workId}`, environmentId);
           store.set(`waiting-workers:${workId}:${binding.coordinatorRunId}`, true);
           if (projectId) ensureGoal(store, workId, projectId, workId, true);

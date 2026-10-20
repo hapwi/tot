@@ -45,14 +45,44 @@ test('the native messageId reaches SQLite and its originating work area without 
   assert.equal(nativeInputReference({ ...reference, threadId: 'other' }, session), null);
 });
 
+test('a window whose work-area registration lapsed (iOS suspension) still links its own accepted message, once', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tot-input-lapse-'));
+  const store = new Store(directory);
+  t.after(async () => { store.db.close(); await rm(directory, { recursive: true, force: true }); });
+  const session = { id: 'session', environmentId: 'native', threadId: 'tot-chat:existing' };
+  const messageId = '655eeb26-ec08-406c-ba3d-e7c7bfee181e';
+  const workArea = new WorkArea(store, { connection: () => ({ environmentId: 'regular' }) }, 'http://localhost:4317');
+  let token = workArea.register({ visible: true }, {}).clientToken;
+  const window = workArea.clients.get(token);
+  window.registeredAt = Date.now() - 60000;
+  // The phone suspended the page: no heartbeat renewed the 30s registration before the send.
+  window.expiresAt = Date.now() - 1;
+  store.set(`provider-input:${messageId}`, { nativeClient: true, sessionId: session.id, observedAt: new Date(Date.now() - 1000).toISOString() });
+  const client = Object.create(NativeWebClient.prototype);
+  Object.assign(client, { store, chat: { session: () => session, work: id => id === messageId ? { id } : null }, check: () => ({ environmentId: 'native' }) });
+  // totClientToken() re-registers with the token the page still holds before posting the link.
+  const dependencies = { clientToken: async () => (token = workArea.register({ clientToken: token, visible: true }, {}).clientToken), post: async (_path, body) => client.associateInput({}, body, {}, workArea) };
+  const input = { id: messageId, environmentId: session.environmentId, threadId: session.threadId };
+  assert.equal(await linkNativeInput(input, dependencies), null);
+  assert.deepEqual(store.get(`work-client:${messageId}`), { clientId: window.clientId, bootId: workArea.bootId, environmentId: 'regular' });
+  assert.equal(await linkNativeInput(input, dependencies), null);
+  // A newer window sees no warning while the owner is live, and cannot adopt the message once the owner lapses.
+  const newer = workArea.register({ visible: true }, {}).clientToken;
+  const linkFromNewer = { ...dependencies, clientToken: async () => newer };
+  assert.equal(await linkNativeInput(input, linkFromNewer), null);
+  window.expiresAt = Date.now() - 1;
+  const stranger = await linkNativeInput(input, linkFromNewer);
+  assert.deepEqual({ retry: stranger.retry, workId: stranger.workId }, { retry: false, workId: messageId });
+  assert.equal(store.get(`work-client:${messageId}`).clientId, window.clientId);
+});
+
 test('linkage partial success offers a link-only retry with the same accepted message identity', async () => {
   const input = { id: 'cc98707b-c13f-4dbd-8491-a953d04bddcd', environmentId: 'native', threadId: 'existing' };
   const calls = [];
   let unavailable = true;
   const dependencies = { clientToken: async () => 'window', post: async (path, body) => { calls.push({ path, body }); if (unavailable) throw Error('Work area disconnected'); } };
   const failure = await linkNativeInput(input, dependencies);
-  assert.match(failure.error, /^Your message was sent\./);
-  assert.match(failure.error, /Work area disconnected/);
+  assert.deepEqual({ retry: failure.retry, detail: failure.detail }, { retry: true, detail: 'Work area disconnected' });
   unavailable = false;
   assert.equal(await linkNativeInput(failure.input, dependencies), null);
   assert.deepEqual(calls[0], calls[1]);

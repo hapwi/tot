@@ -15,11 +15,14 @@ export function nativeInputReference(data: { messageId?: unknown; environmentId?
   return { id: data.messageId, environmentId: session.environmentId, threadId: session.threadId }
 }
 
-export async function linkNativeInput(input: NativeInputReference, dependencies: { clientToken: () => Promise<string>; post: (path: string, input: object) => Promise<unknown> }) {
+/** The message is already sent: a failed link offers a link-only retry, or the owning assignment when another window holds it. */
+export type NativeInputLinkFailure = { input: NativeInputReference; retry: true; detail: string } | { input: NativeInputReference; retry: false; workId: string }
+
+export async function linkNativeInput(input: NativeInputReference, dependencies: { clientToken: () => Promise<string>; post: (path: string, input: object) => Promise<unknown> }): Promise<NativeInputLinkFailure | null> {
   try {
-    await dependencies.post('/api/chat/input-client', { ...input, clientToken: await dependencies.clientToken() })
-    return null
+    const result = await dependencies.post('/api/chat/input-client', { ...input, clientToken: await dependencies.clientToken() }) as { associated?: boolean; workId?: string } | undefined
+    return result?.associated === false && typeof result.workId === 'string' ? { input, retry: false, workId: result.workId } : null
   } catch (error) {
-    return { input, error: `Your message was sent. Its work-area connection is unavailable: ${error instanceof Error ? error.message : 'Connection failed.'}` }
+    return { input, retry: true, detail: error instanceof Error ? error.message : 'Connection failed.' }
   }
 }
