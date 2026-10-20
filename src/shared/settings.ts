@@ -621,7 +621,12 @@ export interface Settings {
   "pull-request-cards": (PullRequest & {
     linkedThreadId?: string;
     linkedEnvironmentId?: string;
-    associations?: { workId: string; threadId: string; environmentId?: string }[];
+    associations?: {
+      workId: string;
+      threadId: string;
+      environmentId?: string;
+      projectId?: string;
+    }[];
   })[];
   "pending-input-records": PendingInputRecord[];
   [key: `pending-input-attempt:${string}`]: PendingAnswerAttempt;

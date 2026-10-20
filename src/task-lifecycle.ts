@@ -265,7 +265,14 @@ export class TaskLifecycle {
   t3: T3;
   unsubscribe?: () => void;
   timer: ReturnType<typeof setTimeout> | null = null;
-  readControls?: (threadId: string) => Promise<ChatProjection>;
+  readControls?: (threadId: string) => Promise<{
+    thread: Pick<
+      ChatProjection["thread"],
+      "id" | "projectId" | "providerInstanceId" | "limitRecovery"
+    >;
+    runs: Pick<ChatProjection["runs"][number], "id" | "status" | "ordinal">[];
+    turnItems: { runId?: string | null; type: string; failure?: unknown }[];
+  }>;
   autonomy?: AutonomousCoordination;
 
   constructor(store: Store, t3: T3) {
