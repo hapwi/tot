@@ -577,6 +577,13 @@ export interface Settings {
   "chat-handoff": ChatHandoffRecord;
   "managed-runtime": ManagedRuntimeRecord;
   "chat-t3-runtime": ChatRuntimeRecord;
+  "chat-provider-source": {
+    environmentId: string;
+    checkedAt: string;
+    local: boolean;
+    unavailable: string[];
+    credentialsDirectory: string | null;
+  };
   "chat-t3-auth": {
     environmentId: string;
     endpoint: string;
