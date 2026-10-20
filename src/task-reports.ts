@@ -27,7 +27,7 @@ function reportContext(store, work, worker, goal) {
 const LABELS = { completed: '🟢 **Done**', 'local-review': '🟡 **Ready for your review**', 'needs-input': '🟠 **Needs your input**', blocked: '🔴 **Blocked**', failed: '🔴 **Failed**', running: '🔵 **In progress**' };
 const PART_STATES = { planned: 'planned', accepted: 'starting', preparing: 'starting', running: 'in progress', blocked: 'blocked', 'local-review': 'ready for review' };
 const GATES = { continue: 'next', check: 'asks first', stopped: 'stopped', deferred: 'on hold' };
-function contextText(context, input: { kind: string; status: string; summary: string; }                                                    , store) {
+function contextText(context, input: { kind: string; status: string; summary: string; }) {
   const project = plain(context.project), title = withoutProject(plain(context.title), project);
   const label = input.kind === 'review' && input.status !== 'needs-input' ? '🟡 **Review ready**' : LABELS[input.status];
   const lines = [[label, project, title].filter(Boolean).join(' · ')];
@@ -41,12 +41,6 @@ function contextText(context, input: { kind: string; status: string; summary: st
   if (context.shipment) facts.push(`- Shipped${context.shipment.version ? ` in ${context.shipment.version}` : ''}`);
   else if (input.status === 'completed' || input.status === 'local-review') facts.push('- Not shipped');
   if (facts.length) lines.push('', ...facts);
-  const connection = store.get('connection');
-  const endpoint = process.env.TOT_T3_PUBLIC_ENDPOINT ?? connection?.endpoint;
-  if (connection?.environmentId === context.worker.environmentId && /^https?:\/\//.test(endpoint ?? '')) {
-    const path = `/${encodeURIComponent(context.worker.environmentId)}/${encodeURIComponent(context.worker.threadId)}`;
-    lines.push('', `[Open the worker thread](${new URL(path, endpoint).href})`);
-  }
   return lines.join('\n');
 }
 
@@ -70,7 +64,7 @@ export function prepareTaskReport(store: Store       , control, input) {
     const worker = workers.find((worker) => worker.environmentId === report.event.environmentId && worker.threadId === proof.threadId && worker.runId === proof.runId);
     const goal = store.get(`goal:${store.get(`work-goal:${work.id}`) ?? work.id}`);
     report.context = reportContext(store, work, worker, goal);
-    report.text = contextText(report.context, input, store);
+    report.text = contextText(report.context, input);
     report.kind = input.kind; report.status = input.status;
   }
   const source = store.get(`work-source:${control.id}`);

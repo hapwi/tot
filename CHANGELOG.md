@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep routine worker reports focused on status and results. Open workers from Agents in the existing in-app work area instead of an external-looking chat footer.
+
 - Deliver generated assistant images as owned inline attachments in the public conversation, with persisted metadata and native signed image previews. Keep ordinary download links as links.
 - Keep stash inside the composer without a reserved empty banner, and attach Tasks even while a background window is not painting.
 
