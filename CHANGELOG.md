@@ -6,6 +6,10 @@
 - Attach a task to the current draft when selecting it; keep details on the task attachment. Move saved drafts into the existing composer toolbar without a separate Stash row.
 - Remove the redundant running dot from the Agents control; its provider icons, count and popover are unchanged.
 - Show the canonical task, friendly name and truthful working status inline on assistant replies that start, update or report its work, without requiring a task attachment.
+- Make the right-panel tabs switchable and closable again: the transparent work-area header no longer intercepts their clicks.
+- Keep stashed-draft previews free of raw image context links.
+- Redesign the Tasks bar as a Tot-managed status view: title first, then status, project and provider icons on one quiet line, with a reason only where a task needs attention. It adds no task removal or dismissal.
+- Match the Agents trigger to its neighboring header controls and show the selected task reference as a compact removable chip; removing it detaches only the draft reference.
 
 ## 0.4.0-alpha.8 - 2026-10-20
 
