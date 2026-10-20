@@ -1,0 +1,22 @@
+import { runtimeSource } from "../src/runtime-source.ts";
+export { runtimeSource } from "../src/runtime-source.ts";
+import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export async function stageDesktopSource(source: string, output: string): Promise<void> {
+  await mkdir(output, { recursive: true });
+  await cp(source, output, {
+    recursive: true,
+    filter: (path) => !/\.(?:ts|cts)$/.test(path),
+  });
+  for (const name of await readdir(source)) {
+    if (!/\.(?:ts|cts)$/.test(name) || name.endsWith(".d.ts")) continue;
+    const target = name.replace(/\.(ts|cts)$/, (extension) =>
+      extension === ".cts" ? ".cjs" : ".js",
+    );
+    await writeFile(
+      join(output, target),
+      runtimeSource(await readFile(join(source, name), "utf8")),
+    );
+  }
+}

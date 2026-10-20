@@ -1,28 +1,94 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-  <title>Connect Tot</title>
-  <style>
-    :root { color-scheme: dark light; font-family: system-ui, sans-serif; background: #141517; color: #f1f1f2; }
-    body { margin: 32px; } h1 { font-size: 24px; font-weight: 600; margin: 0 0 12px; }
-    p { color: #b8b9bf; line-height: 1.5; font-size: 14px; } label { display: block; font-size: 13px; margin: 22px 0 8px; }
-    input { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid #505159; border-radius: 8px; background: #222327; color: inherit; font: inherit; font-size: 14px; }
-    button { float: right; margin-top: 16px; padding: 10px 16px; border: 0; border-radius: 8px; background: #e5f5a0; color: #182004; font: inherit; cursor: pointer; }
-    #error { color: #ffb4ab; min-height: 20px; font-size: 13px; } input:focus-visible, button:focus-visible { outline: 2px solid #e5f5a0; outline-offset: 3px; }
-  </style>
-</head>
-<body>
-  <h1>Connect to your Tot</h1>
-  <p>Enter the HTTPS address from your Tot host's Settings → Connections. Your conversation, provider setup and T3 connection stay on that host.</p>
-  <form id="connection">
-    <label for="origin">Private Tot HTTPS address</label>
-    <input id="origin" type="url" required spellcheck="false" autocomplete="off" aria-describedby="hint error">
-    <p id="hint">Connect to the host's authorized private network. This app does not install providers, T3 or another Tot service.</p>
-    <div id="error" role="alert"></div>
-    <button type="submit">Use this service</button>
-  </form>
-  <script src="connection-ui.js"></script>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+    />
+    <title>Connect Tot</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        font-family: system-ui, sans-serif;
+        background: #141517;
+        color: #f1f1f2;
+      }
+      body {
+        margin: 32px;
+      }
+      h1 {
+        font-size: 24px;
+        font-weight: 600;
+        margin: 0 0 12px;
+      }
+      p {
+        color: #b8b9bf;
+        line-height: 1.5;
+        font-size: 14px;
+      }
+      label {
+        display: block;
+        font-size: 13px;
+        margin: 22px 0 8px;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 12px;
+        border: 1px solid #505159;
+        border-radius: 8px;
+        background: #222327;
+        color: inherit;
+        font: inherit;
+        font-size: 14px;
+      }
+      button {
+        float: right;
+        margin-top: 16px;
+        padding: 10px 16px;
+        border: 0;
+        border-radius: 8px;
+        background: #e5f5a0;
+        color: #182004;
+        font: inherit;
+        cursor: pointer;
+      }
+      #error {
+        color: #ffb4ab;
+        min-height: 20px;
+        font-size: 13px;
+      }
+      input:focus-visible,
+      button:focus-visible {
+        outline: 2px solid #e5f5a0;
+        outline-offset: 3px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Connect to your Tot</h1>
+    <p>
+      Enter the HTTPS address from your Tot host's Settings → Connections. Your conversation,
+      provider setup and T3 connection stay on that host.
+    </p>
+    <form id="connection">
+      <label for="origin">Private Tot HTTPS address</label>
+      <input
+        id="origin"
+        type="url"
+        required
+        spellcheck="false"
+        autocomplete="off"
+        aria-describedby="hint error"
+      />
+      <p id="hint">
+        Connect to the host's authorized private network. This app does not install providers, T3 or
+        another Tot service.
+      </p>
+      <div id="error" role="alert"></div>
+      <button type="submit">Use this service</button>
+    </form>
+    <script src="connection-ui.js"></script>
+  </body>
 </html>

@@ -1,15 +1,21 @@
-const { contextBridge, ipcRenderer } = require('electron');
-const invoke = (action: string        , input: undefined           ) => ipcRenderer.invoke('tot:desktop', { action, input });
-contextBridge.exposeInMainWorld('totDesktop', {
-  getState: () => invoke('state'),
-  createPreview: (input) => invoke('create', input),
-  command: (input) => invoke('command', input),
-  setPreviewBounds: (input) => invoke('bounds', input),
-  capturePreview: (input) => invoke('capture', input),
-  openExternal: (input) => invoke('external', input),
+import type { DesktopBridge } from "../web/src/lib/workbench-bridge.ts";
+import type { DesktopRequest } from "./types.ts";
+const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
+const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
+const bridge: DesktopBridge = {
+  getState: () => invoke({ action: "state" }),
+  createPreview: (input) => invoke({ action: "create", input }),
+  command: (input) => invoke({ action: "command", input }),
+  setPreviewBounds: (input) => invoke({ action: "bounds", input }),
+  capturePreview: (input) => invoke({ action: "capture", input }),
+  openExternal: (input) => invoke({ action: "external", input }),
   subscribe: (listener) => {
-    const handler = (_event, state) => listener(state);
-    ipcRenderer.on('tot:desktop-state', handler);
-    return () => ipcRenderer.removeListener('tot:desktop-state', handler);
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      state: Awaited<ReturnType<DesktopBridge["getState"]>>,
+    ) => listener(state);
+    ipcRenderer.on("tot:desktop-state", handler);
+    return () => ipcRenderer.removeListener("tot:desktop-state", handler);
   },
-});
+};
+contextBridge.exposeInMainWorld("totDesktop", bridge);

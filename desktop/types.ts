@@ -1,0 +1,41 @@
+import type { BrowserWindow, WebContentsView } from "electron";
+import type { DesktopBridge, DesktopSnapshot, PreviewBounds, PreviewCommand, PreviewTab } from "../web/src/lib/workbench-bridge.ts";
+
+export type CreatePreview = Parameters<DesktopBridge["createPreview"]>[0];
+export type DesktopCommand =
+  | PreviewCommand
+  | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
+export type DesktopRequest =
+  | { action: "state" }
+  | { action: "create"; input?: CreatePreview }
+  | { action: "command"; input: DesktopCommand }
+  | { action: "bounds"; input: PreviewBounds }
+  | { action: "capture"; input: { tabId: string } }
+  | { action: "external"; input: { url: string } };
+export type NativePreview = {
+  view: WebContentsView;
+  attached: boolean;
+  environmentId: string | null;
+  state: PreviewTab;
+};
+export type DesktopVerification = {
+  window: BrowserWindow;
+  tabs: Map<string, NativePreview>;
+  bounds: (input: PreviewBounds) => void;
+  snapshot: () => DesktopSnapshot;
+  directory: string;
+};
+export type ConnectionSettings = {
+  origin: string;
+  remoteOnly: boolean;
+  environmentOverride: boolean;
+};
+export type ConnectionBridge = {
+  read: () => Promise<ConnectionSettings>;
+  save: (origin: string) => Promise<{ ok?: boolean; error?: string }>;
+};
+declare global {
+  interface Window {
+    totConnection: ConnectionBridge;
+  }
+}

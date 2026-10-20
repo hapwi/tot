@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+import { runtimeSource, stageDesktopSource } from "../scripts/source-build.ts";
+
+test("classic browser scripts retain JavaScript syntax and globals after type erasure", () => {
+  const source = runtimeSource('const label: string = "Tot"; globalThis.title = label;');
+  const context: { title?: string } = {};
+  runInNewContext(source, context);
+  assert.equal(context.title, "Tot");
+  assert.doesNotMatch(source, /export\s*\{/);
+});
+
+test("desktop staging preserves module and sandboxed CommonJS preload filenames", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-source-build-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "source");
+  const output = join(directory, "output");
+  await mkdir(source);
+  await writeFile(
+    join(source, "main.ts"),
+    'import type { View } from "./types.ts";\nimport { capture } from "./capture.ts";\nvoid capture;',
+  );
+  await writeFile(join(source, "capture.ts"), 'export const capture = (): string => "painted";');
+  await writeFile(
+    join(source, "preload.cts"),
+    'const name: string = "Tot"; module.exports = name;',
+  );
+  await writeFile(join(source, "package.json"), '{"type":"module","main":"main.js"}');
+  await stageDesktopSource(source, output);
+  await import(pathToFileURL(join(output, "main.js")).href);
+  const main = await readFile(join(output, "main.js"), "utf8");
+  assert.match(main, /from "\.\/capture\.js"/);
+  assert.doesNotMatch(main, /types\.ts/);
+  assert.match(await readFile(join(output, "preload.cjs"), "utf8"), /module.exports = name/);
+  assert.equal(JSON.parse(await readFile(join(output, "package.json"), "utf8")).main, "main.js");
+});

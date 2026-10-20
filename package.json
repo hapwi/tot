@@ -14,7 +14,7 @@
     "dev:server": "node --env-file-if-exists=.env.local --watch src/server.ts",
     "build": "vite build",
     "test:milestone": "node --test test/milestone.test.ts",
-    "desktop": "env -u ELECTRON_RUN_AS_NODE electron desktop",
+    "desktop": "node scripts/desktop-run.ts",
     "desktop:build": "node scripts/desktop-build.ts",
     "desktop:build:mac": "node scripts/desktop-build.ts darwin-arm64",
     "desktop:install": "node scripts/desktop-install.ts",
