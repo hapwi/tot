@@ -1,13 +1,27 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
-import type { WorkRow } from "./shared/records.ts";
-import type { DatabaseSync } from "node:sqlite";
+import type { WorkRow, KnowledgeRow } from "./shared/records.ts";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { KnowledgeDetails } from "./knowledge.ts";
+import { isRecord } from "./shared/json.ts";
+type MemorySource = { kind: string; reference: string; quote?: string };
+interface MemoryFactRow extends Record<string, SQLOutputValue> {
+  scope: string;
+  key: string;
+  category: string;
+  value: string;
+  status: string;
+  source: string;
+  corrected: number;
+  created_at: string;
+  updated_at: string;
+}
 
 const workspace = "__workspace__";
 const categories = new Set(["profile", "preference", "decision", "commitment", "project"]);
 const hash = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
-export function safeMemoryText(text: string) {
+export function safeMemoryText(text: unknown): text is string {
   return (
     typeof text === "string" &&
     !/(?:\b(?:sk-|github_pat_|gh[pousr]_|xox[baprs]-)[\w-]{8,}|\bBearer\s+[\w./-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:password|secret|token|api[_ -]?key|access[_ -]?token|credential)["']?\s*[:=]\s*["']?\S+|https?:\/\/[^\s/]+:[^\s/]+@)/i.test(
@@ -54,7 +68,7 @@ export function migratePersonalMemory(db: DatabaseSync) {
       INSERT INTO memory_message_search(rowid,text) VALUES(new.rowid,new.text); END;`);
   try {
     if (!db.prepare("SELECT 1 FROM settings WHERE key='personal-memory-v1'").get()) {
-      const rows = db.prepare("SELECT * FROM knowledge").all();
+      const rows = db.prepare("SELECT * FROM knowledge").all() as unknown as KnowledgeRow[];
       for (const row of rows) {
         db.prepare("INSERT OR IGNORE INTO knowledge_history VALUES (?,?,?,?,?)").run(
           "legacy:" + hash(row.project_id + row.text + row.details),
@@ -72,13 +86,15 @@ export function migratePersonalMemory(db: DatabaseSync) {
             JSON.stringify({ kind: "legacy", reference: "knowledge:" + row.project_id }),
             row.updated_at,
           );
-        let details;
+        let details: KnowledgeDetails;
         try {
-          details = JSON.parse(row.details ?? "{}");
+          const parsed: unknown = JSON.parse(row.details ?? "{}");
+          details = isRecord(parsed) ? (parsed as KnowledgeDetails) : {};
         } catch {
           details = {};
         }
         for (const [key, correction] of Object.entries(details.corrections ?? {})) {
+          if (!isRecord(correction) || typeof correction.fact !== "string") continue;
           const source = JSON.stringify({
             kind: "correction",
             reference: correction.source || "Legacy explicit correction",
@@ -115,8 +131,16 @@ export function migratePersonalMemory(db: DatabaseSync) {
     throw error;
   }
 }
-export function rememberFact(store: Store, input) {
+export function rememberFact(store: Store, input: unknown) {
+  if (
+    !isRecord(input) ||
+    typeof input.key !== "string" ||
+    typeof input.category !== "string" ||
+    typeof input.value !== "string"
+  )
+    throw new Error("Use a stable key and a relevant, non-secret durable fact.");
   const scope = input.projectId ?? workspace;
+  if (typeof scope !== "string") throw new Error("Choose an authorized memory scope.");
   memoryScopes(store, scope);
   if (
     !/^[a-z0-9][a-z0-9.-]{0,99}$/.test(input.key ?? "") ||
@@ -131,19 +155,22 @@ export function rememberFact(store: Store, input) {
     throw new Error("Use a stable key and a relevant, non-secret durable fact.");
   const source = input.source;
   if (
-    !source?.reference ||
+    !isRecord(source) ||
+    typeof source.kind !== "string" ||
+    typeof source.reference !== "string" ||
+    !source.reference ||
     !["user", "correction", "coordinator", "legacy"].includes(source.kind) ||
     !safeMemoryText(JSON.stringify(source))
   )
     throw new Error("Memory needs a non-secret source reference.");
   const previous = store.db
     .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
-    .get(scope, input.key);
+    .get(scope, input.key) as MemoryFactRow | undefined;
   const corrected = source.kind === "correction" ? 1 : 0;
   if (previous?.corrected && !corrected)
     return { saved: false, reason: "An explicit correction takes precedence." };
   const status = input.category === "commitment" ? (input.status ?? "open") : "current";
-  if (!["current", "open", "completed", "cancelled"].includes(status))
+  if (typeof status !== "string" || !["current", "open", "completed", "cancelled"].includes(status))
     throw new Error("Unknown memory status.");
   const value = input.value.trim();
   if (
@@ -188,7 +215,13 @@ export function rememberFact(store: Store, input) {
 }
 export function journalEntry(
   store: Store,
-  { id = randomUUID(), projectId = workspace, kind = "decision", text, source },
+  {
+    id = randomUUID(),
+    projectId = workspace,
+    kind = "decision",
+    text,
+    source,
+  }: { id?: string; projectId?: string; kind?: string; text: string; source: MemorySource },
 ) {
   memoryScopes(store, projectId);
   if (
@@ -205,7 +238,7 @@ export function journalEntry(
       .changes > 0
   );
 }
-export function preserveKnowledge(store: Store, row) {
+export function preserveKnowledge(store: Store, row: KnowledgeRow | null | undefined) {
   if (row)
     store.db
       .prepare("INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)")
@@ -217,7 +250,12 @@ export function preserveKnowledge(store: Store, row) {
         new Date().toISOString(),
       );
 }
-export function mergeLegacyKnowledge(store: Store, projectId: string, text: string, source) {
+export function mergeLegacyKnowledge(
+  store: Store,
+  projectId: string,
+  text: string,
+  source: MemorySource,
+) {
   if (!safeMemoryText(text)) return;
   const previous = store.all("knowledge", "project_id=?", projectId)[0];
   preserveKnowledge(store, previous);
@@ -262,11 +300,12 @@ export function memoryProfile(
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
-  const facts = store.db
+  const factRows = store.db
     .prepare(
       `SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY (category='profile') DESC,(category='preference') DESC,(scope='__workspace__') DESC,corrected DESC,updated_at DESC LIMIT 40`,
     )
-    .all(...scopes)
+    .all(...scopes) as MemoryFactRow[];
+  const facts = factRows
     .filter((row) => safeMemoryText(row.value))
     .map((row) => ({
       projectId: row.scope,
@@ -274,7 +313,7 @@ export function memoryProfile(
       category: row.category,
       value: row.value,
       status: row.status,
-      source: JSON.parse(row.source),
+      source: JSON.parse(row.source) as MemorySource,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       corrected: Boolean(row.corrected),
@@ -334,7 +373,7 @@ export function factEnvelope(response: string) {
     match?.index ?? (response.includes("</tot-facts>") ? -1 : response.lastIndexOf("<tot-facts>"));
   if (start < 0) return { text: response, blocks: [] };
   const prefix = response.slice(0, start);
-  if ((prefix.match(/```/g)?.length ?? 0) % 2 || /^\s*>/.test(prefix.split("\n").at(-1)))
+  if ((prefix.match(/```/g)?.length ?? 0) % 2 || /^\s*>/.test(prefix.split("\n").at(-1) ?? ""))
     return { text: response, blocks: [] };
   return { text: prefix.trimEnd(), blocks: match ? [match[1]] : [] };
 }
@@ -347,7 +386,7 @@ export function applyMemoryCandidates(
   const result = { saved: 0, rejected: 0 };
   const { text: visible, blocks } = factEnvelope(response);
   for (const block of blocks) {
-    let candidates;
+    let candidates: unknown;
     try {
       candidates = JSON.parse(block.slice(0, 16000));
     } catch {
@@ -358,8 +397,16 @@ export function applyMemoryCandidates(
       result.rejected++;
       continue;
     }
-    for (const candidate of candidates.slice(0, 20)) {
+    const entries: unknown[] = candidates.slice(0, 20);
+    for (const candidate of entries) {
       try {
+        if (
+          !isRecord(candidate) ||
+          typeof candidate.key !== "string" ||
+          typeof candidate.category !== "string" ||
+          typeof candidate.value !== "string"
+        )
+          throw Error("Invalid memory candidate.");
         const quote = candidate.evidence;
         if (typeof quote !== "string" || quote.length < 4 || quote.length > 2000)
           throw Error("Missing source quote.");
@@ -368,7 +415,7 @@ export function applyMemoryCandidates(
           .replace(/^>.*$/gm, "")
           .split(/\n\s*\n/);
         const userSource = paragraphs.find(
-          (paragraph: string | string[]) =>
+          (paragraph) =>
             paragraph.includes(quote) &&
             !/\b(?:example|illustrative|suppose|fictional|sample)\b/i.test(paragraph),
         );
@@ -386,6 +433,7 @@ export function applyMemoryCandidates(
         )
           throw Error("Ungrounded candidate.");
         const projectId = candidate.projectId ?? work.project_id;
+        if (typeof projectId !== "string") throw Error("Invalid memory scope.");
         if (work.project_id !== workspace && projectId !== work.project_id)
           throw Error("Memory scope changed.");
         const source = { kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote };
