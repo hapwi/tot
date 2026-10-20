@@ -60,3 +60,34 @@ export function chatRuntimeArtifact(text: string): ChatRuntimeArtifact {
   runtimeManifest(value);
   return value as unknown as ChatRuntimeArtifact;
 }
+
+export interface NativeWebArtifact {
+  sourceCommit: string;
+  sourceDirty: boolean;
+  sourceChanges: string;
+  heldReadmeSha256: string | null;
+  upstreamCommit: string;
+  webArchiveSha256: string;
+  revision: string;
+  distribution: string;
+  files: Record<string, string>;
+}
+export function nativeWebArtifact(text: string): NativeWebArtifact {
+  const value = parseJson(text);
+  if (
+    !isRecord(value) ||
+    typeof value.sourceDirty !== "boolean" ||
+    (value.heldReadmeSha256 !== null && typeof value.heldReadmeSha256 !== "string") ||
+    [
+      "sourceCommit",
+      "sourceChanges",
+      "upstreamCommit",
+      "webArchiveSha256",
+      "revision",
+      "distribution",
+    ].some((key) => typeof value[key] !== "string")
+  )
+    throw new Error("The native client build artifact is incomplete.");
+  runtimeManifest({ files: value.files, links: {} });
+  return value as unknown as NativeWebArtifact;
+}
