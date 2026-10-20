@@ -6,6 +6,7 @@ import { messageArtifacts } from './artifacts.js';
 import { photoView } from './photos.js';
 import { releaseEvents } from './releases.js';
 import { workerEnvironment } from './connections.js';
+import { workSummary } from './work-summary.js';
 
 export const MESSAGE_WINDOW = 150;
 
@@ -24,7 +25,7 @@ const fields = {
   messages: ['messages', 'history'], work: ['work'], agents: ['agents'], pendingInputs: ['pendingInputs'],
   pullRequests: ['pullRequests'], releases: ['releases'], knowledge: ['knowledge'], preferences: ['preferences'],
   connection: ['connection', 'connectionError', 'selection', 'instanceId', 'service', 'coordinatorPolicy', 'runtime', 'coordinator', 'local', 't3PublicEndpoint', 'dataDir'],
-  discovery: ['discovery'], hapstack: ['hapstack'],
+  discovery: ['discovery'], hapstack: ['hapstack'], workSummary: ['workSummary'],
 };
 const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
 export function pageLimit(value, fallback = MESSAGE_WINDOW) {
@@ -101,6 +102,7 @@ export class StateProjector {
       if (topic === 'work') result.work = this.store.statement(`SELECT ${FEED_WORK_COLUMNS} FROM work ORDER BY created_at DESC`).all().filter(row => store.get(`work-kind:${row.id}`) !== 'provider-control').map(row => this.work(row, store));
       if (topic === 'agents') result.agents = this.agents();
       if (topic === 'pendingInputs') result.pendingInputs = this.pendingInputs.view();
+      if (topic === 'workSummary') result.workSummary = workSummary(store, this.pendingInputs.view());
       if (topic === 'pullRequests') result.pullRequests = store.get('pull-request-cards', []);
       if (topic === 'releases') result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
       if (topic === 'knowledge') result.knowledge = store.all('knowledge');
@@ -146,7 +148,13 @@ function entities(before, after, patches = false) {
   }
   return { upsert, remove: before.filter(row => !next.has(row.id)).map(row => row.id), ...(textPatches.length ? { patches: textPatches } : {}) };
 }
+// The work summary derives from these records; see work-summary.js.
+const SUMMARY_SOURCES = /^(work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|discovery$)/;
 export function changeTopics(table, key = '') {
+  const topics = feedTopics(table, key);
+  return table === 'work' || SUMMARY_SOURCES.test(key) ? [...topics, 'workSummary'] : topics;
+}
+function feedTopics(table, key) {
   if (table === 'messages') return ['messages'];
   if (table === 'work') return ['work', 'messages'];
   if (table === 'knowledge' || /^memory[-:]|^profile/.test(key)) return ['knowledge'];

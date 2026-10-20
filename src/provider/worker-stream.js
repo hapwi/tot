@@ -94,10 +94,29 @@ export class WorkerStream {
     try {
       const auth = this.store.get('worker-stream-auth');
       if (!auth || !this.view().authenticated) return;
-      for (const target of this.targets().values()) if (!this.closed && !this.sockets.has(target.key)) await this.subscribe(target, auth);
+      for (const target of this.targets().values()) if (!this.closed && !this.sockets.has(target.key)) {
+        if (this.store.get(`worker-stream-bounded:${target.key}`)) await this.reconcileBounded(target);
+        else await this.subscribe(target, auth);
+      }
       for (const [key, socket] of this.sockets) if (!this.targets().has(key)) { socket.close(); this.sockets.delete(key); }
     } catch { this.store.set('worker-stream-state', { phase: 'unverified', reason: 'The authenticated worker event stream disconnected. Cursors and accepted work remain saved.', observedAt: now() }); }
     finally { this.recovering = false; }
+  }
+  async reconcileBounded(target) {
+    const page = await this.worker.call('t3_thread_read', { threadId: target.threadId, view: 'activity', limit: 1, maxCharsPerItem: 1, runLimit: 50 });
+    if (this.closed || page.thread?.threadId !== target.threadId || page.thread.projectId !== target.projectId || this.worker.connection()?.environmentId !== target.environmentId) throw new Error('Worker snapshot identity mismatch.');
+    this.store.transaction(() => {
+      for (const owner of this.targets().get(target.key)?.runs ?? []) {
+        const run = page.recentRuns?.find(run => run.runId === owner.runId);
+        if (!['preparing', 'queued', 'starting', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted'].includes(run?.status)) continue;
+        const workers = this.store.get(`workers:${owner.workId}`, []);
+        this.store.set(`workers:${owner.workId}`, workers.map(worker => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId ? { ...worker, status: run.status } : worker));
+        const key = `worker-wake:bounded-${hash([owner.workId, target.environmentId, target.threadId, owner.runId, run.status, page.thread.itemCount, page.thread.pendingRequestCount])}`;
+        if (!this.store.get(key)) this.store.set(key, { key, workId: owner.workId, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, status: run.status === 'running' ? 'activity' : run.status, phase: 'pending', observedAt: now() });
+      }
+      this.store.set('worker-stream-state', { phase: 'bounded-polling', threadId: target.threadId, reason: 'The worker snapshot exceeded the stream frame bound. Tracking exact accepted runs through bounded T3 reads.', observedAt: now() });
+    });
+    this.notify(); await this.wake();
   }
   async subscribe(target, auth) {
     if (this.closed) return;
@@ -118,7 +137,11 @@ export class WorkerStream {
     socket.addEventListener('message', event => {
       try {
         if (typeof event.data !== 'string') throw new Error('Worker frame is not JSON text.');
-        if (Buffer.byteLength(event.data) > 4 * 1024 * 1024) { disconnectReason = `Worker frame exceeds bound (${Buffer.byteLength(event.data)} bytes).`; socket.close(); return; }
+        if (Buffer.byteLength(event.data) > 4 * 1024 * 1024) {
+          disconnectReason = `Worker frame exceeds bound (${Buffer.byteLength(event.data)} bytes).`;
+          this.store.set(`worker-stream-bounded:${target.key}`, { reason: disconnectReason, observedAt: now() });
+          socket.close(); return;
+        }
         const frame = JSON.parse(event.data);
         if (frame._tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
         if (frame._tag === 'Chunk' && frame.requestId === '1' && Array.isArray(frame.values)) {
@@ -147,7 +170,7 @@ export class WorkerStream {
     const changes = item.kind === 'snapshot' ? (item.projection?.runs ?? []) : item.event?.type === 'run.updated' ? [item.event.payload?.run ?? item.event.payload] : [];
     const activity = item.kind !== 'snapshot' && ['runtime-request.updated', 'turn-item.updated', 'message.updated'].includes(item.event?.type) ? item.event.payload : null;
     this.store.transaction(() => {
-      for (const run of changes) for (const owner of this.targets().get(target.key).runs) if (run?.threadId === target.threadId && run.id === owner.runId) {
+      for (const run of changes) for (const owner of this.targets().get(target.key)?.runs ?? []) if (run?.threadId === target.threadId && run.id === owner.runId) {
         const status = run.status;
         if (!['preparing', 'queued', 'starting', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted'].includes(status)) continue;
         const workers = this.store.get(`workers:${owner.workId}`, []);
@@ -179,7 +202,14 @@ export class WorkerStream {
     if (page.thread.pendingRequestCount && this.pendingInputs) {
       await this.pendingInputs.refresh();
       const questions = this.pendingInputs.view().filter(request => request.environmentId === event.environmentId && request.threadId === event.threadId && request.status === 'pending');
-      if (questions.length) return { kind: 'question', state: hash(questions.map(request => [request.requestId, request.schemaHash])), questions: questions.map(({ key, requestId, schemaHash, questions }) => ({ key, requestId, schemaHash, questions })) };
+      if (questions.length) {
+        if (event.terminalRecheck) return { defer: true };
+        if (['completed', 'failed'].includes(run.status)) {
+          const key = `worker-wake:terminal-${hash([event.workId, event.environmentId, event.threadId, event.runId])}`;
+          if (!this.store.get(key)) this.store.set(key, { ...event, key, status: run.status, terminalRecheck: true, phase: 'pending' });
+        }
+        return { kind: 'question', state: hash(questions.map(request => [request.requestId, request.schemaHash])), questions: questions.map(({ key, requestId, schemaHash, questions }) => ({ key, requestId, schemaHash, questions })) };
+      }
     }
     if (['completed', 'failed'].includes(run.status)) return { kind: run.status, state: run.status };
     // Waiting alone is neither completion nor a question. Do not spend a model
@@ -227,14 +257,15 @@ export class WorkerStream {
     for (const row of rows) {
       const saved = JSON.parse(row.value);
       const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
-      let event = saved.event ?? { key, environmentId, threadId, runId, workId, sequence, status, observedAt }, work = this.coordinator.work(event.workId);
+      let event = saved.event ?? { key, environmentId, threadId, runId, workId, sequence, status, observedAt, ...(saved.terminalRecheck ? { terminalRecheck: true } : {}) }, work = this.coordinator.work(event.workId);
       if (!work || this.store.get(`stop:${work.id}`) || this.store.get(`stopped-run:${event.runId}`) || ['interrupted', 'cancelled'].includes(event.status)) continue;
       try {
         if (!saved.event) {
           const update = await this.inspect(event);
           if (update?.defer) continue;
           if (!update) { this.store.set(row.key, { ...saved, phase: 'observed' }); continue; }
-          const reportKey = `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}`;
+          const legacyKey = `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}`;
+          const reportKey = this.store.get(legacyKey)?.event.workId === workId ? legacyKey : `worker-report:${hash([workId, environmentId, threadId, runId, update.kind, update.state])}`;
           const earlier = this.store.get(reportKey);
           if (earlier && earlier.key !== key) { this.store.set(row.key, { ...saved, phase: 'coalesced', reportKey, coalescedInto: earlier.key }); continue; }
           event = { ...event, update, reportKey };

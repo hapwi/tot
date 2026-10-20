@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Stop the desktop app and the embedded chat from reloading on their own. A slow service check no longer reloads the desktop window, the service no longer stalls for seconds while it rechecks unfinished work, and an open chat keeps loading files from the build it started with after a newer build is installed.
+- Add a compact Tasks list above the composer. It shows each piece of requested T3 work once, with its project and a plain state: Needs your input, Working, Checking result, Ready to test, Blocked, On hold, Done or Shipped. Ordinary questions are left out, and finished work folds away. Select a task to open it.
+- Remove Assignments from the sidebar. Tasks, worker reports and the agent bar now open that work.
+- Make worker updates read as short replies: state, project, task, a quote of your original request, a plain summary and one link to the worker thread. Updates no longer show request IDs, internal status codes or long request excerpts.
+- Keep the desktop Send and Stop button at T3's compact size. Phones and touch screens keep the larger touch target.
+- Keep worker reports tied to their original project and request through interleaving, steering and restarts. Keep assessed outcomes, user acceptance and shipment separate.
+- Retain a terminal worker recheck when its completion first surfaces a pending question, so resolving that question cannot swallow the completion report. Preserve visible-delivery acknowledgement and request-scoped deduplication, including existing pending reports.
+- Recover oversized worker snapshots through bounded reads of exact accepted T3 runs instead of repeatedly disconnecting and missing their results. Keep the native stream cursor unchanged.
 - Let the embedded conversation fit Tot's viewport without adding T3's standalone top safe-area inset a second time. Preserve the visual viewport's height during keyboard pan and refresh layout and theme backgrounds on app resume.
 - In the installed iPhone app, extend the page as T3 does while the keyboard is closed, so the resting composer and Send button are no longer cut off a status-bar height above the bottom of the screen. Safari and the keyboard-open layout are unchanged.
 - Keep the image viewer and the file-drop outline inside the status-bar and home-indicator safe areas, and let open conversation dialogs cover Tot's floating header instead of sitting beneath its buttons.

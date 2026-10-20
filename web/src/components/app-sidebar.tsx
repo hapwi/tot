@@ -2,10 +2,8 @@ import { memo } from 'react'
 import { CalendarClockIcon, GlobeIcon, MessageSquareTextIcon, Settings2Icon } from 'lucide-react'
 import { probe } from '@/lib/profile-probe'
 
-import { terminalStatuses, type Work } from '@/lib/api'
 import { useStoreSelector, useConnected, useDiscoveryProjects, useAssignments } from '@/state/selectors'
 import { activeSurface, surfaces, type Surface, type WorkbenchState } from '@/lib/workbench'
-import { cn } from '@/lib/utils'
 import { Companion } from '@/components/companion'
 import { SidebarProjects, useProjectActivity } from '@/components/sidebar-projects'
 import {
@@ -14,7 +12,6 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -35,22 +32,6 @@ type AppSidebarProps = {
   onSettings: () => void
 }
 
-const RECENT_SETTLED = 3
-
-/** Unfinished assignments first, then the few most recently settled; the conversation holds the rest. */
-function sidebarAssignments(work: Work[]) {
-  const open = work.filter(item => !terminalStatuses.has(item.status))
-  const settled = work.filter(item => terminalStatuses.has(item.status)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, RECENT_SETTLED)
-  return [...open, ...settled]
-}
-
-function assignmentTone(work: Work) {
-  if (work.error && !work.result) return 'failed'
-  if (work.execution?.phase === 'waiting' || work.status === 'waiting') return 'waiting'
-  if (!terminalStatuses.has(work.status)) return 'live'
-  return ['failed', 'interrupted', 'cancelled', 'rolled_back', 'blocked'].includes(work.status) ? 'failed' : 'done'
-}
-
 export const AppSidebar = memo(function AppSidebar({ name, bench, conversationShown, onConversation, onOpen, onToggle, onBrowser, onSettings }: AppSidebarProps) {
   probe('AppSidebar', 'sidebar')
   const { isMobile, setOpenMobile } = useSidebar()
@@ -63,7 +44,6 @@ export const AppSidebar = memo(function AppSidebar({ name, bench, conversationSh
   const current = bench.open ? activeSurface(bench) : null
   const selectedProjectId = current?.kind === 'project' ? current.projectId : undefined
   const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
-  const assignments = sidebarAssignments(work)
 
   // The drawer gets out of the way once a choice is made; the desktop sidebar stays put.
   const choose = (action: () => void) => () => {
@@ -128,29 +108,7 @@ export const AppSidebar = memo(function AppSidebar({ name, bench, conversationSh
         aria-busy={harnessPending}
         className="scroll-fade-y gap-0 overscroll-contain px-2 pb-3 [--scroll-fade-reveal:12px] [--scroll-fade-size:28px]"
       >
-        {harnessPending && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading projects and assignments…</p>}
-        {assignments.length > 0 && (
-          <SidebarGroup className="p-0 pt-3">
-            <SidebarGroupLabel className="h-7 px-2 text-xs font-medium text-sidebar-foreground/60">Assignments</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu className="gap-px">
-                {assignments.map(work => {
-                  const tone = assignmentTone(work)
-                  const selected = current?.kind === 'work' && current.workId === work.id
-                  return (
-                    <SidebarMenuItem key={work.id}>
-                      <SidebarMenuButton isActive={selected} aria-current={selected ? 'true' : undefined} onClick={choose(() => onOpen(surfaces.work(work.id)))}
-                        aria-label={`${work.goal?.title ?? work.request.split('\n')[0]}, ${work.status.replaceAll('_', ' ')}`} title={work.request} className="max-md:h-10 [&>span]:min-w-0">
-                        <span aria-hidden className="flex size-4 shrink-0 items-center justify-center"><span className={cn('tot-assignment-mark size-2 rounded-full', `tot-assignment-mark-${tone}`)} /></span>
-                        <span className={cn('truncate', tone === 'done' && 'text-sidebar-foreground/65')}>{work.goal?.title ?? work.request.split('\n')[0]}</span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  )
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
+        {harnessPending && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">Loading projects…</p>}
         {projects.length ? (
           <SidebarProjects projects={projects} activity={activity} selectedProjectId={selectedProjectId} onSelect={(project) => choose(() => onOpen(surfaces.project(project.id)))()} />
         ) : (
