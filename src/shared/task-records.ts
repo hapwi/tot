@@ -185,3 +185,19 @@ export interface WorkerReport {
     shipment: { version: string; commit: string } | null;
   };
 }
+
+export interface ShipmentSettlementRecord {
+  releaseId: string;
+  environmentId?: string;
+  threadId?: string;
+  runId?: string;
+  itemId?: string;
+  verification?: string;
+  status: string;
+  reason?: string | null;
+  acknowledgement?: unknown;
+  checkedAt?: string;
+  settledAt?: string | null;
+  verifiedAt?: string;
+  attemptedAt?: string;
+}

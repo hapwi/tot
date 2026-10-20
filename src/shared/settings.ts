@@ -22,6 +22,7 @@ import type {
   BudgetWait,
   CleanupReceipt,
   WorkerReport,
+  ShipmentSettlementRecord,
 } from "./task-records.ts";
 
 export interface ConnectionRecord {
@@ -404,6 +405,8 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `shipment-settlement:${string}`]: ShipmentSettlementRecord;
+  [key: `shipment-settlement-due:${string}`]: { revision: number; pending: boolean };
   [key: `message-final:${string}`]: { eventAt: string };
   [key: `live-response:${string}`]: { text: string; createdAt: string };
   [key: `provider-current-control:${string}`]: string;
