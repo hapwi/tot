@@ -1,4 +1,4 @@
-import { Store } from "./store.ts";
+import { type Store } from "./store.ts";
 
 const stamp = () => new Date().toISOString();
 const done = new Set(['completed', 'cancelled']);

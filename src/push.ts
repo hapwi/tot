@@ -1,10 +1,10 @@
 import { createECDH, createHash, randomBytes } from 'node:crypto';
 import webpush from 'web-push';
 import { workerEnvironment } from './connections.ts';
-import { IncomingMessage, ServerResponse } from 'node:http';
-import { Pairing } from './pairing.ts';
-import { PendingInputConnections } from './pending-input.ts';
-import { Store } from './store.ts';
+import { type IncomingMessage, type ServerResponse } from 'node:http';
+import { type Pairing } from './pairing.ts';
+import { type PendingInputConnections } from './pending-input.ts';
+import { type Store } from './store.ts';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back']);

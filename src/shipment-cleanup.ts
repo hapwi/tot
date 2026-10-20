@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { localWorkerConnection } from './provider/host-source.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 const execute = promisify(execFile);
 const stamp = () => new Date().toISOString();

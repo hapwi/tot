@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 const execute = promisify(execFile);
 const root = (store, id) => store.get(`work-goal:${id}`) ?? id;
 

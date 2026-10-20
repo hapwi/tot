@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store.ts';
 import { Engine } from '../src/engine.ts';
-import { needsWorkVerification, WorkExecution, workExecution } from '../src/work-execution.ts';
+import { needsWorkVerification, type WorkExecution, workExecution } from '../src/work-execution.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';

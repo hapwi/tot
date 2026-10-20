@@ -1,7 +1,7 @@
                                                                  
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { IncomingMessage,ServerResponse } from 'node:http';
+import { type IncomingMessage, type ServerResponse } from 'node:http';
 
 const compress = promisify(gzip);
 function acceptsGzip(header         = '') {

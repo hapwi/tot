@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { projectFile, relativePath } from '../workbench.ts';
-import { Store } from '../store.ts';
+import { type Store } from '../store.ts';
 
 export function resultPreviews(store, environmentId: string        ) {
   return store.get('chat-result-previews', []).filter((preview) => preview.environmentId === environmentId);

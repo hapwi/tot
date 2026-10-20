@@ -1,4 +1,4 @@
-import { existsSync, PathLike, readdirSync } from 'node:fs';
+import { existsSync, type PathLike, readdirSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 
 /**

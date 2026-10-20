@@ -1,7 +1,7 @@
 import { assertWorker, sourceClient, isTotSource } from './connections.ts';
 import { workerAssignments } from './agents.ts';
-import { Store } from './store.ts';
-import { JsonValue } from './shared/json.ts';
+import { type Store } from './store.ts';
+import { type JsonValue } from './shared/json.ts';
 
 export async function registerWorkerReference(store: Store       , t3, input: { sourceThreadId: string; coordinatorRunId: string; threadId: string; runId: string; taskId: string; workId: string; itemId: string; }|{ coordinatorRunId: string; sourceThreadId: string; threadId: string; runId: string; taskId: string; workId: string; itemId: string; }|{ threadId: string; sourceThreadId: string; coordinatorRunId: string; runId: string; taskId: string; workId: string; itemId: string; }|{ runId: string; sourceThreadId: string; coordinatorRunId: string; threadId: string; taskId: string; workId: string; itemId: string; }|{ taskId: string; sourceThreadId: string; coordinatorRunId: string; threadId: string; runId: string; workId: string; itemId: string; }                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    ) {
   const work = store.all('work', 'id=?', input.workId)[0];

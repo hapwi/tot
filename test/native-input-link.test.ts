@@ -10,7 +10,7 @@ import { Store } from '../src/store.ts';
 import { WorkArea } from '../src/work-area.ts';
 import { NativeWebClient } from '../src/chat/web-client.ts';
 import { nativeDispatchReference, nativeInputReference, linkNativeInput, nativeFollowUpDefault } from '../web/src/lib/native-input-link.ts';
-import { SQLInputValue } from 'node:sqlite';
+import { type SQLInputValue } from 'node:sqlite';
 
 test('the native messageId reaches SQLite and its originating work area without resubmission', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tot-input-boundary-'));

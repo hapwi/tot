@@ -2,9 +2,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve, type sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 const execute = promisify(execFile);
 export const HAPSTACK_REPOSITORY = 'https://github.com/hapwi/hapstack';

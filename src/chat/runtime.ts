@@ -3,14 +3,14 @@ import { writeSessionInstructions } from './session-instructions.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir, cp, rename, readlink, FileHandle } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, cp, rename, readlink, type FileHandle } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { T3ChatClient } from './t3-client.ts';
 import { providerInstructions } from '../provider/instructions.ts';
-import { Store } from '../store.ts';
-import { PathLike } from 'node:fs';
+import { type Store } from '../store.ts';
+import { type PathLike } from 'node:fs';
 
 const exec = promisify(execFile);
 const unit = 'tot-chat.service';

@@ -52,4 +52,4 @@ export function coordinatorSource(store: Store       , t3, { workId, coordinator
   return { target, source, environmentId, assertCurrent, verify };
 }
 import { sourceClient, retainedSource } from './connections.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';

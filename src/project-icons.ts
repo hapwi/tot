@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, sep } from 'node:path';
 import { localWorkerConnection } from './provider/host-source.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 // Only T3's exact project favicon is addressable; clients never supply a file path.
 export function projectIcon(store: Store       , projectId: string|null             ) {

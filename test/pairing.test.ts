@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ChildProcessByStdio, spawn } from 'node:child_process';
+import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, PathLike } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, type PathLike } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { Pairing, pairingCommand } from '../src/pairing.ts';
-import { Readable } from 'node:stream';
+import { type Readable } from 'node:stream';
 
 const frontend = 'https://approved.example';
 async function freePort() {

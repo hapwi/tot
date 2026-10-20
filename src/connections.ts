@@ -1,4 +1,4 @@
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 import { T3 } from './t3.ts';
 export const isTotSource = (source: { backend: string; })                       => ['tot-provider', 'tot-t3'].includes(source?.backend);
 

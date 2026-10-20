@@ -2,7 +2,7 @@ import { requestWorkflow, withWorkflowContext } from '../hapstack-context.ts';
 import { recordTaskTarget } from '../task-target.ts';
 import { createHash } from 'node:crypto';
 import { assertOrderedContinuation, orderedWork } from '../ordered-work.ts';
-import { Store } from '../store.ts';
+import { type Store } from '../store.ts';
 
 const bounded = (value: string        , max: number        ) => typeof value === 'string' && value.trim() && value.length <= max;
 /** Compile a developer brief from related, accepted feedback in this exact turn.

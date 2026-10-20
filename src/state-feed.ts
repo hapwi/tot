@@ -7,13 +7,13 @@ import { photoView } from './photos.ts';
 import { releaseEvents } from './releases.ts';
 import { workerEnvironment } from './connections.ts';
 import { acceptedSelections, workSummary, workerIdentity } from './work-summary.ts';
-import { Store } from './store.ts';
-import { Coordinators } from './chat/coordinators.ts';
-import { Engine } from './engine.ts';
-import { HapstackUpdates } from './hapstack-updates.ts';
-import { Pairing } from './pairing.ts';
-import { PendingInputConnections } from './pending-input.ts';
-import { WorkerStream } from './provider/worker-stream.ts';
+import { type Store } from './store.ts';
+import { type Coordinators } from './chat/coordinators.ts';
+import { type Engine } from './engine.ts';
+import { type HapstackUpdates } from './hapstack-updates.ts';
+import { type Pairing } from './pairing.ts';
+import { type PendingInputConnections } from './pending-input.ts';
+import { type WorkerStream } from './provider/worker-stream.ts';
 
 export const MESSAGE_WINDOW = 150;
 

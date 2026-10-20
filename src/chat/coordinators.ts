@@ -1,15 +1,15 @@
-import { WorkerStream } from "../provider/worker-stream.ts";
+import { type WorkerStream } from "../provider/worker-stream.ts";
 
 
-import { ProjectRouter } from "../project-routing.ts";
+import { type ProjectRouter } from "../project-routing.ts";
 
 
-import { Engine } from "../engine.ts";
+import { type Engine } from "../engine.ts";
 
 
-import { ProviderCoordinator } from "../provider/coordinator.ts";
-import { Store } from "../store.ts";
-import { T3ChatCoordinator } from "./coordinator.ts";
+import { type ProviderCoordinator } from "../provider/coordinator.ts";
+import { type Store } from "../store.ts";
+import { type T3ChatCoordinator } from "./coordinator.ts";
 
 export class Coordinators {
   store;

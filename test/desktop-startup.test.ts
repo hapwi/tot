@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer, ServerResponse, RequestListener, IncomingMessage } from 'node:http';
+import { createServer, type ServerResponse, type RequestListener, type IncomingMessage } from 'node:http';
 import { serviceConnection } from '../desktop/service-startup.ts';
-import { PromiseWithChild, ExecFileOptionsWithBufferEncoding, ExecFileOptionsWithStringEncoding, ExecFileOptions } from 'node:child_process';
+import { type PromiseWithChild, type ExecFileOptionsWithBufferEncoding, type ExecFileOptionsWithStringEncoding, type ExecFileOptions } from 'node:child_process';
 
 const capability = { preview: 'desktop-only', authorizedProjectIds: [] };
 async function fixture(t: test.TestContext                  , handler: RequestListener<typeof IncomingMessage,typeof ServerResponse>|undefined                                                           ) {

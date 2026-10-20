@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { stopRun } from './run-stop.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 const stopped = new Set(['interrupted', 'cancelled']);
 export function rememberStoppedAgent(store, worker) {
   if (!worker.runId || !stopped.has(worker.status)) return;

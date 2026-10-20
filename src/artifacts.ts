@@ -3,7 +3,7 @@ import { extname, isAbsolute, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { localWorkerConnection } from './provider/host-source.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 const types = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.mp4': 'video/mp4', '.webm': 'video/webm' };
 export function localMediaPath(source: string|URL            ) {

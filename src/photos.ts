@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { MAX_PHOTO_BYTES, MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from './photo-limits.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 const formats = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 export const photoView = (photo) => ({ id: photo.id, type: photo.type ?? 'image', name: photo.name, mimeType: photo.mimeType, sizeBytes: photo.sizeBytes, url: `/api/photo?id=${photo.id}` });

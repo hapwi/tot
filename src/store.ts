@@ -1,8 +1,8 @@
 import { DatabaseSync, type StatementSync, type SQLInputValue } from 'node:sqlite';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Tables } from './shared/records.ts';
-import type { JsonValue } from './shared/json.ts';
+import { type Tables } from './shared/records.ts';
+import { type JsonValue } from './shared/json.ts';
 import { migratePersonalMemory } from './personal-memory.ts';
 
 type Change = [table: string, key: string | undefined];

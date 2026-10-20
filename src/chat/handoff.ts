@@ -6,11 +6,11 @@ import { installedCodex } from '../provider/runtime.ts';
 import { tokenizeCliArgs } from '../provider/launch-args.ts';
 import { RuntimeTransition } from '../runtime-transition.ts';
 import { providerInstructions } from '../provider/instructions.ts';
-import { Connections } from '../connections.ts';
-import { ProviderCoordinator } from '../provider/coordinator.ts';
-import { Store } from '../store.ts';
-import { T3ChatCoordinator } from './coordinator.ts';
-import { TotChatRuntime } from './runtime.ts';
+import { type Connections } from '../connections.ts';
+import { type ProviderCoordinator } from '../provider/coordinator.ts';
+import { type Store } from '../store.ts';
+import { type T3ChatCoordinator } from './coordinator.ts';
+import { type TotChatRuntime } from './runtime.ts';
 
 const now = () => new Date().toISOString();
 const hash = (value: string[])           => createHash('sha256').update(JSON.stringify(value)).digest('hex');

@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { modelOptions, optionSelections } from './model-options.ts';
+import { type randomUUID } from 'node:crypto';
+import { modelOptions, type optionSelections } from './model-options.ts';
 import { workerEnvironment } from './connections.ts';
 
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back', 'idle']);

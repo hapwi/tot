@@ -1,12 +1,12 @@
 import { open, realpath, readdir, readlink } from 'node:fs/promises';
-import { constants, PathLike } from 'node:fs';
+import { constants, type PathLike } from 'node:fs';
 import { resolve, relative, isAbsolute, sep, extname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { request } from 'node:http';
 import { createHash } from 'node:crypto';
 import { localWorkerConnection } from './provider/host-source.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 import { URL } from 'node:url';
 const exec = promisify(execFile);
 const MAX_TEXT = 1024 * 1024;

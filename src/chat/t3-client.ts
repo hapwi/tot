@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { FileHandle, readFile } from 'node:fs/promises';
-import { PathLike } from 'node:fs';
-import { Store } from '../store.ts';
+import { type FileHandle, readFile } from 'node:fs/promises';
+import { type PathLike } from 'node:fs';
+import { type Store } from '../store.ts';
 
 const run = promisify(execFile);
 const scopes = ['orchestration:read', 'orchestration:operate', 'settings:write', 'providers:manage', 'filesystem:read', 'filesystem:write'];

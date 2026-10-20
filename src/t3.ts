@@ -2,7 +2,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { version } from './version.ts';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 export const nonce = () => randomBytes(32).toString('base64url');
 export function localExecutables(env = process.env) {

@@ -1,6 +1,6 @@
-import { Connections, workerEnvironment } from './connections.ts';
+import { type Connections, workerEnvironment } from './connections.ts';
 import { createHash } from 'node:crypto';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stamp = () => new Date().toISOString();

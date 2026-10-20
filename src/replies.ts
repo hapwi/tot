@@ -1,5 +1,5 @@
 import { sourceClient, workerEnvironment, isTotSource } from './connections.ts';
-import { Store } from './store.ts';
+import { type Store } from './store.ts';
 export function normalizeReplyTarget(input: null      ) {
   if (input == null) return null;
   const target = typeof input === 'string' ? { kind: 'message', messageId: input } : input;
