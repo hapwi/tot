@@ -1,3 +1,4 @@
+import type { PairedDevice } from "./pairing.ts";
 import type { DeveloperBrief, NativeMcpReceipt } from "./worker-mcp.ts";
 import type { WorkAreaRecord } from "./work-area.ts";
 import type { DurableWake } from "../autonomous-coordination.ts";
@@ -412,6 +413,14 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `push-run:${string}`]: {
+    status: string;
+    done?: boolean;
+    verified?: boolean;
+    checkedAt?: number;
+  };
+  "pairing:instanceId": string;
+  "pairing:devices": PairedDevice[];
   [key: `chat-card-display:${string}`]: {
     workId: string;
     pullRequests: string[];

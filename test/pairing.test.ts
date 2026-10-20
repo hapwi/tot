@@ -1,3 +1,4 @@
+import { isRecord } from '../src/shared/json.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcessByStdio, spawn } from 'node:child_process';
@@ -69,7 +70,15 @@ test('real Tot APIs isolate paired state and authenticate reads, mutations, medi
     assert.equal(preflight.status, 204); assert.equal(preflight.headers.get('access-control-allow-origin'), frontend);
     const stream = await readA('/api/events'); assert.equal(stream.status, 200);
     assert.match(stream.headers.get('content-type'), /text\/event-stream/);
-    const reader = stream.body.getReader(); assert.match(new TextDecoder().decode((await reader.read()).value), /data: \{\}/);
+    const reader = stream.body.getReader();
+    const initialData = /^data: (.+)$/m.exec(new TextDecoder().decode((await reader.read()).value));
+    assert.ok(initialData);
+    const initial: unknown = JSON.parse(initialData[1]);
+    assert.ok(isRecord(initial));
+    assert.ok(Number.isSafeInteger(initial.rev));
+    assert.equal(initial.revision, initial.rev);
+    assert.deepEqual(initial.topics, []);
+    assert.deepEqual(initial.scopes, []);
     await pairingCommand(a.directory, { command: 'revoke', deviceId: deviceA.deviceId });
     assert.equal((await reader.read()).done, true);
     assert.equal((await readA()).status, 401);
@@ -90,6 +99,7 @@ test('pairing deadlines, persistent revocation, and route scopes fail closed', a
     const persisted = new Pairing(store, { endpoint: 'https://private.example', localOrigins: new Set() }); assert.equal(persisted.instanceId, pairing.instanceId);
     assert.throws(() => pairing.approve({ origin: 'http://public.example' }), /HTTPS origin/);
     const fresh = pairing.approve({ origin: frontend });
+    await assert.rejects(pairing.guard({ ...req, method: 'OPTIONS', headers: { ...req.headers, 'access-control-request-method': ['GET'] } }, response, new URL('https://private.example/api/state')), /Preflight rejected/);
     const requestFor = (code: string)         => ({ ...req, async *[Symbol.asyncIterator]() { yield JSON.stringify({ code, deviceLabel: 'Disposable' }); } });
     await pairing.guard(requestFor(fresh.code), response, new URL('https://private.example/pairing/exchange'));
     const device = JSON.parse(body);
