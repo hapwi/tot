@@ -212,34 +212,36 @@ export function TotClientBridge() {
 export function TotTaskAttachment({ threadId }: { threadId: string }) {
   const reference = useSyncExternalStore(subscribeTotTask, () => readTotTask(threadId));
   if (!reference) return null;
+  const label = reference.project ? `${reference.title} · ${reference.project}` : reference.title;
   return (
-    <div data-tot-task-attachment className="flex min-w-0 items-center gap-2 px-3 pt-2 text-xs">
-      <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <button
-        type="button"
-        className="min-w-0 flex-1 truncate text-left hover:underline"
-        title={reference.title}
-        aria-label={`View task details: ${reference.title}`}
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() =>
-          window.parent.postMessage(
-            { type: "tot-open-task", taskId: reference.taskId },
-            location.origin,
-          )
-        }
-      >
-        {reference.project ? `${reference.project} · ` : ""}
-        {reference.title}
-      </button>
-      <button
-        type="button"
-        aria-label="Remove task reference"
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => setTotTask(threadId, null)}
-        className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <XIcon aria-hidden className="size-3.5" />
-      </button>
+    <div data-tot-task-attachment className="flex min-w-0 px-3 pt-2 text-xs">
+      <span className="relative inline-flex h-7 max-w-full min-w-0 items-center rounded-full bg-muted/60 pr-1 pl-2.5">
+        <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <button
+          type="button"
+          className="mx-1.5 min-w-0 flex-1 truncate text-left hover:underline"
+          title={label}
+          aria-label={`View task details: ${label}`}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() =>
+            window.parent.postMessage(
+              { type: "tot-open-task", taskId: reference.taskId },
+              location.origin,
+            )
+          }
+        >
+          {reference.title}
+        </button>
+        <button
+          type="button"
+          aria-label="Remove task reference"
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => setTotTask(threadId, null)}
+          className="relative flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:size-11"
+        >
+          <XIcon aria-hidden className="size-3.5" />
+        </button>
+      </span>
     </div>
   );
 }

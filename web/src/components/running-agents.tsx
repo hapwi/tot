@@ -335,8 +335,8 @@ export function AgentsPopover() {
       <PopoverTrigger asChild>
         <Button
           variant="floating"
-          size="sm"
-          className="pointer-events-auto min-h-8 gap-1.5 px-2 [@media(pointer:coarse)]:min-h-11"
+          size="floating"
+          className="w-auto min-w-8 gap-1.5 px-2 sm:w-auto sm:min-w-7 sm:px-1.5"
           aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
         >
           <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} />

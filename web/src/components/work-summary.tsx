@@ -98,7 +98,7 @@ function headline(items: WorkSummaryItem[]) {
 function RowState({ item }: { item: WorkSummaryItem }) {
   const status = taskStatus(item);
   return (
-    <span className="flex justify-center pt-0.5">
+    <span className="flex h-5 justify-center">
       <span className="flex items-center gap-1">
         <StateMark state={status} />
         {taskWorking(item) && !["working", "checking"].includes(status) && (
@@ -119,16 +119,18 @@ function RowProviders({ threads }: { threads: WorkSummaryItem["threads"] }) {
   ];
   if (!providers.length) return null;
   return (
-    <span className="flex items-center gap-1 text-muted-foreground">
+    <span
+      className="flex shrink-0 items-center gap-1"
+      title={providers.map((p) => p.name).join(", ")}
+    >
       {providers.map((provider) => (
         <ProviderIcon
           key={provider.instanceId}
           driverKind={provider.driverKind}
           label={provider.name}
-          className="size-3"
+          className="size-3.5"
         />
       ))}
-      <span className="truncate">{providers.map((provider) => provider.name).join(", ")}</span>
     </span>
   );
 }
@@ -140,8 +142,8 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
     ? projects.find((entry) => entry.id === item.projectId)
     : undefined;
   return (
-    <span className="flex max-w-[9rem] shrink-0 items-center gap-1 self-center text-muted-foreground">
-      <ProjectFavicon project={project} className="size-3" />
+    <span className="flex min-w-0 max-w-40 items-center gap-1.5">
+      <ProjectFavicon project={project} className="size-3.5" />
       <span className="truncate">{item.project}</span>
     </span>
   );
@@ -149,11 +151,17 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 
 const attentionStates = new Set(["needs-input", "blocked", "budget-wait", "failed"]);
 
+/**
+ * Title first; status, project and providers on one quiet line beneath it. The status moves to the
+ * right of the title from sm up. One reason line appears only where the task needs attention.
+ */
 function Row({ item }: { item: WorkSummaryItem }) {
   const done = finished(item);
-  const detail = done ? null : (item.reason ?? item.activity ?? item.progress ?? item.next ?? null);
-  const layout =
-    "grid min-h-8 w-full min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-start gap-x-1 rounded-md py-1.5 text-left";
+  const needsLook = attentionStates.has(item.state) || item.state === "held";
+  const detail = done || !needsLook ? null : (item.reason ?? item.next ?? null);
+  const tone = attentionStates.has(item.state)
+    ? cn("font-medium", stateTone[item.state])
+    : "text-muted-foreground";
   return (
     <li>
       <button
@@ -166,35 +174,26 @@ function Row({ item }: { item: WorkSummaryItem }) {
         onPointerDown={preserveEditorFocus}
         title={item.asked ? `You asked: ${item.asked}` : undefined}
         aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${item.label}${taskWorking(item) ? ", working" : ""}. Attach task to draft`}
-        className={cn(
-          layout,
-          "outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
-        )}
+        className="grid w-full min-w-0 grid-cols-[minmax(1.25rem,auto)_minmax(0,1fr)_auto] items-start gap-x-2.5 rounded-md px-2 py-2 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <RowState item={item} />
-        <span className="flex min-w-0 flex-col">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span
-              className={cn(
-                "truncate text-[0.8125rem]",
-                done ? "text-muted-foreground" : "text-foreground/90",
-              )}
-            >
-              {item.title}
-            </span>
-            <RowProject item={item} />
+        <span className="flex min-w-0 flex-col gap-1">
+          <span
+            className={cn(
+              "truncate text-[0.8125rem] leading-5",
+              done ? "text-muted-foreground" : "text-foreground",
+            )}
+          >
+            {item.title}
           </span>
-          <RowProviders threads={item.threads} />
+          <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-muted-foreground">
+            <span className={cn("sm:hidden", tone)}>{item.label}</span>
+            <RowProject item={item} />
+            <RowProviders threads={item.threads} />
+          </span>
           {detail && <span className="truncate text-muted-foreground">{detail}</span>}
         </span>
-        <span
-          className={cn(
-            "shrink-0 pr-1 text-right",
-            attentionStates.has(item.state)
-              ? cn("font-medium", stateTone[item.state])
-              : "text-muted-foreground",
-          )}
-        >
+        <span className={cn("hidden shrink-0 text-right leading-5 sm:block", tone)}>
           {item.label}
         </span>
       </button>
