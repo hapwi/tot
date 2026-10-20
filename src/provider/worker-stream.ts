@@ -28,7 +28,10 @@ import { retainUnassessedAssignment } from "../coordinator-source.ts";
 import { reconcileTaskReports } from "../task-reports.ts";
 import type { Coordinators } from "../chat/coordinators.ts";
 import type { Store } from "../store.ts";
-import type { ProviderCoordinator } from "./coordinator.ts";
+type WorkerCoordinator = Pick<
+  Coordinators,
+  "active" | "pending" | "canRetryReport" | "work" | "retainedEventWork" | "session" | "dispatch"
+>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const now = () => new Date().toISOString();
 
@@ -36,10 +39,10 @@ const now = () => new Date().toISOString();
 export class WorkerStream {
   store: Store;
   worker: T3;
-  coordinator: Coordinators | ProviderCoordinator | undefined;
+  coordinator: WorkerCoordinator | undefined;
   notify: (topics?: string[]) => void;
   waking: Promise<void> | null = null;
-  pendingInputs?: PendingInputConnections;
+  pendingInputs?: Pick<PendingInputConnections, "refresh" | "view">;
   followthrough?: OrderedFollowThrough;
   sockets: Map<string, WebSocket>;
   autonomy: AutonomousCoordination;
@@ -49,7 +52,7 @@ export class WorkerStream {
   constructor(
     store: Store,
     worker: T3,
-    coordinator: Coordinators | ProviderCoordinator | undefined,
+    coordinator: WorkerCoordinator | undefined,
     notify: (topics?: string[]) => void,
   ) {
     this.store = store;

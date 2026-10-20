@@ -628,6 +628,9 @@ export interface Settings {
       projectId?: string;
     }[];
   })[];
+  [key: `message-report:${string}`]: NonNullable<
+    import("./task-records.ts").WorkerReport["context"]
+  > & { reportKey: string; kind?: string; status?: string };
   "pending-input-records": PendingInputRecord[];
   [key: `pending-input-attempt:${string}`]: PendingAnswerAttempt;
   "chat-current-session": string;

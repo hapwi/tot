@@ -1,0 +1,78 @@
+import type { ChatProjection, ChatRun } from "../../src/chat/contracts.ts";
+
+const at = "2026-10-20T00:00:00Z";
+/** Synthetic native RPC data with all fields from the pinned supported contract. */
+export function nativeThread(
+  id: string,
+  overrides: Partial<ChatProjection["thread"]> = {},
+): ChatProjection["thread"] {
+  return {
+    id,
+    projectId: "project",
+    title: "Fixture thread",
+    createdBy: "user",
+    creationSource: "web",
+    providerInstanceId: "fixture-provider",
+    modelSelection: { instanceId: "fixture-provider", model: "fixture-model" },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    forkedFrom: null,
+    createdAt: at,
+    updatedAt: at,
+    archivedAt: null,
+    deletedAt: null,
+    ...overrides,
+  };
+}
+export function nativeRun(
+  id: string,
+  threadId: string,
+  status: ChatRun["status"],
+  overrides: Partial<ChatRun> = {},
+): ChatRun {
+  return {
+    id,
+    threadId,
+    status,
+    ordinal: 1,
+    providerInstanceId: "fixture-provider",
+    modelSelection: { instanceId: "fixture-provider", model: "fixture-model" },
+    providerThreadId: null,
+    userMessageId: `user:${id}`,
+    rootNodeId: null,
+    activeAttemptId: null,
+    requestedAt: at,
+    startedAt: at,
+    completedAt: status === "completed" ? at : null,
+    checkpointId: null,
+    contextHandoffId: null,
+    ...overrides,
+  };
+}
+export function nativeProjection(overrides: Partial<ChatProjection> = {}): ChatProjection {
+  return {
+    thread: nativeThread("thread"),
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: [],
+    checkpointScopes: [],
+    checkpoints: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: [],
+    updatedAt: at,
+    ...overrides,
+  };
+}
