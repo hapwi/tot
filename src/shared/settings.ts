@@ -1,3 +1,4 @@
+import type { InstalledHapstackBundle, HapstackUpdate } from "./hapstack.ts";
 import type { PairedDevice } from "./pairing.ts";
 import type { DeveloperBrief, NativeMcpReceipt } from "./worker-mcp.ts";
 import type { WorkAreaRecord } from "./work-area.ts";
@@ -413,6 +414,9 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  "hapstack-active": InstalledHapstackBundle;
+  "hapstack-previous": InstalledHapstackBundle;
+  "hapstack-update": HapstackUpdate;
   "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean })[];
   [key: `resume-run:${string}`]: {
     environmentId?: string;

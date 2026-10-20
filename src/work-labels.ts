@@ -1,5 +1,5 @@
 // Human wording for project work in chat. Exact ids and provenance stay in the records.
-export const plain = (value: string) =>
+export const plain = (value: unknown) =>
   String(value ?? "")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
