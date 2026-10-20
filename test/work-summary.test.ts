@@ -236,6 +236,21 @@ test("a task lists every chat run that spoke about it, including steering, contr
     runId: "run-control",
     assignmentWorkId: "fix",
   });
+  store.put("work", {
+    id: "control-9",
+    project_id: "tot",
+    coordinator_id: "tot-t3:chat",
+    request: "",
+    prompt: "",
+    status: "completed",
+    thread_id: "main",
+    run_id: "run-wake",
+    activity: "[]",
+    created_at: "2026-10-20T04:30:00Z",
+    updated_at: "2026-10-20T04:30:00Z",
+  });
+  store.set("work-kind:control-9", "provider-control");
+  store.set("worker-control:control-9", { workId: "fix", threadId: "fix-thread", runId: "r1" });
   store.set("worker-report:fix-report", {
     key: "fix-report",
     event: { workId: "fix", update: {} },
@@ -256,7 +271,7 @@ test("a task lists every chat run that spoke about it, including steering, contr
   ]);
   assert.deepEqual(
     new Set(task(store, "fix").chatRuns),
-    new Set(["run-fix", "run-fix-steer", "run-control", "run-report", "run-start"]),
+    new Set(["run-fix", "run-fix-steer", "run-control", "run-wake", "run-report", "run-start"]),
   );
   assert.deepEqual(task(store, "login").chatRuns, ["run-login"]);
 });

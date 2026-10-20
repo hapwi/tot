@@ -286,6 +286,12 @@ export function workSummary(
     speaks(row.workId, row.runId);
   for (const row of store.db
     .prepare(
+      "SELECT json_extract(control.value,'$.workId') AS workId, work.run_id AS runId FROM settings control JOIN work ON control.key = 'worker-control:' || work.id WHERE control.key GLOB 'worker-control:*'",
+    )
+    .all())
+    speaks(row.workId, row.runId);
+  for (const row of store.db
+    .prepare(
       "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.status') IS NOT NULL",
     )
     .all()) {
