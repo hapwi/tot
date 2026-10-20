@@ -6,7 +6,7 @@ import { useAgentsSummary, useDiscoveryProjects } from "@/state/selectors";
 import { WorkSummary, useWorkSummary } from "@/components/work-summary";
 import { LocalNavigationContext } from "@/components/workbench/local-navigation";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { canUseNativeClient, machineRequest } from "@/lib/machines";
+import { machineRequest } from "@/lib/machines";
 import { useStoreSelector } from "@/state/selectors";
 import { usePreferences } from "@/components/preferences";
 import { Button } from "@/components/ui/button";
@@ -47,8 +47,6 @@ async function nativePost(path: string, input: object, signal?: AbortSignal) {
   if (!response.ok) throw new Error(result.error ?? "Tot Code could not connect this window.");
   return result;
 }
-
-export const canEmbedNativeChat = canUseNativeClient;
 
 /** T3's actual application owns the chat; Tot sends only its verified result-card data. */
 export function NativeConversation() {

@@ -37,7 +37,7 @@ const finished = taskFinished;
 export const useWorkSummary = () =>
   useStoreSelector((state) => state.meta?.workSummary?.items ?? NO_ITEMS);
 
-export const stateTone: Record<WorkSummaryState, string> = {
+const stateTone: Record<WorkSummaryState, string> = {
   "needs-input": "text-(--tot-waiting)",
   blocked: "text-(--tot-waiting)",
   "budget-wait": "text-(--tot-waiting)",

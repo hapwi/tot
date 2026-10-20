@@ -1,3 +1,4 @@
+import { isShippedRelease } from "@/lib/release";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -19,15 +20,6 @@ const shippedTime = (value: string) =>
   });
 const repositoryLabel = (url: string) => url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
 const versionLabel = (version: string) => (/^v\d/i.test(version) ? version : `v${version}`);
-
-/** Only a durable backend receipt reaches here; planned, pending or failed releases are never presented as shipped. */
-export function isShippedRelease(release: ReleaseEvent) {
-  return (
-    release.status === "shipped" &&
-    Number.isFinite(Date.parse(release.shippedAt)) &&
-    Boolean(release.version && release.commit)
-  );
-}
 
 function ReleaseLink({
   href,

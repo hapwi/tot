@@ -3,7 +3,7 @@ import { ArrowLeft, ChevronRight, File, Folder, ExternalLink, RefreshCw } from "
 import { cn } from "@/lib/utils";
 import type { ChangeTarget, FileSurface } from "@/lib/workbench";
 import { CHECKOUT } from "@/lib/workbench";
-import { workspaceQuery } from "./workspace-target";
+import { workspaceQuery } from "@/lib/workbench";
 import { SurfaceHeader } from "./surface-header";
 import type { Project } from "@/lib/api";
 import type { ProjectEntry, ProjectFile, ProjectFiles } from "@/lib/workbench-bridge";
@@ -11,7 +11,6 @@ import { ResourceImage } from "@/hooks/use-resource-url";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
 import {
-  formatBytes,
   LoadError,
   Loading,
   Notice,
@@ -20,6 +19,18 @@ import {
   SourceView,
   useWorkbenchJson,
 } from "./code-view";
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
 
 const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60";

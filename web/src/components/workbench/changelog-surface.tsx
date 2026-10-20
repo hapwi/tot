@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/select";
 import { SurfaceHeader } from "./surface-header";
 import { SurfaceState } from "./surface-state";
-import { workspaceQuery } from "./workspace-target";
+import { workspaceQuery } from "@/lib/workbench";
 import { useSurfaceActive } from "./surface-active";
 
 type Changelog = Extract<Surface, { kind: "changelog" }>;

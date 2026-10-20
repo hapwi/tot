@@ -16,18 +16,6 @@ import { SurfaceState } from "./surface-state";
 const CodePreview = lazy(() => import("./code-preview"));
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
-export function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB"];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
-}
-
 /** Fetches JSON, ignoring any response that is not for the latest url. */
 export function useWorkbenchJson<T>(url: string | null) {
   const [reloads, setReloads] = useState(0);

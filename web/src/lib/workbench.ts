@@ -8,6 +8,11 @@ export type ProjectView = "files" | "changes" | "notes";
  * root. `thread` is a T3 worker's worktree, resolved by the service; the client never sends a path.
  */
 export type ChangeTarget = { kind: "checkout" } | { kind: "thread"; threadId: string };
+export const targetId = (target: ChangeTarget) =>
+  target.kind === "checkout" ? "checkout" : `thread:${target.threadId}`;
+export const workspaceQuery = (projectId: string, target: ChangeTarget) =>
+  new URLSearchParams({ projectId, target: targetId(target) }).toString();
+
 export type ChangeScope = "branch" | "working-tree";
 
 export type Surface =

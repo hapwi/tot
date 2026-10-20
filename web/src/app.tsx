@@ -3,8 +3,8 @@ import { useWorkSummary } from "@/components/work-summary";
 import { NativeWorkAreaContext } from "@/components/workbench/native-work-area";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
-import { NativeConversation, canEmbedNativeChat } from "@/components/native-conversation";
-import { machineStorageKey } from "@/lib/machines";
+import { NativeConversation } from "@/components/native-conversation";
+import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
   useCallback,
   useEffect,
@@ -153,7 +153,7 @@ function Shell() {
   const nativeChat =
     useStoreSelector((state) =>
       Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId),
-    ) && canEmbedNativeChat();
+    ) && canUseNativeClient();
   useVisualViewport();
   const { prefs } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");

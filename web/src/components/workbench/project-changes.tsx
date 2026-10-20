@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { ArrowLeft, GitBranch, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChangeTarget, ChangeScope } from "@/lib/workbench";
-import { workspaceQuery } from "./workspace-target";
+import { workspaceQuery } from "@/lib/workbench";
 import { Segmented } from "./segmented";
 import type { Project } from "@/lib/api";
 import type { ProjectChanges } from "@/lib/workbench-bridge";

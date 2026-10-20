@@ -1,3 +1,4 @@
+import { isShippedRelease } from "@/lib/release";
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { ChevronDownIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
 
@@ -27,7 +28,7 @@ import { AgentElapsed } from "@/components/agent-task";
 import { Markdown } from "@/components/markdown";
 import { ProviderIcon } from "@/components/provider-icon";
 import { PullRequestCard } from "@/components/pull-request-card";
-import { isShippedRelease, ReleaseCard } from "@/components/release-card";
+import { ReleaseCard } from "@/components/release-card";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { isExecuting, needsWorkVerification } from "../../../../src/work-execution";

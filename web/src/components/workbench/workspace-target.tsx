@@ -8,14 +8,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { ChangeTarget } from "@/lib/workbench";
+import { targetId, type ChangeTarget } from "@/lib/workbench";
 import type { WorkspaceTarget } from "@/lib/workbench-bridge";
 import { LoadError, useWorkbenchJson } from "./code-view";
-
-export const targetId = (target: ChangeTarget) =>
-  target.kind === "checkout" ? "checkout" : `thread:${target.threadId}`;
-export const workspaceQuery = (projectId: string, target: ChangeTarget) =>
-  new URLSearchParams({ projectId, target: targetId(target) }).toString();
 
 /** Paths are resolved by the service from a supported T3 thread and the Git inventory. */
 export function WorkspacePicker({
