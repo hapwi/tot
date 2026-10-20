@@ -100,3 +100,44 @@ export function nativeProviderThread(
     ...overrides,
   };
 }
+
+export function nativeMessage(
+  id: string,
+  overrides: Partial<ChatProjection["messages"][number]> = {},
+): ChatProjection["messages"][number] {
+  return {
+    id,
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    role: "user",
+    text: "Fixture input",
+    attachments: [],
+    streaming: false,
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: at,
+    updatedAt: at,
+    ...overrides,
+  };
+}
+export function nativeAttempt(
+  id: string,
+  runId: string,
+  overrides: Partial<ChatProjection["attempts"][number]> = {},
+): ChatProjection["attempts"][number] {
+  return {
+    id,
+    runId,
+    attemptOrdinal: 1,
+    rootNodeId: "root",
+    providerInstanceId: "fixture-provider",
+    providerThreadId: "provider-thread",
+    providerTurnId: null,
+    reason: "initial",
+    status: "pending",
+    startedAt: null,
+    completedAt: null,
+    ...overrides,
+  };
+}
