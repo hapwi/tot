@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Persist focused task ownership and one-off follow-through across restarts, reuse related owners, isolate concurrent writers, distinguish budget waits from manual holds, and show blockers alongside live activity. Keep routine delivery separate from combined test builds and verified releases.
+- Keep routine worker reports focused on status and results. Open workers from Agents in the existing in-app work area instead of an external-looking chat footer.
 - Deliver generated assistant images as owned inline attachments in the public conversation, with persisted metadata and native signed image previews. Keep ordinary download links as links.
 - Keep stash inside the composer without a reserved empty banner, and attach Tasks even while a background window is not painting.
 
