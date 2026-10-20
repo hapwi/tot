@@ -210,8 +210,10 @@ async function start() {
   const watchService = () => {
     if (desktopWindow.isDestroyed()) return;
     monitor = setTimeout(async () => {
+      // A busy service is still this window's service, and the page reconnects on its own. Only a
+      // stopped or replaced service reloads the window; a slow probe used to reload the whole app.
       try {
-        if (await service.probe() === 'ready') { watchService(); return; }
+        if (await service.probe(5000) !== 'absent') { watchService(); return; }
       } catch {}
       void loadService();
     }, 5000);

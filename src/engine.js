@@ -793,7 +793,9 @@ ${request}`;
   recover() {
     if (this.stopped) return;
     this.provider?.recover();
-    for (const w of this.store.all('work', '1 ORDER BY created_at,rowid')) if (active.has(w.status) || (terminal.has(w.status) && !w.result)) this.watch(w.id);
+    // The provider recovered all of its own work just above; watching each of those rows would rerun
+    // that full recovery once per row and stall the service for seconds on every tick.
+    for (const w of this.store.all('work', '1 ORDER BY created_at,rowid')) if ((active.has(w.status) || (terminal.has(w.status) && !w.result)) && !this.provider?.owns(w)) this.watch(w.id);
     for (const message of this.store.all('messages', "role='user' AND work_id IS NOT NULL AND id != work_id ORDER BY created_at,rowid")) {
       const guidance = this.store.get(`guidance:${message.id}`);
       if (guidance && !guidance.sent && !this.store.get(`stop:${message.work_id}`)) void this.deliverGuidance(message.work_id).catch(() => {});

@@ -42,6 +42,7 @@ import { projectIcon } from './project-icons.js';
 import { readMemory, exportPersonalMemory } from './memory.js';
 import { syncPullRequests } from './pull-requests.js';
 import { NativeWebClient, isNativeRequest } from './chat/web-client.js';
+import { nativeAssetPath } from './native-assets.js';
 import { stopAgent, resumeAgent } from './job-control.js';
 import { uploadPhoto, photoBytes, photoView, discardPhoto } from './photos.js';
 import { MAX_PHOTO_BYTES } from './photo-limits.ts';
@@ -102,7 +103,7 @@ const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL('../dist/', import.meta.url));
 const nativeWebDir = fileURLToPath(new URL('../out/tot-native-web/', import.meta.url));
-store.set('chat-native-client-ready', existsSync(join(nativeWebDir, 'index.html')));
+const nativePackagesDir = fileURLToPath(new URL('../out/tot-web-package/', import.meta.url));
 const fallbackDir = fileURLToPath(new URL('../public/', import.meta.url));
 const appleIconPaths = new Set(['/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/tot-icon.png', '/code/apple-touch-icon.png', '/code/apple-touch-icon-precomposed.png', '/code/tot-icon.png']);
 const pwaMetadataPaths = new Set(['/', '/code', '/code/', '/manifest.webmanifest', '/manifest-light.webmanifest', '/code/manifest.webmanifest']);
@@ -438,9 +439,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
       const directory = resolve(nativeWebDir);
       const name = url.pathname.slice('/code/'.length);
-      const path = resolve(directory, name || 'index.html');
-      if (!path.startsWith(directory + sep)) throw new Error('Invalid native client asset path.');
-      const file = existsSync(path) && extname(path) ? path : join(directory, 'index.html');
+      const file = nativeAssetPath(directory, nativePackagesDir, name);
+      if (!file) return json(res, 404, { error: 'Not found.' });
       res.setHeader('content-security-policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'");
       res.setHeader('content-type', { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }[extname(file)] ?? 'application/octet-stream');
       cacheClientAsset(res, file);
