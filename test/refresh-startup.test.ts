@@ -1,8 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createServer, get } from "node:http";
+import { createServer, get, type IncomingHttpHeaders } from "node:http";
 import { once } from "node:events";
 import { gunzipSync } from "node:zlib";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { ProviderCoordinator } from "../src/provider/coordinator.ts";
+import { Coordinators } from "../src/chat/coordinators.ts";
+import { Connections } from "../src/connections.ts";
+import { PendingInputConnections } from "../src/pending-input.ts";
+import { Pairing } from "../src/pairing.ts";
+import { Engine } from "../src/engine.ts";
+import { HapstackUpdates } from "../src/hapstack-updates.ts";
+import { WorkerStream } from "../src/provider/worker-stream.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { sendResponse } from "../src/http-response.ts";
 import { StateProjector, nativeStateView } from "../src/state-feed.ts";
 
@@ -38,6 +49,7 @@ test("native shell state keeps assignments, pending input and card anchors witho
   assert.equal(compact.messages, source.messages);
   assert.equal(compact.pendingInputs, source.pendingInputs);
   assert.equal(compact.preferences, source.preferences);
+  assert.ok(compact.coordinator);
   assert.equal(compact.coordinator.session, source.coordinator.session);
   assert.equal(compact.coordinator.composerCatalog, source.coordinator.composerCatalog);
   assert.equal(compact.coordinator.catalog, null);
@@ -66,31 +78,35 @@ test("large JSON and client assets use negotiated gzip while status, security he
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
   const read = (encoding: string) =>
-    new Promise((resolve, reject) => {
-      const request = get(
-        {
-          host: "127.0.0.1",
-          port: server.address().port,
-          path: "/",
-          agent: false,
-          headers: { "accept-encoding": encoding },
-        },
-        (response) => {
-          const chunks = [];
-          response.on("data", (chunk) => chunks.push(chunk));
-          response.on("end", () =>
-            resolve({
-              headers: response.headers,
-              status: response.statusCode,
-              bytes: Buffer.concat(chunks),
-            }),
-          );
-        },
-      );
-      request.on("error", reject);
-    });
+    new Promise<{ headers: IncomingHttpHeaders; status: number | undefined; bytes: Buffer }>(
+      (resolve, reject) => {
+        const request = get(
+          {
+            host: "127.0.0.1",
+            port: address.port,
+            path: "/",
+            agent: false,
+            headers: { "accept-encoding": encoding },
+          },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on("data", (chunk: Buffer) => chunks.push(chunk));
+            response.on("end", () =>
+              resolve({
+                headers: response.headers,
+                status: response.statusCode,
+                bytes: Buffer.concat(chunks),
+              }),
+            );
+          },
+        );
+        request.on("error", reject);
+      },
+    );
   const compressed = await read("gzip, deflate, br");
   assert.equal(compressed.status, 200);
   assert.equal(compressed.headers["content-encoding"], "gzip");
@@ -104,57 +120,99 @@ test("large JSON and client assets use negotiated gzip while status, security he
   assert.equal(identity.bytes.toString(), body);
 });
 
-test("native startup reads only saved preferences and session identity before worker history is loaded", () => {
-  const reads = [];
-  const settings = {
-    "chat-selection": {
-      providerId: "configured",
-      modelId: "saved",
-      options: { reasoning: "high" },
-    },
-    preferences: { hapstack: true, nickname: "Tot" },
-  };
-  const store = {
-    get(key: string | number) {
-      reads.push(key);
-      return settings[key] ?? null;
-    },
-    all() {
-      assert.fail("startup must not read history or assignments");
-    },
-  };
+test("native startup reads only saved preferences and session identity before worker history is loaded", (t) => {
+  const { store, worker, coordinator: chat, directory } = coordinatorFixture(t, T3ChatCoordinator);
+  const native = new ProviderCoordinator(
+    store,
+    worker,
+    directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
+  t.after(() => native.close());
+  const connections = new Connections(store);
+  const pairing = new Pairing(store, {
+    endpoint: "http://127.0.0.1:4317",
+    localOrigins: new Set(),
+  });
+  store.set("chat-selection", {
+    providerId: "configured",
+    providerTitle: "Configured",
+    modelId: "saved",
+    modelTitle: "Saved",
+    options: { reasoning: "high" },
+  });
+  store.set("preferences", { hapstack: true, nickname: "Tot" });
+  store.set("connection", {
+    endpoint: "http://worker",
+    environmentId: "regular-t3",
+    scope: "read",
+    token: "never expose",
+    credentialId: "fixture",
+    expiresAt: Date.now() + 60000,
+  });
   const projector = new StateProjector({
     store,
-    pairing: { instanceId: "tot" },
+    t3: worker,
+    engine: new Engine(store, worker),
+    pendingInputs: new PendingInputConnections(store, connections, () => {}),
+    pairing,
+    hapstack: new HapstackUpdates(store, directory),
     serviceVersion: "0.4.0",
-    serviceIdentity: { sourceCommit: "fixture" },
-    t3: {
-      connection: () => ({
-        endpoint: "http://worker",
-        environmentId: "regular-t3",
-        scope: ["read"],
-        credential: "never expose",
-      }),
-    },
+    serviceIdentity: { sourceCommit: "fixture", sourceDirty: false, sourceDigest: "fixture" },
+    dataDir: directory,
+    provider: new Coordinators(store, native, chat),
+    workerStream: new WorkerStream(store, worker, chat, () => {}),
+    local: [],
+    t3PublicEndpoint: null,
+    agents: () => ({
+      agents: [],
+      paused: [],
+      errors: [],
+      checkedAt: "",
+      projectActivity: { environmentId: null, latestByProject: {} },
+    }),
   });
-  const shell = projector.nativeBootstrap({
+  const reads: string[] = [];
+  const get = store.get.bind(store);
+  t.mock.method(store, "get", (key: string, fallback: unknown = null) => {
+    reads.push(key);
+    return get(key, fallback);
+  });
+  t.mock.method(store, "all", () => assert.fail("startup must not read history or assignments"));
+  const session: ChatProviderSession & { token: string } = {
     id: "persistent",
+    backend: "tot-t3",
     epoch: "same",
     environmentId: "tot-t3",
     threadId: "main",
+    projectId: "project",
     state: "idle",
     activeRunId: null,
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+    selection: {
+      providerId: "configured",
+      providerTitle: "Configured",
+      modelId: "saved",
+      modelTitle: "Saved",
+    },
     token: "never expose",
-  });
+  };
+  const shell = projector.nativeBootstrap(session);
   assert.equal(shell.harnessPending, true);
   assert.equal(shell.coordinator.session.threadId, "main");
   assert.equal(shell.coordinator.session.epoch, "same");
-  assert.equal(shell.coordinator.selection.options.reasoning, "high");
+  assert.ok(shell.coordinator.selection);
+  assert.equal(shell.coordinator.selection.options?.reasoning, "high");
   assert.equal(shell.preferences.hapstack, true);
+  assert.ok(shell.connection);
   assert.equal(shell.connection.environmentId, "regular-t3");
   assert.equal(shell.discovery, null);
   assert.ok(
-    reads.every((key) => ["chat-selection", "preferences", "chat-connection-error"].includes(key)),
+    reads.every((key) =>
+      ["connection", "chat-selection", "preferences", "chat-connection-error"].includes(key),
+    ),
   );
   assert.ok(!JSON.stringify(shell).includes("never expose"));
 });

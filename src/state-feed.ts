@@ -58,6 +58,22 @@ import type { WorkerStream } from "./provider/worker-stream.ts";
 
 export const MESSAGE_WINDOW = 150;
 
+type CompactCoordinator<C> = C extends object
+  ? Omit<C, "catalog" | "handoff"> & { catalog: null; handoff: null }
+  : C;
+type CompactWork<W> = W extends (infer Row)[]
+  ? Row[]
+  : W extends { upsert?: (infer Row)[] }
+    ? Omit<W, "upsert" | "remove"> & { upsert: Row[]; remove: string[] }
+    : W;
+type NativeStateView<T> = {
+  [K in keyof T]: K extends "coordinator"
+    ? CompactCoordinator<T[K]>
+    : K extends "work"
+      ? CompactWork<T[K]>
+      : T[K];
+};
+
 /** The embedded T3 client already owns chat activity and provider setup, including its history. */
 export function nativeStateView<
   T extends {
@@ -68,10 +84,11 @@ export function nativeStateView<
     coordinator?: object | null;
   },
 >(value: T) {
+  const { coordinator, ...shell } = value;
   const work = value.work;
   const upsert = work && !Array.isArray(work) ? (work.upsert ?? []) : [];
   return {
-    ...value,
+    ...shell,
     ...(work
       ? {
           work: Array.isArray(work)
@@ -88,10 +105,12 @@ export function nativeStateView<
               },
         }
       : {}),
-    ...(value.coordinator
-      ? { coordinator: { ...value.coordinator, catalog: null, handoff: null } }
+    ...("coordinator" in value
+      ? {
+          coordinator: coordinator ? { ...coordinator, catalog: null, handoff: null } : coordinator,
+        }
       : {}),
-  };
+  } as NativeStateView<T>;
 }
 const fields: Record<string, string[]> = {
   messages: ["messages", "history"],
@@ -174,7 +193,7 @@ export class StateProjector {
     const connection = this.t3.connection(),
       selection = this.store.get("chat-selection");
     return {
-      ...this.read(["preferences"]),
+      preferences: this.preferences(),
       instanceId: this.pairing.instanceId,
       service: { version: this.serviceVersion, ...this.serviceIdentity },
       connection: connection
@@ -204,6 +223,21 @@ export class StateProjector {
         },
         error: this.store.get("chat-connection-error"),
       },
+    };
+  }
+  preferences(store: Pick<Store, "get"> = reader(this.store)) {
+    return {
+      theme: "system",
+      customInstructions: "",
+      detailedReplies: false,
+      progressUpdates: true,
+      favoriteModels: [],
+      hapstack: true,
+      appearance: "orbit",
+      color: "blue",
+      motion: true,
+      ...store.get("preferences"),
+      nickname: botName(store),
     };
   }
   message(row: MessageRow & { streaming?: boolean }, store: ReadStore) {
@@ -376,20 +410,7 @@ export class StateProjector {
       if (topic === "releases")
         result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
       if (topic === "knowledge") result.knowledge = store.all("knowledge");
-      if (topic === "preferences")
-        result.preferences = {
-          theme: "system",
-          customInstructions: "",
-          detailedReplies: false,
-          progressUpdates: true,
-          favoriteModels: [],
-          hapstack: true,
-          appearance: "orbit",
-          color: "blue",
-          motion: true,
-          ...store.get("preferences"),
-          nickname: botName(store),
-        };
+      if (topic === "preferences") result.preferences = this.preferences(store);
       if (topic === "discovery")
         result.discovery = this.t3.roles?.discovery() ?? store.get("discovery");
       if (topic === "hapstack") result.hapstack = this.hapstack.view();
