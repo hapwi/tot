@@ -587,11 +587,10 @@ export const defaultPreferences: Preferences = {
 
 /** A failed request. `status` lets callers tell a missing route (404) or an expired cursor (410) from a real failure. */
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number;
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 

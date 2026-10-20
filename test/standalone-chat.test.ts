@@ -1,15 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import { runtimeSource } from "../src/runtime-source.ts";
+import type { CoordinatorStatus } from "../web/src/lib/api.ts";
+import type { NativeProviderSession } from "../src/shared/settings.ts";
 import { Store } from "../src/store.ts";
 import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { uploadPhoto, pendingPhotos, discardPhoto, photoBytes } from "../src/photos.ts";
 import { replyReference } from "../src/replies.ts";
 
-// Load the existing frontend TS modules using Node, including its API parameter property.
+// Resolve the frontend aliases and load emitted JavaScript in Node.
 const hook = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith("/lib/setup-stage.ts") && specifier === "@/lib/api")
@@ -20,45 +24,56 @@ const hook = registerHooks({
   },
   load(url, context, next) {
     const result = next(url, context);
-    return url.endsWith("/lib/api.ts")
-      ? {
-          ...result,
-          format: "module",
-          source: stripTypeScriptTypes(result.source.toString(), { mode: "transform" }),
-        }
-      : result;
+    if (!url.endsWith("/lib/api.ts")) return result;
+    assert.ok(result.source != null);
+    return { ...result, format: "module", source: runtimeSource(result.source.toString()) };
   },
 });
 const { setupStage } = await import("../web/src/lib/setup-stage.ts");
 hook.deregister();
 
-const disconnected = {
-  connection: () => null,
-  catalog: () => null,
-  call: () => {
-    throw new Error("T3 must not be called for standalone chat");
-  },
-};
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-standalone-"));
-  const store = new Store(dir);
+  const store = new Store(dir),
+    disconnected = new T3(store);
+  t.mock.method(disconnected, "call", async () => {
+    throw new Error("T3 must not be called for standalone chat");
+  });
   t.after(() => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { store, dir };
+  return { store, dir, disconnected };
 }
 
 test("a configured Tot session opens chat without T3 authorization or discovery", () => {
+  const coordinator: CoordinatorStatus = {
+    backend: "tot-provider",
+    config: null,
+    catalog: null,
+    handoff: null,
+    pending: [],
+    workerStream: { authenticated: false, state: { phase: "disconnected" } },
+    selection: {
+      profileId: "fixture",
+      modelId: "saved-model",
+      effort: "high",
+      serviceTier: "auto",
+      runtimeMode: "approval-required",
+    },
+    session: {
+      id: "session",
+      epoch: "fixture",
+      state: "idle",
+      instructionHash: "fixture",
+      nativeThreadId: "native-thread",
+    },
+  };
   const state = {
     connection: null,
     discovery: null,
     selection: null,
-    coordinator: {
-      backend: "tot-provider",
-      selection: { modelId: "saved-model" },
-      session: { nativeThreadId: "native-thread" },
-    },
+    coordinator,
   };
   assert.equal(setupStage(state), "ready");
   assert.equal(
@@ -69,7 +84,7 @@ test("a configured Tot session opens chat without T3 authorization or discovery"
 });
 
 test("local attachments upload, validate ownership and discard without T3", async (t) => {
-  const { store, dir } = fixture(t);
+  const { store, dir, disconnected } = fixture(t);
   const photo = await uploadPhoto(
     disconnected,
     store,
@@ -89,16 +104,25 @@ test("local attachments upload, validate ownership and discard without T3", asyn
 });
 
 test("standalone messages, saved replies and activity retain their native session ownership", async (t) => {
-  const { store, dir } = fixture(t);
+  const { store, dir, disconnected } = fixture(t);
   store.set("coordinator-backend", "tot-provider");
   store.set("provider-current-session", "tot-session");
   store.set("provider-session:tot-session", {
     id: "tot-session",
+    backend: "tot-provider",
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
     epoch: "epoch",
     nativeThreadId: "native-thread",
     state: "idle",
-    selection: { modelId: "saved-model" },
-  });
+    selection: {
+      profileId: "fixture",
+      modelId: "saved-model",
+      serviceTier: "auto",
+      runtimeMode: "approval-required",
+      selectionHash: "fixture",
+    },
+  } satisfies NativeProviderSession);
   const provider = new ProviderCoordinator(
     store,
     disconnected,
@@ -106,6 +130,7 @@ test("standalone messages, saved replies and activity retain their native sessio
     "http://127.0.0.1:4317",
     () => {},
   );
+  t.after(() => provider.close());
   provider.closed = true; // Inspect submission without launching a real model turn.
   const work = await provider.submit("Hello Tot", "standalone-request-001");
   const messageId = "native-answer";
@@ -119,7 +144,9 @@ test("standalone messages, saved replies and activity retain their native sessio
   });
   store.set(`message-source:${messageId}`, { backend: "tot-provider", sessionId: "tot-session" });
   store.set(`work-worker-environment:${work.id}`, "previous-t3-environment");
-  assert.equal(replyReference(store, disconnected, null, messageId).excerpt, "Hello");
+  const reference = replyReference(store, disconnected, null, messageId);
+  assert.ok(reference?.kind === "message");
+  assert.equal(reference.excerpt, "Hello");
   const photo = await uploadPhoto(
     disconnected,
     store,
@@ -135,7 +162,7 @@ test("standalone messages, saved replies and activity retain their native sessio
     [photo.id],
     messageId,
   );
-  assert.equal(store.get(`photo:${photo.id}`).claimed, reply.id);
+  assert.equal(store.get(`photo:${photo.id}`)?.claimed, reply.id);
   assert.equal(provider.activity(work.id).items.length, 0);
   store.set(`message-source:${messageId}`, { backend: "tot-provider", sessionId: "wrong-session" });
   assert.throws(
