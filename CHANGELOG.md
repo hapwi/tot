@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.4.0-alpha.8)
 
 - Upgrade the exact Tot-managed Linux service entry to the TypeScript runtime with a private backup, preserving custom units and the running service.
 
