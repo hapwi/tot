@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store.js';
+import { TaskLifecycle, taskLifecycle } from '../src/task-lifecycle.js';
+import { workSummary } from '../src/work-summary.js';
+import { ensureGoal } from '../src/goal-progress.js';
+import { syncPullRequests } from '../src/pull-requests.js';
+import { recordReleaseCoverage } from '../src/release-coverage.js';
+import { selectShipmentTarget } from '../src/task-target.js';
+
+function fixture(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'tot-lifecycle-')), store = new Store(directory), calls = [], pages = new Map();
+  const at = new Date().toISOString();
+  const t3 = { connection: () => ({ environmentId: 'regular' }), async call(name, args) {
+    calls.push({ name, ...args });
+    const page = pages.get(args.threadId);
+    if (name === 't3_pending_request_list') return { requestIds: [] };
+    if (name === 't3_queue_list') return { items: [], nextCursor: null };
+    if (name === 'list_thread_pull_requests') return { pullRequests: [{ host: 'github.com', repository: 'owner/repo', number: 1, url: 'https://github.com/owner/repo/pull/1', state: 'merged' }] };
+    return structuredClone(page);
+  } };
+  store.set('connection', t3.connection());
+  store.set('discovery', { projects: [{ id: 'tot', title: 'Tot' }, { id: 'other', title: 'Other' }] });
+  function accepted(id, status = 'completed', projectId = 'tot') {
+    const runStatus = status === 'blocked' ? 'completed' : status;
+    store.put('work', { id, project_id: '__workspace__', coordinator_id: 'chat', request: id, prompt: '', status, thread_id: 'chat', run_id: 'chat-run', activity: '[]', created_at: at, updated_at: at });
+    store.set(`work-source:${id}`, { backend: 'tot-t3' });
+    store.set(`work-worker-environment:${id}`, 'regular');
+    store.set(`workers:${id}`, [{ threadId: id, runId: `run-${id}`, projectId, environmentId: 'regular', status: runStatus, title: id }]);
+    store.set(`provider-outcome:${id}`, { status, evidence: `Assessed ${id}`, assessedAt: at });
+    pages.set(id, { thread: { threadId: id, projectId, latestRunId: `run-${id}`, activeRunId: null, pendingRequestCount: 0 }, recentRuns: [{ runId: `run-${id}`, status: runStatus }], items: [{ itemId: `item-${id}`, runId: `run-${id}`, sourceThreadId: id, createdBy: 'agent', type: 'assistant_message', visibility: 'local', text: `Exact ${id} result`, textTruncated: false, nextTextOffset: null }] });
+  }
+  const service = new TaskLifecycle(store, t3);
+  t.after(() => { service.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const command = (id, extra = {}) => ({ requestId: id, action: 'complete', workId: id, reason: 'Verified delivery of this scoped task, without device acceptance.', results: [{ threadId: id, runId: `run-${id}`, itemId: `item-${id}` }], ...extra });
+  const summary = () => workSummary(store).items;
+  const release = id => {
+    store.set('release-events', [{ id: 'release', workId: id, projectId: 'tot', status: 'shipped', version: '0.4.0-alpha.6' }]);
+    store.set('release-source:release', { environmentId: 'regular', threadId: id, runId: `run-${id}`, verification: 'github_default_branch_and_package_version' });
+  };
+  return { store, directory, service, t3, calls, pages, accepted, command, summary, release };
+}
+
+test('shipment closes assessed scope by default and survives restart without a duplicate receipt', t => {
+  const f = fixture(t); f.accepted('ship'); f.release('ship'); f.service.refresh();
+  assert.equal(taskLifecycle(f.store, 'ship').status, 'shipped');
+  const before = f.store.get('task-lifecycle:ship'); f.service.refresh();
+  assert.deepEqual(f.store.get('task-lifecycle:ship'), before);
+  const reopened = new Store(f.directory); t.after(() => reopened.close());
+  new TaskLifecycle(reopened, f.t3).refresh();
+  assert.deepEqual(reopened.get('task-lifecycle:ship'), before);
+  assert.equal(f.summary().find(item => item.id === 'ship').state, 'shipped');
+});
+
+test('partial shipment never closes cleanup and one canonical owner retains it across restart', async t => {
+  const f = fixture(t); f.accepted('ship'); f.accepted('cleanup', 'blocked'); f.release('ship');
+  f.store.set('shipment-cleanup:release', { required: true, status: 'blocked', reason: 'Scoped managed removal is unavailable.', nextAction: 'Keep exact worktrees until supported removal.' });
+  f.service.refresh(); assert.equal(taskLifecycle(f.store, 'ship'), null);
+  assert.equal(f.summary().find(item => item.id === 'ship').state, 'blocked');
+  await f.service.command(f.command('cleanup', { action: 'assign-cleanup', releaseIds: ['release'] }));
+  f.service.refresh();
+  assert.equal(f.summary().find(item => item.id === 'ship').state, 'shipped');
+  assert.equal(f.summary().find(item => item.id === 'cleanup').reason, 'Scoped managed removal is unavailable.');
+  await assert.rejects(f.service.command(f.command('cleanup', { requestId: 'close-cleanup' })), /required terminal result|assessment or remaining scope/);
+  assert.equal(f.store.get('shipment-cleanup:release').status, 'blocked');
+});
+
+test('deferred Claude outranks failed history and a verified native hold restores project metadata', async t => {
+  const f = fixture(t); f.accepted('claude', 'failed'); f.accepted('native');
+  f.store.set('ordered-work', { version: 7, items: [{ id: 'claude-remains', gate: 'deferred', workId: 'claude' }, { id: 'mac', gate: 'deferred', workId: null, revision: 1 }] });
+  await f.service.command(f.command('native', { action: 'bind-hold', planItemId: 'mac', planVersion: 7 }));
+  assert.deepEqual(f.summary().filter(item => ['claude', 'native'].includes(item.id)).map(item => [item.id, item.state, item.project]), [['claude', 'held', 'Tot'], ['native', 'held', 'Tot']]);
+  assert.equal(f.store.get('provider-outcome:claude').status, 'failed');
+  assert.equal(f.store.get('ordered-work').items[1].gate, 'deferred');
+  await assert.rejects(f.service.command(f.command('native', { requestId: 'close-native' })), /Explicit holds/);
+});
+
+test('installer delivery is done while a prepared or delivered local-review report retains user testing', async t => {
+  const f = fixture(t); f.accepted('install'); f.accepted('test');
+  f.store.set('worker-report:install', { event: { workId: 'install' }, status: 'local-review', phase: 'prepared' });
+  f.store.set('worker-report:test', { event: { workId: 'test' }, status: 'local-review', phase: 'delivered' });
+  await f.service.command(f.command('install')); f.service.refresh();
+  assert.equal(f.summary().find(item => item.id === 'install').state, 'done');
+  assert.equal(taskLifecycle(f.store, 'install').completion, 'delivery');
+  f.store.set('worker-report:install', { event: { workId: 'install' }, status: 'local-review', phase: 'delivered' });
+  assert.equal(f.summary().find(item => item.id === 'install').state, 'done', 'report acknowledgement must not reopen delivered installation');
+  assert.equal(f.summary().find(item => item.id === 'test').state, 'ready-to-test');
+  f.store.set('worker-report:test', { event: { workId: 'test' }, status: 'completed', phase: 'prepared' });
+  f.service.refresh(); assert.equal(f.summary().find(item => item.id === 'test').state, 'ready-to-test');
+  f.store.set('worker-report:test', { event: { workId: 'test' }, status: 'completed', phase: 'delivered' });
+  f.service.refresh(); assert.equal(f.summary().find(item => item.id === 'test').state, 'done');
+});
+
+test('superseded blockers retire durably without rewriting failures and retain canonical contribution links', async t => {
+  const f = fixture(t); f.accepted('old', 'failed'); f.accepted('owner', 'blocked');
+  const command = f.command('old', { action: 'supersede', successorWorkId: 'owner', transfers: [{ workId: 'owner', scope: 'Remaining exact cleanup obligation.' }] });
+  const first = await f.service.command(command), count = f.calls.length;
+  assert.deepEqual(await f.service.command(command), first); assert.equal(f.calls.length, count);
+  assert.equal(f.summary().some(item => item.id === 'old'), false);
+  assert.deepEqual(f.summary().find(item => item.id === 'owner').threads.map(thread => thread.threadId), ['owner', 'old']);
+  assert.equal(f.store.get('provider-outcome:old').status, 'failed');
+  await assert.rejects(f.service.command({ ...command, reason: 'Changed' }), /different content/);
+  f.store.set('workers:old', [{ ...f.store.get('workers:old')[0], runId: 'new', status: 'running' }]);
+  assert.equal(f.summary().find(item => item.id === 'old').state, 'working');
+});
+
+test('pending questions, changed native runs and unknown terminal items prevent retirement', async t => {
+  const f = fixture(t); f.accepted('task');
+  f.pages.get('task').thread.pendingRequestCount = 1;
+  await assert.rejects(f.service.command(f.command('task')), /active, changed, pending input/);
+  f.pages.get('task').thread.pendingRequestCount = 0; f.pages.get('task').thread.latestRunId = 'newer';
+  await assert.rejects(f.service.command(f.command('task')), /active, changed, pending input/);
+  f.pages.get('task').thread.latestRunId = 'run-task';
+  await assert.rejects(f.service.command(f.command('task', { results: [{ threadId: 'task', runId: 'run-task', itemId: 'invented' }] })), /complete exact/);
+  assert.equal(f.store.get('task-lifecycle:task'), null);
+});
+
+test('one accepted goal preserves workers and repeated PR associations across projects', async t => {
+  const f = fixture(t); f.accepted('task'); f.accepted('other', 'completed', 'other');
+  ensureGoal(f.store, 'task', 'tot', 'task', true);
+  ensureGoal(f.store, 'other', 'other', 'task', true);
+  assert.deepEqual(f.store.get('goal:task').projectIds, ['tot', 'other']);
+  for (const id of ['task', 'other']) await syncPullRequests(f.store, f.t3, f.store.all('work', 'id=?', id)[0], { readGithub: async () => ({ url: 'https://github.com/owner/repo/pull/1', state: 'MERGED' }) });
+  assert.deepEqual(f.store.get('pull-request-cards')[0].associations.map(link => [link.workId, link.threadId, link.projectId]), [['task', 'task', 'tot'], ['other', 'other', 'other']]);
+  const task = f.summary().find(item => item.id === 'task');
+  assert.deepEqual(task.projects.map(project => project.id), ['tot', 'other']);
+  assert.equal(task.pullRequests.length, 1); assert.equal(task.threads.length, 2);
+});
+
+test('resume authorization preserves the failed Claude owner and unrelated holds without dispatching', async t => {
+  const f = fixture(t); f.accepted('claude', 'failed');
+  f.store.set('ordered-work', { version: 8, items: [{ id: 'claude', gate: 'deferred', workId: 'claude' }, { id: 'iphone', gate: 'deferred' }, { id: 'readme', gate: 'deferred' }] });
+  const before = f.store.get('ordered-work');
+  f.service.readControls = async () => ({ thread: { id: 'claude', projectId: 'tot', providerInstanceId: 'claudeAgent' }, runs: [{ id: 'run-claude', status: 'failed', ordinal: 1 }], turnItems: [{ runId: 'run-claude', type: 'error', failure: { class: 'usage_limit', resetAt: '2026-10-20T10:00:00Z' } }] });
+  const receipt = await f.service.command(f.command('claude', { action: 'authorize-resume', threadId: 'claude', runId: 'run-claude', providerInstanceId: 'claudeAgent' }));
+  assert.deepEqual([receipt.armed, receipt.status, receipt.resetAt, receipt.providerInstanceId], [false, 'awaiting-native-control', '2026-10-20T10:00:00Z', 'claudeAgent']);
+  assert.deepEqual(f.store.get('ordered-work'), before);
+  assert.ok(f.calls.every(call => ['t3_thread_read', 't3_pending_request_list', 't3_queue_list'].includes(call.name)));
+});
+
+test('routine assessed delivery retires without a test queue while explicit device scope states what remains', t => {
+  const f = fixture(t); f.accepted('routine'); f.accepted('device');
+  f.store.set('provider-outcome:routine', { status: 'completed', runtimeAssessment: 2, completion: 'delivery', review: null });
+  f.store.set('provider-outcome:device', { status: 'completed', runtimeAssessment: 2, review: { kind: 'device', needs: 'Check keyboard reopening on the physical iPhone.' } });
+  f.service.refresh();
+  const routine = f.summary().find(item => item.id === 'routine'), device = f.summary().find(item => item.id === 'device');
+  assert.deepEqual([routine.state, routine.targetVersion, routine.versionState, routine.shippedVersion], ['done', null, 'Unreleased', null]);
+  assert.deepEqual([device.state, device.reason], ['ready-to-test', 'Check keyboard reopening on the physical iPhone.']);
+  assert.equal(f.store.get('provider-outcome:routine').completion, 'delivery');
+});
+
+test('exact contribution ancestry records release versions while a later run remains unshipped', async t => {
+  const f = fixture(t); f.accepted('ship'); f.accepted('contribution'); f.release('ship');
+  const release = { ...f.store.get('release-events')[0], repositoryUrl: 'https://github.com/owner/repo', commit: 'a'.repeat(40) }; f.store.set('release-events', [release]);
+  f.pages.get('contribution').items[0].text = 'Implemented commit bbbbbbbb with focused checks.';
+  f.pages.get('contribution').thread.pullRequests = [{ host: 'github.com', repository: 'owner/repo', number: 1, url: 'https://github.com/owner/repo/pull/1' }];
+  const input = { releaseId: 'release', workId: 'contribution', threadId: 'contribution', runId: 'run-contribution', itemId: 'item-contribution', commit: 'b'.repeat(40), reason: 'Exact contribution included in this release.' };
+  const readGithub = async path => path.includes('/pulls/') ? { html_url: 'https://github.com/owner/repo/pull/1', merged_at: '2026-10-20T00:00:00Z', merge_commit_sha: 'c'.repeat(40) } : { status: 'ahead', merge_base_commit: { sha: path.includes('b'.repeat(40)) ? 'b'.repeat(40) : 'c'.repeat(40) } };
+  await assert.rejects(recordReleaseCoverage(f.store, f.t3, input, { readGithub: async () => ({ status: 'diverged' }) }), /not covered/);
+  const coverage = await recordReleaseCoverage(f.store, f.t3, input, { readGithub });
+  assert.deepEqual([coverage.version, coverage.pullRequests[0].number], ['0.4.0-alpha.6', 1]);
+  f.service.refresh(); assert.equal(f.summary().find(item => item.id === 'contribution').shippedVersion, '0.4.0-alpha.6');
+  f.store.set('workers:contribution', [{ ...f.store.get('workers:contribution')[0], runId: 'new-run', status: 'running' }]);
+  const updated = f.summary().find(item => item.id === 'contribution');
+  assert.deepEqual([updated.state, updated.shippedVersion, updated.targetVersion], ['working', null, null]);
+  assert.equal(updated.releaseCoverage[0].version, '0.4.0-alpha.6');
+});
+
+test('recommended version selection requires an authorized shipment and never follows installed metadata', t => {
+  const f = fixture(t); f.accepted('ship');
+  assert.throws(() => selectShipmentTarget(f.store, 'ship', 'tot', '0.4.0-alpha.7', { id: 'user', request: 'Ship the tested scope' }, 'Inspected policy and remote version inventory.'), /already-authorized/);
+  f.store.set('ordered-work', { version: 1, items: [{ id: 'ship', workId: 'ship', gate: 'continue', completion: 'shipment' }] });
+  selectShipmentTarget(f.store, 'ship', 'tot', '0.4.0-alpha.7', { id: 'user', request: 'Ship the tested scope' }, 'Inspected policy and remote version inventory.');
+  assert.deepEqual([f.summary().find(item => item.id === 'ship').targetVersion, f.summary().find(item => item.id === 'ship').shippedVersion], ['0.4.0-alpha.7', null]);
+});

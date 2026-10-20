@@ -14,5 +14,9 @@ test('Tot Chat instructions with saved follow-through stay within the native ses
   const store = { get: (key, fallback = null) => settings[key] ?? fallback, all: () => [] };
   const { text } = providerInstructions(store);
   assert.match(text, /Ordered work v9/);
+  assert.match(text, /Routine completed delivery is done/);
+  assert.match(text, /Only authorized shipping performs final smoke checks/);
+  assert.match(text, /Keep unknown targets Unreleased/);
+  assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
   assert.ok(Buffer.byteLength(text) <= 12000, `${Buffer.byteLength(text)} bytes`);
 });

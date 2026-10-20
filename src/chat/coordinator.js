@@ -378,6 +378,9 @@ export class T3ChatCoordinator extends ProviderCoordinator {
     this.store.set(`chat-message-work:${session.id}:${message.id}`, work.id);
     this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
     this.store.set(`provider-input:${work.id}`, { backend: 'tot-t3', id: work.id, workId: work.id, sessionId: session.id, messageId: message.id, kind: 'user', delivery: steering ? 'steer' : 'start', phase: 'accepted', runId: message.runId, createdAt: work.created_at, nativeClient: true, observedAt: now() });
+    // The task the user attached in Tot's list; the same exact ids reached the provider as context.
+    const taskId = message.text.match(/\]\(t3-context:\/\/v1\/tot-task\/tot-task_([A-Za-z0-9-]{1,100})\)/)?.[1];
+    if (taskId && this.work(taskId)) this.store.set(`message-task:${work.id}`, { taskId, goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId });
     if (run && !terminal.has(run.status)) this.saveSession({ ...session, activeInputId: work.id, activeRunId: run.id, state: run.status === 'waiting' ? 'waiting' : 'running' });
     // Observe native intake; never dispatch, queue or steer a second copy.
   }

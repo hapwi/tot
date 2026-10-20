@@ -18,7 +18,8 @@ export function ensureGoal(store, workId, projectId, relatedWorkId = workId, acc
   const work = workById(store, workId), rootId = store.get(`work-goal:${relatedWorkId}`) ?? relatedWorkId;
   const prior = recordedGoal(store, workById(store, rootId));
   const goal = prior ?? { workId: rootId, projectId, title: workById(store, rootId)?.request.slice(0, 240) ?? work.request.slice(0, 240), summary: '', done: [], next: [], revisions: [], version: 0, createdAt: work.created_at };
-  if (goal.projectId !== projectId) throw new Error('Related goal belongs to another project.');
+  if (goal.projectId !== projectId && !accepted) throw new Error('Related goal belongs to another project.');
+  goal.projectIds = [...new Set([...(goal.projectIds ?? [goal.projectId]), projectId])];
   if (!goal.revisions.some(revision => revision.workId === workId)) goal.revisions.push({ workId, request: work.request.slice(0, 1000), at: work.created_at });
   goal.currentWorkId = workId;
   if (accepted) goal.ownerWorkId = workId;

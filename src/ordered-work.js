@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { workById } from './coordinator-source.js';
 import { workerEnvironment } from './connections.js';
+import { taskLifecycle, taskResumeAuthorization } from './task-lifecycle.js';
 
 const key = 'ordered-work';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -50,6 +51,9 @@ export function updateOrderedWork(store, source, input) {
 
 function assessed(store, item) {
   if (!item.workId || stopped(store, item.workId)) return false;
+  const lifecycle = taskLifecycle(store, item.workId);
+  if (['done', 'shipped'].includes(lifecycle?.status)) return item.completion !== 'shipment' || lifecycle.status === 'shipped';
+  if (lifecycle?.status === 'superseded') return lifecycle.transfers.every(transfer => ['done', 'shipped'].includes(taskLifecycle(store, transfer.workId)?.status));
   const work = workById(store, item.workId), outcome = store.get(`provider-outcome:${item.workId}`);
   const queued = store.get('queue', []).find(q => q.workId === item.workId);
   if (work?.status !== 'completed' || !(outcome?.status === 'completed' || queued?.status === 'completed' && queued.completion === 'assessed_outcome')) return false;
@@ -99,7 +103,7 @@ export function assertOrderedContinuation(store, sourceWorkId) {
   const control = store.get(`ordered-control:${sourceWorkId}`);
   if (!control) return;
   const plan = orderedWork(store), item = nextTask(store, plan);
-  if (plan.version !== control.version || item?.id !== control.itemId || item.revision !== control.revision || item.gate !== 'continue' || item.workId && stopped(store, item.workId)
+  if (plan.version !== control.version || item?.id !== control.itemId || item.revision !== control.revision || item.gate !== 'continue' || item.workId && (stopped(store, item.workId) || taskResumeAuthorization(store, item.workId))
     || userCursor(store) !== control.userCursor) throw new Error('This ordered task is stopped, changed, or waiting for a user check. Do not start it.');
 }
 
@@ -133,6 +137,7 @@ export class OrderedFollowThrough {
       || plan.source.backend !== store.get('coordinator-backend', plan.source.backend) || plan.source.sessionId !== session.id || plan.source.epoch !== session.epoch) return;
     const item = nextTask(store, plan);
     if (!item || ['deferred', 'cancelled'].includes(item.gate)) return;
+    if (item.workId && taskResumeAuthorization(store, item.workId)) return;
     const cursor = userCursor(store);
     if (store.all('work').some(work => work.id === cursor && ['queued', 'sending', 'running', 'waiting', 'recovering'].includes(work.status))) return;
     if (item.delivery) {

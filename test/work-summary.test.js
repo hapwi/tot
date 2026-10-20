@@ -40,7 +40,8 @@ test('a worker question, an assessed outcome, a completed report and a shipment 
   assert.equal(workSummary(store, [], now).items.find(item => item.id === 'login').label, 'Ready to test');
   store.set('worker-report:a', { event: { workId: 'login' }, phase: 'delivered', status: 'completed', deliveredAt: '2026-10-20T04:30:00Z' });
   assert.equal(workSummary(store, [], now).items.find(item => item.id === 'login').label, 'Done');
-  store.set('release-events', [{ workId: 'login', status: 'shipped', version: '1.2.0' }]);
+  store.set('release-events', [{ id: 'release', workId: 'login', projectId: 'app', status: 'shipped', version: '1.2.0' }]);
+  store.set('release-source:release', { environmentId: 'regular', threadId: 'login-thread', runId: 'r2', verification: 'github_default_branch_and_package_version' });
   assert.equal(workSummary(store, [], now).items.find(item => item.id === 'login').label, 'Shipped in 1.2.0');
 });
 

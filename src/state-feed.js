@@ -6,7 +6,7 @@ import { messageArtifacts } from './artifacts.js';
 import { photoView } from './photos.js';
 import { releaseEvents } from './releases.js';
 import { workerEnvironment } from './connections.js';
-import { workSummary } from './work-summary.js';
+import { acceptedSelections, workSummary, workerIdentity } from './work-summary.js';
 
 export const MESSAGE_WINDOW = 150;
 
@@ -35,7 +35,8 @@ export function pageLimit(value, fallback = MESSAGE_WINDOW) {
 }
 function reader(store) {
   const settings = new Map();
-  return { ...store, db: store.db, all: store.all.bind(store), get(key, fallback = null) {
+  // One read's memo; `selections` is filled on first use.
+  return { ...store, selections: null, db: store.db, all: store.all.bind(store), get(key, fallback = null) {
     if (!settings.has(key)) settings.set(key, store.get(key));
     return settings.get(key) ?? fallback;
   } };
@@ -84,7 +85,11 @@ export class StateProjector {
   }
   work(row, store = reader(this.store), full = false) {
     const { prompt, credential_id, ...work } = row;
-    const workers = store.get(`workers:${row.id}`, []);
+    const selections = store.selections ??= acceptedSelections(store), providers = store.get('discovery')?.providers ?? [];
+    const workers = store.get(`workers:${row.id}`, []).map(worker => {
+      const { provider, model } = workerIdentity(worker, selections, providers);
+      return provider ? { ...worker, providerInstanceId: provider.instanceId, driverKind: provider.driverKind, providerName: provider.name, model } : worker;
+    });
     const activity = JSON.parse(row.activity);
     const controlId = store.get(`provider-current-control:${row.id}`), control = controlId && store.all('work', 'id=?', controlId)[0];
     return { ...work, kind: store.get(`goal:${row.id}`) || store.get(`work-goal:${row.id}`) || workers.length ? 'assignment' : 'chat', source: store.get(`work-source:${row.id}`), environmentId: store.get(`work-environment:${row.id}`), workerEnvironmentId: workerEnvironment(store, row.id), retainedCoordinator: Boolean(store.get(`runtime-retired:${row.coordinator_id}`)), goal: goalView(store, row), goalWorkId: store.get(`work-goal:${row.id}`), request: full ? work.request : work.request.slice(0, 1000), result: full ? work.result : work.result?.slice(0, 2000) ?? null,
@@ -149,7 +154,7 @@ function entities(before, after, patches = false) {
   return { upsert, remove: before.filter(row => !next.has(row.id)).map(row => row.id), ...(textPatches.length ? { patches: textPatches } : {}) };
 }
 // The work summary derives from these records; see work-summary.js.
-const SUMMARY_SOURCES = /^(work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|discovery$)/;
+const SUMMARY_SOURCES = /^(task-lifecycle:|task-review:|task-target:|task-cleanup-owner:|task-resume-authorization:|shipment-cleanup:|release-source:|release-coverages$|work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|pull-request-cards$|discovery$)/;
 export function changeTopics(table, key = '') {
   const topics = feedTopics(table, key);
   return table === 'work' || SUMMARY_SOURCES.test(key) ? [...topics, 'workSummary'] : topics;
