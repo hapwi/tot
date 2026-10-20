@@ -1732,3 +1732,89 @@
    if (trimmed.length > 0) {
      return trimmed.length > SNIPPET_MAX_CHARS ? `${trimmed.slice(0, SNIPPET_MAX_CHARS)}…` : trimmed;
    }
+--- a/apps/web/src/components/media/MediaActions.tsx
++++ b/apps/web/src/components/media/MediaActions.tsx
+@@ -100,10 +100,20 @@
+         "Image copying is unavailable. Use a secure browser connection or save the image.",
+       );
+     }
++    const png = async () => {
++      if (source.asset && source.src && canReadMedia) {
++        try {
++          const blob = await readMediaPng(source.src);
++          assertCanReadMedia();
++          return blob;
++        } catch {
++          assertCanReadMedia();
++        }
++      }
++      return readMediaPng(await actionUrl());
++    };
+     // Start the clipboard write in the user gesture; fetching/decoding may finish later.
+-    await navigator.clipboard.write([
+-      new ClipboardItem({ "image/png": actionUrl().then(readMediaPng) }),
+-    ]);
++    await navigator.clipboard.write([new ClipboardItem({ "image/png": png() })]);
+   };
+   return { save, copyImage, canReadMedia, assertCanReadMedia };
+ }
+--- a/apps/web/src/components/media/MediaActions.test.tsx
++++ b/apps/web/src/components/media/MediaActions.test.tsx
+@@ -305,3 +305,57 @@
+     expect(state.download).toHaveBeenCalledWith(src, "image.png");
+   },
+ );
++
++it("copies the displayed asset URL without minting again, while saving still mints", async () => {
++  state.sessions.set(environmentId, granted);
++  const source = { ...hostSource(), src: "https://host.test/api/assets/displayed.png" };
++  await useMediaActions(source).copyImage();
++  expect(state.mint).not.toHaveBeenCalled();
++  expect(state.png).toHaveBeenCalledWith(source.src);
++  expect(state.clipboard).toHaveBeenCalledOnce();
++  await useMediaActions(source).save();
++  expect(state.mint).toHaveBeenCalledOnce();
++  expect(state.download).toHaveBeenCalledWith(
++    "https://host.test/api/assets/image.png",
++    "image.png",
++  );
++});
++
++it("refreshes an expired displayed URL through the authorized asset path", async () => {
++  state.sessions.set(environmentId, granted);
++  state.png.mockRejectedValueOnce(new Error("HTTP 403"));
++  const source = { ...hostSource(), src: "https://host.test/api/assets/expired.png" };
++  await useMediaActions(source).copyImage();
++  expect(state.mint).toHaveBeenCalledOnce();
++  expect(state.png.mock.calls.map(([url]) => url)).toEqual([
++    source.src,
++    "https://host.test/api/assets/image.png",
++  ]);
++});
++
++it("does not reuse displayed host bytes when permission is unknown or denied", async () => {
++  const source = { ...hostSource(), src: "https://host.test/api/assets/displayed.png" };
++  state.sessions.delete(environmentId);
++  await useMediaActions(source).copyImage();
++  expect(state.mint).toHaveBeenCalledOnce();
++  expect(state.png).toHaveBeenCalledWith("https://host.test/api/assets/image.png");
++  state.sessions.set(environmentId, denied);
++  state.png.mockClear();
++  await expect(useMediaActions(source).copyImage()).rejects.toThrow("cannot read host files");
++  expect(state.png).not.toHaveBeenCalled();
++});
++
++it("stops copying cached bytes if host access is revoked during the read", async () => {
++  state.sessions.set(environmentId, granted);
++  state.png.mockImplementation(async () => {
++    state.sessions.set(environmentId, denied);
++    return new Blob(["png"], { type: "image/png" });
++  });
++  await expect(
++    useMediaActions({
++      ...hostSource(),
++      src: "https://host.test/api/assets/displayed.png",
++    }).copyImage(),
++  ).rejects.toThrow("cannot read host files");
++  expect(state.mint).not.toHaveBeenCalled();
++});
