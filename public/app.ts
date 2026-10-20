@@ -47,7 +47,7 @@ const prefs = (): Pick<
   motion: true,
   nickname: "Tot",
   hapstack: true,
-  ...(state?.preferences ?? {}),
+  ...state?.preferences,
 });
 const name = () => prefs().nickname || "Tot";
 const avatarAssets = {

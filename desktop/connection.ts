@@ -1,4 +1,3 @@
-import type { errorMessage } from "../src/shared/json.ts";
 import { app, BrowserWindow, ipcMain } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";

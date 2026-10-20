@@ -28,7 +28,7 @@ export function browserUrl(value: unknown, blockedOrigin?: string) {
     blockedOrigin?.startsWith("https:") &&
     (host === "localhost" ||
       host.endsWith(".localhost") ||
-      /^127\./.test(host) ||
+      host.startsWith("127.") ||
       /^\[::ffff:7f[0-9a-f]{2}:/.test(host) ||
       ["[::1]", "0.0.0.0", "[::]"].includes(host))
   )
