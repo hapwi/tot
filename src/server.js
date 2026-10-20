@@ -495,5 +495,9 @@ const pullRequestRefresh = setInterval(async () => {
     if (ids.size) notify();
   } finally { refreshingPullRequests = false; }
 }, 60000);
-function close() { shipmentSettlement.close(); push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); }
+function close() { shipmentSettlement.close(); push.close(); nativeWeb.close(); stopThread(); stateFeed.close(); engine.stopped = true; workerStream.close(); provider.close(); pairing.close(); clearInterval(heartbeat); clearInterval(recovery); clearInterval(hapstackRefresh); clearInterval(pullRequestRefresh); for (const response of clients) response.end(); server.close(); server.closeAllConnections();
+  // Durable writes are synchronous, so nothing is pending once the listener closes. Other clients' and
+  // upstream sockets would otherwise hold the process until systemd kills it 90s later, leaving the
+  // desktop app facing a refused port for longer than its readiness window.
+  setTimeout(() => process.exit(0), 2000).unref(); }
 process.on('SIGINT', close); process.on('SIGTERM', close);

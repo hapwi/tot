@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop the desktop app from showing "Tot could not connect" while the service is busy or restarting. A slow service no longer counts as unavailable, and a service restart now takes a few seconds instead of 90.
 - Stop the desktop app and the embedded chat from reloading on their own. A slow service check no longer reloads the desktop window, the service no longer stalls for seconds while it rechecks unfinished work, and an open chat keeps loading files from the build it started with after a newer build is installed.
 - Add a compact Tasks list above the composer. It shows each piece of requested T3 work once, with its project and a plain state: Needs your input, Working, Checking result, Ready to test, Blocked, On hold, Done or Shipped. Ordinary questions are left out, and finished work folds away. Select a task to open it.
 - Remove Assignments from the sidebar. Tasks, worker reports and the agent bar now open that work.
