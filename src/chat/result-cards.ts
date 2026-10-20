@@ -1,9 +1,22 @@
-import { pullRequestIdentity } from "../pull-requests.ts";
+import type { T3 } from "../t3.ts";
+import type { McpResult } from "../shared/worker-mcp.ts";
+import type { Settings } from "../shared/settings.ts";
+import { isRecord } from "../shared/json.ts";
+import { pullRequestIdentity, nativePrReference } from "../pull-requests.ts";
 import { releaseEvents } from "../releases.ts";
 import type { Store } from "../store.ts";
 
-export function displayResultCards(store: Store, workId, pullRequests, releases) {
-  const previous = store.get(`chat-card-display:${workId}`, { pullRequests: [], releases: [] });
+export function displayResultCards<P extends { id: string }, R extends { id: string }>(
+  store: Store,
+  workId: string,
+  pullRequests: P[],
+  releases: R[],
+) {
+  const previous = store.get(`chat-card-display:${workId}`, {
+    workId,
+    pullRequests: [],
+    releases: [],
+  });
   const result = {
     workId,
     pullRequests: [...new Set([...previous.pullRequests, ...pullRequests.map((pr) => pr.id)])],
@@ -15,34 +28,36 @@ export function displayResultCards(store: Store, workId, pullRequests, releases)
 
 export function rememberNativePullRequests(
   store: Store,
-  worker,
+  worker: Pick<T3, "connection">,
   workId: string,
   threadId: string | undefined,
-  result,
+  result: McpResult,
 ) {
-  const snapshot =
+  const snapshot: unknown =
     result.structuredContent ??
     result.content
-      ?.filter((item: { type: string }) => item.type === "text")
-      .map((item: { text: string }) => {
+      ?.filter((item) => item.type === "text")
+      .map((item) => {
         try {
-          return JSON.parse(item.text);
+          return JSON.parse(item.text ?? "") as unknown;
         } catch {
           return null;
         }
       })
       .find(Boolean);
-  if (result.isError || !threadId || !Array.isArray(snapshot?.pullRequests)) return;
+  if (result.isError || !threadId || !isRecord(snapshot) || !Array.isArray(snapshot.pullRequests))
+    return;
   const cards = [...store.get("pull-request-cards", [])];
-  for (const pr of snapshot.pullRequests) {
-    let id;
+  for (const value of snapshot.pullRequests) {
+    let pr;
     try {
-      id = pullRequestIdentity(pr);
+      pr = nativePrReference(value);
     } catch {
       continue;
     }
+    const id = pullRequestIdentity(pr);
     const previous = cards.find((card) => card.id === id);
-    const card = {
+    const card: Settings["pull-request-cards"][number] = {
       ...previous,
       ...pr,
       id,
@@ -65,9 +80,13 @@ export function rememberNativePullRequests(
 /** Present only recorded references and verified shipment receipts; never infer a shipment. */
 export function showResultCards(
   store: Store,
-  worker,
+  worker: Pick<T3, "connection">,
   workId: string,
-  { kind = "all", assignmentWorkId, url } = {},
+  {
+    kind = "all",
+    assignmentWorkId,
+    url,
+  }: { kind?: string; assignmentWorkId?: string; url?: string } = {},
 ) {
   const environmentId = worker.connection()?.environmentId;
   const pullRequests =
@@ -98,8 +117,12 @@ export function showResultCards(
 export function resultCardDisplays(store: Store) {
   return store.db
     .prepare(
-      "SELECT value FROM settings WHERE key LIKE 'chat-card-display:%' ORDER BY rowid DESC LIMIT 100",
+      "SELECT key FROM settings WHERE key LIKE 'chat-card-display:%' ORDER BY rowid DESC LIMIT 100",
     )
     .all()
-    .map((row: { value: string }) => JSON.parse(row.value));
+    .flatMap((row) => {
+      if (typeof row.key !== "string" || !row.key.startsWith("chat-card-display:")) return [];
+      const value = store.get(row.key as `chat-card-display:${string}`);
+      return value ? [value] : [];
+    });
 }

@@ -412,6 +412,11 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `chat-card-display:${string}`]: {
+    workId: string;
+    pullRequests: string[];
+    releases: string[];
+  };
   [key: `developer-brief:${string}`]: DeveloperBrief;
   [key: `message-task:${string}`]: { taskId: string; goalWorkId: string };
   [key: `native-mcp:${string}`]: NativeMcpReceipt;
