@@ -174,6 +174,7 @@ export interface InputReceipt {
   delivery?: string;
   targetRunId?: string;
   nativeClient?: boolean;
+  nativeMessageSha256?: string;
   observedAt?: string;
   rejection?: string;
   rejectedAttempt?: InputReceipt;

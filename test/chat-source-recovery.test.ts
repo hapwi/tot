@@ -84,6 +84,7 @@ test("a historical task-reference steer cannot disconnect current-session contro
   Reflect.deleteProperty(legacy, "nativeMessageSha256");
   store.set("provider-input:steer", legacy);
   replay();
+  replay();
   assert.equal(chat.synchronized, true);
   assert.equal(store.get("chat-cursor:session"), 102);
   assert.equal(chat.work("steer").request, "Keep this scoped");
@@ -99,7 +100,7 @@ test("a historical task-reference steer cannot disconnect current-session contro
     context: "Continue the same saved conversation",
     acceptanceCriteria: ["Retain exact ownership"],
   });
-  assert.ok(brief && "sourceWorkId" in brief);
+  assert.ok(brief && "sourceWorkId" in brief && "runId" in brief);
   assert.equal(brief.sourceWorkId, current.id);
   assert.equal(brief.runId, "current-run");
   await assert.rejects(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover Tot's guarded controls after replaying a task-linked steering message, preserving its exact accepted content and active conversation identity.
+
 ## 0.4.0-alpha.8 - 2026-10-20
 
 Delivered through [PR #10](https://github.com/hapwi/tot/pull/10) at `d3a042eb8371a6a4bcb7ed8d72f9c88eca36771a`, preserving the integrated head `7b2f596400bcdda9c8c86c09cf43c4de24a0fea9`. README and artwork drafts, native iPhone/Mac work and the isolated development setup remain excluded. Managed cleanup and local installation are separate from this verified source delivery. This shipment publishes no tags or GitHub Release assets.
