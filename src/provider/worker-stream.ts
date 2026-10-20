@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { localProviderDirectory } from './host-source.ts';
 import { retainUnassessedAssignment } from '../coordinator-source.ts';
 import { reconcileTaskReports } from '../task-reports.ts';
-import { type Coordinators } from '../chat/coordinators.ts';
-import { type Store } from '../store.ts';
-import { type ProviderCoordinator } from './coordinator.ts';
+import type { Coordinators } from '../chat/coordinators.ts';
+import type { Store } from '../store.ts';
+import type { ProviderCoordinator } from './coordinator.ts';
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { workById } from './coordinator-source.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stamp = () => new Date().toISOString();

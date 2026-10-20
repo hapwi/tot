@@ -22,7 +22,7 @@ import { NativeMcp, isNativeUiTool } from './native-mcp.ts';
 import { stopOrderedWork } from '../ordered-work.ts';
 import { acknowledgeTaskReports } from '../task-reports.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { type Store } from '../store.ts';
+import type { Store } from '../store.ts';
 
 const now = () => new Date().toISOString();
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');

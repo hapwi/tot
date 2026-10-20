@@ -1,6 +1,6 @@
 import { validateScope } from './queue.ts';
 import { rememberFact, preserveKnowledge } from './personal-memory.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 export function knowledgeDetails(row) { try { return JSON.parse(row?.details ?? '{}'); } catch { return {}; } }
 function applyKnowledge(store, input) {

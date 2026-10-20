@@ -1,4 +1,4 @@
-import { type randomUUID } from 'node:crypto';
+import type { randomUUID } from 'node:crypto';
 import { modelOptions, type optionSelections } from './model-options.ts';
 import { workerEnvironment } from './connections.ts';
 

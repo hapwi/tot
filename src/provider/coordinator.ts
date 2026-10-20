@@ -27,7 +27,7 @@ import { finishQueuedWork } from '../queue.ts';
 import { rememberMedia } from '../artifacts.ts';
 import { prepareTaskReport, acknowledgeTaskReports } from '../task-reports.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { type Store } from '../store.ts';
+import type { Store } from '../store.ts';
 
 const pin = JSON.parse(readFileSync(new URL('./codex-pin.json', import.meta.url)));
 const hash = (value) => createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');

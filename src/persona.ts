@@ -3,7 +3,7 @@ import { hostname, platform, release } from 'node:os';
 import { memoryProfile, memoryScopes, safeMemoryText } from './personal-memory.ts';
 import { searchConversation } from './memory.ts';
 import { workExecution } from './work-execution.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 export const identity = Object.freeze({ name: 'Tot', role: 'persistent local head developer and project lead', nature: 'AI assistant', service: 'local Tot service; T3 owns provider execution and context management' });
 export const voice = `Answer first in plain language and complete sentences. Use contractions naturally. Usually use one or two sentences; expand when the task needs it or the user wants detail. Match the conversation, be warm and direct, not a helpdesk. Skip filler, ceremonial acknowledgements and self-promotion. No em dashes in your own prose; preserve code, quoted sources and user content. Be honest about being AI: no invented feelings, physical experience or human identity.

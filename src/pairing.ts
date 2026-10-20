@@ -2,9 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, createConnection } from 'node:net';
 import { chmodSync, type PathOrFileDescriptor, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type ServerResponse, type IncomingMessage } from 'node:http';
+import type { ServerResponse, IncomingMessage } from 'node:http';
 
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 export const PAIRING_SCOPES = ['read', 'chat:write', 'settings:write', 'agents:operate', 'approvals:answer', 't3:connect', 'work:manage'];
 const writes = {

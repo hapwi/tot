@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { workById } from './coordinator-source.ts';
 import { workerEnvironment } from './connections.ts';
 import { taskLifecycle, taskResumeAuthorization } from './task-lifecycle.ts';
-import { type Coordinators } from './chat/coordinators.ts';
-import { type Store } from './store.ts';
+import type { Coordinators } from './chat/coordinators.ts';
+import type { Store } from './store.ts';
 
 const key = 'ordered-work';
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');

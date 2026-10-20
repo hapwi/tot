@@ -2,7 +2,7 @@ import { effectiveWorkflow, workflowGuidance } from '../hapstack-context.ts';
 import { createHash } from 'node:crypto';
 import { botName } from '../bot-name.ts';
 import { orderedWorkSummary } from '../ordered-work.ts';
-import { type Store } from '../store.ts';
+import type { Store } from '../store.ts';
 
 const line = (value: string        , max = 120) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
 

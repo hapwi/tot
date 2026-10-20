@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { T3ChatClient } from './t3-client.ts';
 import { providerInstructions } from '../provider/instructions.ts';
-import { type Store } from '../store.ts';
-import { type PathLike } from 'node:fs';
+import type { Store } from '../store.ts';
+import type { PathLike } from 'node:fs';
 
 const exec = promisify(execFile);
 const unit = 'tot-chat.service';

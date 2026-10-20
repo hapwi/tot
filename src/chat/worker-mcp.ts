@@ -7,7 +7,7 @@ import { assertWriterAvailable, canonicalTaskId, continuationGate, reserveFocuse
 import { taskLifecycle } from '../task-lifecycle.ts';
 import { projectOwner } from '../project-routing.ts';
 import { assertOrderedContinuation, bindOrderedContinuation } from '../ordered-work.ts';
-import { type T3ChatCoordinator } from './coordinator.ts';
+import type { T3ChatCoordinator } from './coordinator.ts';
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const modes = ['approval-required', 'auto-accept-edits', 'auto', 'full-access'];

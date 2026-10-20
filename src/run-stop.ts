@@ -1,4 +1,4 @@
-import { type Store } from "./store.ts";
+import type { Store } from "./store.ts";
 
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back']);
 const requests = new WeakMap();

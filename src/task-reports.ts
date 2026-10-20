@@ -1,7 +1,7 @@
 import { taskTitle } from './goal-progress.ts';
 import { workById } from './coordinator-source.ts';
 import { plain, brief, withoutProject, sameText } from './work-labels.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 const clean = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 const excerpt = (value) => clean(value).slice(0, 240);

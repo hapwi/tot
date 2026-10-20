@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, type sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 const execute = promisify(execFile);
 export const HAPSTACK_REPOSITORY = 'https://github.com/hapwi/hapstack';

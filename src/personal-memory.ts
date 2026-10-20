@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { type Store } from './store.ts';
-import { type DatabaseSync } from 'node:sqlite';
+import type { Store } from './store.ts';
+import type { DatabaseSync } from 'node:sqlite';
 
 const workspace = '__workspace__';
 const categories = new Set(['profile', 'preference', 'decision', 'commitment', 'project']);

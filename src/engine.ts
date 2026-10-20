@@ -19,8 +19,8 @@ import { normalizeReplyTarget, replyReference } from './replies.ts';
 import { personalContext } from './persona.ts';
 import { projectOwner, continuedOwner } from './project-routing.ts';
 import { applyMemoryCandidates, mergeLegacyKnowledge, factEnvelope, safeMemoryText } from './personal-memory.ts';
-import { type Store } from './store.ts';
-import { type JsonValue } from './shared/json.ts';
+import type { Store } from './store.ts';
+import type { JsonValue } from './shared/json.ts';
 
 export const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back', 'blocked']);
 export const WORKSPACE_ID = '__workspace__';

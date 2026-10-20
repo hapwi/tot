@@ -1,4 +1,4 @@
-import { type Store } from "./store.ts";
+import type { Store } from "./store.ts";
 
 // Read-only projection of T3's scheduler. Tot never schedules or executes a second copy.
 export async function routines(t3, store: Store       ) {

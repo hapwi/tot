@@ -1,6 +1,6 @@
 import { releaseEvents } from './releases.ts';
 import { workerEnvironment } from './connections.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 const stamp = () => new Date().toISOString();
 

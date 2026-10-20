@@ -5,8 +5,8 @@ import { sourceClient, assertWorker, isTotSource } from './connections.ts';
 // list_thread_pull_requests snapshots. Tot persists references, never T3 state.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { type Store } from './store.ts';
-import { type WorkRow } from './shared/records.ts';
+import type { Store } from './store.ts';
+import type { WorkRow } from './shared/records.ts';
 const execute = promisify(execFile);
 
 export function pullRequestIdentity(pr) {

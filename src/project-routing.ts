@@ -5,7 +5,7 @@ import { coordinatorSource, retainUnassessedAssignment } from './coordinator-sou
 import { recordTaskTarget, taskTarget, versionedTitle } from './task-target.ts';
 import { ensureGoal, goalView } from './goal-progress.ts';
 import { assertWriterAvailable, continuationGate, reserveFocusedScope } from './autonomous-coordination.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
 const unfinished = new Set([...active, 'blocked', 'failed']);

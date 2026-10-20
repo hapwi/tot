@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
 import { Pairing, pairingCommand } from '../src/pairing.ts';
-import { type Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
 
 const frontend = 'https://approved.example';
 async function freePort() {

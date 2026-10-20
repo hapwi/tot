@@ -6,8 +6,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { localWorkerConnection } from './provider/host-source.ts';
 import { cleanupReceipt } from './shipment-cleanup.ts';
-import { type Store } from './store.ts';
-import { type JsonValue } from './shared/json.ts';
+import type { Store } from './store.ts';
+import type { JsonValue } from './shared/json.ts';
 const execute = promisify(execFile);
 const shortText = (value: string        , limit: number        ) => typeof value === 'string' && value.trim() && value.length <= limit;
 

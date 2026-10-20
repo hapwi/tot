@@ -3,7 +3,7 @@ import { taskTitle } from './goal-progress.ts';
 import { brief, humanText, plain, withoutProject } from './work-labels.ts';
 import { lifecycleSnapshot, taskOutcome, taskLifecycle, taskCleanups, taskResumeAuthorization, taskReview, verifiedShipments } from './task-lifecycle.ts';
 import { taskTarget } from './task-target.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 // One line per user-requested task, derived from the durable records that already own it: goal
 // grouping (a follow-up joins its goal), accepted workers on every revision, assessed outcomes,

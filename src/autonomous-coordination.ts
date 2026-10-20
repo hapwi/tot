@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 import { taskLifecycle } from './task-lifecycle.ts';
 
 const lifecycleStatus = (store: Store, id: string): string | null => {

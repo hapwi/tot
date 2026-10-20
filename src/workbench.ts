@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { request } from 'node:http';
 import { createHash } from 'node:crypto';
 import { localWorkerConnection } from './provider/host-source.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 import { URL } from 'node:url';
 const exec = promisify(execFile);
 const MAX_TEXT = 1024 * 1024;

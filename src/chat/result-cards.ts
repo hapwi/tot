@@ -1,6 +1,6 @@
 import { pullRequestIdentity } from '../pull-requests.ts';
 import { releaseEvents } from '../releases.ts';
-import { type Store } from '../store.ts';
+import type { Store } from '../store.ts';
 
 export function displayResultCards(store, workId, pullRequests, releases) {
   const previous = store.get(`chat-card-display:${workId}`, { pullRequests: [], releases: [] });

@@ -1,7 +1,7 @@
 import { workerEnvironment } from './connections.ts';
 import { coordinatorSource, workById } from './coordinator-source.ts';
-import { type WorkRow } from './shared/records.ts';
-import { type Store } from './store.ts';
+import type { WorkRow } from './shared/records.ts';
+import type { Store } from './store.ts';
 
 const unfinished = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'blocked', 'failed']);
 const text = (value, max: number        ) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;

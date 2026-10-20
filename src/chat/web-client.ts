@@ -1,10 +1,10 @@
 import { type IncomingMessage, request, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { type Pairing, PAIRING_SCOPES } from '../pairing.ts';
-import { type Duplex } from 'node:stream';
-import { type WorkArea } from '../work-area.ts';
-import { type Store } from '../store.ts';
-import { type T3ChatCoordinator } from './coordinator.ts';
+import type { Duplex } from 'node:stream';
+import type { WorkArea } from '../work-area.ts';
+import type { Store } from '../store.ts';
+import type { T3ChatCoordinator } from './coordinator.ts';
 
 const digest = (value: string|NodeJS.ArrayBufferView<ArrayBufferLike>)                                                 => createHash('sha256').update(value).digest('hex');
 export const isNativeRequest = (path: string)         => path === '/ws' || /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(path);

@@ -1,10 +1,10 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { coordinatorSource } from '../coordinator-source.ts';
 import { RuntimeTransition } from '../runtime-transition.ts';
-import { type Connections } from '../connections.ts';
-import { type Store } from '../store.ts';
-import { type ProviderCoordinator } from './coordinator.ts';
-import { type WorkerStream } from './worker-stream.ts';
+import type { Connections } from '../connections.ts';
+import type { Store } from '../store.ts';
+import type { ProviderCoordinator } from './coordinator.ts';
+import type { WorkerStream } from './worker-stream.ts';
 const now = () => new Date().toISOString();
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 

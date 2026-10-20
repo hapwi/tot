@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { browserUrl } from '../desktop/guards.ts';
 import { coordinatorSource, workById } from './coordinator-source.ts';
 import { readThreadWindow } from './thread-window.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering']);
 const id = (value) => typeof value === 'string' && value.length > 0 && value.length <= 1000;

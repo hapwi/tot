@@ -1,4 +1,4 @@
-import { type WorkArea } from "./work-area.ts";
+import type { WorkArea } from "./work-area.ts";
 
 /** Compatibility route. All delivery is now bound to the originating Tot renderer. */
 export class PreviewRequests {

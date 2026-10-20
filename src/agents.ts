@@ -1,6 +1,6 @@
 import { taskTarget, versionedTitle } from './task-target.ts';
 import { orderAgents } from './agent-order.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 
 export async function agents(t3, store: Store       , pendingInputs = []) {

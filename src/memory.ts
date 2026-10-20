@@ -1,7 +1,7 @@
 import { WORKSPACE_ID } from './engine.ts';
 import { knowledgeDetails } from './knowledge.ts';
 import { memoryProfile, memoryScopes, safeMemoryText, exportPersonalMemory } from './personal-memory.ts';
-import { type Store } from './store.ts';
+import type { Store } from './store.ts';
 export { exportPersonalMemory };
 
 // Durable history retrieval is independent of a finite provider context window.
