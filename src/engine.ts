@@ -2200,12 +2200,10 @@ ${request}`;
       this.store.set(`stop:${work.id}`, { ...this.store.get(`stop:${work.id}`), completed: true });
       this.store.set(
         `workers:${work.id}`,
-        this.store
-          .get(`workers:${work.id}`, [])
-          .map((worker: { status: string }) => ({
-            ...worker,
-            status: terminal.has(worker.status) ? worker.status : "interrupted",
-          })),
+        this.store.get(`workers:${work.id}`, []).map((worker: { status: string }) => ({
+          ...worker,
+          status: terminal.has(worker.status) ? worker.status : "interrupted",
+        })),
       );
       const queue = this.store.get("queue", []);
       const item = queue.find((item) => item.workId === work.id);

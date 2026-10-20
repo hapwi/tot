@@ -9,14 +9,6 @@
     "ThreadReadParams": "dfe040c6ac71d30795b8be3f3ff232e66f362a37f883b491e5d1ea367f470db4",
     "ModelListParams": "de29a536c00a5b8f46f34dba417dabd93365305571a8ed200e33bea85db68b5a"
   },
-  "requiredTurnFields": [
-    "clientUserMessageId",
-    "input",
-    "toolOutput",
-    "threadId"
-  ],
-  "requiredThreadFields": [
-    "developerInstructions",
-    "config"
-  ]
+  "requiredTurnFields": ["clientUserMessageId", "input", "toolOutput", "threadId"],
+  "requiredThreadFields": ["developerInstructions", "config"]
 }

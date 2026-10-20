@@ -20,7 +20,13 @@ import { usePreferences } from "@/components/preferences";
 import { ProjectFavicon } from "@/components/agent-task";
 import { ProviderIcon } from "@/components/provider-icon";
 import { useNow } from "@/state/clock";
-import { taskFinished, taskVisible, taskWorking, taskBlocked, taskStatus } from "@/lib/task-presentation";
+import {
+  taskFinished,
+  taskVisible,
+  taskWorking,
+  taskBlocked,
+  taskStatus,
+} from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { toggleWorkSummary, useUiState } from "@/state/ui-store";

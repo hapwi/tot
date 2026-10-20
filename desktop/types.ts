@@ -1,5 +1,11 @@
 import type { BrowserWindow, WebContentsView } from "electron";
-import type { DesktopBridge, DesktopSnapshot, PreviewBounds, PreviewCommand, PreviewTab } from "../web/src/lib/workbench-bridge.ts";
+import type {
+  DesktopBridge,
+  DesktopSnapshot,
+  PreviewBounds,
+  PreviewCommand,
+  PreviewTab,
+} from "../web/src/lib/workbench-bridge.ts";
 
 export type CreatePreview = Parameters<DesktopBridge["createPreview"]>[0];
 export type DesktopCommand =

@@ -1,0 +1,6 @@
+# Exact Codex-generated protocol bindings. Regenerate with the pinned executable.
+src/provider/generated/**
+# Immutable alpha.7 runtime artifacts, retained until replacement load is verified.
+# Maintained TypeScript sources at these paths remain checked.
+src/theme-init.js
+public/push-worker.js

@@ -1,5 +1,5 @@
 // Adapted from MIT T3 packages/shared/src/cliArgs.ts. See vendor/t3-runtime/SOURCE.json.
-export function tokenizeCliArgs(args: string        ) {
+export function tokenizeCliArgs(args: string) {
   const input = args?.trim();
   if (!input) return [];
 

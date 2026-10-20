@@ -3,7 +3,7 @@ export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue
 export type JsonObject = { [key: string]: JsonValue };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function parseJson(text: string): unknown {
@@ -12,7 +12,7 @@ export function parseJson(text: string): unknown {
 
 export function objectJson(text: string): Record<string, unknown> {
   const value = parseJson(text);
-  if (!isRecord(value)) throw new Error('Expected a JSON object.');
+  if (!isRecord(value)) throw new Error("Expected a JSON object.");
   return value;
 }
 

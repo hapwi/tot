@@ -1,3 +1,4 @@
+import { runtimeSource } from "./source-build.ts";
 import { nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
 import { isRecord } from "../src/shared/json.ts";
 import { createHash } from "node:crypto";
@@ -68,7 +69,9 @@ for (const [name, digest] of [
     throw new Error("The pinned T3 source archive changed.");
 const patch = await readFile(join(vendor, "web-client.patch"));
 const extension = await readFile(join(vendor, "web/TotResultCards.tsx"));
-const themeInit = await readFile(join(vendor, "web/theme-init.js"));
+const themeInit = Buffer.from(
+  runtimeSource(await readFile(join(vendor, "web/theme-init.ts"), "utf8")),
+);
 const icon = await readFile(join(root, "public/assets/pwa/tot-v2-180.png"));
 const surfacePolicy = await readFile(join(root, "src/shared/persistent-conversation.ts"));
 const revision = hash(Buffer.concat([patch, extension, themeInit, icon, surfacePolicy]));

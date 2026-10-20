@@ -1,4 +1,8 @@
-import type { DesktopSnapshot, BridgeCapability, PreviewBounds } from "../web/src/lib/workbench-bridge.ts";
+import type {
+  DesktopSnapshot,
+  BridgeCapability,
+  PreviewBounds,
+} from "../web/src/lib/workbench-bridge.ts";
 import type { CreatePreview, DesktopCommand, DesktopRequest, NativePreview } from "./types.ts";
 import {
   app,
