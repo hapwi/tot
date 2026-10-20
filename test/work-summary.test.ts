@@ -68,7 +68,13 @@ function fixture(t: test.TestContext) {
   });
   return { store, directory };
 }
-const lines = (summary) => summary.items.map((item) => [item.title, item.project, item.label]);
+const lines = (summary: ReturnType<typeof workSummary>) =>
+  summary.items.map((item) => [item.title, item.project, item.label]);
+const task = (store: Store, id: string) => {
+  const item = workSummary(store, [], now).items.find((item) => item.id === id);
+  assert.ok(item, `Expected task ${id}`);
+  return item;
+};
 
 test("the summary lists requested T3 work once per request with readable states", (t) => {
   const { store } = fixture(t);
@@ -82,18 +88,33 @@ test("the summary lists requested T3 work once per request with readable states"
 test("a worker question, an assessed outcome, a completed report and a shipment move the state", (t) => {
   const { store } = fixture(t);
   assert.equal(
-    workSummary(store, [{ status: "pending", threadId: "fix-thread" }], now).items[0].label,
+    workSummary(
+      store,
+      [
+        {
+          status: "pending",
+          threadId: "fix-thread",
+          environmentId: "regular",
+          requestId: "question",
+          key: "regular:fix-thread:question",
+          title: "Question",
+          questions: [],
+          firstSeenAt: "2026-10-20T04:59:00Z",
+        },
+      ],
+      now,
+    ).items[0].label,
     "Needs your input",
   );
   store.set("provider-outcome:login", { status: "completed" });
-  assert.equal(workSummary(store, [], now).items.find((item) => item.id === "login").label, "Done");
+  assert.equal(task(store, "login").label, "Done");
   store.set("worker-report:a", {
     event: { workId: "login" },
     phase: "delivered",
     status: "completed",
     deliveredAt: "2026-10-20T04:30:00Z",
   });
-  assert.equal(workSummary(store, [], now).items.find((item) => item.id === "login").label, "Done");
+  assert.equal(task(store, "login").label, "Done");
   store.set("release-events", [
     { id: "release", workId: "login", projectId: "app", status: "shipped", version: "1.2.0" },
   ]);
@@ -103,10 +124,7 @@ test("a worker question, an assessed outcome, a completed report and a shipment 
     runId: "r2",
     verification: "github_default_branch_and_package_version",
   });
-  assert.equal(
-    workSummary(store, [], now).items.find((item) => item.id === "login").label,
-    "Shipped in 1.2.0",
-  );
+  assert.equal(task(store, "login").label, "Shipped in 1.2.0");
 });
 
 test("the summary is rebuilt from durable records after a restart and drops stale settled work", (t) => {
@@ -134,7 +152,7 @@ test("a concrete blocker stays yellow independently from active worker activity 
       },
     ],
   });
-  const item = workSummary(store, [], now).items.find((item) => item.id === "fix");
+  const item = task(store, "fix");
   assert.deepEqual(
     [item.isWorking, item.blocked, item.state, item.reason, item.next],
     [true, true, "working", "Physical phone check is pending.", "Check the keyboard on the phone."],
@@ -168,7 +186,7 @@ test("related owner handoff removes stale checking rows and routine completion h
     evidence: "Delivered the requested button changes.",
     assessedAt: "2026-10-20T04:59:00Z",
   });
-  const item = workSummary(store, [], now).items.find((item) => item.id === "fix");
+  const item = task(store, "fix");
   assert.deepEqual(
     [item.id, item.state, item.isWorking, item.finishedAt, item.result, item.versionState],
     [

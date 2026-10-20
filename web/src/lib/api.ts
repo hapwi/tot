@@ -398,6 +398,8 @@ export type WorkSummaryState =
 export type TaskProvider = { instanceId: string; driverKind: string | null; name: string };
 export type TaskThread = {
   threadId: string;
+  projectId?: string;
+  link: string;
   title: string;
   status: string;
   provider: TaskProvider | null;
