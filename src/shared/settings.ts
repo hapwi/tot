@@ -1,3 +1,4 @@
+import type { PendingInputRecord, PendingAnswerAttempt } from "./pending-input.ts";
 import type { ResultPreview } from "./result-preview.ts";
 import type { InstalledHapstackBundle, HapstackUpdate } from "./hapstack.ts";
 import type { PairedDevice } from "./pairing.ts";
@@ -15,7 +16,6 @@ import type {
   Photo,
   ReleaseEvent,
   PullRequest,
-  PendingInput,
   VisualArtifact,
 } from "../../web/src/lib/api.ts";
 import type { T3ToolOutput } from "./t3-contracts.ts";
@@ -609,7 +609,8 @@ export interface Settings {
     linkedEnvironmentId?: string;
     associations?: { workId: string; threadId: string; environmentId?: string }[];
   })[];
-  "pending-input-records": PendingInput[];
+  "pending-input-records": PendingInputRecord[];
+  [key: `pending-input-attempt:${string}`]: PendingAnswerAttempt;
   "chat-current-session": string;
   "provider-current-session": string;
   "chat-native-client-since": string;

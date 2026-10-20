@@ -523,11 +523,11 @@ export type InputQuestion = {
   id: string;
   header: string;
   question: string;
-  options: { label: string; description?: string; value?: string }[];
-  multiSelect?: boolean;
-  allowCustomAnswer?: boolean;
-  initialAnswer?: string;
-  required?: boolean;
+  options: { label: string; description?: string | null; value?: string | null }[];
+  multiSelect?: boolean | null;
+  allowCustomAnswer?: boolean | null;
+  initialAnswer?: string | null;
+  required?: boolean | null;
 };
 export type PendingInput = {
   key: string;
