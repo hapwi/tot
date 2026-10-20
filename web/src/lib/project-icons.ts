@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { Project } from "./api.ts";
-import { apiFetch, currentMachine, subscribeMachines } from "./machines.ts";
+import { apiFetch, currentMachine } from "./machines.ts";
 
 export type ProjectIconEntry =
   | { status: "loading" }
@@ -10,8 +10,43 @@ export type ProjectIconEntry =
 const LOADING: ProjectIconEntry = { status: "loading" };
 const NONE: ProjectIconEntry = { status: "missing", retryAt: Infinity };
 const RETRY_MS = 15000;
+const TIMEOUT_MS = 30000;
+const CONCURRENCY = 4;
+const PERSIST_KEY = "tot:project-icons:v1";
+const PERSIST_MAX_BYTES = 256 * 1024;
+const PERSIST_MAX_ENTRIES = 64;
+
 const entries = new Map<string, ProjectIconEntry>();
+const settled = new Set<string>();
+const inflight = new Set<string>();
+const queue: (() => Promise<void>)[] = [];
 const listeners = new Set<() => void>();
+let running = 0;
+
+let persisted: Record<string, string> | undefined;
+function readPersisted() {
+  if (persisted) return persisted;
+  try {
+    const value = JSON.parse(localStorage.getItem(PERSIST_KEY) ?? "{}");
+    persisted = value && typeof value === "object" ? value : {};
+  } catch {
+    persisted = {};
+  }
+  return persisted!;
+}
+function writePersisted(key: string, url: string | null) {
+  const saved = readPersisted();
+  delete saved[key];
+  if (url) saved[key] = url;
+  const keys = Object.keys(saved);
+  for (const old of keys.slice(0, Math.max(0, keys.length - PERSIST_MAX_ENTRIES)))
+    delete saved[old];
+  try {
+    localStorage.setItem(PERSIST_KEY, JSON.stringify(saved));
+  } catch {
+    // Storage is only a head start; the live fetch still supplies the icon.
+  }
+}
 
 // Project ids are only unique within one T3 environment, and a changed favicon path means a new asset.
 function iconKey(project: Project) {
@@ -24,39 +59,80 @@ function set(key: string, entry: ProjectIconEntry) {
   for (const listener of listeners) listener();
 }
 
-async function decoded(blob: Blob) {
-  const url = URL.createObjectURL(blob);
+/** The icon last seen on this browser is shown at once, then revalidated by one fetch per session. */
+function entryFor(key: string): ProjectIconEntry | undefined {
+  const known = entries.get(key);
+  if (known) return known;
+  const saved = readPersisted()[key];
+  if (typeof saved !== "string" || !saved.startsWith("data:image/")) return undefined;
+  const entry: ProjectIconEntry = { status: "ready", url: saved };
+  entries.set(key, entry);
+  return entry;
+}
+
+async function toDataUrl(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  return `data:${blob.type.startsWith("image/") ? blob.type : "image/png"};base64,${btoa(binary)}`;
+}
+
+// A load event (unlike decode()) settles even while the page is not being painted.
+async function displayable(blob: Blob) {
+  const persistable = blob.size <= PERSIST_MAX_BYTES;
+  const url = persistable ? await toDataUrl(blob) : URL.createObjectURL(blob);
   try {
     if (typeof Image !== "undefined") {
       const image = new Image();
-      image.src = url;
-      await image.decode();
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error("The project icon is not a valid image."));
+        image.src = url;
+      });
     }
-    return url;
+    return { url, persistable };
   } catch (error) {
-    URL.revokeObjectURL(url);
+    if (!persistable) URL.revokeObjectURL(url);
     throw error;
   }
 }
 
-async function load(key: string, project: Project, pending: ProjectIconEntry) {
+async function load(key: string, project: Project) {
   try {
-    const response = await apiFetch(
-      `/api/project-icon?projectId=${encodeURIComponent(project.id)}`,
-      {
-        signal: AbortSignal.timeout(10000),
-      },
-    );
+    const path = `/api/project-icon?projectId=${encodeURIComponent(project.id)}`;
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    // Local icons skip apiFetch's credential-less pool: the app's long-lived streams hold its sockets and would queue every icon behind them.
+    const response = currentMachine()
+      ? await apiFetch(path, { signal })
+      : await fetch(path, { signal });
+    settled.add(key);
     if (!response.ok) {
-      if (entries.get(key) === pending) set(key, NONE);
+      writePersisted(key, null);
+      set(key, NONE);
       return;
     }
-    const url = await decoded(await response.blob());
-    if (entries.get(key) === pending) set(key, { status: "ready", url });
-    else URL.revokeObjectURL(url);
+    const { url, persistable } = await displayable(await response.blob());
+    const current = entries.get(key);
+    if (current?.status === "ready" && current.url === url) return;
+    if (persistable) writePersisted(key, url);
+    set(key, { status: "ready", url });
   } catch {
-    if (entries.get(key) === pending)
+    settled.delete(key);
+    if (entries.get(key)?.status !== "ready")
       set(key, { status: "missing", retryAt: Date.now() + RETRY_MS });
+  } finally {
+    inflight.delete(key);
+  }
+}
+
+function pump() {
+  while (running < CONCURRENCY && queue.length) {
+    running++;
+    void queue.shift()!().finally(() => {
+      running--;
+      pump();
+    });
   }
 }
 
@@ -64,24 +140,18 @@ async function load(key: string, project: Project, pending: ProjectIconEntry) {
 export function requestProjectIcon(project: Project | undefined) {
   if (!project?.faviconPath) return;
   const key = iconKey(project);
-  const entry = entries.get(key);
-  if (entry && (entry.status !== "missing" || entry.retryAt > Date.now())) return;
-  const pending: ProjectIconEntry = { status: "loading" };
-  entries.set(key, pending);
-  void load(key, project, pending);
+  if (inflight.has(key) || settled.has(key)) return;
+  const entry = entryFor(key);
+  if (entry?.status === "missing" && entry.retryAt > Date.now()) return;
+  if (!entry || entry.status === "missing") set(key, LOADING);
+  inflight.add(key);
+  queue.push(() => load(key, project));
+  pump();
 }
 
 export function prefetchProjectIcons(projects: readonly Project[]) {
   for (const project of projects) requestProjectIcon(project);
 }
-
-function reset() {
-  for (const entry of entries.values())
-    if (entry.status === "ready") URL.revokeObjectURL(entry.url);
-  entries.clear();
-  for (const listener of listeners) listener();
-}
-subscribeMachines(reset);
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -90,9 +160,9 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** `none` means the project has no usable icon, so callers show the folder fallback at once. */
+/** `missing` means the project has no usable icon, so callers show the folder fallback at once. */
 export function peekProjectIcon(project: Project | undefined): ProjectIconEntry {
-  return project?.faviconPath ? (entries.get(iconKey(project)) ?? LOADING) : NONE;
+  return project?.faviconPath ? (entryFor(iconKey(project)) ?? LOADING) : NONE;
 }
 
 export function useProjectIcon(project: Project | undefined): ProjectIconEntry {
@@ -110,5 +180,8 @@ export function usePrefetchProjectIcons(projects: readonly Project[]) {
 }
 
 export function markProjectIconBroken(project: Project) {
-  set(iconKey(project), { status: "missing", retryAt: Date.now() + RETRY_MS });
+  const key = iconKey(project);
+  settled.delete(key);
+  writePersisted(key, null);
+  set(key, { status: "missing", retryAt: Date.now() + RETRY_MS });
 }

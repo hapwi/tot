@@ -15,7 +15,9 @@ test("icons are fetched once per project and asset, and never shared across proj
     calls.push(url);
     return url.includes("missing")
       ? new Response("{}", { status: 404 })
-      : new Response(png, { headers: { "content-type": "image/png" } });
+      : new Response(url.includes("projectId=b") ? new Uint8Array([1, 2, 3]) : png, {
+          headers: { "content-type": "image/png" },
+        });
   }) as typeof fetch;
   try {
     const a = { id: "a", title: "A", faviconPath: "/a/favicon.png" };
