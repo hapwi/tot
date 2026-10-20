@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep task and preview navigation consistent during UI updates, retain streaming code colors, and stop native layout listeners when their frame closes.
+
 - Keep exact worker destinations in Agents with their authorized project, provider/model and run metadata, while retaining the persistent coordinator destination and client-window binding.
 
 - Verify an undelivered worker report retry through its original coordinator backend, including after a backend switch.

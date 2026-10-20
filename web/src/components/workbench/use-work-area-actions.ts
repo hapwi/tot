@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { post } from "@/lib/api";
 import {
   pendingWorkAreaActions,
@@ -44,7 +44,9 @@ export function useWorkAreaActions(
   enabled = true,
 ) {
   const live = useRef({ bench, open, conversation, onError });
-  live.current = { bench, open, conversation, onError };
+  useLayoutEffect(() => {
+    live.current = { bench, open, conversation, onError };
+  }, [bench, open, conversation, onError]);
   useEffect(() => {
     if (!enabled) return;
     let stopped = false,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -399,13 +399,12 @@ export function BrowserSurfaceView({
   const [refresh, setRefresh] = useState(0);
   const [openError, setOpenError] = useState<string | null>(null);
   const live = useRef({ key, active, mounted: true });
-  live.current = { key, active, mounted: true };
-  useEffect(() => {
-    live.current.mounted = true;
+  useLayoutEffect(() => {
+    live.current = { key, active, mounted: true };
     return () => {
       live.current.mounted = false;
     };
-  }, []);
+  }, [key, active]);
   const project = session.projectId;
   const localHost = snapshot?.previewHost;
   const canOpenLocal = Boolean(

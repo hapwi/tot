@@ -8,6 +8,7 @@ import { machineStorageKey } from "@/lib/machines";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -378,23 +379,30 @@ function Shell() {
     projectId: string;
     workspace?: import("@/lib/workbench").ChangeTarget;
   } | null>(null);
-  if (current && "projectId" in current && current.projectId)
-    lastProject.current = {
-      projectId: current.projectId,
-      workspace: "target" in current ? current.target : undefined,
-    };
-  else if (current?.kind === "agent" && current.agent.projectId)
-    lastProject.current = {
-      projectId: current.agent.projectId,
-      workspace: { kind: "thread", threadId: current.agent.threadId },
-    };
-  const selectedProject = projects.some((project) => project.id === lastProject.current?.projectId)
-    ? lastProject.current!.projectId
+  const currentProject = useMemo(() => {
+    if (current && "projectId" in current && current.projectId)
+      return {
+        projectId: current.projectId,
+        workspace: "target" in current ? current.target : undefined,
+      };
+    if (current?.kind === "agent" && current.agent.projectId)
+      return {
+        projectId: current.agent.projectId,
+        workspace: { kind: "thread" as const, threadId: current.agent.threadId },
+      };
+    return null;
+  }, [current]);
+  useLayoutEffect(() => {
+    if (currentProject) lastProject.current = currentProject;
+  }, [currentProject]);
+  const projectContext = currentProject ?? lastProject.current;
+  const selectedProject = projects.some((project) => project.id === projectContext?.projectId)
+    ? projectContext!.projectId
     : projects.length === 1
       ? projects[0].id
       : null;
   const selectedWorkspace =
-    lastProject.current?.projectId === selectedProject ? lastProject.current?.workspace : undefined;
+    projectContext?.projectId === selectedProject ? projectContext?.workspace : undefined;
   const add = useMemo<AddContext>(
     () => ({
       projectId: selectedProject,

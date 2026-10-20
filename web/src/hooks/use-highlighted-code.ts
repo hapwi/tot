@@ -38,8 +38,8 @@ export function useHighlightedCode(value: string, language: string) {
   // The complete lines tokenized so far. The cache only ever moves forward for the same highlighter.
   const done = React.useRef<Done>({ highlighter: null, text: "", lines: [] });
 
-  return React.useMemo(() => {
-    if (!highlighter) return code.split("\n");
+  const highlighted = React.useMemo(() => {
+    if (!highlighter) return { lines: code.split("\n"), next: done.current };
 
     let next = done.current;
     if (next.highlighter !== highlighter || !code.startsWith(next.text))
@@ -55,10 +55,13 @@ export function useHighlightedCode(value: string, language: string) {
         state: result.state,
       };
     }
-    done.current = next;
 
     // The last line is still being written, so it is tokenized every time.
     const tail = code.slice(end);
-    return [...next.lines, highlighter.highlight(tail, next.state).lines[0]];
+    return { next, lines: [...next.lines, highlighter.highlight(tail, next.state).lines[0]] };
   }, [code, highlighter]);
+  React.useLayoutEffect(() => {
+    done.current = highlighted.next;
+  }, [highlighted.next]);
+  return highlighted.lines;
 }
