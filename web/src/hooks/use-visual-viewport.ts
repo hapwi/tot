@@ -26,6 +26,9 @@ export function useVisualViewport() {
       // At rest the stylesheet's T3 height applies. Standalone iOS reports a visual
       // viewport that stops short of the screen by the status-bar inset.
       if (!bounds.keyboard) {
+        // The resting standalone shell sits in a document taller than the viewport; a scroll left
+        // over from the keyboard would carry it off the top.
+        if (window.scrollY) window.scrollTo(0, 0)
         root.style.removeProperty('--tot-viewport-height')
         root.style.removeProperty('--tot-viewport-top')
         return

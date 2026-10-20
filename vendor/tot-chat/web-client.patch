@@ -1039,7 +1039,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,62 @@
+@@ -2367,3 +2367,83 @@
      }
    }
  }
@@ -1056,6 +1056,22 @@
 +:root[data-tot-embedded] [data-slot="sidebar-inset"] {
 +  height: 100% !important;
 +  min-height: 0 !important;
++}
++
++/* The frame starts under the status bar and the shell's floating header. Drop and media
++   overlays stay inside the shell's safe areas; the shell lifts the frame over its header
++   while a dialog is open. */
++:root[data-tot-embedded] [data-chat-workspace-drop-overlay] {
++  top: calc(var(--tot-shell-safe-top, 0px) + 0.5rem);
++  bottom: calc(var(--tot-shell-safe-bottom, 0px) + 0.5rem);
++}
++:root[data-tot-embedded] [data-slot="dialog-viewport"].z-\[60\] {
++  padding-top: calc(var(--tot-shell-safe-top, 0px) + 1.5rem);
++  padding-bottom: calc(var(--tot-shell-safe-bottom, 0px) + 1.5rem);
++}
++:root[data-tot-embedded] [data-slot="dialog-viewport"].z-\[60\] > [data-slot="dialog-popup"] {
++  max-height: 100%;
++  --media-height: min(86vh, calc(100vh - 160px - var(--tot-shell-safe-top, 0px) - var(--tot-shell-safe-bottom, 0px)));
 +}
 +
 +/* Tot keeps the native editor, attachment UI and action guards. */
@@ -1079,6 +1095,11 @@
 +  overscroll-behavior: contain;
 +}
 +[data-tot-main-composer] [data-chat-composer-expanded-image] img { object-fit: contain; }
++/* T3's wider-screen remove chip; the touch target stays 44px. */
++@media (max-width: 639px) {
++  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] { width: 1.5rem; height: 1.5rem; }
++  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] svg { width: 0.875rem; height: 0.875rem; }
++}
 +
 +[data-tot-composer-stack="true"] { max-height: calc(100dvh - 5rem); }
 +[data-tot-composer-stack="true"] > form { flex-shrink: 0; }

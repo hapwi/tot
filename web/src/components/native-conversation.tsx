@@ -38,6 +38,7 @@ export function NativeConversation() {
   const [nativeDocument, setDocument] = useState<Document | null>(null)
   const [nativeReady, setNativeReady] = useState(0)
   const [slots, setSlots] = useState<{ element: Element; identity: string }[]>([])
+  const [nativeModal, setNativeModal] = useState(false)
   const [hapstackPending, setHapstackPending] = useState(false)
   const [hapstackError, setHapstackError] = useState('')
   const { prefs } = usePreferences()
@@ -59,7 +60,7 @@ export function NativeConversation() {
   const publish = () => {
     const styles = getComputedStyle(window.document.documentElement)
     const palette = Object.fromEntries(nativeColorTokens.map(token => [token, styles.getPropertyValue(`--${token}`).trim()]))
-    frame.current?.contentWindow?.postMessage({ type: 'tot-shell-state', theme: window.document.documentElement.classList.contains('dark') ? 'dark' : 'light', palette, safeBottom: styles.getPropertyValue('--tot-safe-bottom').trim(), keyboard: window.document.documentElement.hasAttribute('data-keyboard'), hapstack: prefs.hapstack, hapstackPending, hapstackError, agentActivity: agents.count > 0 || pendingInputs.length > 0 }, location.origin)
+    frame.current?.contentWindow?.postMessage({ type: 'tot-shell-state', theme: window.document.documentElement.classList.contains('dark') ? 'dark' : 'light', palette, safeTop: styles.getPropertyValue('--tot-safe-top').trim(), safeBottom: styles.getPropertyValue('--tot-safe-bottom').trim(), keyboard: window.document.documentElement.hasAttribute('data-keyboard'), hapstack: prefs.hapstack, hapstackPending, hapstackError, agentActivity: agents.count > 0 || pendingInputs.length > 0 }, location.origin)
   }
   useEffect(() => {
     if (!nativeDocument) return
@@ -80,6 +81,8 @@ export function NativeConversation() {
       center()
       if (nativeDocument.querySelector('[data-testid="composer-editor"]')) window.dispatchEvent(new Event('tot-native-client-ready'))
       const next = [...nativeDocument.querySelectorAll('[data-tot-agent-slot], [data-tot-workarea-slot]')].map(element => ({ element, identity: element.getAttribute('data-tot-workarea-slot') ?? 'agents' }))
+      // The frame sits under the shell header, so an open T3 dialog must lift it to own the screen.
+      setNativeModal(nativeDocument.querySelector('[data-slot$="dialog-backdrop"]:not([data-closed])') !== null)
       setSlots(previous => previous.length === next.length && previous.every((slot, index) => slot.element === next[index].element && slot.identity === next[index].identity) ? previous : next)
     }
     const observer = new MutationObserver(() => { if (!scheduled) scheduled = requestAnimationFrame(read) })
@@ -87,7 +90,7 @@ export function NativeConversation() {
     nativeDocument.addEventListener('pointerdown', outside, true)
     observer.observe(nativeDocument.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tot-workarea-slot', 'data-chat-column-maximized-away'] })
     read()
-    return () => { observer.disconnect(); resize?.disconnect(); root.style.removeProperty('--tot-conversation-center'); cancelAnimationFrame(scheduled); nativeDocument.removeEventListener('pointerdown', outside, true) }
+    return () => { observer.disconnect(); resize?.disconnect(); setNativeModal(false); root.style.removeProperty('--tot-conversation-center'); cancelAnimationFrame(scheduled); nativeDocument.removeEventListener('pointerdown', outside, true) }
   }, [nativeDocument])
   useEffect(() => {
     const receive = (event: MessageEvent) => {
@@ -131,9 +134,10 @@ export function NativeConversation() {
     const observer = new MutationObserver(publish)
     const ready = (event: MessageEvent) => { if (event.source === frame.current?.contentWindow && event.origin === location.origin && event.data?.type === 'tot-client-ready') publish() }
     window.addEventListener('message', ready)
+    window.addEventListener('resize', publish)
     observer.observe(window.document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-tot-color', 'data-keyboard'] })
     publish()
-    return () => { observer.disconnect(); window.removeEventListener('message', ready) }
+    return () => { observer.disconnect(); window.removeEventListener('message', ready); window.removeEventListener('resize', publish) }
   }, [url, prefs.theme, prefs.hapstack, hapstackPending, hapstackError, agents.count, pendingInputs.length])
   useEffect(() => {
     const insert = (event: Event) => {
@@ -162,5 +166,5 @@ export function NativeConversation() {
     return <div id="workbench-surface" className="flex min-h-0 flex-1 flex-col">{surface && workArea ? workArea.render(surface) : <p className="p-4 text-sm text-muted-foreground">This project view is no longer available. Choose a connected project from the + menu.</p>}</div>
   }
   if (error) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
-  return url ? <div className="flex h-full min-h-0 w-full flex-1 flex-col"><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className={`h-full min-h-0 w-full flex-1 border-0 ${nativeDocument ? '' : 'invisible'}`} />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
+  return url ? <div className={`flex h-full min-h-0 w-full flex-1 flex-col ${nativeModal ? 'relative z-20' : ''}`}><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className={`h-full min-h-0 w-full flex-1 border-0 ${nativeDocument ? '' : 'invisible'}`} />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
 }

@@ -31,6 +31,7 @@ export function TotClientBridge() {
     const receive = (event: MessageEvent) => {
       if (event.source !== window.parent || event.origin !== window.location.origin || event.data?.type !== 'tot-shell-state') return;
       document.documentElement.toggleAttribute('data-tot-keyboard', event.data.keyboard === true);
+      if (typeof event.data.safeTop === 'string' && /^\d+(?:\.\d+)?px$/.test(event.data.safeTop)) document.documentElement.style.setProperty('--tot-shell-safe-top', event.data.safeTop);
       if (typeof event.data.safeBottom === 'string' && /^\d+(?:\.\d+)?px$/.test(event.data.safeBottom)) document.documentElement.style.setProperty('--tot-shell-safe-bottom', event.data.safeBottom);
       if (['system', 'light', 'dark'].includes(event.data.theme)) setAppearanceMode(event.data.theme);
       const declarations = nativeColorTokens.flatMap(token => {

@@ -194,6 +194,9 @@
     @apply font-sans;
     }
 }
+/* Registered so their computed values are plain lengths the shell can hand to the embedded chat. */
+@property --tot-safe-top { syntax: '<length>'; inherits: true; initial-value: 0px; }
+@property --tot-safe-bottom { syntax: '<length>'; inherits: true; initial-value: 0px; }
 @layer base {
   html, body, #root { height: 100%; }
   /* The app scrolls inside its own panes; the document itself never moves, so iOS cannot jump it. */
@@ -247,6 +250,13 @@
     top: var(--tot-viewport-top, 0px);
     height: var(--tot-viewport-height);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+  }
+  /* Installed iOS apps draw to the bottom of the screen but end the layout viewport a status-bar
+     height short, so a fixed shell is cut off there. At rest, extend the document as T3 does and
+     keep the shell in it. The keyboard path stays fixed to the visual viewport. */
+  @media (display-mode: standalone) {
+    :root:not([data-keyboard]), :root:not([data-keyboard]) body { min-height: calc(100svh + env(safe-area-inset-top, 0px)); }
+    :root:not([data-keyboard]) .tot-viewport { position: absolute; }
   }
   .tot-conversation-start { height: calc(7rem + var(--tot-safe-top)); }
   /* The chat's working line appears with the header companion's dots (same .15s delay) and stays
