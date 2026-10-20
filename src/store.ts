@@ -8,6 +8,10 @@ import { migratePersonalMemory } from "./personal-memory.ts";
 
 type Change = [table: string, key: string | undefined];
 type ChangeListener = (...change: Change) => void;
+type WritableRows = {
+  [K in keyof Tables]: Partial<Tables[K]> &
+    (K extends "knowledge" ? { project_id: string } : { id: string });
+};
 export type ReadStore = Pick<Store, "db" | "get" | "all">;
 export class Store {
   readonly db: DatabaseSync;
@@ -87,20 +91,22 @@ export class Store {
       ...values,
     ) as unknown as Tables[K][];
   }
-  put<K extends keyof Tables>(table: K, row: Partial<Tables[K]>) {
+  put<K extends keyof Tables>(table: K, row: WritableRows[K]) {
     if (!["messages", "coordinators", "work", "knowledge"].includes(table))
       throw new Error("Unknown table");
     const keys = Object.keys(row) as (keyof Tables[K] & string)[];
+    const primary = table === "knowledge" ? "project_id" : "id";
+    const updated = keys.filter((key) => key !== primary);
     const result =
       this.statement(`INSERT INTO ${table} (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})
-      ON CONFLICT(${keys[0]}) DO UPDATE SET ${keys
-        .slice(1)
-        .map((k) => `${k}=excluded.${k}`)
-        .join(",")} WHERE ${keys
-        .slice(1)
-        .map((k) => `${k} IS NOT excluded.${k}`)
-        .join(" OR ")}`).run(...keys.map((k) => (row[k] as SQLInputValue) ?? null));
-    if (result.changes) this.changed(table, String(row[keys[0]]));
+      ON CONFLICT(${primary}) ${
+        updated.length
+          ? `DO UPDATE SET ${updated.map((k) => `${k}=excluded.${k}`).join(",")} WHERE ${updated
+              .map((k) => `${k} IS NOT excluded.${k}`)
+              .join(" OR ")}`
+          : "DO NOTHING"
+      }`).run(...keys.map((k) => (row[k] as SQLInputValue) ?? null));
+    if (result.changes) this.changed(table, String(row[primary as keyof typeof row]));
   }
   transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");

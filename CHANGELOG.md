@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Save work and project notes by their stable IDs regardless of record-field order, preserving stored fields omitted from an update.
+
 - Keep task and preview navigation consistent during UI updates, retain streaming code colors, and stop native layout listeners when their frame closes.
 
 - Keep exact worker destinations in Agents with their authorized project, provider/model and run metadata, while retaining the persistent coordinator destination and client-window binding.
