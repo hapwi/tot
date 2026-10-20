@@ -362,6 +362,8 @@ export interface RuntimeMigration {
   handoff?: { phase: string; threadId?: string; runId?: string; messageId?: string };
 }
 export interface ProviderHandoffRecord extends RuntimeMigration {
+  to: RuntimeSource & { backend: "tot-provider"; sessionId: string };
+  acceptedUserCursor?: Record<string, import("node:sqlite").SQLOutputValue> | null;
   readinessHash: string;
   sourceAcks: (RuntimeSource & { workId: string; runId: string; acknowledgedAt: string })[];
   createdAt: string;

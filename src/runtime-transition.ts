@@ -1,3 +1,23 @@
+import type { T3 } from "./t3.ts";
+import type { Connections } from "./connections.ts";
+import type { Selection } from "../web/src/lib/api.ts";
+import type { RuntimeSource, WorkerRecord, Settings } from "./shared/settings.ts";
+import type { T3ToolOutput } from "./shared/t3-contracts.ts";
+type QuiescentWorker = WorkerRecord & { workId: string; disposition?: string };
+type QuiescentSource = RuntimeSource & { latestRunId: string | null; observedAt: string };
+type WorkCursor = {
+  workId: string;
+  environmentId?: string;
+  coordinatorId: string;
+  threadId: string | null;
+  runId: string | null;
+  messageId: string | null;
+  runStatus: string | null;
+  position: number;
+  threadPosition: number;
+  send: Settings[`send-intent:${string}`] | null;
+  stopped: boolean;
+};
 import type { Store } from "./store.ts";
 import { modelOptions } from "./model-options.ts";
 import { workerEnvironment } from "./connections.ts";
@@ -18,7 +38,10 @@ export const holdsDispatch = (
   !!migration &&
   ["awaiting-quiescence", "handoff-pending", "handoff-accepted"].includes(migration.phase);
 
-export function validateSelection(client, input) {
+export function validateSelection(
+  client: Pick<T3, "catalog" | "connection">,
+  input: Pick<Selection, "providerId" | "modelId" | "environmentId" | "runtimeMode" | "options">,
+) {
   const catalog = client.catalog(),
     environmentId = client.connection()?.environmentId;
   if (!environmentId || catalog?.environmentId !== environmentId)
@@ -31,9 +54,9 @@ export function validateSelection(client, input) {
   const model = provider?.models.find((model) => model.id === input.modelId);
   if (
     !provider?.canRunChildTask ||
-    provider.enabled === false ||
+    ("enabled" in provider && provider.enabled === false) ||
     !model ||
-    model.available === false
+    ("available" in model && model.available === false)
   )
     throw new Error(
       "Choose an available exact provider instance and model from this coordinator environment.",
@@ -59,19 +82,21 @@ export function validateSelection(client, input) {
 }
 
 export class RuntimeTransition {
-  store;
-  roles;
+  store: Store;
+  roles: Connections;
 
-  constructor(store: Store, roles) {
+  constructor(store: Store, roles: Connections) {
     this.store = store;
     this.roles = roles;
   }
-  async quiescent(record) {
-    const cursors = [],
-      sources = [],
-      workers = new Map(),
-      retainedWorkers = [];
+  async quiescent(record: { from: RuntimeSource[] }) {
+    const cursors: WorkCursor[] = [],
+      sources: QuiescentSource[] = [],
+      workers = new Map<string, QuiescentWorker>(),
+      retainedWorkers: QuiescentWorker[] = [];
     for (const source of record.from) {
+      if (!source.threadId || !source.environmentId || !source.projectId)
+        throw new Error("The original coordinator identity is incomplete.");
       const client = this.roles.forEnvironment(source.environmentId);
       const data = await client.call("t3_thread_read", {
         threadId: source.threadId,
@@ -103,7 +128,7 @@ export class RuntimeTransition {
           );
         const unfinished =
           !["completed", "cancelled", "rolled_back"].includes(work.status) || !work.result;
-        let runStatus = null;
+        let runStatus: string | null = null;
         if (unfinished && work.run_id && !this.store.get(`stop:${work.id}`)) {
           const run =
             data.recentRuns?.find((run) => run.runId === work.run_id) ??
@@ -151,12 +176,12 @@ export class RuntimeTransition {
           });
         }
       }
-      let cursor = 0,
+      let cursor: number | null = 0,
         pages = 0;
       const descendants = new Set([source.threadId]),
-        rows = [];
+        rows: T3ToolOutput<"t3_thread_list">["threads"] = [];
       do {
-        const page = await client.call("t3_thread_list", {
+        const page: T3ToolOutput<"t3_thread_list"> = await client.call("t3_thread_list", {
           projectId: source.projectId,
           includeSubagents: true,
           limit: 100,
@@ -169,7 +194,8 @@ export class RuntimeTransition {
       } while (cursor != null);
       for (let i = 0; i < rows.length; i++)
         for (const row of rows)
-          if (descendants.has(row.parentThreadId)) descendants.add(row.threadId);
+          if (row.parentThreadId && descendants.has(row.parentThreadId))
+            descendants.add(row.threadId);
       if (
         rows.some(
           (row) =>
@@ -180,7 +206,7 @@ export class RuntimeTransition {
       )
         throw new Error("The original coordinator still owns an active or waiting child.");
     }
-    const projectRows = new Map();
+    const projectRows = new Map<string, T3ToolOutput<"t3_thread_list">["threads"]>();
     for (const worker of workers.values()) {
       const client = this.roles.forEnvironment(worker.environmentId);
       const data = await client.call("t3_thread_read", {
@@ -205,17 +231,18 @@ export class RuntimeTransition {
       if (data.thread.activeRunId || data.thread.pendingRequestCount || !terminal.has(run?.status))
         throw new Error(`Accepted worker ${worker.threadId} is still active or waiting.`);
       worker.status = run.status;
-      worker.completedAt = run.completedAt ?? worker.completedAt;
+      worker.completedAt =
+        typeof run.completedAt === "string" ? run.completedAt : worker.completedAt;
       const pending = await client.call("t3_pending_request_list", { threadId: worker.threadId });
       if (!Array.isArray(pending.requestIds) || pending.requestIds.length)
         throw new Error("An accepted worker has pending or unverifiable questions.");
       const key = JSON.stringify([worker.environmentId, worker.projectId]);
       if (!projectRows.has(key)) {
-        let cursor = 0,
+        let cursor: number | null = 0,
           pages = 0;
-        const rows = [];
+        const rows: T3ToolOutput<"t3_thread_list">["threads"] = [];
         do {
-          const page = await client.call("t3_thread_list", {
+          const page: T3ToolOutput<"t3_thread_list"> = await client.call("t3_thread_list", {
             projectId: worker.projectId,
             includeSubagents: true,
             limit: 100,
@@ -228,11 +255,12 @@ export class RuntimeTransition {
         } while (cursor != null);
         projectRows.set(key, rows);
       }
-      const rows = projectRows.get(key),
+      const rows = projectRows.get(key)!,
         descendants = new Set([worker.threadId]);
       for (let i = 0; i < rows.length; i++)
         for (const row of rows)
-          if (descendants.has(row.parentThreadId)) descendants.add(row.threadId);
+          if (row.parentThreadId && descendants.has(row.parentThreadId))
+            descendants.add(row.threadId);
       if (
         rows.some(
           (row) =>
