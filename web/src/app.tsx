@@ -14,12 +14,14 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Dispatch,
   type RefObject,
+  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import { PanelRightOpenIcon, Settings2Icon, XIcon } from "lucide-react";
 
-import { getJson, type Agent, type ChatMessage } from "@/lib/api";
+import { getJson, type Agent, type ChatMessage, type Project } from "@/lib/api";
 import {
   activeSurface,
   loadWorkbench,
@@ -28,6 +30,7 @@ import {
   workbenchReducer,
   type Surface,
   type WorkbenchState,
+  type WorkbenchAction,
 } from "@/lib/workbench";
 import { useCreateTotStore } from "@/hooks/use-tot-state";
 import { useAgentsPolling } from "@/hooks/use-agents";
@@ -146,40 +149,12 @@ function insertIntoComposer(input: HTMLTextAreaElement | null, text: string, rep
   input.setSelectionRange(caret, caret);
 }
 
-function Shell() {
+function useReplyTarget(
+  overlay: boolean,
+  dispatch: Dispatch<WorkbenchAction>,
+  composerRef: RefObject<HTMLTextAreaElement | null>,
+) {
   const store = useTotStore();
-  const nativeChat =
-    useStoreSelector((state) =>
-      Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId),
-    ) && canUseNativeClient();
-  useVisualViewport();
-  const { prefs } = usePreferences();
-  const narrow = useMediaQuery("(max-width: 1023px)");
-  const WORKBENCH_KEY = machineStorageKey("tot:workbench:v1");
-  const [bench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench);
-  useEffect(() => saveWorkbench(WORKBENCH_KEY, bench), [WORKBENCH_KEY, bench]);
-  const overlay = !nativeChat && bench.open && (narrow || bench.maximized);
-  const current = bench.open ? activeSurface(bench) : null;
-
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("tot");
-  const composerOverlay = useRef<HTMLDivElement>(null);
-  const [composerInset, setComposerInset] = useState(0);
-  // T3 ChatView measures the overlay; the timeline and a covering work area reserve only its actual
-  // footprint. Committing synchronously keeps both in the same frame as the composer's new geometry.
-  useEffect(() => {
-    const node = composerOverlay.current;
-    if (!node) return;
-    const measure = () => setComposerInset(Math.ceil(node.getBoundingClientRect().height));
-    const observer = new ResizeObserver(() => flushSync(measure));
-    observer.observe(node);
-    measure();
-    return () => observer.disconnect();
-  }, []);
-  const [nativePanelOpen, setNativePanelOpen] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const attachRef = useRef<((files: File[]) => void) | null>(null);
   // A reply target persists like the draft, independently of its text and files.
   const REPLY_KEY = machineStorageKey("tot:replyTo");
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(() => {
@@ -189,6 +164,14 @@ function Shell() {
       return null;
     }
   });
+  const chooseReply = useCallback(
+    (next: ReplyTarget | null) => {
+      setReplyTo(next);
+      if (next) localStorage.setItem(REPLY_KEY, JSON.stringify(next));
+      else localStorage.removeItem(REPLY_KEY);
+    },
+    [REPLY_KEY],
+  );
   const reply = useStableCallback((message: ChatMessage, kind: "message" | "group" = "message") => {
     const source =
       kind === "group"
@@ -200,31 +183,33 @@ function Shell() {
       kind,
       workId: message.work_id ?? undefined,
     };
-    setReplyTo(next);
-    localStorage.setItem(REPLY_KEY, JSON.stringify(next));
+    chooseReply(next);
     // On a phone the work area covers the chat; replying returns to it.
     if (overlay) dispatch({ type: "hide" });
     composerRef.current?.focus();
   });
-  const clearReply = useCallback(() => {
-    setReplyTo(null);
-    localStorage.removeItem(REPLY_KEY);
-  }, []);
-  const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
+  const clearReply = useCallback(() => chooseReply(null), [chooseReply]);
+  return { replyTo, reply, chooseReply, clearReply };
+}
 
-  const connected = useConnected();
-  const workSignature = useWorkSignature();
-  const topicFeed = useStoreSelector((state) => state.topicFeed);
-  const harnessPending = useStoreSelector((state) => state.meta?.harnessPending === true);
-  useAgentsPolling(connected && !harnessPending, topicFeed, topicFeed ? "" : workSignature);
-  const connectionKey = useStoreSelector((state) =>
-    connected && !state.meta?.harnessPending && state.meta?.connection
-      ? `${state.meta.connection.endpoint}:${state.meta.connection.environmentId ?? ""}`
-      : null,
-  );
-  const { capabilities, refresh: refreshCapabilities } = useWorkbenchCapabilities(connectionKey);
-  const name = prefs.nickname.trim() || "Tot";
+function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
+  const [composerInset, setComposerInset] = useState(0);
+  // T3 ChatView measures the overlay; the timeline and a covering work area reserve only its actual
+  // footprint. Committing synchronously keeps both in the same frame as the composer's new geometry.
+  useEffect(() => {
+    const node = composerOverlay.current;
+    if (!node) return;
+    const measure = () => setComposerInset(Math.ceil(node.getBoundingClientRect().height));
+    const observer = new ResizeObserver(() => flushSync(measure));
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [composerOverlay]);
+  return composerInset;
+}
 
+function useShellNotice() {
+  const [notice, setNotice] = useState<string | null>(null);
   const showNotice = useCallback((message: string) => {
     setNotice(message);
     window.dispatchEvent(new CustomEvent("tot-ui-notice", { detail: message }));
@@ -242,12 +227,16 @@ function Shell() {
     if (location.search) history.replaceState(null, "", "/");
   }, []);
 
-  const open = useCallback((surface: Surface) => dispatch({ type: "open", surface }), []);
-  const returnToComposer = useCallback(
-    () => composerRef.current?.focus({ preventScroll: true }),
-    [],
-  );
+  return { notice, setNotice, showNotice };
+}
 
+function useShellShortcuts(
+  nativeChat: boolean,
+  benchRef: RefObject<WorkbenchState>,
+  dispatch: Dispatch<WorkbenchAction>,
+  composerRef: RefObject<HTMLTextAreaElement | null>,
+  open: (surface: Surface) => void,
+) {
   // Mod+J shows or hides the work area, wherever focus is.
   useEffect(() => {
     const shortcut = (event: Event) => {
@@ -258,11 +247,7 @@ function Shell() {
     };
     window.addEventListener("tot-shell-shortcut", shortcut);
     return () => window.removeEventListener("tot-shell-shortcut", shortcut);
-  }, [nativeChat]);
-  const benchRef = useRef(bench);
-  useEffect(() => {
-    benchRef.current = bench;
-  }, [bench]);
+  }, [nativeChat, benchRef, dispatch]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
@@ -296,83 +281,10 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, nativeChat]);
+  }, [open, nativeChat, benchRef, dispatch, composerRef]);
+}
 
-  function openSettings(tab: SettingsTab = "tot") {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }
-
-  const suggest = useCallback(
-    (text: string) => insertIntoComposer(composerRef.current, text, true),
-    [],
-  );
-  // One derived activity value drives both the header companion and the chat's working line.
-  const working = useTotWorking();
-  const projects = useDiscoveryProjects();
-  const openWork = useCallback((workId: string) => open(surfaces.work(workId)), [open]);
-  const openAgent = useCallback((agent: Agent) => open(surfaces.agent(agent)), [open]);
-  const retryMessage = useCallback(
-    (id: string) => void store.retryMessage(id).catch((error) => showNotice(error.message)),
-    [store, showNotice],
-  );
-  const onConversation = useStableCallback(() => {
-    if (overlay) dispatch({ type: "hide" });
-    returnToComposer();
-  });
-  const onToggle = useStableCallback((surface: Surface) =>
-    current?.id === surface.id ? dispatch({ type: "hide" }) : open(surface),
-  );
-  const onBrowser = useStableCallback(() => {
-    const projectId = current && "projectId" in current ? current.projectId : null;
-    const existing = [...benchRef.current.surfaces]
-      .reverse()
-      .find(
-        (surface) => surface.kind === "browser" && (!projectId || surface.projectId === projectId),
-      );
-    if (!existing) newBrowser(projectId);
-    else if (benchRef.current.open && benchRef.current.activeId === existing.id)
-      dispatch({ type: "hide" });
-    else open(existing);
-  });
-  const onSettings = useCallback(() => openSettings(), []);
-  const onSidebarOpen = useCallback((surface: Surface) => open(surface), [open]);
-  const onSubmitted = useCallback(() => scrollToEndRef.current?.(), []);
-
-  const closeSurface = useCallback((surface: Surface) => {
-    // Closing a browser tab closes the native tab it shows; a new-tab page owns nothing yet.
-    if (surface.kind === "browser" && !surface.pending)
-      void runDesktop((bridge) => bridge.command({ type: "close", tabId: surface.tabId }));
-    dispatch({ type: "close", id: surface.id });
-  }, []);
-  const newBrowser = useCallback(
-    (projectId: string | null) => {
-      if (nativeChat && !desktopAvailable()) {
-        dispatch({ type: "hide" });
-        window.dispatchEvent(new Event("tot-open-native-browser"));
-        return;
-      }
-      open(surfaces.browser(`new-${crypto.randomUUID()}`, true, projectId));
-    },
-    [open, nativeChat],
-  );
-  useEffect(() => {
-    closePendingBrowsers(
-      new Set(
-        bench.surfaces
-          .filter((surface) => surface.kind === "browser" && surface.pending)
-          .map((surface) => surface.id),
-      ),
-      desktopBridge(),
-    );
-  }, [bench.surfaces]);
-  const filesReason =
-    useStoreSelector((state) => (!state.connected ? "Connect T3 to browse projects." : null)) ??
-    (capabilities.status === "ready"
-      ? null
-      : capabilities.status === "loading"
-        ? "Checking what this Tot service can show…"
-        : capabilities.reason);
+function useProjectContext(current: Surface | null, projects: Project[]) {
   const lastProject = useRef<{
     projectId: string;
     workspace?: import("@/lib/workbench").ChangeTarget;
@@ -401,34 +313,135 @@ function Shell() {
       : null;
   const selectedWorkspace =
     projectContext?.projectId === selectedProject ? projectContext?.workspace : undefined;
-  const add = useMemo<AddContext>(
-    () => ({
-      projectId: selectedProject,
-      workspace: selectedWorkspace,
-      open: (surface) => open(surface),
-      newBrowser,
-      desktop: desktopAvailable() || nativeChat,
-      connected,
-      filesReason,
-    }),
-    [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat],
-  );
-  const returnConversation = useStableCallback(() => {
-    dispatch({ type: "hide" });
-    if (nativeChat) window.dispatchEvent(new Event("tot-close-native-panel"));
-    returnToComposer();
-  });
-  const actionEnvironment = useStoreSelector(
-    (state) => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ""}`,
-  );
-  useWorkAreaActions(
-    bench,
-    actionEnvironment,
-    open,
-    returnConversation,
+  return { selectedProject, selectedWorkspace };
+}
+
+type ShellSurfaceContext = {
+  projects: Project[];
+  add: AddContext;
+  dispatch: Dispatch<WorkbenchAction>;
+  closeSurface: (surface: Surface) => void;
+  attachRef: RefObject<((files: File[]) => void) | null>;
+  name: string;
+  showNotice: (message: string) => void;
+  openAgent: (agent: Agent) => void;
+  open: (surface: Surface) => void;
+  capabilities: ReturnType<typeof useWorkbenchCapabilities>["capabilities"];
+  refreshCapabilities: () => void;
+  returnConversation: () => void;
+  openWork: (id: string) => void;
+  onReference: (text: string) => void;
+};
+
+function ShellSurface({ surface, context }: { surface: Surface; context: ShellSurfaceContext }) {
+  const {
+    projects,
+    add,
+    dispatch,
+    closeSurface,
+    attachRef,
+    name,
     showNotice,
-    !harnessPending,
-  );
+    openAgent,
+    open,
+    capabilities,
+    refreshCapabilities,
+    returnConversation,
+    openWork,
+    onReference,
+  } = context;
+  switch (surface.kind) {
+    case "coordinator":
+      return <CoordinatorActivity workId={surface.workId} onConversation={returnConversation} />;
+    case "changelog":
+      return (
+        <ChangelogSurface
+          surface={surface}
+          project={projects.find((item) => item.id === surface.projectId)}
+        />
+      );
+    case "routines":
+      return (
+        <div className="flex h-full min-h-0">
+          <Routines
+            embedded
+            projects={projects}
+            onClose={() => dispatch({ type: "close", id: surface.id })}
+          />
+        </div>
+      );
+    case "launcher":
+      return <Launcher context={add} />;
+    case "browser":
+      return (
+        <BrowserSurfaceView
+          surface={surface}
+          projects={projects}
+          onRebind={(next) => dispatch({ type: "rebind", id: surface.id, surface: next })}
+          onClose={() => closeSurface(surface)}
+          onCapture={(file) => attachRef.current?.([file])}
+        />
+      );
+    case "file":
+      return (
+        <FileSurfaceView
+          surface={surface}
+          project={projects.find((item) => item.id === surface.projectId)}
+          onReference={onReference}
+          onClose={() => closeSurface(surface)}
+        />
+      );
+    case "work":
+      return (
+        <WorkSurface
+          workId={surface.workId}
+          name={name}
+          onError={showNotice}
+          onOpenAgent={openAgent}
+          onOpenProject={(projectId, threadId) =>
+            open(
+              surfaces.project(
+                projectId,
+                "changes",
+                "",
+                null,
+                threadId ? { kind: "thread", threadId } : { kind: "checkout" },
+              ),
+            )
+          }
+        />
+      );
+    case "agent":
+      return (
+        <AgentSurface
+          agent={surface.agent}
+          onBack={() => dispatch({ type: "close", id: surface.id })}
+        />
+      );
+    case "project":
+      return (
+        <ProjectSurfaceView
+          surface={surface}
+          project={projects.find((item) => item.id === surface.projectId)}
+          name={name}
+          capabilities={capabilities}
+          onRetryCapabilities={refreshCapabilities}
+          onNavigate={(patch) => dispatch({ type: "navigate", id: surface.id, patch })}
+          onOpenFile={(path, target) => open(surfaces.file(surface.projectId, path, target))}
+          onReference={onReference}
+          onOpenWork={openWork}
+        />
+      );
+  }
+}
+
+function useShellNavigation(
+  open: ShellSurfaceContext["open"],
+  openWork: ShellSurfaceContext["openWork"],
+  returnConversation: () => void,
+  showNotice: ShellSurfaceContext["showNotice"],
+  chooseReply: (next: ReplyTarget | null) => void,
+) {
   const navigation = useMemo(
     () => ({
       preview: async (id: string) => {
@@ -451,121 +464,41 @@ function Shell() {
       work: openWork,
       refine: (workId: string, title: string) => {
         const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId };
-        setReplyTo(next);
-        localStorage.setItem(REPLY_KEY, JSON.stringify(next));
+        chooseReply(next);
         returnConversation();
       },
     }),
-    [open, openWork, returnConversation, showNotice, REPLY_KEY],
+    [open, openWork, returnConversation, showNotice, chooseReply],
   );
   const pushReady = useStoreSelector((state) => state.loaded && state.connected);
   const pushEnvironment = useStoreSelector((state) => state.meta?.connection?.environmentId);
   const pushInstance = useStoreSelector((state) => state.meta?.instanceId);
   usePushNavigation(pushReady, pushEnvironment, pushInstance, navigation.thread, showNotice);
-  useOpenedPreviews(dispatch);
+  return navigation;
+}
 
-  const surfaceBody = (surface: Surface) => {
-    switch (surface.kind) {
-      case "coordinator":
-        return <CoordinatorActivity workId={surface.workId} onConversation={returnConversation} />;
-      case "changelog":
-        return (
-          <ChangelogSurface
-            surface={surface}
-            project={projects.find((item) => item.id === surface.projectId)}
-          />
-        );
-      case "routines":
-        return (
-          <div className="flex h-full min-h-0">
-            <Routines
-              embedded
-              projects={projects}
-              onClose={() => dispatch({ type: "close", id: surface.id })}
-            />
-          </div>
-        );
-      case "launcher":
-        return <Launcher context={add} />;
-      case "browser":
-        return (
-          <BrowserSurfaceView
-            surface={surface}
-            projects={projects}
-            onRebind={(next) => dispatch({ type: "rebind", id: surface.id, surface: next })}
-            onClose={() => closeSurface(surface)}
-            onCapture={(file) => attachRef.current?.([file])}
-          />
-        );
-      case "file":
-        return (
-          <FileSurfaceView
-            surface={surface}
-            project={projects.find((item) => item.id === surface.projectId)}
-            onReference={(text) => {
-              if (overlay) dispatch({ type: "hide" });
-              insertIntoComposer(composerRef.current, text);
-            }}
-            onClose={() => closeSurface(surface)}
-          />
-        );
-      case "work":
-        return (
-          <WorkSurface
-            workId={surface.workId}
-            name={name}
-            onError={showNotice}
-            onOpenAgent={openAgent}
-            onOpenProject={(projectId, threadId) =>
-              open(
-                surfaces.project(
-                  projectId,
-                  "changes",
-                  "",
-                  null,
-                  threadId ? { kind: "thread", threadId } : { kind: "checkout" },
-                ),
-              )
-            }
-          />
-        );
-      case "agent":
-        return (
-          <AgentSurface
-            agent={surface.agent}
-            onBack={() => dispatch({ type: "close", id: surface.id })}
-          />
-        );
-      case "project":
-        return (
-          <ProjectSurfaceView
-            surface={surface}
-            project={projects.find((item) => item.id === surface.projectId)}
-            name={name}
-            capabilities={capabilities}
-            onRetryCapabilities={refreshCapabilities}
-            onNavigate={(patch) => dispatch({ type: "navigate", id: surface.id, patch })}
-            onOpenFile={(path, target) => open(surfaces.file(surface.projectId, path, target))}
-            onReference={(text) => {
-              if (overlay) dispatch({ type: "hide" });
-              insertIntoComposer(composerRef.current, text);
-            }}
-            onOpenWork={openWork}
-          />
-        );
-    }
-  };
-
-  const nativeVisibility = useCallback((visible: boolean, id: string | null) => {
-    setNativePanelOpen(visible);
-    if (!visible) dispatch({ type: "hide" });
-    else if (
-      id &&
-      benchRef.current.surfaces.some((surface) => surface.id === id) &&
-      benchRef.current.activeId !== id
-    )
-      dispatch({ type: "activate", id: id as Surface["id"] });
-  }, []);
+function useNativeWorkAreaState(
+  bench: WorkbenchState,
+  benchRef: RefObject<WorkbenchState>,
+  add: AddContext,
+  surfaceBody: (surface: Surface) => ReactNode,
+  dispatch: Dispatch<WorkbenchAction>,
+  closeSurface: ShellSurfaceContext["closeSurface"],
+) {
+  const [nativePanelOpen, setNativePanelOpen] = useState(false);
+  const nativeVisibility = useCallback(
+    (visible: boolean, id: string | null) => {
+      setNativePanelOpen(visible);
+      if (!visible) dispatch({ type: "hide" });
+      else if (
+        id &&
+        benchRef.current.surfaces.some((surface) => surface.id === id) &&
+        benchRef.current.activeId !== id
+      )
+        dispatch({ type: "activate", id: id as Surface["id"] });
+    },
+    [benchRef, dispatch],
+  );
   // Closing a tab removes only that view; T3 already chose which tab stays selected.
   const nativeClosed = useCallback(
     (ids: string[], activeId: string | null) => {
@@ -580,18 +513,283 @@ function Shell() {
       else if (!benchRef.current.surfaces.some((surface) => !closedIds.has(surface.id)))
         dispatch({ type: "hide" });
     },
-    [closeSurface],
+    [benchRef, dispatch, closeSurface],
+  );
+  const nativeWorkArea = useMemo(
+    () => ({ bench, add, render: surfaceBody, visibility: nativeVisibility, closed: nativeClosed }),
+    [bench, add, surfaceBody, nativeVisibility, nativeClosed],
+  );
+  return { nativePanelOpen, nativeWorkArea };
+}
+
+function useShellAddContext(
+  current: Surface | null,
+  projects: Project[],
+  capabilities: ShellSurfaceContext["capabilities"],
+  open: ShellSurfaceContext["open"],
+  newBrowser: AddContext["newBrowser"],
+  nativeChat: boolean,
+  connected: boolean,
+) {
+  const filesReason =
+    useStoreSelector((state) => (!state.connected ? "Connect T3 to browse projects." : null)) ??
+    (capabilities.status === "ready"
+      ? null
+      : capabilities.status === "loading"
+        ? "Checking what this Tot service can show…"
+        : capabilities.reason);
+  const { selectedProject, selectedWorkspace } = useProjectContext(current, projects);
+  const add = useMemo<AddContext>(
+    () => ({
+      projectId: selectedProject,
+      workspace: selectedWorkspace,
+      open: (surface) => open(surface),
+      newBrowser,
+      desktop: desktopAvailable() || nativeChat,
+      connected,
+      filesReason,
+    }),
+    [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat],
+  );
+  return add;
+}
+
+function useWorkbenchTabActions(
+  current: Surface | null,
+  bench: WorkbenchState,
+  benchRef: RefObject<WorkbenchState>,
+  open: ShellSurfaceContext["open"],
+  dispatch: Dispatch<WorkbenchAction>,
+  nativeChat: boolean,
+) {
+  const onBrowser = useStableCallback(() => {
+    const projectId = current && "projectId" in current ? current.projectId : null;
+    const existing = [...benchRef.current.surfaces]
+      .reverse()
+      .find(
+        (surface) => surface.kind === "browser" && (!projectId || surface.projectId === projectId),
+      );
+    if (!existing) newBrowser(projectId);
+    else if (benchRef.current.open && benchRef.current.activeId === existing.id)
+      dispatch({ type: "hide" });
+    else open(existing);
+  });
+  const closeSurface = useCallback(
+    (surface: Surface) => {
+      // Closing a browser tab closes the native tab it shows; a new-tab page owns nothing yet.
+      if (surface.kind === "browser" && !surface.pending)
+        void runDesktop((bridge) => bridge.command({ type: "close", tabId: surface.tabId }));
+      dispatch({ type: "close", id: surface.id });
+    },
+    [dispatch],
+  );
+  const newBrowser = useCallback(
+    (projectId: string | null) => {
+      if (nativeChat && !desktopAvailable()) {
+        dispatch({ type: "hide" });
+        window.dispatchEvent(new Event("tot-open-native-browser"));
+        return;
+      }
+      open(surfaces.browser(`new-${crypto.randomUUID()}`, true, projectId));
+    },
+    [open, nativeChat, dispatch],
+  );
+  useEffect(() => {
+    closePendingBrowsers(
+      new Set(
+        bench.surfaces
+          .filter((surface) => surface.kind === "browser" && surface.pending)
+          .map((surface) => surface.id),
+      ),
+      desktopBridge(),
+    );
+  }, [bench.surfaces]);
+  return { onBrowser, closeSurface, newBrowser };
+}
+
+function useWorkbenchFrame(nativeChat: boolean, narrow: boolean) {
+  const WORKBENCH_KEY = machineStorageKey("tot:workbench:v1");
+  const [bench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench);
+  useEffect(() => saveWorkbench(WORKBENCH_KEY, bench), [WORKBENCH_KEY, bench]);
+  const overlay = !nativeChat && bench.open && (narrow || bench.maximized);
+  const current = bench.open ? activeSurface(bench) : null;
+  return { bench, dispatch, overlay, current };
+}
+
+function Shell() {
+  const store = useTotStore();
+  const nativeChat =
+    useStoreSelector((state) =>
+      Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId),
+    ) && canUseNativeClient();
+  useVisualViewport();
+  const { prefs } = usePreferences();
+  const narrow = useMediaQuery("(max-width: 1023px)");
+  const { bench, dispatch, overlay, current } = useWorkbenchFrame(nativeChat, narrow);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("tot");
+  const composerOverlay = useRef<HTMLDivElement>(null);
+  const composerInset = useComposerInset(composerOverlay);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const attachRef = useRef<((files: File[]) => void) | null>(null);
+  const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
+    overlay,
+    dispatch,
+    composerRef,
+  );
+  const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
+
+  const connected = useConnected();
+  const workSignature = useWorkSignature();
+  const topicFeed = useStoreSelector((state) => state.topicFeed);
+  const harnessPending = useStoreSelector((state) => state.meta?.harnessPending === true);
+  useAgentsPolling(connected && !harnessPending, topicFeed, topicFeed ? "" : workSignature);
+  const connectionKey = useStoreSelector((state) =>
+    connected && !state.meta?.harnessPending && state.meta?.connection
+      ? `${state.meta.connection.endpoint}:${state.meta.connection.environmentId ?? ""}`
+      : null,
+  );
+  const { capabilities, refresh: refreshCapabilities } = useWorkbenchCapabilities(connectionKey);
+  const name = prefs.nickname.trim() || "Tot";
+
+  const { notice, setNotice, showNotice } = useShellNotice();
+
+  const open = useCallback((surface: Surface) => dispatch({ type: "open", surface }), [dispatch]);
+  const returnToComposer = useCallback(
+    () => composerRef.current?.focus({ preventScroll: true }),
+    [],
+  );
+
+  const benchRef = useRef(bench);
+  useEffect(() => {
+    benchRef.current = bench;
+  }, [bench]);
+  useShellShortcuts(nativeChat, benchRef, dispatch, composerRef, open);
+
+  function openSettings(tab: SettingsTab = "tot") {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }
+
+  const suggest = useCallback(
+    (text: string) => insertIntoComposer(composerRef.current, text, true),
+    [],
+  );
+  // One derived activity value drives both the header companion and the chat's working line.
+  const working = useTotWorking();
+  const projects = useDiscoveryProjects();
+  const openWork = useCallback((workId: string) => open(surfaces.work(workId)), [open]);
+  const openAgent = useCallback((agent: Agent) => open(surfaces.agent(agent)), [open]);
+  const retryMessage = useCallback(
+    (id: string) => void store.retryMessage(id).catch((error) => showNotice(error.message)),
+    [store, showNotice],
+  );
+  const onConversation = useStableCallback(() => {
+    if (overlay) dispatch({ type: "hide" });
+    returnToComposer();
+  });
+  const onToggle = useStableCallback((surface: Surface) =>
+    current?.id === surface.id ? dispatch({ type: "hide" }) : open(surface),
+  );
+  const { onBrowser, closeSurface, newBrowser } = useWorkbenchTabActions(
+    current,
+    bench,
+    benchRef,
+    open,
+    dispatch,
+    nativeChat,
+  );
+  const onSettings = useCallback(() => openSettings(), []);
+  const onSidebarOpen = useCallback((surface: Surface) => open(surface), [open]);
+  const onSubmitted = useCallback(() => scrollToEndRef.current?.(), []);
+
+  const add = useShellAddContext(
+    current,
+    projects,
+    capabilities,
+    open,
+    newBrowser,
+    nativeChat,
+    connected,
+  );
+  const returnConversation = useStableCallback(() => {
+    dispatch({ type: "hide" });
+    if (nativeChat) window.dispatchEvent(new Event("tot-close-native-panel"));
+    returnToComposer();
+  });
+  const actionEnvironment = useStoreSelector(
+    (state) => `${state.meta?.instanceId}:${state.meta?.connection?.environmentId ?? ""}`,
+  );
+  useWorkAreaActions(
+    bench,
+    actionEnvironment,
+    open,
+    returnConversation,
+    showNotice,
+    !harnessPending,
+  );
+  const navigation = useShellNavigation(
+    open,
+    openWork,
+    returnConversation,
+    showNotice,
+    chooseReply,
+  );
+  useOpenedPreviews(dispatch);
+
+  const onReference = useStableCallback((text: string) => {
+    if (overlay) dispatch({ type: "hide" });
+    insertIntoComposer(composerRef.current, text);
+  });
+  const surfaceContext = useMemo(
+    () => ({
+      projects,
+      add,
+      dispatch,
+      closeSurface,
+      attachRef,
+      name,
+      showNotice,
+      openAgent,
+      open,
+      capabilities,
+      refreshCapabilities,
+      returnConversation,
+      openWork,
+      onReference,
+    }),
+    [
+      projects,
+      add,
+      dispatch,
+      closeSurface,
+      name,
+      showNotice,
+      openAgent,
+      open,
+      capabilities,
+      refreshCapabilities,
+      returnConversation,
+      openWork,
+      onReference,
+    ],
+  );
+  const surfaceBody = useCallback(
+    (surface: Surface) => <ShellSurface surface={surface} context={surfaceContext} />,
+    [surfaceContext],
+  );
+
+  const { nativePanelOpen, nativeWorkArea } = useNativeWorkAreaState(
+    bench,
+    benchRef,
+    add,
+    surfaceBody,
+    dispatch,
+    closeSurface,
   );
   return (
-    <NativeWorkAreaContext.Provider
-      value={{
-        bench,
-        add,
-        render: surfaceBody,
-        visibility: nativeVisibility,
-        closed: nativeClosed,
-      }}
-    >
+    <NativeWorkAreaContext.Provider value={nativeWorkArea}>
       <LocalNavigationContext.Provider value={navigation}>
         <SidebarProvider
           defaultOpen={false}

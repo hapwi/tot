@@ -12,13 +12,7 @@ import {
 } from "lucide-react";
 
 import { terminalStatuses, type Agent, type Project, type Work } from "@/lib/api";
-import {
-  isDirectAdd,
-  runDirect,
-  surfaces,
-  type AddContext,
-  type AddKey,
-} from "@/lib/workbench";
+import { isDirectAdd, runDirect, surfaces, type AddContext, type AddKey } from "@/lib/workbench";
 import { isScratch } from "@/lib/scratch-project";
 import { providerLabel } from "@/lib/provider-label";
 import { useAgentList, useDiscoveryProjects, useAssignments } from "@/state/selectors";

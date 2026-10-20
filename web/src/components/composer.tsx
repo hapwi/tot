@@ -395,36 +395,16 @@ function ComposerToolbar({
   );
 }
 
-export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
-  { name, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef },
-  forwardedRef,
+function useAttachmentDraft(
+  modelId: string | undefined,
+  sending: boolean,
+  onError: (message: string) => void,
 ) {
-  probe("Composer", "composer");
-  const store = useTotStore();
-  const gate = useComposerGate();
-  const { blocked } = gate;
-  const modelIdRef = useRef(gate.modelId);
+  const modelIdRef = useRef(modelId);
   useEffect(() => {
-    modelIdRef.current = gate.modelId;
-  }, [gate.modelId]);
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useImperativeHandle(forwardedRef, () => ref.current!, []);
-  const DRAFT_KEY = machineStorageKey("tot:draft");
-  const REQUEST_KEY = machineStorageKey("tot:requestId");
-  const REQUEST_REPLY_KEY = machineStorageKey("tot:requestReplyTo");
+    modelIdRef.current = modelId;
+  }, [modelId]);
   const PHOTOS_KEY = machineStorageKey("tot:draftPhotos");
-  const REQUEST_SNAPSHOT_KEY = machineStorageKey("tot:requestSnapshot");
-  const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? "");
-  const [dispatchId, setDispatchId] = useState<string | null>(null);
-  const sending = useStoreSelector(
-    (state) =>
-      dispatchId !== null &&
-      !chatSubmissionAcknowledged(dispatchId, state.work, state.echoes, state.thread),
-  );
-  const submitting = useRef<string | boolean>(false);
-  const stopPending = useRef(false);
-  const [submission] = useState(() => ({ current: readRequestSnapshot(REQUEST_SNAPSHOT_KEY) }));
-  const [stopping, setStopping] = useState(false);
   const [photos, setPhotos] = useState<DraftPhoto[]>(() => {
     try {
       return JSON.parse(localStorage.getItem(PHOTOS_KEY) ?? "[]").map((photo: Photo) => ({
@@ -440,18 +420,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const transfers = useRef(new Map<string, () => void>());
   const [readingFiles, setReadingFiles] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
-  // T3 arms the paste-as-text shortcut for one second; the paste that follows stays inline.
-  const pasteAsTextUntil = useRef(0);
-  const [viewing, setViewing] = useState<DraftPhoto | null>(null);
-  const { uploading, overBudget, canSend, stopAction } = composerGates(
-    draft,
-    photos,
-    readingFiles,
-    blocked,
-    sending,
-    Boolean(gate.activeRunId || gate.agentRunId),
-  );
   function setAttachments(next: DraftPhoto[]) {
     photoRef.current = next;
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
@@ -617,6 +585,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     text: string,
     selection: { start: number; end: number },
     bypass: boolean,
+    draft: string,
   ) {
     const wouldExceedInputLimit = wouldTextPasteExceedLimit({
       valueLength: draft.length,
@@ -659,8 +628,27 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     return true;
   }
 
-  if (attachRef) attachRef.current = (files) => void attach(files);
+  const retry = (id: string) => {
+    setAttachments(
+      photoRef.current.map((item) => (item.id === id ? { ...item, error: undefined } : item)),
+    );
+    void uploadPending();
+  };
+  return {
+    photos,
+    readingFiles,
+    fileInput,
+    setAttachments,
+    removePhoto,
+    attach,
+    foldPastedText,
+    retry,
+  };
+}
 
+function useDurableDraft() {
+  const DRAFT_KEY = machineStorageKey("tot:draft");
+  const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? "");
   // The draft is durable on the same key as before, but written when typing pauses, on blur, on
   // hide and on unmount rather than on every keystroke. Clearing writes at once.
   const pendingDraft = useRef<string | null>(null);
@@ -698,6 +686,10 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     draftTimer.current = setTimeout(flushDraft, 250);
   }
 
+  return { draft, update, flushDraft };
+}
+
+function useComposerSize(ref: RefObject<HTMLTextAreaElement | null>, draft: string) {
   // Without field-sizing support a textarea stays one row; size it to its content within the CSS bounds.
   useLayoutEffect(() => {
     const input = ref.current;
@@ -717,7 +709,91 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     });
     observer.observe(input);
     return () => observer.disconnect();
-  }, [draft]);
+  }, [draft, ref]);
+}
+
+function useComposerStop(
+  gate: ReturnType<typeof useComposerGate>,
+  onError: ComposerProps["onError"],
+  onSent: ComposerProps["onSent"],
+) {
+  const stopPending = useRef(false);
+  const [stopping, setStopping] = useState(false);
+  async function stop() {
+    if ((!gate.activeRunId && !gate.agentRunId) || stopPending.current) return;
+    stopPending.current = true;
+    setStopping(true);
+    try {
+      if (gate.activeRunId)
+        await confirmedStop("/api/interrupt", {
+          workId: gate.activeWorkId!,
+          runId: gate.activeRunId,
+        });
+      else
+        await confirmedStop("/api/agent/stop", {
+          threadId: gate.agentThreadId!,
+          runId: gate.agentRunId!,
+        });
+      onSent();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "The work was not stopped.");
+    } finally {
+      setStopping(false);
+      stopPending.current = false;
+    }
+  }
+
+  return { stopping, stop };
+}
+
+export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
+  { name, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef },
+  forwardedRef,
+) {
+  probe("Composer", "composer");
+  const store = useTotStore();
+  const gate = useComposerGate();
+  const { blocked } = gate;
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(forwardedRef, () => ref.current!, []);
+  const REQUEST_KEY = machineStorageKey("tot:requestId");
+  const REQUEST_REPLY_KEY = machineStorageKey("tot:requestReplyTo");
+  const REQUEST_SNAPSHOT_KEY = machineStorageKey("tot:requestSnapshot");
+  const { draft, update, flushDraft } = useDurableDraft();
+  const [dispatchId, setDispatchId] = useState<string | null>(null);
+  const sending = useStoreSelector(
+    (state) =>
+      dispatchId !== null &&
+      !chatSubmissionAcknowledged(dispatchId, state.work, state.echoes, state.thread),
+  );
+  const submitting = useRef<string | boolean>(false);
+  const [submission] = useState(() => ({ current: readRequestSnapshot(REQUEST_SNAPSHOT_KEY) }));
+  const { stopping, stop } = useComposerStop(gate, onError, onSent);
+  const {
+    photos,
+    readingFiles,
+    fileInput,
+    setAttachments,
+    removePhoto,
+    attach,
+    foldPastedText,
+    retry,
+  } = useAttachmentDraft(gate.modelId, sending, onError);
+  const [dragging, setDragging] = useState(false);
+  // T3 arms the paste-as-text shortcut for one second; the paste that follows stays inline.
+  const pasteAsTextUntil = useRef(0);
+  const [viewing, setViewing] = useState<DraftPhoto | null>(null);
+  const { uploading, overBudget, canSend, stopAction } = composerGates(
+    draft,
+    photos,
+    readingFiles,
+    blocked,
+    sending,
+    Boolean(gate.activeRunId || gate.agentRunId),
+  );
+  if (attachRef) attachRef.current = (files) => void attach(files);
+
+  useComposerSize(ref, draft);
 
   const clearReplyRef = useRef(onClearReply);
   useEffect(() => {
@@ -804,30 +880,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     }
   }
 
-  async function stop() {
-    if ((!gate.activeRunId && !gate.agentRunId) || stopPending.current) return;
-    stopPending.current = true;
-    setStopping(true);
-    try {
-      if (gate.activeRunId)
-        await confirmedStop("/api/interrupt", {
-          workId: gate.activeWorkId!,
-          runId: gate.activeRunId,
-        });
-      else
-        await confirmedStop("/api/agent/stop", {
-          threadId: gate.agentThreadId!,
-          runId: gate.agentRunId!,
-        });
-      onSent();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "The work was not stopped.");
-    } finally {
-      setStopping(false);
-      stopPending.current = false;
-    }
-  }
-
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (isPasteAsTextShortcut(event.nativeEvent, macPlatform))
       pasteAsTextUntil.current = Date.now() + 1000;
@@ -845,12 +897,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   const locked = composerLock(gate.modelLocked || sending);
   const placeholder = composerPlaceholder(blocked, name);
   const notice = composerNotice(overBudget);
-  const retry = (id: string) => {
-    setAttachments(
-      photoRef.current.map((item) => (item.id === id ? { ...item, error: undefined } : item)),
-    );
-    void uploadPending();
-  };
   const primaryLabel = stopAction ? "Stop the current work" : "Send message";
   const clearReply = () => {
     onClearReply?.();
@@ -942,11 +988,11 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
             const selection = { start: input.selectionStart, end: input.selectionEnd };
             if (!files.length) {
               // Ordinary text paste keeps native caret/undo behavior.
-              if (text && foldPastedText(text, selection, bypass)) event.preventDefault();
+              if (text && foldPastedText(text, selection, bypass, draft)) event.preventDefault();
               return;
             }
             event.preventDefault();
-            if (text && !sending && !foldPastedText(text, selection, bypass)) {
+            if (text && !sending && !foldPastedText(text, selection, bypass, draft)) {
               const start = input.selectionStart,
                 end = input.selectionEnd;
               update((draft.slice(0, start) + text + draft.slice(end)).slice(0, MAX_DRAFT));
