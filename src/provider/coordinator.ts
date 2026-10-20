@@ -1,12 +1,22 @@
 import type { WorkRow } from "../shared/records.ts";
 import { CoordinatorBase } from "./coordinator-base.ts";
+import type { CoordinatorBinding } from "./coordinator-base.ts";
+import type { CodexMethods } from "./protocol.ts";
+import { codexNotification, codexServerRequest } from "./protocol.ts";
+import { isRecord } from "../shared/json.ts";
+import type { ProviderRequestRecord } from "../shared/settings.ts";
 import type { T3 } from "../t3.ts";
-import type { Engine } from "../engine.ts";
-import type { ProjectRouter } from "../project-routing.ts";
-import type { WorkerStream } from "./worker-stream.ts";
 import type { CoordinatorCatalog } from "./catalog.ts";
 import type { JsonValue } from "../shared/json.ts";
-import type { NativeProviderSession } from "../shared/settings.ts";
+import type {
+  NativeProviderSession,
+  ProviderConfiguration,
+  ProviderSelection,
+  InputReceipt,
+} from "../shared/settings.ts";
+import type { Model } from "./generated/v2/Model.ts";
+import type { ModelListResponse } from "./generated/v2/ModelListResponse.ts";
+import type { ThreadStartParams } from "./generated/v2/ThreadStartParams.ts";
 
 import { version } from "../version.ts";
 
@@ -19,7 +29,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import { homedir } from "node:os";
-import { CodexTransport } from "./codex-transport.ts";
+import { CodexTransport, isProviderRejection } from "./codex-transport.ts";
 import { providerInstructions } from "./instructions.ts";
 
 import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
@@ -477,11 +487,16 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     return this.store.get("coordinator-backend", "legacy-t3") === "tot-provider";
   }
 
-  owns(work) {
+  owns(work: WorkRow | null | undefined) {
     return this.store.get(`work-source:${work?.id}`)?.backend === "tot-provider";
   }
   session(id: string | null | undefined = this.store.get("provider-current-session")) {
     return id ? this.store.get(`provider-session:${id}`) : null;
+  }
+  requireSession(id: string) {
+    const session = this.session(id);
+    if (!session) throw new Error("This provider session is unavailable.");
+    return session;
   }
   saveSession(session: NativeProviderSession) {
     this.store.set(`provider-session:${session.id}`, { ...session, updatedAt: now() });
@@ -489,7 +504,20 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
   configuration() {
     return this.store.get("provider-config");
   }
-  async configure(input = {}) {
+  requireConfiguration() {
+    const config = this.configuration();
+    if (!config) throw new Error("Configure the exact pinned native provider executable first.");
+    return config;
+  }
+  async configure(
+    input: {
+      executable?: string;
+      home?: string;
+      launchArgs?: string;
+      customModels?: unknown[];
+      fromWorker?: boolean;
+    } = {},
+  ) {
     if (
       this.session()?.nativeThreadId ||
       this.setups.size ||
@@ -500,7 +528,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         "Finish coordinator setup or the current catalog request before changing its execution profile. Existing sessions require a guarded handoff.",
       );
     let { executable, home, launchArgs = "", customModels = [] } = input;
-    let source = { kind: "tot-explicit-settings" };
+    let source: ProviderConfiguration["source"] = { kind: "tot-explicit-settings" };
     if (input.fromWorker === true) {
       const profile = await this.stream.providerProfile(this.store.get("selection")?.providerId);
       if (profile.shadowHome || profile.environmentOverrides)
@@ -548,7 +576,8 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     if (
       typeof launchArgs !== "string" ||
       launchArgs.length > 8192 ||
-      /[\u0000\r\n]/.test(launchArgs) ||
+      launchArgs.includes("\0") ||
+      /[\r\n]/.test(launchArgs) ||
       !Array.isArray(customModels) ||
       Buffer.byteLength(JSON.stringify(customModels)) > 65536
     )
@@ -617,7 +646,8 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       try {
         if (session) this.notification(session.id, message);
       } catch {
-        if (session) this.saveSession({ ...this.session(session.id), state: "unverified" });
+        const current = session && this.session(session.id);
+        if (current) this.saveSession({ ...current, state: "unverified" });
         this.notify();
       }
     });
@@ -646,10 +676,10 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     const client = await this.transport();
     try {
       const account = await client.request("account/read", { refreshToken: false });
-      const models = [];
-      let cursor;
+      const models: Model[] = [];
+      let cursor: string | null | undefined;
       do {
-        const page = await client.request("model/list", {
+        const page: ModelListResponse = await client.request("model/list", {
           includeHidden: true,
           limit: 100,
           ...(cursor ? { cursor } : {}),
@@ -659,7 +689,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         models.push(...page.data);
         cursor = page.nextCursor;
       } while (cursor);
-      const config = this.configuration();
+      const config = this.requireConfiguration();
       const catalog: CoordinatorCatalog = {
         accountFingerprint: hash(account.account),
         profileId: config.profileId,
@@ -688,7 +718,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       throw new Error("Wait for the active provider turn before changing login state.");
     const client = await this.transport();
     const result = await client.request("account/login/start", { type: "chatgptDeviceCode" });
-    if (!result.verificationUrl || !result.userCode)
+    if (result.type !== "chatgptDeviceCode" || !result.verificationUrl || !result.userCode)
       throw new Error("The provider did not offer the supported device login flow.");
     return {
       verificationUrl: result.verificationUrl,
@@ -696,7 +726,12 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       loginId: result.loginId,
     };
   }
-  select(input) {
+  select(
+    input: Pick<
+      ProviderSelection,
+      "profileId" | "modelId" | "effort" | "serviceTier" | "runtimeMode"
+    >,
+  ) {
     if (this.session()?.nativeThreadId)
       throw new Error("Change selection only through a new quiescent session handoff.");
     const catalog = this.store.get("provider-catalog");
@@ -708,8 +743,10 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       throw new Error("Refresh this exact coordinator profile catalog before selecting.");
     const evidence = selectionEvidence(catalog, input);
     const ceiling = this.worker.catalog()?.runtimeMode;
-    const rank = (value: string) =>
-      ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
+    const rank = (value: string | undefined) =>
+      value === undefined
+        ? -1
+        : ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
     if (!modes.includes(input.runtimeMode) || rank(ceiling) < rank(input.runtimeMode))
       throw new Error("The requested access exceeds the normal worker authorization ceiling.");
     const selected = {
@@ -741,7 +778,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       throw new Error(
         "The saved exact profile or configured options need confirmation. Discovery omissions do not establish an access failure; no model has been substituted.",
       );
-    const config = this.configuration();
+    const config = this.requireConfiguration();
     if (
       config.source?.kind === "t3-public-settings" &&
       config.source.settingsHash !==
@@ -750,8 +787,10 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       throw new Error(
         "The public T3 execution settings changed. Reconcile the exact profile before preparing a session.",
       );
-    const rank = (value: string) =>
-      ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
+    const rank = (value: string | undefined) =>
+      value === undefined
+        ? -1
+        : ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
     if (rank(this.worker.catalog()?.runtimeMode) < rank(selected.runtimeMode))
       throw new Error("The worker authorization no longer permits the saved coordinator access.");
     return {
@@ -764,7 +803,9 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       instructionHash: providerInstructions(this.store).hash,
     };
   }
-  policy(selection: { runtimeMode: string }) {
+  policy(selection: {
+    runtimeMode: string;
+  }): Pick<ThreadStartParams, "approvalPolicy" | "approvalsReviewer" | "sandbox"> {
     return selection.runtimeMode === "full-access"
       ? { approvalPolicy: "never", approvalsReviewer: "user", sandbox: "danger-full-access" }
       : {
@@ -773,7 +814,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
           sandbox: selection.runtimeMode === "auto-accept-edits" ? "workspace-write" : "read-only",
         };
   }
-  async prepareSession(epoch) {
+  async prepareSession(epoch: string) {
     const readiness = await this.readiness();
     let session = this.session();
     if (session && session.epoch === epoch) return session;
@@ -792,6 +833,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       activeInputId: null,
       activeTurnId: null,
       createdAt: now(),
+      updatedAt: now(),
     };
     this.saveSession(session);
     this.store.set("provider-current-session", session.id);
@@ -806,7 +848,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     return this.setups.get(session.id)!;
   }
   async setupSession(sessionId: string) {
-    let session = this.session(sessionId);
+    let session = this.requireSession(sessionId);
     const client = await this.transport(session),
       policy = providerInstructions(this.store);
     if (
@@ -858,7 +900,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
           )
           .get(session.id);
         if (
-          !error.nonAccepted ||
+          !isProviderRejection(error) ||
           error.message !== `no rollout found for thread id ${session.nativeThreadId}` ||
           hasInput ||
           session.activeInputId ||
@@ -901,10 +943,14 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       session = {
         ...session,
         nativeThreadId: response.thread.id,
-        nativeSessionId: response.thread.sessionId ?? response.thread.id,
+        nativeSessionId:
+          "sessionId" in response.thread && typeof response.thread.sessionId === "string"
+            ? response.thread.sessionId
+            : response.thread.id,
         creationUncertain: false,
       };
     }
+    if (!response) throw new Error("Provider session acknowledgement is missing.");
     this.saveSession({
       ...session,
       state: "unverified",
@@ -945,7 +991,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     return client;
   }
 
-  async submit(text: string, id: string, photos = [], replyInput = null) {
+  async submit(text: string, id: string, photos: string[] = [], replyInput: unknown = null) {
     if (
       typeof text !== "string" ||
       (!text.trim() && !photos.length) ||
@@ -1057,7 +1103,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       if (
         (this.owns(work) || this.controlFor(work.id)) &&
         this.store.get(`stop:${work.id}`) &&
-        !this.store.get(`stop:${work.id}`).completed
+        !this.store.get(`stop:${work.id}`)?.completed
       )
         void this.finishStop(work.id).catch(() => {});
     const session = this.session();
@@ -1074,16 +1120,17 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         (w) =>
           this.owns(w) &&
           this.store.get(`work-kind:${w.id}`) !== "provider-control" &&
-          this.store.get(`work-source:${w.id}`).sessionId === session.id &&
+          this.store.get(`work-source:${w.id}`)?.sessionId === session.id &&
           !this.store.get(`stop:${w.id}`),
       );
     if (work && this.store.get(`work-kind:${work.id}`) !== "provider-control")
       void this.dispatch(work).catch(() => {});
   }
 
-  async canRetryReport(input) {
+  async canRetryReport(input: InputReceipt) {
     const session = this.session();
-    if (input.sessionId !== session?.id || !input.nativeTurnId) return false;
+    if (!session?.nativeThreadId || input.sessionId !== session.id || !input.nativeTurnId)
+      return false;
     const client = await this.transport(session);
     const data = await client.request("thread/read", {
       threadId: session.nativeThreadId,
@@ -1092,7 +1139,8 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     const turn = data.thread?.turns?.find((turn) => turn.id === input.nativeTurnId);
     if (
       data.thread?.id !== session.nativeThreadId ||
-      !["completed", "failed"].includes(turn?.status)
+      !turn ||
+      !["completed", "failed"].includes(turn.status)
     )
       return false;
     for (const item of turn.items ?? [])
@@ -1100,7 +1148,14 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         this.projectMessage(session, input, item.id, item.text, true, item.phase);
     return true;
   }
-  retainedEventWork(event) {
+  retainedEventWork(event: {
+    workId: string;
+    key: string;
+    environmentId: string;
+    threadId: string;
+    runId: string;
+    reportKey?: string;
+  }) {
     const original = this.work(event.workId),
       handoff = this.store.get("provider-handoff"),
       session = this.session();
@@ -1111,6 +1166,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       source.epoch === session?.epoch;
     if (
       !original ||
+      !session ||
       (!current &&
         (handoff?.phase !== "active" ||
           handoff.to.sessionId !== session?.id ||
@@ -1176,8 +1232,9 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     )
       throw new Error("This provider session is busy, stopped or held for handoff.");
     const client = await this.ensureSession(session);
-    session = this.session(session.id);
-    const input = {
+    session = this.requireSession(session.id);
+    if (!session.nativeThreadId) throw new Error("Provider session identity is missing.");
+    const input: InputReceipt = {
       id: inputId,
       workId: work.id,
       sessionId: session.id,
@@ -1194,7 +1251,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       this.update(work.id, { status: "sending", error: null });
     });
     try {
-      const params = {
+      const params: CodexMethods["turn/start"][0] = {
         threadId: session.nativeThreadId,
         model: session.selection.modelId,
         effort: session.selection.effort,
@@ -1203,15 +1260,17 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         input: eventBatch
           ? []
           : [
-              ...(work.request ? [{ type: "text", text: work.request }] : []),
-              ...this.store.get(`message-photos:${work.id}`, []).map((id) => {
-                const photo = this.store.get(`photo:${id}`);
-                if (photo?.claimed !== work.id)
-                  throw new Error("The saved attachment binding changed.");
-                return photo.type === "file"
-                  ? { type: "mention", name: photo.name, path: photo.path }
-                  : { type: "localImage", path: photo.path };
-              }),
+              ...(work.request ? [{ type: "text" as const, text: work.request }] : []),
+              ...this.store
+                .get(`message-photos:${work.id}`, [])
+                .map((id): CodexMethods["turn/start"][0]["input"][number] => {
+                  const photo = this.store.get(`photo:${id}`);
+                  if (photo?.claimed !== work.id || !photo.path)
+                    throw new Error("The saved attachment binding changed.");
+                  return photo.type === "file"
+                    ? { type: "mention", name: photo.name, path: photo.path }
+                    : { type: "localImage", path: photo.path };
+                }),
             ],
         ...(eventBatch
           ? {
@@ -1225,18 +1284,18 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       this.accept(session.id, result.turn.id, inputId);
     } catch (error) {
       const current = this.store.get(key);
-      if (!current.nativeTurnId)
+      if (current && !current.nativeTurnId)
         this.store.set(key, {
           ...current,
-          phase: error.nonAccepted ? "rejected" : "uncertain",
-          ...(error.nonAccepted
+          phase: isProviderRejection(error) ? "rejected" : "uncertain",
+          ...(isProviderRejection(error)
             ? { providerError: { code: error.rpcCode ?? null, message: error.message } }
             : {}),
         });
-      this.saveSession({ ...this.session(session.id), state: "unverified" });
+      this.saveSession({ ...this.requireSession(session.id), state: "unverified" });
       this.update(work.id, {
         status: "recovering",
-        error: error.nonAccepted
+        error: isProviderRejection(error)
           ? error.message
           : "Provider input acceptance must be reconciled before another send.",
       });
@@ -1245,8 +1304,12 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       this.notify();
     }
   }
-  accept(sessionId, nativeTurnId, inputId = this.session(sessionId)?.activeInputId) {
-    const session = this.session(sessionId),
+  accept(
+    sessionId: string,
+    nativeTurnId: string,
+    inputId = this.session(sessionId)?.activeInputId,
+  ) {
+    const session = this.requireSession(sessionId),
       key = `provider-input:${inputId}` as const,
       input = this.store.get(key);
     if (input?.phase === "terminal" && input.nativeTurnId === nativeTurnId) return;
@@ -1276,8 +1339,11 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     });
   }
 
-  notification(sessionId, { method, params: p }) {
-    let session = this.session(sessionId);
+  notification(sessionId: string, value: unknown) {
+    const notification = codexNotification(value);
+    if (!notification) return;
+    const { method, params: p } = notification;
+    const session = this.requireSession(sessionId);
     if (!p || (p.threadId && p.threadId !== session.nativeThreadId)) return;
     if (method === "model/rerouted") {
       this.saveSession({ ...session, state: "unverified", modelMismatch: true });
@@ -1294,6 +1360,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       for (const [key, pending] of this.requests)
         if (pending.sessionId === sessionId && pending.id === p.requestId) {
           const record = this.store.get(`provider-request:${key}`);
+          if (!record) throw new Error("The saved provider request is unavailable.");
           this.store.set(`provider-request:${key}`, {
             ...record,
             status: "resolved",
@@ -1318,12 +1385,13 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       this.accept(sessionId, p.turn.id);
       return;
     }
-    const input =
-      session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
+    const input = session.activeInputId
+      ? this.store.get(`provider-input:${session.activeInputId}`)
+      : null;
     if (
       !input?.nativeTurnId ||
-      (p.turnId && p.turnId !== input.nativeTurnId) ||
-      (p.turn?.id && p.turn.id !== input.nativeTurnId)
+      ("turnId" in p && p.turnId !== input.nativeTurnId) ||
+      ("turn" in p && p.turn.id !== input.nativeTurnId)
     )
       return;
     const work = this.work(input.workId),
@@ -1350,7 +1418,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       return;
     }
     if (
-      ["item/started", "item/completed"].includes(method) &&
+      (method === "item/started" || method === "item/completed") &&
       ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"].includes(
         p.item?.type,
       )
@@ -1436,7 +1504,14 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       queueMicrotask(() => this.recover());
     }
   }
-  projectMessage(session, input, itemId, text, complete: boolean, phase = null) {
+  projectMessage(
+    session: NativeProviderSession,
+    input: InputReceipt,
+    itemId: string,
+    text: string,
+    complete: boolean,
+    phase: string | null = null,
+  ) {
     if (phase != null && !["commentary", "partial_answer", "final_answer"].includes(phase)) return;
     if (typeof text !== "string" || text.length > 500000)
       throw new Error("Invalid provider message.");
@@ -1476,7 +1551,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       }
     });
   }
-  async reconcile(sessionId) {
+  async reconcile(sessionId: string) {
     const session = this.session(sessionId);
     if (!session?.nativeThreadId || this.dispatches.has(sessionId)) return;
     if (!session.activeInputId) {
@@ -1499,6 +1574,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       includeTurns: true,
     });
     const input = this.store.get(`provider-input:${session.activeInputId}`);
+    if (!input) throw new Error("The accepted provider input is unavailable.");
     const turn = data.thread?.turns?.find((turn) => turn.id === input.nativeTurnId);
     if (!turn || !input.nativeTurnId) {
       this.saveSession({ ...session, state: "unverified" });
@@ -1520,7 +1596,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         params: { threadId: session.nativeThreadId, turn },
       });
   }
-  source({ workId, coordinatorRunId, sourceWorkId = workId }) {
+  source({ workId, coordinatorRunId, sourceWorkId = workId }: CoordinatorBinding) {
     const target = this.work(workId),
       source = this.work(sourceWorkId),
       binding = this.store.get(`work-source:${sourceWorkId}`);
@@ -1531,6 +1607,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       if (
         !target ||
         !source ||
+        !session ||
         binding?.backend !== "tot-provider" ||
         hash(current) !== hash(binding) ||
         !this.active() ||
@@ -1568,7 +1645,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       assertCurrent,
       verify: async () => {
         assertCurrent();
-        const session = this.session(binding.sessionId);
+        const session = this.requireSession(binding?.sessionId ?? "");
         return {
           thread: { runtimeMode: session.selection.runtimeMode, interactionMode: "default" },
           provenance: { ...binding, workId: sourceWorkId },
@@ -1576,21 +1653,21 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       },
     };
   }
-  providerRequest(sessionId, client: CodexTransport, message) {
-    const session = this.session(sessionId),
-      input = session.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
+  providerRequest(sessionId: string, client: CodexTransport, value: unknown) {
+    const message = codexServerRequest(value);
+    if (!message) {
+      if (isRecord(value) && (typeof value.id === "string" || typeof value.id === "number"))
+        client.reject(value.id);
+      return;
+    }
+    const session = this.requireSession(sessionId),
+      input = session.activeInputId
+        ? this.store.get(`provider-input:${session.activeInputId}`)
+        : null;
     if (
       !input ||
       message.params?.threadId !== session.nativeThreadId ||
       message.params?.turnId !== input.nativeTurnId
-    )
-      return client.reject(message.id);
-    if (
-      ![
-        "item/commandExecution/requestApproval",
-        "item/fileChange/requestApproval",
-        "item/tool/requestUserInput",
-      ].includes(message.method)
     )
       return client.reject(message.id);
     const key = hash([session.id, input.nativeTurnId, message.id]);
@@ -1613,13 +1690,17 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       epoch: session.epoch,
       workId: input.workId,
       assignmentWorkId: input.assignmentWorkId,
-      turnId: input.nativeTurnId,
+      turnId: message.params.turnId,
       kind: questions ? "question" : "permission",
       nativeRequestId: message.id,
       questions,
       summary: questions
         ? undefined
-        : String(message.params.command ?? message.params.reason ?? message.method)
+        : String(
+            ("command" in message.params ? message.params.command : undefined) ??
+              ("reason" in message.params ? message.params.reason : undefined) ??
+              message.method,
+          )
             .replace(/(?:Bearer\s+|(?:token|api[_-]?key|secret)\s*[=:]\s*)[^\s]+/gi, "[redacted]")
             .slice(0, 2000),
       status: "pending",
@@ -1646,17 +1727,26 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     return this.store.db
       .prepare("SELECT value FROM settings WHERE key LIKE 'provider-request:%'")
       .all()
-      .map((r: { value: string }) => JSON.parse(r.value))
+      .map((r) => JSON.parse(String(r.value)) as ProviderRequestRecord)
       .filter((r: { status: string }) => ["pending", "responding"].includes(r.status))
       .map((r) => ({ ...r, live: this.requests.has(r.key) }));
   }
-  answer({ key, decision, answers }) {
+  answer({
+    key,
+    decision,
+    answers,
+  }: {
+    key: string;
+    decision?: string;
+    answers?: Record<string, { answers: string[] }>;
+  }) {
     const record = this.store.get(`provider-request:${key}`),
       pending = this.requests.get(key),
       session = this.session(record?.sessionId);
     if (
       !record ||
       !pending ||
+      !session ||
       session?.activeTurnId !== record.turnId ||
       session.epoch !== record.epoch ||
       this.store.get(`stop:${record.workId}`) ||
@@ -1679,18 +1769,17 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         sentAt: now(),
       });
     if (record.kind === "permission") {
-      if (!["decline", "cancel", "accept"].includes(decision))
+      if (!decision || !["decline", "cancel", "accept"].includes(decision))
         throw new Error("Choose an explicit permission decision.");
       responding();
       pending.client.respond(pending.id, { decision });
     } else {
       if (
         !answers ||
-        Object.keys(answers).some(
-          (id) => !record.questions.some((q: { id: string }) => q.id === id),
-        ) ||
+        !record.questions ||
+        Object.keys(answers).some((id) => !record.questions?.some((q) => q.id === id)) ||
         record.questions.some(
-          (q: { id: string | number }) =>
+          (q) =>
             !Array.isArray(answers[q.id]?.answers) ||
             answers[q.id].answers.some((a) => typeof a !== "string" || a.length > 24000),
         )
@@ -1702,12 +1791,15 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     this.notify();
     return { state: "awaiting-provider-ack" };
   }
-  async steer(id, text: string, clientId) {
+  async steer(id: string, text: string, clientId: string) {
     const work = this.work(id),
       binding = this.store.get(`work-source:${id}`),
       session = this.session(binding?.sessionId);
     if (
       !this.owns(work) ||
+      !binding ||
+      !session?.nativeThreadId ||
+      !session.activeTurnId ||
       session?.state !== "running" ||
       session.activeTurnId !== binding.nativeTurnId ||
       this.store.get(`stop:${id}`)
@@ -1762,7 +1854,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     }
     return this.store.get(key);
   }
-  async stop(id, runId) {
+  async stop(id: string, runId?: string | null): Promise<"interrupted" | "waiting"> {
     const original = this.work(id),
       control = this.controlFor(id);
     if (!this.owns(original) && control) {
@@ -1806,7 +1898,11 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     stopOrderedWork(this.store, id);
     this.store.set(`stop:${id}`, { runId: work.run_id, requestedAt: now() });
     if (work.run_id) this.store.set(`stopped-run:${work.run_id}`, true);
-    if (session?.activeTurnId && source.nativeTurnId === session.activeTurnId)
+    if (
+      session?.activeTurnId &&
+      session.nativeThreadId &&
+      source?.nativeTurnId === session.activeTurnId
+    )
       await (
         await this.transport(session)
       ).request("turn/interrupt", {
@@ -1820,15 +1916,16 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
     this.notify();
     return this.store.get(`stop:${id}`)?.completed ? "interrupted" : "waiting";
   }
-  async finishStop(id) {
+  async finishStop(id: string): Promise<void> {
     const control = this.controlFor(id),
       source = this.store.get(`work-source:${id}`) ?? this.store.get(`work-source:${control?.id}`),
       session = this.session(source?.sessionId);
     if (control && !this.owns(this.work(id))) await this.finishStop(control.id);
-    if (!this.store.get(`stop:${id}`) || this.store.get(`stop:${id}`).completed) return;
+    if (!this.store.get(`stop:${id}`) || this.store.get(`stop:${id}`)?.completed) return;
     let pending =
-      Boolean(source && session?.activeTurnId === source.nativeTurnId && session.activeInputId) ||
-      Boolean(control && !this.store.get(`stop:${control.id}`)?.completed);
+      Boolean(
+        source && session && session.activeTurnId === source.nativeTurnId && session.activeInputId,
+      ) || Boolean(control && !this.store.get(`stop:${control.id}`)?.completed);
     for (const target of this.store.get(`workers:${id}`, [])) {
       if (finished.has(target.status)) continue;
       if (!target.runId) {
@@ -1865,13 +1962,14 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
   }
   view() {
     const session = this.session();
+    const config = this.configuration();
     return {
       backend: this.store.get("coordinator-backend", "legacy-t3"),
-      config: this.configuration()
+      config: config
         ? {
-            version: this.configuration().version,
-            profileId: this.configuration().profileId,
-            source: this.configuration().source,
+            version: config.version,
+            profileId: config.profileId,
+            source: config.source,
           }
         : null,
       requestedLegacySelection: this.store.get("selection"),
@@ -1897,11 +1995,15 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
   async handleMcp(
     req: IncomingMessage,
     res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
-    body,
+    body: {
+      id?: string | number | null;
+      method?: string;
+      params?: { protocolVersion?: string; name?: string; arguments?: unknown };
+    },
   ) {
     const token = req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1];
     const sessionId = token && [...this.tokens].find(([, digest]) => digest === hash(token))?.[0];
-    const reply = (status: number, value) => {
+    const reply = (status: number, value?: unknown) => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(value ? JSON.stringify(value) : "");
     };
@@ -1922,6 +2024,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       else if (body.method === "tools/call") {
         if (!tools.some((tool) => tool.name === body.params?.name))
           throw new Error("Unknown Tot tool.");
+        if (!body.params?.name) throw new Error("Unknown Tot tool.");
         const value = await this.tool(sessionId, body.params.name, body.params.arguments ?? {});
         const text = JSON.stringify(value ?? null);
         result = {

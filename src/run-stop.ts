@@ -16,13 +16,14 @@ const requests = new WeakMap<T3, Map<string, Promise<StopResult>>>();
 export function stopRun(
   store: Store,
   t3: T3,
-  { threadId, runId, environmentId }: SourceLink,
+  { threadId, runId, environmentId }: Omit<SourceLink, "runId"> & { runId?: string | null },
   request = true,
 ): Promise<StopResult> {
   if (environmentId && environmentId !== t3.connection()?.environmentId)
     throw new Error("This stop target belongs to another environment.");
   if (!threadId || !runId) throw new Error("Choose a verified run to stop.");
-  const key = `run-stop:${JSON.stringify([t3.connection()?.environmentId, threadId, runId])}` as const;
+  const key =
+    `run-stop:${JSON.stringify([t3.connection()?.environmentId, threadId, runId])}` as const;
   let pending = requests.get(t3);
   if (!pending) {
     pending = new Map();

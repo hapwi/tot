@@ -7,6 +7,7 @@ import type {
   ReleaseEvent,
   PullRequest,
   PendingInput,
+  VisualArtifact,
 } from "../../web/src/lib/api.ts";
 import type { T3ToolOutput } from "./t3-contracts.ts";
 
@@ -139,7 +140,7 @@ export interface InputReceipt {
   backend?: string;
   kind: string;
   phase: string;
-  nativeTurnId?: string;
+  nativeTurnId?: string | null;
   createdAt: string;
   status?: string;
   messageId?: string;
@@ -154,6 +155,16 @@ export interface InputReceipt {
   rejectedAttempt?: InputReceipt;
   command?: Record<string, unknown>;
 }
+export type StoredPhoto = Omit<Photo, "url"> & {
+  path: string;
+  uploadedAt: number;
+  claimed?: string;
+  environmentId?: string;
+  credentialId?: string;
+  attachmentId?: string;
+  sessionId?: string;
+  providerSessionId?: string;
+};
 export type ProviderSelection = {
   profileId: string;
   modelId: string;
@@ -211,7 +222,7 @@ export interface ProviderConfiguration {
     providerInstanceId?: string;
     environmentId?: string;
     settingsMode?: string;
-    providerVersion?: string;
+    providerVersion?: string | null;
     configuredModelCount?: number;
     requestedModel?: { slug: string; isCustom: boolean; capabilities?: unknown } | null;
     settingsHash?: string;
@@ -327,12 +338,52 @@ export interface RuntimeMigration {
   activatedAt?: string;
   handoff?: { phase: string; threadId?: string; runId?: string; messageId?: string };
 }
+export interface ProviderHandoffRecord extends RuntimeMigration {
+  readinessHash: string;
+  sourceAcks: (RuntimeSource & { workId: string; runId: string; acknowledgedAt: string })[];
+  createdAt: string;
+  rollbackEpoch?: string;
+  targetSetupAck?: {
+    sessionId: string;
+    nativeThreadId?: string | null;
+    instructionHash?: string;
+    effectivePolicy?: Record<string, unknown>;
+    at: string;
+  };
+}
+export interface ProviderRequestRecord {
+  key: string;
+  sessionId: string;
+  epoch: string;
+  workId: string;
+  assignmentWorkId?: string | null;
+  turnId: string;
+  kind: "question" | "permission";
+  nativeRequestId: string | number;
+  questions:
+    | {
+        id: string;
+        header: string;
+        question: string;
+        options: { label: string; description: string }[];
+        allowCustomAnswer: boolean;
+      }[]
+    | null;
+  summary?: string;
+  status: string;
+  createdAt: string;
+  decisionHash?: string;
+  sentAt?: string;
+  resolvedAt?: string;
+}
 export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
   from: RuntimeSource;
 }
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `artifacts:${string}`]: (VisualArtifact & { threadId?: string; createdAt?: string })[];
+  [key: `message-artifacts:${string}`]: string[];
   [key: `chat-upload:${string}`]: {
     attachmentId: string;
     relativeUrl: string;
@@ -376,6 +427,7 @@ export interface Settings {
   "chat-selection": Selection;
   "provider-selection": ProviderSelection;
   "provider-config": ProviderConfiguration;
+  "provider-handoff": ProviderHandoffRecord;
   "provider-catalog": CoordinatorCatalog;
   "coordinator-backend": "tot-t3" | "tot-provider" | "legacy-t3" | "paused";
   "runtime-coordinator-role": "worker" | "managed";
@@ -406,6 +458,25 @@ export interface Settings {
   [key: `coordinator-archived:${string}`]: boolean;
   [key: `goal:${string}`]: GoalRecord;
   [key: `provider-input:${string}`]: InputReceipt;
+  [key: `provider-request:${string}`]: ProviderRequestRecord;
+  [key: `provider-guidance:${string}`]: {
+    workId: string;
+    text: string;
+    phase: string;
+    turnId: string;
+  };
+  [key: `provider-phase:${string}`]: string;
+  [key: `provider-text:${string}`]: string;
+  [key: `provider-outcome:${string}`]: {
+    status: string;
+    evidence: string;
+    runtimeAssessment?: number;
+    workersBasis?: string;
+    completion?: string;
+    review?: { kind: string; needs: string } | null;
+    source?: WorkSource | null;
+    assessedAt?: string;
+  };
   [key: `chat-session:${string}`]: ChatProviderSession;
   [key: `provider-session:${string}`]: NativeProviderSession;
   [key: `assessment-scope:${string}`]: string[];
@@ -415,12 +486,7 @@ export interface Settings {
   [key: `work-report-position:${string}`]: number;
   [key: `chat-cursor:${string}`]: number;
   [key: `message-photos:${string}`]: string[];
-  [key: `photo:${string}`]: Photo & {
-    claimed?: string;
-    environmentId?: string;
-    sessionId?: string;
-    path?: string;
-  };
+  [key: `photo:${string}`]: StoredPhoto;
   [key: `task-target:${string}`]: {
     projectId: string;
     version: string;
@@ -437,6 +503,9 @@ export interface Settings {
   };
   [key: `message-source:${string}`]: {
     itemId: string;
+    backend?: string;
+    sessionId?: string;
+    phase?: string | null;
     runId?: string;
     position?: number;
     streaming?: boolean;

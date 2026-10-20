@@ -17,6 +17,7 @@ import { EventEmitter } from "node:events";
 
 // Adapted from the MIT T3 stdio/protocol client. See vendor/t3-runtime/SOURCE.json.
 export class CodexTransport extends EventEmitter {
+  sessionReady?: { nativeThreadId: string | null | undefined; instructionHash: string };
   pending: Map<string | number, PendingRequest>;
   counter;
   buffer;
@@ -151,14 +152,23 @@ export class CodexTransport extends EventEmitter {
   }
 }
 
+export function isProviderRejection(
+  error: unknown,
+): error is Error & { nonAccepted: true; rpcCode?: number } {
+  return error instanceof Error && "nonAccepted" in error && error.nonAccepted === true;
+}
+
 // Keep bounded public RPC diagnostics, never raw error.data, stderr or frames.
 function publicProviderError(error: { message?: unknown }) {
   const message =
     typeof error.message === "string"
       ? error.message.split(/\r?\n/)[0]
       : "The provider rejected this operation.";
-  return message
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
+  return Array.from(message, (character) => {
+    const code = character.charCodeAt(0);
+    return code < 32 || code === 127 ? " " : character;
+  })
+    .join("")
     .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
     .slice(0, 600);
 }
