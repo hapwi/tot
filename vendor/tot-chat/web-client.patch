@@ -1039,7 +1039,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,94 @@
+@@ -2367,3 +2367,97 @@
      }
    }
  }
@@ -1081,10 +1081,13 @@
 +  overflow-y: auto;
 +}
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-height: 2.5rem; }
-+[data-tot-main-composer] [data-chat-composer-transition-actions] button,
-+[data-tot-main-composer] [data-chat-composer-footer-controls] button {
-+  min-height: 2.5rem;
-+  min-width: 2.5rem;
++/* Touch-sized actions on phones and touch screens; desktop keeps T3's compact 32px controls. */
++@media (max-width: 639px), (pointer: coarse) {
++  [data-tot-main-composer] [data-chat-composer-transition-actions] button,
++  [data-tot-main-composer] [data-chat-composer-footer-controls] button {
++    min-height: 2.5rem;
++    min-width: 2.5rem;
++  }
 +}
 +[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.5rem; }
 +[data-tot-main-composer] [data-chat-composer-footer] { padding-bottom: 0.5rem; }
