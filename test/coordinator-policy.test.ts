@@ -4,6 +4,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
+import type { CoordinatorRow, WorkRow } from "../src/shared/records.ts";
+import type { Provider, ModelOption } from "../web/src/lib/api.ts";
 import { Store } from "../src/store.ts";
 import { Engine, WORKSPACE_ID } from "../src/engine.ts";
 
@@ -11,24 +15,25 @@ const role = readFileSync(new URL("../src/coordinator.md", import.meta.url), "ut
 const reminder = role.split("\n## Operating details\n")[0];
 const project = { id: "project-a", title: "Project A", workspaceRoot: "/projects/a" };
 const discovery = { projects: [project], providers: [], runtimeMode: "approval-required" };
-const coordinator = {
+const coordinator: CoordinatorRow = {
+  project_id: project.id,
+  title: "Tot",
+  thread_id: "coordinator-thread",
+  launch_state: "ready",
   id: "coordinator",
   selection: '{"providerId":"directgrok","modelId":"grok-model"}',
 };
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-policy-"));
   const store = new Store(directory),
-    calls = [];
+    calls: { name: T3ToolName; args: Record<string, unknown> }[] = [];
   store.set("discovery", discovery);
-  const t3 = {
-    selectionKey: "selection",
-    catalog: () => store.get("discovery"),
-    connection: () => ({ environmentId: "fixture" }),
-    async call(name, args) {
-      calls.push({ name, args });
-      return { runId: "update-run", messageId: "update-message", status: "running" };
-    },
-  };
+  const t3 = new T3(store);
+  store.set("connection", { environmentId: "fixture", credentialId: "fixture" });
+  t.mock.method(t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    return { runId: "update-run", messageId: "update-message", status: "running" };
+  });
   const engine = new Engine(store, t3, () => {}, { memoryOrigin: "http://127.0.0.1:4317" });
   t.after(() => {
     store.close();
@@ -104,7 +109,7 @@ test("bootstrap and continuation carry the same routing boundaries, without full
   const f = fixture(t);
   const first = f.engine.preparePrompt(
     "first",
-    { id: WORKSPACE_ID },
+    { id: WORKSPACE_ID, title: "Workspace" },
     "What is running?",
     discovery,
     coordinator,
@@ -116,7 +121,7 @@ test("bootstrap and continuation carry the same routing boundaries, without full
     "Use direct Grok, not another provider with a Grok model. Do not use Claude or any additional agents.";
   const next = f.engine.preparePrompt(
     "next",
-    { id: WORKSPACE_ID },
+    { id: WORKSPACE_ID, title: "Workspace" },
     request,
     discovery,
     coordinator,
@@ -185,7 +190,12 @@ test("history and project memory remain scoped and requests retain separate asse
 });
 test("lifecycle wake-up retains the same capsule and linked receipt contract, then deduplicates", async (t) => {
   const f = fixture(t);
-  const work = {
+  const work: WorkRow = {
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
     id: "work-a",
     project_id: project.id,
     coordinator_id: "coordinator",
@@ -203,6 +213,7 @@ test("lifecycle wake-up retains the same capsule and linked receipt contract, th
   const sent = f.calls[0];
   assert.equal(sent.name, "t3_thread_send");
   assert.equal(sent.args.mode, "queue");
+  assert.ok(typeof sent.args.message === "string");
   assertBoundaries(sent.args.message);
   assertRuntimeContract(sent.args.message);
   assert.match(sent.args.message, /waiting status alone does not mean approval/);
@@ -215,12 +226,16 @@ test("lifecycle wake-up retains the same capsule and linked receipt contract, th
 
 test("setup facts distinguish provider instances, disabled entries and validated selected options without secrets", (t) => {
   const f = fixture(t);
-  const option = {
+  const option: ModelOption = {
+    label: "Reasoning effort",
     id: "reasoningEffort",
     type: "select",
-    options: [{ id: "high" }, { id: "low" }],
+    options: [
+      { id: "high", label: "High" },
+      { id: "low", label: "Low" },
+    ],
   };
-  const providers = [
+  const providers: (Provider & { token?: string })[] = [
     {
       providerInstanceId: "grok",
       displayName: "Grok",
@@ -239,6 +254,7 @@ test("setup facts distinguish provider instances, disabled entries and validated
     },
     {
       providerInstanceId: "pi",
+      driverKind: "pi",
       displayName: "Pi",
       canRunChildTask: false,
       constraints: ["Provider instance is disabled.", "Provider executable is not installed."],
@@ -251,6 +267,7 @@ test("setup facts distinguish provider instances, disabled entries and validated
     progressUpdates: false,
   });
   const selected = {
+    ...coordinator,
     selection: JSON.stringify({
       providerId: "grok",
       modelId: "same-model",
@@ -259,16 +276,14 @@ test("setup facts distinguish provider instances, disabled entries and validated
       apiKey: "coordinator-secret",
     }),
   };
-  const setup = f.engine.setupContext(
-    {
-      ...discovery,
-      providers,
-      environmentId: "env",
-      checkedAt: "2026-10-18T00:00:00Z",
-      credentialId: "discovery-secret",
-    },
-    selected,
-  );
+  const catalogWithCredential = {
+    ...discovery,
+    providers,
+    environmentId: "env",
+    checkedAt: "2026-10-18T00:00:00Z",
+    credentialId: "discovery-secret",
+  };
+  const setup = f.engine.setupContext(catalogWithCredential, selected);
   assert.equal(setup.selected.providerInstanceId, "grok");
   assert.equal(setup.providers[1].providerInstanceId, "cursor");
   assert.deepEqual(setup.selected.options, { reasoningEffort: "high" });
@@ -297,6 +312,7 @@ test("catalog and selected-runtime changes refresh setup without replaying the f
     providers: [
       {
         providerInstanceId: "grok",
+        driverKind: "grok",
         displayName: "Grok",
         canRunChildTask: true,
         models: [{ id: "grok-model", options: [] }],
@@ -330,7 +346,13 @@ test("catalog and selected-runtime changes refresh setup without replaying the f
       ...refreshedTime,
       providers: [
         ...catalog.providers,
-        { providerInstanceId: "new-provider", displayName: "New", canRunChildTask: false },
+        {
+          providerInstanceId: "new-provider",
+          driverKind: "fixture",
+          models: [],
+          displayName: "New",
+          canRunChildTask: false,
+        },
       ],
     },
     selected,
@@ -351,11 +373,13 @@ test("large catalog setup is bounded and preserves selected model identity beyon
   const f = fixture(t);
   const providers = Array.from({ length: 30 }, (_, i) => ({
     providerInstanceId: "provider-" + i,
+    driverKind: "fixture",
+    canRunChildTask: true,
     models: Array.from({ length: 60 }, (_, j) => ({ id: "model-" + j })),
   }));
   const setup = f.engine.setupContext(
     { ...discovery, providers },
-    { selection: '{"providerId":"provider-0","modelId":"model-59"}' },
+    { ...coordinator, selection: '{"providerId":"provider-0","modelId":"model-59"}' },
   );
   assert.equal(setup.providerCount, 30);
   assert.equal(setup.providers.length, 16);
@@ -365,7 +389,7 @@ test("large catalog setup is bounded and preserves selected model identity beyon
   assert.ok(JSON.stringify(setup).length < 8000);
   const selectedOutside = f.engine.setupContext(
     { ...discovery, providers },
-    { selection: '{"providerId":"provider-29","modelId":"model-59"}' },
+    { ...coordinator, selection: '{"providerId":"provider-29","modelId":"model-59"}' },
   );
   assert.equal(selectedOutside.providers[0].providerInstanceId, "provider-29");
   assert.ok(selectedOutside.providers[0].models.includes("model-59"));
