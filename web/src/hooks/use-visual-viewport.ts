@@ -22,9 +22,16 @@ export function useVisualViewport() {
       // clientHeight is the layout viewport. Safari can change innerHeight during
       // keyboard/resume transitions; it is not a second bound on the visual viewport.
       const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop)
+      root.toggleAttribute('data-keyboard', bounds.keyboard)
+      // At rest the stylesheet's T3 height applies. Standalone iOS reports a visual
+      // viewport that stops short of the screen by the status-bar inset.
+      if (!bounds.keyboard) {
+        root.style.removeProperty('--tot-viewport-height')
+        root.style.removeProperty('--tot-viewport-top')
+        return
+      }
       root.style.setProperty('--tot-viewport-height', `${bounds.height}px`)
       root.style.setProperty('--tot-viewport-top', `${bounds.top}px`)
-      root.toggleAttribute('data-keyboard', bounds.keyboard)
     }
     const schedule = () => {
       cancelAnimationFrame(frame)

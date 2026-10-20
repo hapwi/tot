@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Let the embedded conversation fit Tot's viewport without adding T3's standalone top safe-area inset a second time. Preserve the visual viewport's height during keyboard pan and refresh layout and theme backgrounds on app resume. Physical iPhone testing is pending.
+- Let the embedded conversation fit Tot's viewport without adding T3's standalone top safe-area inset a second time. Preserve the visual viewport's height during keyboard pan and refresh layout and theme backgrounds on app resume.
+- Size the phone layout with T3's own root height while the keyboard is closed, so the composer sits on the home-indicator inset in the installed iPhone app instead of a status-bar height above it.
+- Start on the themed background instead of gray placeholders, and show the conversation frame only once its own page has loaded, removing an intermittent blank frame during startup.
+- Restore T3's compact attachment remove button; touch devices keep its full-size hit area.
+- Physical iPhone testing of these corrections is pending.
 
 ## 0.4.0-alpha.6 - 2026-10-19
 

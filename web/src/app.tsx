@@ -20,7 +20,6 @@ import { useWorkbenchCapabilities } from '@/hooks/use-workbench-capabilities'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { AgentThreadView } from '@/components/agent-thread'
 import { RunningAgents } from '@/components/running-agents'
@@ -70,11 +69,8 @@ function AppGate() {
             <AlertDescription>{error} Make sure the Tot service is running, then reload.</AlertDescription>
           </Alert>
         ) : (
-          <div className="flex w-full max-w-md flex-col items-center gap-4" aria-label="Loading Tot">
-            <Skeleton className="size-24 rounded-full" />
-            <Skeleton className="h-5 w-48" />
-            <Skeleton className="h-4 w-64" />
-          </div>
+          // Like T3's boot shell: the themed page alone, so no placeholder paints before the real shell.
+          <p role="status" className="sr-only">Loading Tot</p>
         )}
       </div>
     )

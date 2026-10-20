@@ -1039,7 +1039,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,72 @@
+@@ -2367,3 +2367,62 @@
      }
    }
  }
@@ -1079,16 +1079,6 @@
 +  overscroll-behavior: contain;
 +}
 +[data-tot-main-composer] [data-chat-composer-expanded-image] img { object-fit: contain; }
-+[data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] {
-+  width: 2rem;
-+  height: 2rem;
-+}
-+@media (pointer: coarse) {
-+  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "] {
-+    width: 2.75rem;
-+    height: 2.75rem;
-+  }
-+}
 +
 +[data-tot-composer-stack="true"] { max-height: calc(100dvh - 5rem); }
 +[data-tot-composer-stack="true"] > form { flex-shrink: 0; }
