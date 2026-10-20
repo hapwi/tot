@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 import { Engine } from "../src/engine.ts";
 import { workerAssignments } from "../src/agents.ts";
@@ -47,7 +49,7 @@ function fixture(t: test.TestContext) {
       environmentId: "env",
     },
   ]);
-  const calls = [];
+  const calls: { name: T3ToolName; args: Record<string, unknown> }[] = [];
   let status = "running",
     sent = false,
     outcome = "",
@@ -66,77 +68,80 @@ function fixture(t: test.TestContext) {
       },
     }),
   };
-  const t3 = {
-    connection: () => ({ environmentId: "env" }),
-    catalog: () => store.get("discovery"),
-    async call(name: string | undefined, args) {
-      calls.push({ name, args });
-      if (name === "t3_thread_send") {
-        sent = true;
-        if (loseSend) {
-          loseSend = false;
-          throw new Error("Accepted response lost");
-        }
-        return { runId: "delivery", status: "running", messageId: "delivered" };
-      }
-      if (name === "list_thread_pull_requests") return { pullRequests: [] };
-      if (name === "t3_thread_wait")
-        return { status: args.runId === "release-run" ? status : "completed" };
-      if (name !== "t3_thread_read") throw new Error(name);
-      if (args.threadId === "release")
-        return {
-          thread: {
-            projectId: "project",
-            title: "Ship",
-            latestRunId: "unrelated-new-run",
-            status: "running",
-          },
-          recentRuns: [
-            {
-              runId: "release-run",
-              status,
-              completedAt: status === "completed" ? "2026-01-02T00:00:00Z" : null,
-            },
-          ],
-          items: [
-            {
-              itemId: "receipt",
-              runId: "release-run",
-              createdBy: "agent",
-              type: "assistant_message",
-              text: "Actual fixture release receipt.",
-            },
-          ],
-        };
-      if (args.threadId === "ui")
-        return {
-          thread: { projectId: "project", status: "completed" },
-          recentRuns: [{ runId: "ui-run", status: "completed" }],
-          items: [],
-        };
-      return {
-        thread: { projectId: "scratch" },
-        recentRuns: [
-          { runId: "assessment", status: "completed" },
-          { runId: "delivery", status: "completed" },
-        ],
-        items: args.itemId
-          ? [handoff]
-          : sent
-            ? [
-                {
-                  itemId: "result",
-                  runId: "delivery",
-                  createdBy: "agent",
-                  type: "assistant_message",
-                  text: outcome,
-                },
-              ]
-            : [],
-        hasMore: false,
-      };
+  const t3 = new T3({
+    get get() {
+      return store.get.bind(store);
     },
-  };
+    set: (key, value) => store.set(key, value),
+  });
+  store.set("connection", { environmentId: "env" });
+  t.mock.method(t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
+    calls.push({ name, args });
+    if (name === "t3_thread_send") {
+      sent = true;
+      if (loseSend) {
+        loseSend = false;
+        throw new Error("Accepted response lost");
+      }
+      return { runId: "delivery", status: "running", messageId: "delivered" };
+    }
+    if (name === "list_thread_pull_requests") return { pullRequests: [] };
+    if (name === "t3_thread_wait")
+      return { status: args.runId === "release-run" ? status : "completed" };
+    if (name !== "t3_thread_read") throw new Error(name);
+    if (args.threadId === "release")
+      return {
+        thread: {
+          projectId: "project",
+          title: "Ship",
+          latestRunId: "unrelated-new-run",
+          status: "running",
+        },
+        recentRuns: [
+          {
+            runId: "release-run",
+            status,
+            completedAt: status === "completed" ? "2026-01-02T00:00:00Z" : null,
+          },
+        ],
+        items: [
+          {
+            itemId: "receipt",
+            runId: "release-run",
+            createdBy: "agent",
+            type: "assistant_message",
+            text: "Actual fixture release receipt.",
+          },
+        ],
+      };
+    if (args.threadId === "ui")
+      return {
+        thread: { projectId: "project", status: "completed" },
+        recentRuns: [{ runId: "ui-run", status: "completed" }],
+        items: [],
+      };
+    return {
+      thread: { projectId: "scratch" },
+      recentRuns: [
+        { runId: "assessment", status: "completed" },
+        { runId: "delivery", status: "completed" },
+      ],
+      items: args.itemId
+        ? [handoff]
+        : sent
+          ? [
+              {
+                itemId: "result",
+                runId: "delivery",
+                createdBy: "agent",
+                type: "assistant_message",
+                text: outcome,
+              },
+            ]
+          : [],
+      hasMore: false,
+    };
+  });
   t.after(() => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -181,15 +186,15 @@ test("one unscoped UI assessment cannot close an independent ship assignment", (
   f.store.set("assessment-scope:ship-request", ["ui-request", "ship-request"]);
   const text = '<tot-outcome status="completed">UI done</tot-outcome> Shipment unfinished.';
   finishQueuedWork(f.store, "ship-request", "completed", text);
-  assert.equal(f.store.get("queue")[0].status, "blocked");
+  assert.equal(f.store.get("queue", [])[0].status, "blocked");
   finishQueuedWork(
     f.store,
     "ship-request",
     "completed",
     '<tot-outcome work-id="ui-request" status="completed">UI checked</tot-outcome><tot-outcome work-id="ship-request" status="failed">Push refused</tot-outcome>',
   );
-  assert.equal(f.store.get("queue")[0].status, "failed");
-  assert.equal(f.store.get("queue")[0].evidence, "Push refused");
+  assert.equal(f.store.get("queue", [])[0].status, "failed");
+  assert.equal(f.store.get("queue", [])[0].evidence, "Push refused");
 });
 
 test("only named server handoff envelopes establish references, never input or arbitrary thread objects", () => {
@@ -228,12 +233,12 @@ test("a next-stage handoff in a completion followup restores exact ownership and
   const f = fixture(t);
   await registerWorkerReference(f.store, f.t3, reference);
   assert.equal(f.store.all("work")[0].status, "waiting_for_workers");
-  assert.equal(f.store.get("queue")[0].status, "running");
+  assert.equal(f.store.get("queue", [])[0].status, "running");
   f.reopen();
   await registerWorkerReference(f.store, f.t3, reference);
   assert.equal(
     f.store
-      .get("workers:ship-request")
+      .get("workers:ship-request", [])
       .filter((w: { threadId: string }) => w.threadId === "release").length,
     1,
   );
@@ -244,27 +249,31 @@ test("a next-stage handoff in a completion followup restores exact ownership and
   f.done();
   f.lose();
   assert.equal(await engine.readWork(engine.work("ship-request")), "waiting_for_workers");
-  assert.match(f.store.get("completion-intent:ship-request").error, /response lost/);
-  const key = f.calls.find((c) => c.name === "t3_thread_send").args.clientRequestId;
+  assert.match(f.store.get("completion-intent:ship-request")?.error ?? "", /response lost/);
+  const send = f.calls.find((c) => c.name === "t3_thread_send");
+  assert.ok(send);
+  const key = send.args.clientRequestId;
   f.reopen();
   engine = new Engine(f.store, f.t3);
   engine.stopped = true;
   await engine.readWork(engine.work("ship-request"));
-  assert.equal(f.calls.filter((c) => c.name === "t3_thread_send").at(-1).args.clientRequestId, key);
+  assert.equal(
+    f.calls.filter((c) => c.name === "t3_thread_send").at(-1)?.args.clientRequestId,
+    key,
+  );
   assert.equal(engine.work("ship-request").run_id, "delivery");
   f.answer(
     '<tot-outcome work-id="ship-request" status="completed">Remote commit verified</tot-outcome> Shipped 0.1.0.',
   );
   await engine.readWork(engine.work("ship-request"));
-  assert.equal(f.store.get("queue")[0].status, "completed");
+  assert.equal(f.store.get("queue", [])[0].status, "completed");
   assert.equal(f.store.all("messages").filter((m) => m.text === "Shipped 0.1.0.").length, 1);
   f.reopen();
   engine = new Engine(f.store, f.t3);
   await engine.readWork(engine.work("ship-request"));
   assert.equal(f.store.all("messages").filter((m) => m.text === "Shipped 0.1.0.").length, 1);
   assert.equal(
-    f.store.get("workers:ship-request").find((w: { threadId: string }) => w.threadId === "release")
-      .runId,
+    f.store.get("workers:ship-request", []).find((w) => w.threadId === "release")?.runId,
     "release-run",
   );
 });
@@ -391,7 +400,7 @@ test("alpha receipts require the exact remote version and preserve historical st
   await recordRelease(f.store, f.t3, alpha, alphaOptions);
   const events = releaseEvents(f.store, "env");
   assert.equal(events.length, 2);
-  assert.equal(events.find((event) => event.id === stable.id).version, "0.1.0");
+  assert.equal(events.find((event) => event.id === stable.id)?.version, "0.1.0");
   assert.deepEqual(
     events.map((event) => event.version),
     ["0.1.0", "0.4.0-alpha.1"],
@@ -413,11 +422,11 @@ test("a shared completion run leaves the ship work unfinished while independentl
     { workId: "ship-request", kind: "request", status: "running" },
   ]);
   f.store.set("work-environment:ui-request", "env");
-  f.store.set("workers:ui-request", f.store.get("workers:ship-request"));
+  f.store.set("workers:ui-request", f.store.get("workers:ship-request", []));
   f.answer(
     '<tot-outcome work-id="ui-request" status="completed">UI integrated</tot-outcome><tot-outcome work-id="ship-request" status="blocked">Release stage remains</tot-outcome> UI done; ship unfinished.',
   );
-  await f.t3.call("t3_thread_send", {});
+  await f.t3.call("t3_thread_send", { threadId: "parent", message: "Recorded fixture result" });
   const engine = new Engine(f.store, f.t3);
   engine.stopped = true;
   await engine.readWork(engine.work("ui-request"));
@@ -430,7 +439,7 @@ test("a shared completion run leaves the ship work unfinished while independentl
     ),
   );
   assert.equal(
-    f.store.get("queue").find((item: { workId: string }) => item.workId === "ship-request").status,
+    f.store.get("queue", []).find((item) => item.workId === "ship-request")?.status,
     "blocked",
   );
 });
@@ -442,11 +451,11 @@ test("a release-stage assessment cannot complete before its verified durable rec
   const outcome =
     '<tot-outcome work-id="ship-request" status="completed">Worker reports shipped</tot-outcome>';
   finishQueuedWork(f.store, "ship-request", "completed", outcome);
-  assert.equal(f.store.get("queue")[0].status, "blocked");
+  assert.equal(f.store.get("queue", [])[0].status, "blocked");
   await recordRelease(f.store, f.t3, receipt, {
     readGithub: github,
     readRepository: async () => "https://github.com/hapwi/tot.git",
   });
   finishQueuedWork(f.store, "ship-request", "completed", outcome);
-  assert.equal(f.store.get("queue")[0].status, "completed");
+  assert.equal(f.store.get("queue", [])[0].status, "completed");
 });
