@@ -269,6 +269,7 @@ export function TotMessageTask({
   runId?: string | null;
   assistant?: boolean;
 }) {
+  "use no memo"; // reads module state the compiler cannot see change; the version below re-renders it
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
   const task = liveTotTask(text, runId);
   if (!task) return null;
