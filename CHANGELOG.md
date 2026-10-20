@@ -2,6 +2,8 @@
 
 ## Unreleased (0.4.0-alpha.8)
 
+- Maintain the companion backend, desktop, browser, tooling and tests in strict TypeScript, with integrated lint, type and formatting checks for the native chat extensions.
+
 - Recover the same accepted worker through a verified server restart followed by a native user continuation, without sending another turn or bypassing explicit stops.
 
 - Let assessed finished tasks leave the list after two minutes even when an older worker notification still needs delivery reconciliation.
