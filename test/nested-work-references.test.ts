@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName, T3ToolOutput } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 import { registerWorkerReference } from "../src/work-references.ts";
 
@@ -65,7 +67,9 @@ function fixture(t: test.TestContext) {
       },
     },
   });
-  const item = {
+  type Item = T3ToolOutput<"t3_thread_read">["items"][number];
+  const item: Pick<Item, "itemId" | "type" | "runId" | "status" | "text"> &
+    Partial<Pick<Item, "nextTextOffset">> = {
     itemId: "accepted-tool",
     type: "dynamic_tool",
     runId: "owner-run",
@@ -86,23 +90,42 @@ function fixture(t: test.TestContext) {
     runtimeMode: "auto-accept-edits",
     providerInstanceId: "claudeAgent",
   };
-  const calls = [];
-  const t3 = {
-    connection: () => ({ environmentId: "env" }),
-    call: async (name: unknown, args: { threadId: string }) => {
-      calls.push({ name, args });
-      assert.equal(name, "t3_thread_read");
-      if (args.threadId === "owner") return { thread: sourceThread, items: [item] };
-      if (args.threadId === "child")
-        return {
-          thread: childThread,
-          recentRuns: [{ runId: "child-run", status: "running" }],
-          items: [],
-        };
-      throw new Error("Unregistered source read");
+  const calls: { name: T3ToolName; args: Record<string, unknown> }[] = [];
+  const t3 = new T3(store);
+  store.set("connection", { environmentId: "env" });
+  type Call = (name: T3ToolName, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  let handler: Call = async (name, args) => {
+    calls.push({ name, args });
+    assert.equal(name, "t3_thread_read");
+    if (args.threadId === "owner") return { thread: sourceThread, items: [item] };
+    if (args.threadId === "child")
+      return {
+        thread: childThread,
+        recentRuns: [{ runId: "child-run", status: "running" }],
+        items: [],
+      };
+    throw new Error("Unregistered source read");
+  };
+  t.mock.method(t3, "call", (name: T3ToolName, args: Record<string, unknown>) =>
+    handler(name, args),
+  );
+  return {
+    store,
+    t3,
+    work,
+    input,
+    item,
+    sourceThread,
+    childThread,
+    calls,
+    text,
+    get call() {
+      return handler;
+    },
+    setCall(next: Call) {
+      handler = next;
     },
   };
-  return { store, t3, work, input, item, sourceThread, childThread, calls, text };
 }
 
 test("registered exact owner can register accepted nested child with provenance and replay idempotently", async (t) => {
@@ -114,7 +137,7 @@ test("registered exact owner can register accepted nested child with provenance 
   assert.equal(worker.originRunId, "coordinator-run");
   assert.deepEqual(worker.delegatedFrom, { threadId: "owner", runId: "owner-run" });
   await registerWorkerReference(f.store, f.t3, f.input);
-  assert.equal(f.store.get("workers:request").length, 2);
+  assert.equal(f.store.get("workers:request", []).length, 2);
   assert.equal(f.store.get("work-runs:request"), null);
   assert.equal(f.store.all("work")[0].run_id, "coordinator-run");
 });
@@ -159,21 +182,22 @@ test("nested receipt rejects forged source/run/child/task and changed binding, p
   f.store.set("stop:request", null);
   f.store.put("work", { ...f.work, status: "interrupted" });
   await assert.rejects(registerWorkerReference(f.store, f.t3, f.input));
-  assert.equal(f.store.get("workers:request").length, 1);
+  assert.equal(f.store.get("workers:request", []).length, 1);
 });
 
 test("long receipt pagination remains on the verified source thread and exact item/run", async (t) => {
   const f = fixture(t);
   f.item.text = f.text.slice(0, 50);
   f.item.nextTextOffset = 50;
-  const call = f.t3.call;
-  f.t3.call = async (name, args) =>
+  const call = f.call;
+  f.setCall(async (name, args) =>
     args.textOffset
       ? {
           thread: f.sourceThread,
           items: [{ ...f.item, text: f.text.slice(50), nextTextOffset: null }],
         }
-      : call(name, args);
+      : call(name, args),
+  );
   assert.equal((await registerWorkerReference(f.store, f.t3, f.input)).threadId, "child");
   assert.ok(
     f.calls.filter((call) => call.args.itemId).every((call) => call.args.threadId === "owner"),
@@ -183,21 +207,21 @@ test("long receipt pagination remains on the verified source thread and exact it
 test("verification cannot commit stale ownership after an awaited environment change or competing receipt", async (t) => {
   const f = fixture(t);
   let environment = "env";
-  const original = f.t3.call;
-  f.t3.connection = () => ({ environmentId: environment });
-  f.t3.call = async (name, args) => {
+  const original = f.call;
+  t.mock.method(f.t3, "connection", () => ({ environmentId: environment }));
+  f.setCall(async (name, args) => {
     const data = await original(name, args);
     if (args.threadId === "child") {
       environment = "changed";
       f.store.set("work-environment:request", "changed");
     }
     return data;
-  };
+  });
   await assert.rejects(registerWorkerReference(f.store, f.t3, f.input), /changed environment/);
-  assert.equal(f.store.get("workers:request").length, 1);
+  assert.equal(f.store.get("workers:request", []).length, 1);
   const g = fixture(t);
-  const read = g.t3.call;
-  g.t3.call = async (name, args) => {
+  const read = g.call;
+  g.setCall(async (name, args) => {
     if (name === "t3_thread_wait") {
       g.store.put("work", { ...g.work, id: "other" });
       g.store.set("workers:other", [{ threadId: "child", runId: "child-run" }]);
@@ -205,7 +229,7 @@ test("verification cannot commit stale ownership after an awaited environment ch
     }
     const data = await read(name, args);
     return args.threadId === "child" ? { ...data, recentRuns: [] } : data;
-  };
+  });
   await assert.rejects(registerWorkerReference(g.store, g.t3, g.input), /another request/);
-  assert.equal(g.store.get("workers:request").length, 1);
+  assert.equal(g.store.get("workers:request", []).length, 1);
 });
