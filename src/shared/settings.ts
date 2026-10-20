@@ -1,4 +1,5 @@
 import type { CoordinatorCatalog } from "../provider/catalog.ts";
+import type { ChatCatalog, SavedChatRequest, ChatCommand } from "../chat/contracts.ts";
 import type {
   Discovery,
   Preferences,
@@ -153,7 +154,7 @@ export interface InputReceipt {
   observedAt?: string;
   rejection?: string;
   rejectedAttempt?: InputReceipt;
-  command?: Record<string, unknown>;
+  command?: ChatCommand;
 }
 export type StoredPhoto = Omit<Photo, "url"> & {
   path: string;
@@ -206,7 +207,13 @@ export type NativeProviderSession = SessionRecord & {
   backend: "tot-provider";
   selection: ProviderSelection;
 };
-export type ChatProviderSession = SessionRecord & { backend: "tot-t3"; selection: Selection };
+export type ChatProviderSession = SessionRecord & {
+  backend: "tot-t3";
+  environmentId: string;
+  threadId: string;
+  projectId: string;
+  selection: Selection;
+};
 export type ProviderSession = NativeProviderSession | ChatProviderSession;
 export interface ProviderConfiguration {
   executable: string;
@@ -382,6 +389,27 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `worker-control:${string}`]: {
+    workId: string;
+    environmentId: string;
+    threadId: string;
+    runId: string;
+    eventKey?: string;
+    reportKey?: string;
+  };
+  [key: `assessment-source:${string}`]: {
+    workId: string;
+    backend?: string;
+    source: WorkSource | null;
+    at: string;
+  };
+  "chat-catalog": ChatCatalog;
+  [key: `chat-run:${string}`]: { id: string; userMessageId: string; status: string };
+  [key: `chat-message-work:${string}`]: string;
+  [key: `chat-message-input:${string}`]: string;
+  [key: `chat-intake:${string}`]: { delivery: "steer" | "start"; createdAt: string };
+  [key: `chat-request:${string}`]: SavedChatRequest;
+  [key: `chat-decision:${string}`]: { phase: string; requestId: string; sessionId: string };
   [key: `artifacts:${string}`]: (VisualArtifact & { threadId?: string; createdAt?: string })[];
   [key: `message-artifacts:${string}`]: string[];
   [key: `chat-upload:${string}`]: {

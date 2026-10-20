@@ -1,5 +1,5 @@
 import type { ChatMethods } from "../shared/chat-contracts.ts";
-import type { Photo } from "../../web/src/lib/api.ts";
+import type { StoredPhoto } from "../shared/settings.ts";
 type PendingRpc = {
   tag: string;
   resolve: (value: unknown) => void;
@@ -26,8 +26,7 @@ type ShellProjects = Extract<
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { type FileHandle, readFile } from "node:fs/promises";
-import type { PathLike } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { Store } from "../store.ts";
 
 const run = promisify(execFile);
@@ -338,7 +337,13 @@ export class T3ChatClient {
     const config = await this.request("server.getConfig", {});
     if (config.environment?.environmentId !== this.runtime().environmentId)
       throw new Error("The chat catalog belongs to a different T3 environment.");
-    return config;
+    return {
+      ...config,
+      providers: config.providers.map((provider) => {
+        if (!provider) throw new Error("The Tot T3 provider catalog is incomplete.");
+        return provider;
+      }),
+    };
   }
   async projectSnapshot() {
     // A short-lived public shell stream, not a poll of messages or private storage.
@@ -371,7 +376,7 @@ export class T3ChatClient {
       client.close();
     }
   }
-  async upload(photo: Photo & { path: string }, sessionId: string) {
+  async upload(photo: StoredPhoto, sessionId: string) {
     const key = `chat-upload:${sessionId}:${photo.id}` as const;
     let saved = this.store.get(key);
     if (!saved) {
