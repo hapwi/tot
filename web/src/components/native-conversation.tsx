@@ -442,7 +442,7 @@ export function NativeConversation() {
             <NativeWorkAreaSlot slot={slot} />
           ) : (
             <>
-              <WorkSummary onOpen={(workId) => navigation?.work(workId)} />
+              <WorkSummary />
             </>
           ),
           slot,

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Recover Tot's guarded controls after replaying a task-linked steering message, preserving its exact accepted content and active conversation identity.
+- Attach a task to the current draft when selecting it; keep details on the task attachment. Move saved drafts into the existing composer toolbar without a separate Stash row.
 
 ## 0.4.0-alpha.8 - 2026-10-20
 

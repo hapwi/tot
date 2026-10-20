@@ -581,12 +581,16 @@
            canSteer: !isCompacting,
          }),
          submissionIntent,
-@@ -4801,10 +4797,11 @@
+@@ -4801,10 +4797,15 @@
      ? standaloneComposerImages.filter((image) => pendingSnapShotIdSet.has(image.id))
      : standaloneComposerImages;
    const composerControlsCollapsed = isComposerResting || isComposerCollapsedMobile;
 -  const showInlineRestingControls = composerControlsCollapsed && restingControlsHost === null;
 +  const hideTotCompactControls = import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:");
++  const totStashControl = hideTotCompactControls && !isComposerApprovalState ? (
++    <ComposerStashBadge inline count={stashQueue.length} menuOpen={isStashMenuOpen}
++      pulseKey={stashPulse.key} pulsing={stashPulse.active} onToggleMenu={toggleStashMenuStable} />
++  ) : null;
 +  const showInlineRestingControls = !hideTotCompactControls && composerControlsCollapsed && restingControlsHost === null;
    const composerControlsVisibleInStrip =
 -    composerControlsCollapsed && restingControlsHost !== null && restingControlsVisible;
@@ -596,7 +600,7 @@
    if (composerControlsHidden && isComposerModelPickerOpen) {
      setIsComposerModelPickerOpen(false);
    }
-@@ -5014,7 +5011,7 @@
+@@ -5014,7 +5015,7 @@
      setIsComposerScrollCollapsed,
    ]);
  
@@ -605,7 +609,7 @@
      ? restingControlsHiddenBlockCount
      : expandedControlsHiddenBlockCount;
    const iconOnlyBlockCount = composerControlsCollapsed
-@@ -6282,6 +6279,10 @@
+@@ -6282,6 +6283,10 @@
    );
  
    return (
@@ -616,7 +620,7 @@
      <form
        ref={composerFormRef}
        onSubmit={submitComposerStable}
-@@ -6298,8 +6299,14 @@
+@@ -6298,8 +6303,14 @@
          setIsComposerScrollCollapsed(false);
          if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
            event.preventDefault();
@@ -633,7 +637,7 @@
          }
        }}
        onFocusCapture={(event) => {
-@@ -6352,9 +6359,10 @@
+@@ -6352,9 +6363,10 @@
        }}
        className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
        data-chat-composer-form="true"
@@ -645,7 +649,7 @@
          ? createPortal(
              <div
                ref={attachRestingComposerControls}
-@@ -6544,7 +6552,7 @@
+@@ -6544,7 +6556,7 @@
              </ComposerBanner.Attachment>
            ) : null}
          </ComposerBanner.Column>
@@ -654,18 +658,17 @@
            <ComposerStashBadge
              count={stashQueue.length}
              menuOpen={isStashMenuOpen}
-@@ -6575,6 +6583,10 @@
+@@ -6575,6 +6587,9 @@
                composerProviderState.composerSurfaceClassName,
              )}
            >
 +            {hideTotCompactControls && activeThreadId ? <div data-tot-composer-context className="flex min-w-0 items-center gap-2 px-2 pt-1 empty:hidden">
 +              <TotTaskAttachment threadId={activeThreadId} />
-+              {!isComposerApprovalState && <ComposerStashBadge inline count={stashQueue.length} menuOpen={isStashMenuOpen} pulseKey={stashPulse.key} pulsing={stashPulse.active} onToggleMenu={toggleStashMenuStable} />}
 +            </div> : null}
              {showCollapsedMobilePromptRow ? (
                <div className="flex items-center justify-between gap-2 px-3 py-2">
                  <button
-@@ -6599,38 +6611,39 @@
+@@ -6599,38 +6614,40 @@
                      : prompt.trim() ||
                        (showProviderUnavailable
                          ? "Enable a provider in Settings"
@@ -702,7 +705,8 @@
 -                    </svg>
 -                  )}
 -                </button>
-+                <div data-chat-composer-transition-actions="true" className="shrink-0">
++                <div data-chat-composer-transition-actions="true" className="flex shrink-0 items-center gap-2">
++                  {totStashControl}
 +                  <ComposerPrimaryActions
 +                    compact
 +                    canOperateThread={canOperateThread}
@@ -735,7 +739,7 @@
                </div>
              ) : null}
  
-@@ -7158,7 +7171,7 @@
+@@ -7158,7 +7175,7 @@
                                  ? "Enable a provider in Settings to send a message"
                                  : phase === "disconnected"
                                    ? DISCONNECTED_COMPOSER_PLACEHOLDER
@@ -744,7 +748,15 @@
                      }
                      disabled={
                        isConnecting ||
-@@ -7291,7 +7304,7 @@
+@@ -7243,6 +7260,7 @@
+                   }
+                   className="flex shrink-0 flex-nowrap items-center justify-end gap-2"
+                 >
++                  {totStashControl}
+                   {showComposerAttachAction ? (
+                     <>
+                       <input
+@@ -7291,7 +7309,7 @@
                      pendingAction={pendingPrimaryAction}
                      isRunning={phase === "running"}
                      canInterrupt={canInterrupt}
@@ -753,7 +765,7 @@
                      canSteer={!isCompacting}
                      alternateShortcutLabel={shortcutLabelForCommand(
                        keybindings,
-@@ -7365,5 +7378,6 @@
+@@ -7365,5 +7383,6 @@
          </ComposerSurface.Main>
        </div>
      </form>
@@ -1605,10 +1617,10 @@
 +        aria-expanded={props.menuOpen}
 +        onPointerDown={(event) => event.preventDefault()}
 +        onClick={props.onToggleMenu}
-+        className="ml-auto flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
++        title="Saved drafts"
++        className="flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
 +      >
 +        <BookmarkIcon aria-hidden className="size-3.5" />
-+        <span>Stash</span>
 +        {count}
 +      </button>
 +    );

@@ -26,6 +26,7 @@ import {
   taskWorking,
   taskBlocked,
   taskStatus,
+  taskReference,
 } from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
@@ -148,7 +149,7 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 
 const attentionStates = new Set(["needs-input", "blocked", "budget-wait", "failed"]);
 
-function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => void }) {
+function Row({ item }: { item: WorkSummaryItem }) {
   const done = finished(item);
   const detail = done ? null : (item.reason ?? item.activity ?? item.progress ?? item.next ?? null);
   const layout =
@@ -157,10 +158,14 @@ function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => 
     <li>
       <button
         type="button"
-        onClick={() => onOpen(item.id)}
+        onClick={() =>
+          window.dispatchEvent(
+            new CustomEvent("tot-task-reference", { detail: taskReference(item) }),
+          )
+        }
         onPointerDown={preserveEditorFocus}
         title={item.asked ? `You asked: ${item.asked}` : undefined}
-        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${item.label}${taskWorking(item) ? ", working" : ""}. Open task`}
+        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${item.label}${taskWorking(item) ? ", working" : ""}. Attach task to draft`}
         className={cn(
           layout,
           "outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
@@ -198,7 +203,7 @@ function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => 
 }
 
 /** One line while closed; the user's own toggle opens the task list. Finished work folds away. */
-export function WorkSummary({ onOpen }: { onOpen: (workId: string) => void }) {
+export function WorkSummary() {
   const allItems = useWorkSummary();
   const now = useNow(15_000);
   const items = allItems.filter((item) => taskVisible(item, now));
@@ -241,7 +246,7 @@ export function WorkSummary({ onOpen }: { onOpen: (workId: string) => void }) {
         {open && (
           <ul className="flex flex-col pb-0.5">
             {active.map((item) => (
-              <Row key={item.id} item={item} onOpen={onOpen} />
+              <Row key={item.id} item={item} />
             ))}
             {done.length > 0 && (
               <li>
@@ -263,7 +268,7 @@ export function WorkSummary({ onOpen }: { onOpen: (workId: string) => void }) {
                 </button>
               </li>
             )}
-            {showFinished && done.map((item) => <Row key={item.id} item={item} onOpen={onOpen} />)}
+            {showFinished && done.map((item) => <Row key={item.id} item={item} />)}
           </ul>
         )}
       </div>

@@ -200,10 +200,22 @@ export function TotTaskAttachment({ threadId }: { threadId: string }) {
   return (
     <div data-tot-task-attachment className="flex min-w-0 items-center gap-2 px-3 pt-2 text-xs">
       <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate" title={reference.title}>
+      <button
+        type="button"
+        className="min-w-0 flex-1 truncate text-left hover:underline"
+        title={reference.title}
+        aria-label={`View task details: ${reference.title}`}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() =>
+          window.parent.postMessage(
+            { type: "tot-open-task", taskId: reference.taskId },
+            location.origin,
+          )
+        }
+      >
         {reference.project ? `${reference.project} · ` : ""}
         {reference.title}
-      </span>
+      </button>
       <button
         type="button"
         aria-label="Remove task reference"
