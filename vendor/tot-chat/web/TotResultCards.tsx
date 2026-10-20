@@ -4,8 +4,7 @@ import { MenuCheckboxItem } from "../components/ui/menu";
 import { nativeColorTokens } from "@tot/lib/native-theme";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
 import { ListChecksIcon, XIcon } from "lucide-react";
-import { attachTaskReference, parseTaskReference, taskMessage } from "@tot/lib/task-context";
-import type { TaskReference } from "@tot/lib/api";
+import { messageTotTask, readTotTask, setTotTask, subscribeTotTask } from "./TotTaskReferences";
 import { toastManager } from "../components/ui/toast";
 
 let harness = { hapstack: true, pending: false, error: "", agentActivity: false };
@@ -195,37 +194,8 @@ export function TotClientBridge() {
   return null;
 }
 
-const taskDrafts = new Map<string, TaskReference | null>();
-const taskListeners = new Set<() => void>();
-const taskKey = (threadId: string) => `tot-task-reference:${threadId}`;
-export function readTotTask(threadId: string): TaskReference | null {
-  if (!taskDrafts.has(threadId)) {
-    let reference: TaskReference | null = null;
-    try {
-      reference = parseTaskReference(JSON.parse(localStorage.getItem(taskKey(threadId)) ?? "null"));
-    } catch {}
-    taskDrafts.set(threadId, reference);
-  }
-  return taskDrafts.get(threadId) ?? null;
-}
-export function setTotTask(threadId: string, reference: TaskReference | null) {
-  taskDrafts.set(threadId, reference);
-  try {
-    if (reference) localStorage.setItem(taskKey(threadId), JSON.stringify(reference));
-    else localStorage.removeItem(taskKey(threadId));
-  } catch {}
-  for (const listener of taskListeners) listener();
-}
 export function TotTaskAttachment({ threadId }: { threadId: string }) {
-  const reference = useSyncExternalStore(
-    (listener) => {
-      taskListeners.add(listener);
-      return () => {
-        taskListeners.delete(listener);
-      };
-    },
-    () => readTotTask(threadId),
-  );
+  const reference = useSyncExternalStore(subscribeTotTask, () => readTotTask(threadId));
   if (!reference) return null;
   return (
     <div data-tot-task-attachment className="flex min-w-0 items-center gap-2 px-3 pt-2 text-xs">
@@ -246,16 +216,8 @@ export function TotTaskAttachment({ threadId }: { threadId: string }) {
     </div>
   );
 }
-const taskRuns = new Map<string, TaskReference>();
-export function rememberTotTask(runId: string, text: string) {
-  const { reference } = taskMessage(text);
-  if (reference) {
-    taskRuns.set(runId, reference);
-    if (taskRuns.size > 600) taskRuns.delete(taskRuns.keys().next().value!);
-  }
-}
 export function TotMessageTask({ text, runId }: { text: string; runId?: string | null }) {
-  const reference = taskMessage(text).reference ?? (runId ? taskRuns.get(runId) : null);
+  const reference = messageTotTask(text, runId);
   if (!reference) return null;
   return (
     <button
@@ -272,9 +234,6 @@ export function TotMessageTask({ text, runId }: { text: string; runId?: string |
       <span className="truncate">{reference.title}</span>
     </button>
   );
-}
-export function totOutgoingTask(threadId: string, text: string) {
-  return attachTaskReference(text, readTotTask(threadId));
 }
 
 if (import.meta.env.VITE_TOT_CHAT === "1")

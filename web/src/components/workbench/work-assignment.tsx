@@ -12,7 +12,7 @@ import {
   type Worker,
 } from "@/lib/api";
 import { share } from "@/state/share";
-import { LocalNavigationContext } from "./local-navigation";
+import { LocalNavigationContext } from "@/lib/local-navigation";
 import { SurfaceHeader } from "./surface-header";
 import { useSurfaceActive } from "./surface-active";
 import {
@@ -32,6 +32,7 @@ import { ReleaseCard } from "@/components/release-card";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { isExecuting, needsWorkVerification } from "../../../../src/work-execution";
+import { keyedItems } from "@/lib/list-keys";
 
 /** How one station of the assignment reads: finished, in motion, waiting on someone, failed, or not reached. */
 type Mark = "done" | "live" | "waiting" | "failed" | "idle";
@@ -52,10 +53,7 @@ function teamMark(workers: Worker[]): Mark {
 }
 
 /** Station states come only from recorded fields; nothing is inferred beyond them. */
-export function assignmentMarks(
-  work: Work,
-  delivery: { prs: number; merged: boolean; releases: number },
-) {
+function assignmentMarks(work: Work, delivery: { prs: number; merged: boolean; releases: number }) {
   const settled = terminalStatuses.has(work.status);
   const team = teamMark(work.workers ?? []);
   const planning = work.execution?.phase === "running" && !(work.workers ?? []).length;
@@ -153,8 +151,11 @@ function ActivityList({ work }: { work: Work }) {
           </Button>
         </li>
       )}
-      {items.map((item, index) => (
-        <li key={item.itemId ?? index} className="flex items-center gap-2 text-xs">
+      {keyedItems(
+        items,
+        (item) => item.itemId ?? `${item.type}\u0000${item.createdAt ?? ""}\u0000${item.title}`,
+      ).map(({ key, item }) => (
+        <li key={key} className="flex items-center gap-2 text-xs">
           <span>{labels[item.type!]}</span>
           {item.status && /^[a-zA-Z_-]{1,40}$/.test(item.status) && (
             <span className="text-muted-foreground">{item.status.replaceAll("_", " ")}</span>
@@ -323,6 +324,128 @@ function useWorkDetail(snapshot: Work) {
   };
 }
 
+function AssignmentActions({
+  work,
+  workers,
+  projectId,
+  verify,
+  executing,
+  busy,
+  onRun,
+  onOpenProject,
+}: {
+  work: Work;
+  workers: Worker[];
+  projectId: string | undefined;
+  verify: boolean;
+  executing: boolean;
+  busy: "stop" | "reconcile" | null;
+  onRun: (kind: "stop" | "reconcile") => void;
+  onOpenProject: (projectId: string, threadId?: string) => void;
+}) {
+  const localNavigation = useContext(LocalNavigationContext);
+  return (
+    <>
+      <Button variant="ghost" size="sm" onClick={() => localNavigation?.activity(work.id)}>
+        Tot activity
+      </Button>
+      {projectId && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() =>
+            onOpenProject(
+              projectId,
+              workers.find((worker) => worker.projectId === projectId)?.threadId,
+            )
+          }
+        >
+          Changes
+        </Button>
+      )}
+      {verify && (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy !== null}
+          onClick={() => onRun("reconcile")}
+        >
+          {busy === "reconcile" ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <RefreshCwIcon data-icon="inline-start" />
+          )}
+          Reconcile
+        </Button>
+      )}
+      {executing && (
+        <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => onRun("stop")}>
+          {busy === "stop" ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <SquareIcon data-icon="inline-start" className="fill-current" />
+          )}
+          Stop
+        </Button>
+      )}
+    </>
+  );
+}
+
+function RequestStation({ work, mark }: { work: Work; mark: Mark }) {
+  const [open, setOpen] = useState(false);
+  const long = work.request.length > 280 || work.request.split("\n").length > 5;
+  return (
+    <Station mark={mark} title="Request" meta={relativeTime(work.created_at)}>
+      <p
+        className={cn(
+          "text-ui leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]",
+          !open && long && "line-clamp-5",
+        )}
+      >
+        {work.request}
+      </p>
+      {long && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-fit items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          <ChevronDownIcon
+            className={cn(
+              "size-3 transition-transform motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
+          />
+          {open ? "Show less" : "Show all"}
+        </button>
+      )}
+    </Station>
+  );
+}
+
+function DeliveryBody({
+  prs,
+  releases,
+}: {
+  prs: ReturnType<typeof usePullRequests>;
+  releases: ReturnType<typeof useReleases>;
+}) {
+  if (!prs.length && !releases.length)
+    return <Quiet>No pull request or release is recorded for this assignment.</Quiet>;
+  return (
+    <div className="flex flex-col gap-3">
+      {prs.map((pr) => (
+        <PullRequestCard key={pr.id} pr={pr} />
+      ))}
+      {releases.map((release) => (
+        <ReleaseCard key={release.id} release={release} />
+      ))}
+    </div>
+  );
+}
+
 export function WorkAssignment({
   work: snapshot,
   name,
@@ -336,10 +459,8 @@ export function WorkAssignment({
   onOpenProject: (projectId: string, threadId?: string) => void;
   onError: (message: string) => void;
 }) {
-  const localNavigation = useContext(LocalNavigationContext);
   const work = useWorkDetail(snapshot);
   const [busy, setBusy] = useState<"stop" | "reconcile" | null>(null);
-  const [requestOpen, setRequestOpen] = useState(false);
   const agents = useAgentList();
   const project = useDiscoveryProjects().find((item) => item.id === work.project_id);
   const prs = usePullRequests().filter((pr) => pr.workId === work.id);
@@ -354,7 +475,6 @@ export function WorkAssignment({
   const workers = work.workers ?? [];
   const executing = isExecuting(work) && Boolean(work.run_id);
   const verify = needsWorkVerification(work) || Boolean(work.error && !work.result);
-  const long = work.request.length > 280 || work.request.split("\n").length > 5;
 
   async function run(kind: "stop" | "reconcile") {
     setBusy(kind);
@@ -375,55 +495,16 @@ export function WorkAssignment({
         title={work.request.split("\n")[0] || "Attachment request"}
         titleId={`assignment-${work.id}`}
         actions={
-          <>
-            <Button variant="ghost" size="sm" onClick={() => localNavigation?.activity(work.id)}>
-              Tot activity
-            </Button>
-            {project && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  onOpenProject(
-                    project.id,
-                    workers.find((worker) => worker.projectId === project.id)?.threadId,
-                  )
-                }
-              >
-                Changes
-              </Button>
-            )}
-            {verify && (
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void run("reconcile")}
-              >
-                {busy === "reconcile" ? (
-                  <Spinner data-icon="inline-start" />
-                ) : (
-                  <RefreshCwIcon data-icon="inline-start" />
-                )}
-                Reconcile
-              </Button>
-            )}
-            {executing && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void run("stop")}
-              >
-                {busy === "stop" ? (
-                  <Spinner data-icon="inline-start" />
-                ) : (
-                  <SquareIcon data-icon="inline-start" className="fill-current" />
-                )}
-                Stop
-              </Button>
-            )}
-          </>
+          <AssignmentActions
+            work={work}
+            workers={workers}
+            projectId={project?.id}
+            verify={verify}
+            executing={executing}
+            busy={busy}
+            onRun={(kind) => void run(kind)}
+            onOpenProject={onOpenProject}
+          />
         }
       />
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/70 px-3 py-2 text-ui-xs text-muted-foreground">
@@ -450,32 +531,7 @@ export function WorkAssignment({
           aria-label="How this assignment is progressing"
           className="mx-auto flex max-w-2xl flex-col"
         >
-          <Station mark={marks.request} title="Request" meta={relativeTime(work.created_at)}>
-            <p
-              className={cn(
-                "text-ui leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]",
-                !requestOpen && long && "line-clamp-5",
-              )}
-            >
-              {work.request}
-            </p>
-            {long && (
-              <button
-                type="button"
-                aria-expanded={requestOpen}
-                onClick={() => setRequestOpen((open) => !open)}
-                className="flex w-fit items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
-              >
-                <ChevronDownIcon
-                  className={cn(
-                    "size-3 transition-transform motion-reduce:transition-none",
-                    requestOpen && "rotate-180",
-                  )}
-                />
-                {requestOpen ? "Show less" : "Show all"}
-              </button>
-            )}
-          </Station>
+          <RequestStation work={work} mark={marks.request} />
           <Station mark={marks.plan} title="Plan and progress" meta={`${name}, coordinating in T3`}>
             <ActivityList work={work} />
           </Station>
@@ -498,18 +554,7 @@ export function WorkAssignment({
             <OutcomeBody work={work} name={name} />
           </Station>
           <Station mark={marks.delivery} title="Delivery" last>
-            {prs.length || releases.length ? (
-              <div className="flex flex-col gap-3">
-                {prs.map((pr) => (
-                  <PullRequestCard key={pr.id} pr={pr} />
-                ))}
-                {releases.map((release) => (
-                  <ReleaseCard key={release.id} release={release} />
-                ))}
-              </div>
-            ) : (
-              <Quiet>No pull request or release is recorded for this assignment.</Quiet>
-            )}
+            <DeliveryBody prs={prs} releases={releases} />
           </Station>
         </ol>
       </div>

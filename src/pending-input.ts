@@ -262,8 +262,8 @@ export class PendingInputs {
           const old = this.records().find((r: { key: string }) => r.key === key);
           if (old?.status === "answered") continue;
           try {
-            // eslint-disable-next-line react-doctor/async-await-in-loop -- pending-input records are updated one request at a time
             const questions = checkedQuestions(
+              // eslint-disable-next-line react-doctor/async-await-in-loop -- pending-input records are updated one request at a time
               await this.t3.call("t3_pending_request_read", {
                 threadId: target.threadId,
                 requestId,
@@ -453,6 +453,7 @@ export class PendingInputConnections {
     return this.inputs.flatMap((input) => input.view());
   }
   async refresh() {
+    // eslint-disable-next-line react-doctor/async-await-in-loop -- worker and managed inputs share the question records, so each role refreshes in turn
     for (const input of this.inputs) await input.refresh();
   }
   respond(input: PendingAnswerInput) {

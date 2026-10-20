@@ -4,10 +4,11 @@ import { useDiscoveryProjects, useReleases, useStoreSelector, useWork } from "@/
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Item, ItemContent, ItemTitle } from "@/components/ui/item";
-import { LocalNavigationContext } from "@/components/workbench/local-navigation";
+import { LocalNavigationContext } from "@/lib/local-navigation";
 import { providerLabel } from "@/lib/provider-label";
 import { cn } from "@/lib/utils";
 import type { GoalProgress, Work, Worker } from "@/lib/api";
+import { keyedItems } from "@/lib/list-keys";
 
 const labels: Record<string, string> = {
   accepted: "Reviewing",
@@ -107,6 +108,156 @@ function DetailSection({ title, children }: { title: string; children: ReactNode
   );
 }
 
+function GoalStatus({
+  stage,
+  projectTitle,
+  followUps,
+}: {
+  stage: string;
+  projectTitle: string | undefined;
+  followUps: number;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          tones[stage] ?? "bg-muted-foreground/40",
+          stage === "running" && "motion-safe:animate-pulse",
+        )}
+      />
+      <span className="shrink-0 font-medium text-foreground/80">{labels[stage] ?? "Planned"}</span>
+      {projectTitle && <span className="min-w-0 truncate">· {projectTitle}</span>}
+      {followUps > 0 && (
+        <span className="shrink-0">
+          · {followUps} follow-up{followUps === 1 ? "" : "s"}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function GoalParts({
+  parts,
+  onOpen,
+}: {
+  parts: GoalProgress["parts"];
+  onOpen?: ((id: string) => void) | undefined;
+}) {
+  if (!parts?.length) return null;
+  return (
+    <DetailSection title="Parts">
+      <ul className="flex flex-col gap-1.5">
+        {parts.map((part) => (
+          <li key={part.id} className="flex flex-col gap-0.5">
+            <div className="flex items-baseline gap-3">
+              <button
+                className="min-w-0 flex-1 truncate text-left text-xs underline-offset-2 hover:underline"
+                onClick={() => onOpen?.(part.ownerWorkId)}
+              >
+                {part.label}
+              </button>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {labels[part.state] ?? part.state}
+              </span>
+            </div>
+            {part.blocker && <p className="text-xs text-muted-foreground">{part.blocker}</p>}
+            {part.next && (
+              <p className="text-xs">
+                <span className="text-muted-foreground">Next </span>
+                {part.next}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </DetailSection>
+  );
+}
+
+function GoalDetails({
+  goal,
+  workId,
+  onOpen,
+}: {
+  goal: GoalProgress;
+  workId: string;
+  onOpen?: ((id: string) => void) | undefined;
+}) {
+  const navigation = useContext(LocalNavigationContext);
+  return (
+    <CollapsibleContent className="mt-1 flex min-w-0 flex-col gap-3 border-t pt-3">
+      <GoalParts parts={goal.parts} onOpen={onOpen} />
+      {goal.done.length > 0 && (
+        <DetailSection title="Done">
+          <ul className="flex flex-col gap-1">
+            {keyedItems(goal.done, (item) => item.evidence.itemId).map(({ key, item }) => (
+              <li key={key} className="text-xs">
+                {item.text}
+                <button
+                  className="ml-1.5 text-muted-foreground underline-offset-2 hover:underline"
+                  onClick={() => navigation?.thread(item.evidence.threadId)}
+                >
+                  Source
+                </button>
+              </li>
+            ))}
+          </ul>
+        </DetailSection>
+      )}
+      {goal.next.length > 1 && (
+        <DetailSection title="Next steps">
+          <ol className="flex list-inside list-decimal flex-col gap-1 text-xs">
+            {keyedItems(goal.next, String).map(({ key, item }) => (
+              <li key={key}>{item}</li>
+            ))}
+          </ol>
+        </DetailSection>
+      )}
+      <DetailSection title={goal.revisions.length === 1 ? "Your request" : "Your requests"}>
+        <ul className="flex flex-col gap-1.5">
+          {goal.revisions.map((revision, i) => (
+            <RequestRow
+              key={revision.workId}
+              workId={revision.workId}
+              request={revision.request}
+              index={i}
+              onOpen={onOpen}
+            />
+          ))}
+        </ul>
+      </DetailSection>
+      <div className="-ml-2 flex flex-wrap gap-1">
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => navigation?.activity(goal.currentWorkId ?? workId)}
+        >
+          Tot’s activity
+        </Button>
+        {goal.canRefine && (
+          <Button variant="ghost" size="xs" onClick={() => navigation?.refine(workId, goal.title)}>
+            Refine goal
+          </Button>
+        )}
+      </div>
+    </CollapsibleContent>
+  );
+}
+
+/** A shipped stage counts only with a verified shipped release for the current work. */
+function useGoalStage(goal: GoalProgress | null | undefined) {
+  const releases = useReleases();
+  if (!goal) return null;
+  return goal.stage === "shipped" &&
+    !releases.some(
+      (release) => release.workId === goal.currentWorkId && release.status === "shipped",
+    )
+    ? "done"
+    : goal.stage;
+}
+
 export const GoalCard = memo(function GoalCard({
   workId,
   onOpen,
@@ -117,45 +268,22 @@ export const GoalCard = memo(function GoalCard({
   const goal = useStoreSelector((state) => state.workById.get(workId)?.goal);
   const current = useWork(goal?.currentWorkId ?? workId);
   const projects = useDiscoveryProjects();
-  const releases = useReleases();
+  const stage = useGoalStage(goal);
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
-  if (!goal) return null;
-  const project = projects.find((p) => p.id === goal.projectId);
-  const stage =
-    goal.stage === "shipped" &&
-    !releases.some(
-      (release) => release.workId === goal.currentWorkId && release.status === "shipped",
-    )
-      ? "done"
-      : goal.stage;
+  if (!goal || !stage) return null;
   const worker = current?.workers?.[0];
   const progress = progressLine(goal, stage, current);
   const next = settled.has(stage) ? undefined : goal.next[0];
-  const followUps = goal.revisions.length - 1;
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <Item variant="outline" size="xs" aria-label={`${goal.title}, ${labels[stage] ?? "Planned"}`}>
         <ItemContent className="min-w-0 gap-1.5">
-          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span
-              aria-hidden
-              className={cn(
-                "size-1.5 shrink-0 rounded-full",
-                tones[stage] ?? "bg-muted-foreground/40",
-                stage === "running" && "motion-safe:animate-pulse",
-              )}
-            />
-            <span className="shrink-0 font-medium text-foreground/80">
-              {labels[stage] ?? "Planned"}
-            </span>
-            {project && <span className="min-w-0 truncate">· {project.title}</span>}
-            {followUps > 0 && (
-              <span className="shrink-0">
-                · {followUps} follow-up{followUps === 1 ? "" : "s"}
-              </span>
-            )}
-          </div>
+          <GoalStatus
+            stage={stage}
+            projectTitle={projects.find((p) => p.id === goal.projectId)?.title}
+            followUps={goal.revisions.length - 1}
+          />
           <ItemTitle className="line-clamp-2 text-sm leading-snug">{goal.title}</ItemTitle>
           {progress && <p className="line-clamp-3 text-sm text-muted-foreground">{progress}</p>}
           {next && (
@@ -188,95 +316,7 @@ export const GoalCard = memo(function GoalCard({
               </Button>
             </CollapsibleTrigger>
           </div>
-          <CollapsibleContent className="mt-1 flex min-w-0 flex-col gap-3 border-t pt-3">
-            {goal.parts?.length ? (
-              <DetailSection title="Parts">
-                <ul className="flex flex-col gap-1.5">
-                  {goal.parts.map((part) => (
-                    <li key={part.id} className="flex flex-col gap-0.5">
-                      <div className="flex items-baseline gap-3">
-                        <button
-                          className="min-w-0 flex-1 truncate text-left text-xs underline-offset-2 hover:underline"
-                          onClick={() => onOpen?.(part.ownerWorkId)}
-                        >
-                          {part.label}
-                        </button>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {labels[part.state] ?? part.state}
-                        </span>
-                      </div>
-                      {part.blocker && (
-                        <p className="text-xs text-muted-foreground">{part.blocker}</p>
-                      )}
-                      {part.next && (
-                        <p className="text-xs">
-                          <span className="text-muted-foreground">Next </span>
-                          {part.next}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </DetailSection>
-            ) : null}
-            {goal.done.length > 0 && (
-              <DetailSection title="Done">
-                <ul className="flex flex-col gap-1">
-                  {goal.done.map((item, i) => (
-                    <li key={i} className="text-xs">
-                      {item.text}
-                      <button
-                        className="ml-1.5 text-muted-foreground underline-offset-2 hover:underline"
-                        onClick={() => navigation?.thread(item.evidence.threadId)}
-                      >
-                        Source
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </DetailSection>
-            )}
-            {goal.next.length > 1 && (
-              <DetailSection title="Next steps">
-                <ol className="flex list-inside list-decimal flex-col gap-1 text-xs">
-                  {goal.next.map((item, i) => (
-                    <li key={i}>{item}</li>
-                  ))}
-                </ol>
-              </DetailSection>
-            )}
-            <DetailSection title={goal.revisions.length === 1 ? "Your request" : "Your requests"}>
-              <ul className="flex flex-col gap-1.5">
-                {goal.revisions.map((revision, i) => (
-                  <RequestRow
-                    key={revision.workId}
-                    workId={revision.workId}
-                    request={revision.request}
-                    index={i}
-                    onOpen={onOpen}
-                  />
-                ))}
-              </ul>
-            </DetailSection>
-            <div className="-ml-2 flex flex-wrap gap-1">
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => navigation?.activity(goal.currentWorkId ?? workId)}
-              >
-                Tot’s activity
-              </Button>
-              {goal.canRefine && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => navigation?.refine(workId, goal.title)}
-                >
-                  Refine goal
-                </Button>
-              )}
-            </div>
-          </CollapsibleContent>
+          <GoalDetails goal={goal} workId={workId} onOpen={onOpen} />
         </ItemContent>
       </Item>
     </Collapsible>

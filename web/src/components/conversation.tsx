@@ -804,13 +804,13 @@ function MessageMeta({ message }: { message: ChatMessage }) {
         title={copied ? "Copied" : "Copy message"}
         className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => {
-          void navigator.clipboard.writeText(message.text).then(
-            () => {
+          void navigator.clipboard
+            .writeText(message.text)
+            .then(() => {
               setCopied(true);
               setError(null);
-            },
-            () => setError("Could not copy message."),
-          );
+            })
+            .catch(() => setError("Could not copy message."));
         }}
       >
         {copied ? <CheckIcon className="size-3 text-primary" /> : <CopyIcon className="size-3" />}

@@ -15,18 +15,62 @@ const supported = () =>
   "PushManager" in window &&
   "Notification" in window;
 
+/** iOS delivers Web Push only to a Home Screen web app. */
+function homeScreenRequired() {
+  const ios =
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return (
+    ios &&
+    !matchMedia("(display-mode: standalone)").matches &&
+    !(navigator as Navigator & { standalone?: boolean }).standalone
+  );
+}
+
+function statusText(homeScreen: boolean, status: PushStatus | null, enabled: boolean) {
+  if (homeScreen) return "On iPhone or iPad, add Tot to your Home Screen and open it there first.";
+  if (!supported())
+    return "Use a browser with Web Push over HTTPS. Desktop app notifications are not included.";
+  if (!status) return "Checking notification setup…";
+  if (!status.configured) return "Push is not configured on this Tot host.";
+  return enabled ? "Enabled on this device." : "Off on this device.";
+}
+
+/** Registers the worker and reuses or creates this device's subscription. */
+async function deviceSubscription(publicKey: string) {
+  await navigator.serviceWorker.register("/push-worker.js", {
+    scope: "/",
+    updateViaCache: "none",
+  });
+  const registration = await Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error("The notification worker did not become ready. Try again.")),
+        15000,
+      ),
+    ),
+  ]);
+  const existing = await registration.pushManager.getSubscription();
+  if (existing) return { subscription: existing, created: false };
+  const value = publicKey.replace(/-/g, "+").replace(/_/g, "/");
+  const key = Uint8Array.from(
+    atob(value.padEnd(Math.ceil(value.length / 4) * 4, "=")),
+    (character) => character.charCodeAt(0),
+  );
+  const subscription = await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: key,
+  });
+  return { subscription, created: true };
+}
+
 export function PushSettings() {
   const [status, setStatus] = useState<PushStatus | null>(null);
   const [subscription, setSubscription] = useState<PushSubscription | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ios =
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const homeScreenRequired =
-    ios &&
-    !matchMedia("(display-mode: standalone)").matches &&
-    !(navigator as Navigator & { standalone?: boolean }).standalone;
+  const homeScreen = homeScreenRequired();
   const enabled = Boolean(
     subscription && status?.subscriptions.some((row) => row.endpoint === subscription.endpoint),
   );
@@ -51,33 +95,9 @@ export function PushSettings() {
       const permission = await Notification.requestPermission();
       if (permission !== "granted")
         throw new Error("Notifications were not allowed. You can change this in browser settings.");
-      await navigator.serviceWorker.register("/push-worker.js", {
-        scope: "/",
-        updateViaCache: "none",
-      });
-      const registration = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error("The notification worker did not become ready. Try again.")),
-            15000,
-          ),
-        ),
-      ]);
-      let sub = await registration.pushManager.getSubscription();
-      if (!sub) {
-        const value = status.publicKey.replace(/-/g, "+").replace(/_/g, "/");
-        const key = Uint8Array.from(
-          atob(value.padEnd(Math.ceil(value.length / 4) * 4, "=")),
-          (character) => character.charCodeAt(0),
-        );
-        sub = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: key,
-        });
-        created = sub;
-      }
-      await post("/api/push/subscribe", { subscription: sub.toJSON() });
+      const device = await deviceSubscription(status.publicKey);
+      if (device.created) created = device.subscription;
+      await post("/api/push/subscribe", { subscription: device.subscription.toJSON() });
       await refresh();
     } catch (error) {
       if (created) await created.unsubscribe().catch(() => {});
@@ -105,6 +125,7 @@ export function PushSettings() {
     }
   }
   const canManage = !currentMachine() || currentMachine()?.scopes.includes("settings:write");
+  const unavailable = !status?.configured || !supported() || homeScreen;
   return (
     <Field>
       <FieldTitle>Notifications on this device</FieldTitle>
@@ -113,17 +134,7 @@ export function PushSettings() {
         and project details private.
       </FieldDescription>
       <p role="status" className="text-xs text-muted-foreground">
-        {homeScreenRequired
-          ? "On iPhone or iPad, add Tot to your Home Screen and open it there first."
-          : !supported()
-            ? "Use a browser with Web Push over HTTPS. Desktop app notifications are not included."
-            : !status
-              ? "Checking notification setup…"
-              : !status.configured
-                ? "Push is not configured on this Tot host."
-                : enabled
-                  ? "Enabled on this device."
-                  : "Off on this device."}
+        {statusText(homeScreen, status, enabled)}
       </p>
       {error && (
         <p role="alert" className="text-xs text-destructive">
@@ -135,11 +146,7 @@ export function PushSettings() {
           type="button"
           size="sm"
           variant="outline"
-          disabled={
-            busy ||
-            !canManage ||
-            (!subscription && (!status?.configured || !supported() || homeScreenRequired))
-          }
+          disabled={busy || !canManage || (!subscription && unavailable)}
           onClick={() => void (subscription ? disable() : enable())}
         >
           {busy ? "Updating…" : subscription ? "Disable notifications" : "Enable notifications"}

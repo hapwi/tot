@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
-import type { DesktopBridge } from "@/lib/workbench-bridge";
 import { useDesktop } from "@/state/desktop-store";
 
 /** The shared desktop shell state and its command runner. */
@@ -66,8 +65,8 @@ export function usePreviewBounds(
   host: RefObject<HTMLElement | null>,
   tabId: string | null,
   active: boolean,
-  bridge: DesktopBridge | null,
 ) {
+  const { bridge } = useDesktop();
   const overlay = useOverlayOpen();
   const documentHidden = useDocumentHidden();
   const shown = active && !overlay && !documentHidden;

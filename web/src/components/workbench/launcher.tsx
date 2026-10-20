@@ -12,15 +12,8 @@ import {
 } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
-import {
-  isDirectAdd,
-  runDirect,
-  useAddActions,
-  useAddOptions,
-  type AddAction,
-  type AddContext,
-  type AddKey,
-} from "./add-surface-menu";
+import { useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
+import { isDirectAdd, runDirect, type AddContext, type AddKey } from "@/lib/workbench";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 

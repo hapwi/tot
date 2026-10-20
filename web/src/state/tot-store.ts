@@ -381,6 +381,7 @@ export class TotStore {
       do {
         this.again = false;
         try {
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- one sync runs at a time and repeats while newer refresh requests arrived
           await this.sync();
         } catch (e) {
           const message = e instanceof Error ? e.message : "Tot is not reachable.";
@@ -828,6 +829,7 @@ export class TotStore {
       try {
         do {
           this.agentsAgain = false;
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- one agents read runs at a time and repeats while newer requests arrived
           const data = await getJson<AgentsResponse>("/api/agents");
           this.applyAgents(data);
         } while (this.agentsAgain);

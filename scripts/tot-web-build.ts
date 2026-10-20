@@ -1,4 +1,4 @@
-import { runtimeSource } from "./source-build.ts";
+import { nativeWebExtensions, runtimeSource } from "./source-build.ts";
 import { nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
 import { isRecord } from "../src/shared/json.ts";
 import { createHash } from "node:crypto";
@@ -68,13 +68,20 @@ for (const [name, digest] of [
   if (hash(await readFile(join(vendor, name))) !== digest)
     throw new Error("The pinned T3 source archive changed.");
 const patch = await readFile(join(vendor, "web-client.patch"));
-const extension = await readFile(join(vendor, "web/TotResultCards.tsx"));
+const extensions = await Promise.all(
+  nativeWebExtensions.map(async (name) => ({
+    name,
+    bytes: await readFile(join(vendor, "web", name)),
+  })),
+);
 const themeInit = Buffer.from(
   runtimeSource(await readFile(join(vendor, "web/theme-init.ts"), "utf8")),
 );
 const icon = await readFile(join(root, "public/assets/pwa/tot-v2-180.png"));
 const surfacePolicy = await readFile(join(root, "src/shared/persistent-conversation.ts"));
-const revision = hash(Buffer.concat([patch, extension, themeInit, icon, surfacePolicy]));
+const revision = hash(
+  Buffer.concat([patch, ...extensions.map(({ bytes }) => bytes), themeInit, icon, surfacePolicy]),
+);
 const directory = join(root, "out/tot-web-source", `${pin.commit}-${revision.slice(0, 16)}`);
 await mkdir(directory, { recursive: true });
 if (!(await readdir(directory)).length) {
@@ -88,7 +95,11 @@ if (!(await readdir(directory)).length) {
     surfacePolicy,
   );
   await mkdir(join(directory, "apps/web/src/tot"), { recursive: true });
-  await writeFile(join(directory, "apps/web/src/tot/TotResultCards.tsx"), extension);
+  await Promise.all(
+    extensions.map(({ name, bytes }) =>
+      writeFile(join(directory, "apps/web/src/tot", name), bytes),
+    ),
+  );
   const cssPath = join(directory, "apps/web/src/index.css");
   await writeFile(
     cssPath,

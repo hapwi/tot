@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftIcon,
   BotIcon,
@@ -12,7 +12,13 @@ import {
 } from "lucide-react";
 
 import { terminalStatuses, type Agent, type Project, type Work } from "@/lib/api";
-import { surfaces, type Surface, type ChangeTarget } from "@/lib/workbench";
+import {
+  isDirectAdd,
+  runDirect,
+  surfaces,
+  type AddContext,
+  type AddKey,
+} from "@/lib/workbench";
 import { isScratch } from "@/lib/scratch-project";
 import { providerLabel } from "@/lib/provider-label";
 import { useAgentList, useDiscoveryProjects, useAssignments } from "@/state/selectors";
@@ -45,26 +51,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 /** What the add flow needs from the shell. Everything else it reads from the store. */
-export type AddContext = {
-  projectId?: string | null;
-  workspace?: ChangeTarget;
-  open: (surface: Surface) => void;
-  newBrowser: (projectId: string | null) => void;
-  /** The Tot desktop app's native preview is available. */
-  desktop: boolean;
-  connected: boolean;
-  /** Why Files and Changes cannot be offered right now, or null. */
-  filesReason: string | null;
-};
-
-export type AddKey =
-  | "browser"
-  | "changelog"
-  | "files"
-  | "changes"
-  | "assignment"
-  | "agent"
-  | "routines";
 export type AddAction = {
   key: AddKey;
   label: string;
@@ -249,19 +235,8 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
   }
 }
 
-/** Runs an action that has no choices. */
-export const isDirectAdd = (key: AddKey, context: AddContext) =>
-  key === "routines" || ((key === "changelog" || key === "browser") && Boolean(context.projectId));
-
 const isDirectMenuAdd = (key: AddKey, context: AddContext) =>
   key !== "changelog" && isDirectAdd(key, context);
-
-export function runDirect(key: AddKey, context: AddContext) {
-  if (key === "browser" && context.projectId) context.newBrowser(context.projectId);
-  if (key === "changelog" && context.projectId)
-    context.open(surfaces.changelog(context.projectId, context.workspace));
-  if (key === "routines") context.open(surfaces.routines());
-}
 
 function SubItems({
   action,
@@ -428,12 +403,12 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
   const mobile = useMediaQuery("(max-width: 767px)");
   const actions = useAddActions(context);
   const request = useUiState((state) => state.addMenuRequest);
-  const [handled, setHandled] = useState(request);
+  const handled = useRef(request);
   useEffect(() => {
-    if (request === handled) return;
-    setHandled(request);
+    if (request === handled.current) return;
+    handled.current = request;
     setOpen(true);
-  }, [request, handled]);
+  }, [request]);
   if (mobile)
     return (
       <Popover open={open} onOpenChange={setOpen} modal>

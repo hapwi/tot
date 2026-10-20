@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { chatRuntimeArtifact, nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
-import { runtimeSource } from "./source-build.ts";
+import { nativeWebExtensions, runtimeSource } from "./source-build.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const backend = chatRuntimeArtifact(
@@ -24,7 +24,7 @@ const backendHash = digest([
 ]);
 const webHash = digest([
   await readFile(join(vendor, "web-client.patch")),
-  await readFile(join(vendor, "web/TotResultCards.tsx")),
+  ...(await Promise.all(nativeWebExtensions.map((name) => readFile(join(vendor, "web", name))))),
   Buffer.from(runtimeSource(await readFile(join(vendor, "web/theme-init.ts"), "utf8"))),
   await readFile(join(root, "public/assets/pwa/tot-v2-180.png")),
   policy,

@@ -344,6 +344,7 @@ export class WorkerStream {
       for (const target of this.targets().values())
         if (!this.closed && !this.sockets.has(target.key)) {
           if (this.store.get(`worker-stream-bounded:${target.key}`))
+            // eslint-disable-next-line react-doctor/async-await-in-loop -- recovery opens one worker stream at a time and rechecks closure between targets
             await this.reconcileBounded(target);
           else await this.subscribe(target, auth);
         }
@@ -881,6 +882,7 @@ export class WorkerStream {
       )
         continue;
       try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each report retry is decided and recorded before the next wake is examined
         if (!(await coordinator.canRetryReport(input))) continue;
       } catch (error) {
         this.store.set(row.key, { ...wake, error: errorMessage(error) });

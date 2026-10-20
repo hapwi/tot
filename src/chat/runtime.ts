@@ -41,20 +41,40 @@ async function verifyDistribution(
       : runtimeManifest(parseJson(await readFile(artifact.manifestPath, "utf8")));
   if (!manifest.files || sha(Buffer.from(JSON.stringify(manifest))) !== artifact.distributionSha256)
     throw new Error("The Tot Chat bundle manifest is incomplete.");
-  for (const [name, digest] of Object.entries(manifest.files)) {
-    if (
-      name.startsWith("/") ||
-      name.split("/").includes("..") ||
-      sha(await readFile(join(artifact.distribution, name))) !== digest
+  const files = Object.entries(manifest.files);
+  if (files.some(([name]) => name.startsWith("/") || name.split("/").includes("..")))
+    throw new Error("A pinned Tot Chat runtime file changed.");
+  // Sixteen readers bound open files while hashing the package's thousands of pinned files.
+  // The first mismatch or read failure stops the remaining readers.
+  let stopped = false;
+  await Promise.all(
+    Array.from({ length: Math.min(16, files.length) }, async () => {
+      try {
+        while (!stopped && files.length) {
+          const entry = files.shift();
+          if (!entry) break;
+          if (sha(await readFile(join(artifact.distribution, entry[0]))) !== entry[1])
+            throw new Error("A pinned Tot Chat runtime file changed.");
+        }
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }),
+  );
+  const links = Object.entries(manifest.links ?? {}).map(([name, target]) => ({
+    path: join(artifact.distribution, name),
+    target,
+  }));
+  if (
+    links.some(
+      ({ path, target }) => !resolve(dirname(path), target).startsWith(artifact.distribution + "/"),
+    ) ||
+    (await Promise.all(links.map(({ path }) => readlink(path)))).some(
+      (actual, index) => actual !== links[index]?.target,
     )
-      throw new Error("A pinned Tot Chat runtime file changed.");
-  }
-  for (const [name, target] of Object.entries(manifest.links ?? {})) {
-    const path = join(artifact.distribution, name),
-      resolved = resolve(dirname(path), target);
-    if (!resolved.startsWith(artifact.distribution + "/") || (await readlink(path)) !== target)
-      throw new Error("A Tot Chat runtime dependency link left its immutable package.");
-  }
+  )
+    throw new Error("A Tot Chat runtime dependency link left its immutable package.");
 }
 const quote = (value: string) => {
   if (

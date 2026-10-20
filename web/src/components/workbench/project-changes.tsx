@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { ArrowLeft, GitBranch, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChangeTarget, ChangeScope } from "@/lib/workbench";
@@ -72,6 +72,213 @@ function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => 
   );
 }
 
+type Loaded = ReturnType<typeof useWorkbenchJson<ProjectChanges>>;
+
+function DiffBody({ file, detail, status }: { file: string; detail: Loaded; status?: string }) {
+  if (detail.error !== undefined)
+    return <LoadError message={detail.error} onRetry={detail.reload} />;
+  if (!detail.data) return <Loading />;
+  return (
+    <>
+      {detail.data.truncated ? <Notice>This diff is large, so it is shortened.</Notice> : null}
+      {detail.data.binary ? (
+        <Notice>Binary file changes. Open Files to inspect the current file.</Notice>
+      ) : detail.data.diff ? (
+        <DiffView path={file} diff={detail.data.diff} label={`Changes to ${file}`} />
+      ) : (
+        <Notice>
+          {status
+            ? "There is no textual diff for this file."
+            : "This file no longer has local changes."}
+        </Notice>
+      )}
+    </>
+  );
+}
+
+function ChangeDetail({
+  project,
+  file,
+  detail,
+  scopeControl,
+  onSelect,
+  onOpenFile,
+  onReference,
+}: {
+  project: Project;
+  file: string;
+  detail: Loaded;
+  scopeControl: ReactNode;
+  onSelect: (file: string | null) => void;
+  onOpenFile: (path: string) => void;
+  onReference: (text: string) => void;
+}) {
+  const status = detail.data?.files.find((entry) => entry.path === file)?.status;
+  return (
+    <div
+      data-work-area-ready={Boolean(detail.data && !detail.error)}
+      className="flex h-full min-h-0 min-w-0 flex-col text-ui"
+    >
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          className={cn("text-ui", focusRing)}
+          onClick={() => onSelect(null)}
+        >
+          <ArrowLeft data-icon="inline-start" />
+          All changes
+        </Button>
+        <span className="ml-auto" />
+        {scopeControl}
+        <RefreshButton loading={detail.loading} onClick={detail.reload} />
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-0.5 px-2 py-1.5">
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 px-1">
+          {status ? <Glyph status={status} /> : null}
+          <PathLabel path={file} />
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          className={cn("text-ui", focusRing)}
+          disabled={status === "deleted"}
+          onClick={() => onOpenFile(file)}
+        >
+          Open file
+        </Button>
+        <ReferenceButton onClick={() => onReference(`\`${file}\` in ${project.title}`)} />
+      </div>
+      <DiffBody file={file} detail={detail} status={status} />
+    </div>
+  );
+}
+
+function ChangeSummary({ data, scope }: { data: ProjectChanges | undefined; scope: ChangeScope }) {
+  if (!data) return <span className="text-muted-foreground">Changes</span>;
+  const range =
+    scope === "branch"
+      ? `${data.baseRef ?? "Base"} → ${data.headRef ?? "HEAD"}`
+      : "Staged, unstaged and untracked";
+  return (
+    <>
+      <span className="min-w-0 truncate font-medium">{data.branch || "This checkout"}</span>
+      <span
+        title={
+          data.generatedAt
+            ? `${range} · Updated ${new Date(data.generatedAt).toLocaleTimeString()}`
+            : undefined
+        }
+        className="shrink-0 text-muted-foreground"
+      >
+        {data.files.length} {data.files.length === 1 ? "file" : "files"}
+      </span>
+    </>
+  );
+}
+
+function ChangedFiles({
+  data,
+  scope,
+  onSelect,
+}: {
+  data: ProjectChanges;
+  scope: ChangeScope;
+  onSelect: (file: string | null) => void;
+}) {
+  if (!data.files.length)
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle>
+            {scope === "branch" ? "No branch changes" : "No uncommitted changes"}
+          </EmptyTitle>
+          <EmptyDescription>
+            {scope === "branch"
+              ? "No committed changes from the selected base"
+              : "No uncommitted changes"}{" "}
+            on {data.branch || "this checkout"}.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  return (
+    <>
+      <RovingList
+        items={data.files}
+        label="Changed files"
+        itemKey={(entry) => entry.path}
+        renderItem={(entry, row) => (
+          <button
+            type="button"
+            {...row}
+            className={cn(
+              "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-accent",
+              focusRing,
+            )}
+            onClick={() => onSelect(entry.path)}
+          >
+            <Glyph status={entry.status} />
+            <PathLabel path={entry.path} />
+            <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
+              <span className="text-emerald-600 dark:text-emerald-400">
+                {entry.additions == null ? "" : `+${entry.additions}`}
+              </span>{" "}
+              <span className="text-destructive">
+                {entry.deletions == null ? "" : `−${entry.deletions}`}
+              </span>
+            </span>
+            {entry.previousPath ? (
+              <span className="min-w-0 shrink-[3] truncate text-muted-foreground">
+                from {entry.previousPath}
+              </span>
+            ) : null}
+          </button>
+        )}
+      />
+      {data.truncated ? (
+        <Notice>There are many changes, so only part of the list is shown.</Notice>
+      ) : null}
+    </>
+  );
+}
+
+function ChangeList({
+  list,
+  scope,
+  scopeControl,
+  onSelect,
+}: {
+  list: Loaded;
+  scope: ChangeScope;
+  scopeControl: ReactNode;
+  onSelect: (file: string | null) => void;
+}) {
+  return (
+    <div
+      data-work-area-ready={Boolean(list.data && !list.error)}
+      className="flex h-full min-h-0 min-w-0 flex-col text-ui"
+    >
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-3">
+        <GitBranch aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <ChangeSummary data={list.data} scope={scope} />
+        <span className="ml-auto" />
+        {scopeControl}
+        <RefreshButton loading={list.loading} onClick={list.reload} />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {list.error !== undefined ? (
+          <LoadError message={list.error} onRetry={list.reload} />
+        ) : list.data ? (
+          <ChangedFiles data={list.data} scope={scope} onSelect={onSelect} />
+        ) : (
+          <Loading />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ProjectChangesView({
   project,
   file,
@@ -92,6 +299,7 @@ export function ProjectChangesView({
   onReference: (text: string) => void;
 }) {
   const url = `/api/workbench/changes?${workspaceQuery(project.id, target)}&scope=${scope}`;
+  // Both stay mounted here so returning to the list shows its last result while it refreshes.
   const list = useWorkbenchJson<ProjectChanges>(file === null ? url : null);
   const detail = useWorkbenchJson<ProjectChanges>(
     file !== null ? `${url}&path=${encodeURIComponent(file)}` : null,
@@ -126,158 +334,17 @@ export function ProjectChangesView({
       }}
     />
   );
-
-  if (file !== null) {
-    const status = detail.data?.files.find((entry) => entry.path === file)?.status;
+  if (file !== null)
     return (
-      <div
-        data-work-area-ready={Boolean(detail.data && !detail.error)}
-        className="flex h-full min-h-0 min-w-0 flex-col text-ui"
-      >
-        <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border px-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn("text-ui", focusRing)}
-            onClick={() => onSelect(null)}
-          >
-            <ArrowLeft data-icon="inline-start" />
-            All changes
-          </Button>
-          <span className="ml-auto" />
-          {scopeControl}
-          <RefreshButton loading={detail.loading} onClick={detail.reload} />
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-0.5 px-2 py-1.5">
-          <span className="flex min-w-0 flex-1 basis-40 items-center gap-2 px-1">
-            {status ? <Glyph status={status} /> : null}
-            <PathLabel path={file} />
-          </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn("text-ui", focusRing)}
-            disabled={status === "deleted"}
-            onClick={() => onOpenFile(file)}
-          >
-            Open file
-          </Button>
-          <ReferenceButton onClick={() => onReference(`\`${file}\` in ${project.title}`)} />
-        </div>
-        {detail.error !== undefined ? (
-          <LoadError message={detail.error} onRetry={detail.reload} />
-        ) : !detail.data ? (
-          <Loading />
-        ) : (
-          <>
-            {detail.data.truncated ? (
-              <Notice>This diff is large, so it is shortened.</Notice>
-            ) : null}
-            {detail.data.binary ? (
-              <Notice>Binary file changes. Open Files to inspect the current file.</Notice>
-            ) : detail.data.diff ? (
-              <DiffView path={file} diff={detail.data.diff} label={`Changes to ${file}`} />
-            ) : (
-              <Notice>
-                {status
-                  ? "There is no textual diff for this file."
-                  : "This file no longer has local changes."}
-              </Notice>
-            )}
-          </>
-        )}
-      </div>
+      <ChangeDetail
+        project={project}
+        file={file}
+        detail={detail}
+        scopeControl={scopeControl}
+        onSelect={onSelect}
+        onOpenFile={onOpenFile}
+        onReference={onReference}
+      />
     );
-  }
-
-  const data = list.data;
-  return (
-    <div
-      data-work-area-ready={Boolean(list.data && !list.error)}
-      className="flex h-full min-h-0 min-w-0 flex-col text-ui"
-    >
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-3">
-        <GitBranch aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        {data ? (
-          <>
-            <span className="min-w-0 truncate font-medium">{data.branch || "This checkout"}</span>
-            <span
-              title={
-                data.generatedAt
-                  ? `${scope === "branch" ? `${data.baseRef ?? "Base"} → ${data.headRef ?? "HEAD"}` : "Staged, unstaged and untracked"} · Updated ${new Date(data.generatedAt).toLocaleTimeString()}`
-                  : undefined
-              }
-              className="shrink-0 text-muted-foreground"
-            >
-              {data.files.length} {data.files.length === 1 ? "file" : "files"}
-            </span>
-          </>
-        ) : (
-          <span className="text-muted-foreground">Changes</span>
-        )}
-        <span className="ml-auto" />
-        {scopeControl}
-        <RefreshButton loading={list.loading} onClick={list.reload} />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {list.error !== undefined ? (
-          <LoadError message={list.error} onRetry={list.reload} />
-        ) : !data ? (
-          <Loading />
-        ) : !data.files.length ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>
-                {scope === "branch" ? "No branch changes" : "No uncommitted changes"}
-              </EmptyTitle>
-              <EmptyDescription>
-                {scope === "branch"
-                  ? "No committed changes from the selected base"
-                  : "No uncommitted changes"}{" "}
-                on {data.branch || "this checkout"}.
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <>
-            <RovingList
-              items={data.files}
-              label="Changed files"
-              itemKey={(entry) => entry.path}
-              renderItem={(entry, row) => (
-                <button
-                  type="button"
-                  {...row}
-                  className={cn(
-                    "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-accent",
-                    focusRing,
-                  )}
-                  onClick={() => onSelect(entry.path)}
-                >
-                  <Glyph status={entry.status} />
-                  <PathLabel path={entry.path} />
-                  <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
-                    <span className="text-emerald-600 dark:text-emerald-400">
-                      {entry.additions == null ? "" : `+${entry.additions}`}
-                    </span>{" "}
-                    <span className="text-destructive">
-                      {entry.deletions == null ? "" : `−${entry.deletions}`}
-                    </span>
-                  </span>
-                  {entry.previousPath ? (
-                    <span className="min-w-0 shrink-[3] truncate text-muted-foreground">
-                      from {entry.previousPath}
-                    </span>
-                  ) : null}
-                </button>
-              )}
-            />
-            {data.truncated ? (
-              <Notice>There are many changes, so only part of the list is shown.</Notice>
-            ) : null}
-          </>
-        )}
-      </div>
-    </div>
-  );
+  return <ChangeList list={list} scope={scope} scopeControl={scopeControl} onSelect={onSelect} />;
 }

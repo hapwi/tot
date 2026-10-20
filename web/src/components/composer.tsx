@@ -859,6 +859,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   // Preserve T3's editor/toolbar hierarchy with a stable footprint, per Pete's preference.
 
   return (
+    // eslint-disable-next-line react-doctor/no-noninteractive-element-interactions -- pointer-only focus retention and file drop; keyboard users submit and attach through the form's controls
     <form
       data-chat-composer-form
       className="tot-composer-form pointer-events-auto"

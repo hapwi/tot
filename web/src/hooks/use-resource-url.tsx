@@ -7,6 +7,7 @@ const artifactPolicy =
 export function useResourceUrl(source: string | undefined) {
   const authenticated = Boolean(currentMachine() && source?.startsWith("/api/"));
   const [resolved, setResolved] = useState<{ source: string; url: string } | null>(null);
+  // eslint-disable-next-line react-doctor/no-set-state-after-await-in-effect -- the setter is gated by this effect's abort signal, which its cleanup aborts
   useEffect(() => {
     if (!authenticated || !source) return;
     const abort = new AbortController();

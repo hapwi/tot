@@ -618,12 +618,24 @@ export async function projectServers(store: WorkbenchStore, projectId: string | 
   const lines = stdout.trim().split("\n");
   result.incomplete = lines.length > 1000 || (store.get("discovery")?.projects?.length ?? 0) > 128;
   let unsupported = false;
-  for (const line of lines.slice(0, 1000)) {
+  const listeners = lines.slice(0, 1000).flatMap((line) => {
     const address = line.trim().split(/\s+/)[3],
       port = Number(address?.split(":").at(-1));
-    if (!port || blocked.has(port)) continue;
-    for (const match of line.matchAll(/pid=(\d+)/g)) {
-      if (!(await owned(match[1]))) continue;
+    return address && port && !blocked.has(port)
+      ? [{ address, port, pids: Array.from(line.matchAll(/pid=(\d+)/g), (match) => match[1]) }]
+      : [];
+  });
+  // Each listener's working directory is an independent /proc read, so check them together.
+  const ownedPids = new Set(
+    await Promise.all(
+      [...new Set(listeners.flatMap((listener) => listener.pids))].map(async (pid) =>
+        (await owned(pid)) ? pid : null,
+      ),
+    ),
+  );
+  for (const { address, port, pids } of listeners) {
+    for (const pid of pids) {
+      if (!ownedPids.has(pid)) continue;
       const bind = address.slice(0, address.lastIndexOf(":")).replace(/^\[|\]$/g, "");
       const host = ["*", "0.0.0.0"].includes(bind)
         ? "127.0.0.1"
@@ -638,7 +650,7 @@ export async function projectServers(store: WorkbenchStore, projectId: string | 
         continue;
       }
       const url = `http://${host}:${port}/`;
-      if (!candidates.has(url)) candidates.set(url, { url, port, pid: match[1] });
+      if (!candidates.has(url)) candidates.set(url, { url, port, pid });
     }
   }
   const pending = [...candidates.values()].slice(0, 16);

@@ -378,6 +378,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
             this.store.get(`stopped-run:${worker.runId}`)
           )
             throw new Error("A worker environment or stop must be reconciled.");
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- completion confirms workers in order and stops at the first unsettled run
           const data = await this.worker.call("t3_thread_read", {
             threadId: worker.threadId,
             limit: 1,

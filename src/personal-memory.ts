@@ -19,6 +19,7 @@ interface MemoryFactRow extends Record<string, SQLOutputValue> {
 
 const workspace = "__workspace__";
 const categories = new Set(["profile", "preference", "decision", "commitment", "project"]);
+const coordinatorCategories = new Set(["decision", "commitment"]);
 const hash = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
 export function safeMemoryText(text: unknown): text is string {
@@ -429,7 +430,8 @@ export function applyMemoryCandidates(
           : "coordinator";
         if (
           !userSource &&
-          (!["decision", "commitment"].includes(candidate.category) || !visible.includes(quote))
+          // eslint-disable-next-line react-doctor/js-set-map-lookups -- visible is the reply text, so this is a substring check
+          (!coordinatorCategories.has(candidate.category) || !visible.includes(quote))
         )
           throw Error("Ungrounded candidate.");
         const projectId = candidate.projectId ?? work.project_id;

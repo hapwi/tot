@@ -27,7 +27,7 @@ export function nativeDispatchReference(command: {
 
 export function nativeInputReference(
   data: { messageId?: unknown; environmentId?: unknown; threadId?: unknown },
-  session: { environmentId?: string; threadId?: string } | null | undefined,
+  session: { environmentId?: string | undefined; threadId?: string | undefined } | null | undefined,
 ): NativeInputReference | null {
   if (
     !session ||

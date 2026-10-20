@@ -13,7 +13,7 @@ import {
 
 import { PendingInputPanel } from "@/components/pending-input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { LocalNavigationContext } from "@/components/workbench/local-navigation";
+import { LocalNavigationContext } from "@/lib/local-navigation";
 import { useTotStore } from "@/state/tot-store";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { Button } from "@/components/ui/button";

@@ -38,6 +38,7 @@ import {
 } from "./personal-memory.ts";
 import type { Store } from "./store.ts";
 import { errorMessage } from "./shared/json.ts";
+import { firstBy } from "./shared/first-by.ts";
 import type { Project, Selection } from "../web/src/lib/api.ts";
 import type { T3ToolInput, T3ToolOutput } from "./shared/t3-contracts.ts";
 type PromptProject = Pick<Project, "id" | "title">;
@@ -1275,12 +1276,13 @@ ${request}`;
           item.text?.includes("<tot-outcome"),
       )
       .reverse();
+    const recentRuns = firstBy(data.recentRuns, (run): string | null => run.runId);
     for (let item of candidates) {
       if (!item.runId) continue;
       if (item.nextTextOffset != null) item = await this.fullItem(work.thread_id, item);
       if (!scopedAssessment(item.text ?? "", work.id)) continue;
       const run =
-        data.recentRuns.find((run) => run.runId === item.runId) ??
+        recentRuns.get(item.runId) ??
         (await this.source(work).call(
           "t3_thread_wait",
           { threadId: work.thread_id, runId: item.runId, timeoutMs: 1 },
@@ -1314,12 +1316,10 @@ ${request}`;
     const key = `worker-lineage:${work.id}:${worker.threadId}:${worker.runId}` as const;
     const saved = this.store.get<DelegatedLineage & { latestRunId: string | null }>(key);
     // Latest is only a cache invalidation signal, never a run-ownership source.
-    if (
-      saved &&
-      saved.latestRunId === data.thread.latestRunId &&
-      saved.tasks.every((task) => saved.consumed.includes(task.taskId))
-    )
-      return saved;
+    if (saved && saved.latestRunId === data.thread.latestRunId) {
+      const consumed = new Set(saved.consumed);
+      if (saved.tasks.every((task) => consumed.has(task.taskId))) return saved;
+    }
     assertWorker(this.store, this.t3, work.id, worker);
     const timeline = await this.timeline(worker.threadId, "activity", 0, this.t3);
     const items = [];
@@ -1328,7 +1328,8 @@ ${request}`;
         item.type === "dynamic_tool" &&
           /delegate_task|task_status/.test(item.text ?? "") &&
           item.nextTextOffset != null
-          ? await this.fullItem(worker.threadId, item, this.t3)
+          ? // eslint-disable-next-line react-doctor/async-await-in-loop -- full delegate items are paged through the one T3 connection in timeline order
+            await this.fullItem(worker.threadId, item, this.t3)
           : item,
       );
     const lineage = { ...delegatedLineage(items, worker), latestRunId: data.thread.latestRunId };
@@ -1349,6 +1350,7 @@ ${request}`;
         continue;
       for (const worker of this.store.get(`workers:${original.id}`, [])) {
         assertWorker(this.store, this.t3, original.id, worker);
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- workers are confirmed in order and the scan stops at the first unsettled run
         const data = await this.t3.call("t3_thread_read", {
           threadId: worker.threadId,
           limit: 1,
@@ -1473,15 +1475,14 @@ ${request}`;
       this.store.get(`workers:${work.id}`, []).map((worker) => [workerKey(worker), worker]),
     );
     const acceptedRunId = work.run_id;
-    const sharedRun = this.store
-      .all("work")
-      .some(
-        (other) =>
-          other.id !== work.id &&
-          other.thread_id === work.thread_id &&
-          (other.run_id === acceptedRunId ||
-            this.store.get(`work-runs:${other.id}`, []).includes(acceptedRunId)),
-      );
+    const sharedRun = this.store.all("work").some(
+      (other) =>
+        other.id !== work.id &&
+        other.thread_id === work.thread_id &&
+        (other.run_id === acceptedRunId ||
+          // eslint-disable-next-line react-doctor/js-set-map-lookups -- each work's own run list is scanned once
+          this.store.get(`work-runs:${other.id}`, []).includes(acceptedRunId)),
+    );
     const references =
       sharedRun ||
       this.source(work).connection()?.environmentId !== this.t3.connection()?.environmentId
@@ -2286,8 +2287,8 @@ ${request}`;
             .filter((worker: { status: string }) => !terminal.has(worker.status));
           const target = workers.length === 1 ? workers[0].threadId : work.thread_id;
           if (target !== work.thread_id)
+            // eslint-disable-next-line react-doctor/async-await-in-loop -- the owner projection is saved before this guidance is sent, one message at a time in saved order
             await projectOwner(this.store, this.t3, id, target, { ordinaryOnly: false });
-          // eslint-disable-next-line react-doctor/async-await-in-loop -- queued guidance is sent one message at a time, in saved order
           const targetClient = target === work.thread_id ? this.source(work) : this.t3;
           if (
             saved.targetEnvironmentId &&

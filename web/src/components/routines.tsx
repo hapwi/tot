@@ -72,6 +72,86 @@ const lastRun: Record<Routine["lastRunStatus"], string> = {
   failed: "Last run failed",
 };
 
+function RefreshButton({
+  loading,
+  onRefresh,
+  variant,
+}: {
+  loading: boolean;
+  onRefresh: () => void;
+  variant: "ghost" | "outline";
+}) {
+  return (
+    <Button variant={variant} size="sm" onClick={onRefresh} disabled={loading}>
+      {loading ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
+      Refresh
+    </Button>
+  );
+}
+
+function ReadErrors({ errors }: { errors: RoutinesResponse["errors"] }) {
+  if (!errors.length) return null;
+  return (
+    <Alert>
+      <AlertCircleIcon />
+      <AlertDescription>
+        <span>Some projects could not be read, so this list may be incomplete.</span>
+        <ul className="mt-1 flex flex-col gap-0.5 text-xs">
+          {errors.map((item) => (
+            <li key={item.projectId}>
+              <span className="font-medium text-foreground">{item.projectTitle}</span> ·{" "}
+              {item.message}
+            </li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function RoutineGroups({ data, projects }: { data: RoutinesResponse; projects: Project[] }) {
+  const groups = data.projects.filter((group) => group.tasks.length);
+  if (!groups.length)
+    return (
+      <Empty className="rounded-2xl border bg-card">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <CalendarClockIcon />
+          </EmptyMedia>
+          <EmptyTitle>No routines</EmptyTitle>
+          <EmptyDescription>
+            {data.errors.length
+              ? "None found in the projects T3 could read."
+              : "Scheduled tasks you create in T3 appear here."}
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    );
+  return groups.map((group) => (
+    <section
+      key={group.projectId}
+      aria-labelledby={`routines-${group.projectId}`}
+      className="flex flex-col gap-2"
+    >
+      <h2
+        id={`routines-${group.projectId}`}
+        className="flex items-center gap-2 text-sm font-medium text-muted-foreground"
+      >
+        <ProjectFavicon
+          project={projects.find((project) => project.id === group.projectId)}
+          className="size-4"
+        />
+        {group.projectTitle}
+      </h2>
+      <ul className="divide-y rounded-xl border bg-card">
+        {group.tasks.map((task) => (
+          <RoutineRow key={task.scheduledTaskId} task={task} timezone={data.timezone} />
+        ))}
+      </ul>
+    </section>
+  ));
+}
+
 export function Routines({
   projects,
   onClose,
@@ -98,8 +178,8 @@ export function Routines({
   useEffect(() => {
     void load();
   }, [load]);
+  const refresh = () => void load(true);
 
-  const groups = data?.projects.filter((group) => group.tasks.length) ?? [];
   return (
     <>
       {embedded && (
@@ -107,16 +187,7 @@ export function Routines({
           icon={<CalendarClockIcon />}
           title="Routines"
           subtitle="Scheduled tasks in T3"
-          actions={
-            <Button variant="ghost" size="sm" onClick={() => void load(true)} disabled={loading}>
-              {loading ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <RefreshCwIcon data-icon="inline-start" />
-              )}
-              Refresh
-            </Button>
-          }
+          actions={<RefreshButton variant="ghost" loading={loading} onRefresh={refresh} />}
         />
       )}
       <div className={cn("flex-1 overflow-y-auto", embedded ? "px-4" : "px-5 sm:px-6")}>
@@ -129,36 +200,18 @@ export function Routines({
           {!embedded && (
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="flex flex-col gap-1">
-                {embedded ? (
-                  <h2 className="text-sm font-semibold">Routines</h2>
-                ) : (
-                  <h1 className="text-2xl font-semibold tracking-tight">Routines</h1>
-                )}
+                <h1 className="text-2xl font-semibold tracking-tight">Routines</h1>
                 <p className="text-sm text-muted-foreground">
                   Scheduled tasks in T3. Create or change them in T3.
                   {data && ` Read ${relativeTime(data.checkedAt)}.`}
                 </p>
               </div>
               <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void load(true)}
-                  disabled={loading}
-                >
-                  {loading ? (
-                    <Spinner data-icon="inline-start" />
-                  ) : (
-                    <RefreshCwIcon data-icon="inline-start" />
-                  )}
-                  Refresh
+                <RefreshButton variant="outline" loading={loading} onRefresh={refresh} />
+                <Button size="sm" onClick={onClose}>
+                  <ArrowLeftIcon data-icon="inline-start" />
+                  Back to conversation
                 </Button>
-                {!embedded && (
-                  <Button size="sm" onClick={onClose}>
-                    <ArrowLeftIcon data-icon="inline-start" />
-                    Back to conversation
-                  </Button>
-                )}
               </div>
             </div>
           )}
@@ -168,22 +221,7 @@ export function Routines({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
-          {data && data.errors.length > 0 && (
-            <Alert>
-              <AlertCircleIcon />
-              <AlertDescription>
-                <span>Some projects could not be read, so this list may be incomplete.</span>
-                <ul className="mt-1 flex flex-col gap-0.5 text-xs">
-                  {data.errors.map((item) => (
-                    <li key={item.projectId}>
-                      <span className="font-medium text-foreground">{item.projectTitle}</span> ·{" "}
-                      {item.message}
-                    </li>
-                  ))}
-                </ul>
-              </AlertDescription>
-            </Alert>
-          )}
+          {data && <ReadErrors errors={data.errors} />}
 
           {!data && loading && (
             <div className="flex flex-col gap-3">
@@ -192,45 +230,7 @@ export function Routines({
             </div>
           )}
 
-          {data && !groups.length && (
-            <Empty className="rounded-2xl border bg-card">
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <CalendarClockIcon />
-                </EmptyMedia>
-                <EmptyTitle>No routines</EmptyTitle>
-                <EmptyDescription>
-                  {data.errors.length
-                    ? "None found in the projects T3 could read."
-                    : "Scheduled tasks you create in T3 appear here."}
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          )}
-
-          {groups.map((group) => (
-            <section
-              key={group.projectId}
-              aria-labelledby={`routines-${group.projectId}`}
-              className="flex flex-col gap-2"
-            >
-              <h2
-                id={`routines-${group.projectId}`}
-                className="flex items-center gap-2 text-sm font-medium text-muted-foreground"
-              >
-                <ProjectFavicon
-                  project={projects.find((project) => project.id === group.projectId)}
-                  className="size-4"
-                />
-                {group.projectTitle}
-              </h2>
-              <ul className="divide-y rounded-xl border bg-card">
-                {group.tasks.map((task) => (
-                  <RoutineRow key={task.scheduledTaskId} task={task} timezone={data!.timezone} />
-                ))}
-              </ul>
-            </section>
-          ))}
+          {data && <RoutineGroups data={data} projects={projects} />}
         </div>
       </div>
     </>

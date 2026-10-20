@@ -1865,6 +1865,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       await this.stop(control.id, control.run_id);
       for (const worker of this.store.get(`workers:${id}`, []))
         if (!finished.has(worker.status) && worker.runId) {
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
           const stopped = await stopRun(this.store, this.worker, worker, true);
           if (stopped.status === "confirmed")
             this.store.set(
@@ -1911,6 +1912,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       });
     for (const target of this.store.get(`workers:${id}`, []))
       if (!finished.has(target.status) && target.runId)
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
         await stopRun(this.store, this.worker, target, true);
     await this.finishStop(id);
     this.notify();
@@ -1932,6 +1934,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         pending = true;
         continue;
       }
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
       const result = await stopRun(this.store, this.worker, target, false);
       if (result.status !== "confirmed") pending = true;
       else {

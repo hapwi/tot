@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { nativeComposerComponents } from "../test/fixtures/native-composer-components.ts";
 import { nativeComposerBoundary } from "../test/fixtures/native-composer-boundary.ts";
+import { nativeWebExtensions } from "./source-build.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 // Replay a saved pre-fix patch through the same isolated boundary.
@@ -28,10 +29,11 @@ if (process.env.TOT_NATIVE_PREVIEW_DEPS) {
     { cwd: nativeSource },
   );
   mkdirSync(join(nativeSource, "apps/web/src/tot"), { recursive: true });
-  writeFileSync(
-    join(nativeSource, "apps/web/src/tot/TotResultCards.tsx"),
-    readFileSync(join(root, "vendor/tot-chat/web/TotResultCards.tsx")),
-  );
+  for (const name of nativeWebExtensions)
+    writeFileSync(
+      join(nativeSource, "apps/web/src/tot", name),
+      readFileSync(join(root, "vendor/tot-chat/web", name)),
+    );
   for (const location of ["", "apps/web"])
     symlinkSync(
       join(process.env.TOT_NATIVE_PREVIEW_DEPS, location, "node_modules"),

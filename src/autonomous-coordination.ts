@@ -346,6 +346,7 @@ export class AutonomousCoordination {
       throw new Error(
         "A wake needs an event identity, reason and an absolute time with timezone offset.",
       );
+    // eslint-disable-next-line react-doctor/js-hoist-intl -- constructing the formatter validates this request's time zone
     new Intl.DateTimeFormat("en", { timeZone: input.timeZone }).format();
     const owner = (this.store.get<AcceptedOwner[]>(`workers:${input.workId}`, []) ?? []).find(
       (worker) =>

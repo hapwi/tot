@@ -84,7 +84,9 @@ export default function CodePreview(props: PreviewProps) {
   const { prefs } = usePreferences();
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = prefs.theme === "dark" || (prefs.theme !== "light" && systemDark);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  // A copy result belongs to the text it copied; new text reads as idle.
+  const [copy, setCopy] = useState<{ text: string; state: "copied" | "failed" } | null>(null);
+  const copyState = copy?.text === text ? copy.state : "idle";
 
   const options = useMemo<CodeViewReactOptions<undefined, undefined>>(
     () => ({
@@ -115,14 +117,10 @@ export default function CodePreview(props: PreviewProps) {
   }, [items, revealLine, text]);
 
   useEffect(() => {
-    setCopyState("idle");
-  }, [text]);
-
-  useEffect(() => {
-    if (copyState === "idle") return;
-    const timer = setTimeout(() => setCopyState("idle"), 2000);
+    if (!copy) return;
+    const timer = setTimeout(() => setCopy(null), 2000);
     return () => clearTimeout(timer);
-  }, [copyState]);
+  }, [copy]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -144,9 +142,9 @@ export default function CodePreview(props: PreviewProps) {
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(text);
-              setCopyState("copied");
+              setCopy({ text, state: "copied" });
             } catch {
-              setCopyState("failed");
+              setCopy({ text, state: "failed" });
             }
           }}
         >

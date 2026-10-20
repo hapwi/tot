@@ -1,7 +1,7 @@
 import { useContext, useState } from "react";
 import { FileTextIcon, LoaderCircleIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { LocalNavigationContext } from "@/components/workbench/local-navigation";
+import { LocalNavigationContext } from "@/lib/local-navigation";
 
 export function ResultPreviewEntry({ id, title }: { id: string; title: string }) {
   const navigation = useContext(LocalNavigationContext);

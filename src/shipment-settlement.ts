@@ -74,6 +74,7 @@ export class ShipmentSettlement {
         while (!this.closed && this.store.get(key)?.pending) {
           const due = this.store.get(key);
           if (!due) break;
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- a newer settlement revision is consumed only after the previous verification pass
           await this.settle(release);
           if (this.store.get(key)?.revision === due.revision)
             this.store.set(key, { ...due, pending: false });
@@ -110,6 +111,7 @@ export class ShipmentSettlement {
           Date.now() - Date.parse(prior?.checkedAt ?? "") < 60000
         )
           continue;
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- settlements verify one release at a time against the shared store
         results.push(await this.settle(release));
       }
       return results;

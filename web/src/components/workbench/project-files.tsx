@@ -174,6 +174,53 @@ function Listing({
   );
 }
 
+function TextPreview({
+  project,
+  file,
+  data,
+  target,
+  revealLine,
+}: {
+  project: Project;
+  file: string;
+  data: ProjectFile;
+  target: ChangeTarget;
+  revealLine?: number | null | undefined;
+}) {
+  const name = baseName(file);
+  if (/\.(md|markdown|mdown)$/i.test(file) && revealLine == null)
+    return (
+      <div className="min-h-0 flex-1 overflow-auto p-4" aria-label={`Rendered ${name}`}>
+        <Markdown
+          text={data.text ?? ""}
+          documentContext={{
+            projectId: project.id,
+            path: file,
+            ...(target.kind === "thread" ? { threadId: target.threadId } : {}),
+          }}
+        />
+        {data.truncated && (
+          <Notice>This document exceeds the preview limit. Only the beginning is shown.</Notice>
+        )}
+      </div>
+    );
+  return (
+    <>
+      {data.truncated ? <Notice>This file is large, so only the beginning is shown.</Notice> : null}
+      {data.text ? (
+        <SourceView
+          revealLine={revealLine}
+          text={data.text}
+          path={file}
+          label={`Source of ${name}`}
+        />
+      ) : (
+        <Notice>This file is empty.</Notice>
+      )}
+    </>
+  );
+}
+
 function Preview({
   project,
   file,
@@ -188,41 +235,16 @@ function Preview({
   revealLine?: number | null;
 }) {
   const name = baseName(file);
-  if (data.kind === "text") {
-    if (/\.(md|markdown|mdown)$/i.test(file) && revealLine == null)
-      return (
-        <div className="min-h-0 flex-1 overflow-auto p-4" aria-label={`Rendered ${name}`}>
-          <Markdown
-            text={data.text ?? ""}
-            documentContext={{
-              projectId: project.id,
-              path: file,
-              ...(target.kind === "thread" ? { threadId: target.threadId } : {}),
-            }}
-          />
-          {data.truncated && (
-            <Notice>This document exceeds the preview limit. Only the beginning is shown.</Notice>
-          )}
-        </div>
-      );
+  if (data.kind === "text")
     return (
-      <>
-        {data.truncated ? (
-          <Notice>This file is large, so only the beginning is shown.</Notice>
-        ) : null}
-        {data.text ? (
-          <SourceView
-            revealLine={revealLine}
-            text={data.text}
-            path={file}
-            label={`Source of ${name}`}
-          />
-        ) : (
-          <Notice>This file is empty.</Notice>
-        )}
-      </>
+      <TextPreview
+        project={project}
+        file={file}
+        data={data}
+        target={target}
+        revealLine={revealLine}
+      />
     );
-  }
   if (data.kind === "image") {
     const src =
       data.url ??
@@ -245,6 +267,113 @@ function Preview({
   );
 }
 
+type Loaded<T> = ReturnType<typeof useWorkbenchJson<T>>;
+
+function FolderPane({
+  project,
+  path,
+  listing,
+  onNavigate,
+  onOpenFile,
+}: {
+  project: Project;
+  path: string;
+  listing: Loaded<ProjectFiles>;
+  onNavigate: (next: { path: string; file: string | null }) => void;
+  onOpenFile?: ((path: string) => void) | undefined;
+}) {
+  return (
+    <div
+      data-work-area-ready={Boolean(listing.data && !listing.error)}
+      className="min-h-0 flex-1 overflow-y-auto"
+    >
+      {listing.error !== undefined ? (
+        <LoadError message={listing.error} onRetry={listing.reload} />
+      ) : listing.data ? (
+        <Listing
+          onOpenFile={onOpenFile}
+          project={project}
+          path={path}
+          onNavigate={onNavigate}
+          listing={listing.data}
+        />
+      ) : (
+        <Loading />
+      )}
+    </div>
+  );
+}
+
+function FilePane({
+  project,
+  path,
+  file,
+  preview,
+  target,
+  onNavigate,
+  onReference,
+  onOpenFile,
+}: {
+  project: Project;
+  path: string;
+  file: string;
+  preview: Loaded<ProjectFile>;
+  target: ChangeTarget;
+  onNavigate: (next: { path: string; file: string | null }) => void;
+  onReference: (text: string) => void;
+  onOpenFile?: ((path: string) => void) | undefined;
+}) {
+  const back = () => onNavigate({ path, file: null });
+  const onPreviewKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey && event.key === "ArrowUp") {
+      event.preventDefault();
+      back();
+    }
+  };
+  return (
+    <div
+      data-work-area-ready={Boolean(preview.data && !preview.error)}
+      className="flex min-h-0 flex-1 flex-col"
+      onKeyDown={onPreviewKeyDown}
+    >
+      <div className="flex h-10 shrink-0 items-center gap-2 px-2">
+        <Button variant="ghost" size="sm" className={cn("text-ui", focusRing)} onClick={back}>
+          <ArrowLeft data-icon="inline-start" />
+          Back to folder
+        </Button>
+        {preview.data ? (
+          <span className="min-w-0 truncate text-muted-foreground">
+            {formatBytes(preview.data.sizeBytes)}
+          </span>
+        ) : null}
+        <span className="ml-auto" />
+        {onOpenFile && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Open file in new tab"
+            title="Open in new tab"
+            onClick={() => onOpenFile(file)}
+          >
+            <ExternalLink />
+          </Button>
+        )}
+        <Button variant="ghost" size="icon-sm" aria-label="Refresh file" onClick={preview.reload}>
+          <RefreshCw />
+        </Button>
+        <ReferenceButton onClick={() => onReference(`\`${file}\` in ${project.title}`)} />
+      </div>
+      {preview.error !== undefined ? (
+        <LoadError message={preview.error} onRetry={preview.reload} />
+      ) : preview.data ? (
+        <Preview target={target} project={project} file={file} data={preview.data} />
+      ) : (
+        <Loading />
+      )}
+    </div>
+  );
+}
+
 export function ProjectFilesView({
   project,
   path,
@@ -263,87 +392,35 @@ export function ProjectFilesView({
   onOpenFile?: (path: string) => void;
 }) {
   const query = workspaceQuery(project.id, target);
+  // Both stay mounted here so returning to a folder shows its last listing while it refreshes.
   const listing = useWorkbenchJson<ProjectFiles>(
     file === null ? `/api/workbench/files?${query}&path=${encodeURIComponent(path)}` : null,
   );
   const preview = useWorkbenchJson<ProjectFile>(
     file !== null ? `/api/workbench/file?${query}&path=${encodeURIComponent(file)}` : null,
   );
-  const back = () => onNavigate({ path, file: null });
-
-  const onPreviewKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.altKey && event.key === "ArrowUp") {
-      event.preventDefault();
-      back();
-    }
-  };
-
   return (
-    <div
-      data-work-area-ready={Boolean(
-        file === null ? listing.data && !listing.error : preview.data && !preview.error,
-      )}
-      className="flex h-full min-h-0 min-w-0 flex-col text-ui"
-    >
+    <div className="flex h-full min-h-0 min-w-0 flex-col text-ui">
       <Breadcrumb project={project} path={path} file={file} onNavigate={onNavigate} />
       {file === null ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {listing.error !== undefined ? (
-            <LoadError message={listing.error} onRetry={listing.reload} />
-          ) : listing.data ? (
-            <Listing
-              onOpenFile={onOpenFile}
-              project={project}
-              path={path}
-              onNavigate={onNavigate}
-              listing={listing.data}
-            />
-          ) : (
-            <Loading />
-          )}
-        </div>
+        <FolderPane
+          project={project}
+          path={path}
+          listing={listing}
+          onNavigate={onNavigate}
+          onOpenFile={onOpenFile}
+        />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onPreviewKeyDown}>
-          <div className="flex h-10 shrink-0 items-center gap-2 px-2">
-            <Button variant="ghost" size="sm" className={cn("text-ui", focusRing)} onClick={back}>
-              <ArrowLeft data-icon="inline-start" />
-              Back to folder
-            </Button>
-            {preview.data ? (
-              <span className="min-w-0 truncate text-muted-foreground">
-                {formatBytes(preview.data.sizeBytes)}
-              </span>
-            ) : null}
-            <span className="ml-auto" />
-            {onOpenFile && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Open file in new tab"
-                title="Open in new tab"
-                onClick={() => onOpenFile(file)}
-              >
-                <ExternalLink />
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Refresh file"
-              onClick={preview.reload}
-            >
-              <RefreshCw />
-            </Button>
-            <ReferenceButton onClick={() => onReference(`\`${file}\` in ${project.title}`)} />
-          </div>
-          {preview.error !== undefined ? (
-            <LoadError message={preview.error} onRetry={preview.reload} />
-          ) : preview.data ? (
-            <Preview target={target} project={project} file={file} data={preview.data} />
-          ) : (
-            <Loading />
-          )}
-        </div>
+        <FilePane
+          project={project}
+          path={path}
+          file={file}
+          preview={preview}
+          target={target}
+          onNavigate={onNavigate}
+          onReference={onReference}
+          onOpenFile={onOpenFile}
+        />
       )}
     </div>
   );

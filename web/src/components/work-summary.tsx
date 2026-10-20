@@ -1,5 +1,5 @@
 // Tot's todo-style view of the user's T3 work, in the same attached strip as the agent bar.
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   ChevronDownIcon,
   CircleAlertIcon,
@@ -94,77 +94,63 @@ function headline(items: WorkSummaryItem[]) {
   return parts.length ? parts.join(" · ") : open ? `${open} open` : "All finished";
 }
 
-function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => void }) {
-  const projects = useDiscoveryProjects();
-  const project = item.projectId
-    ? projects.find((entry) => entry.id === item.projectId)
-    : undefined;
-  const detail = item.reason ?? item.activity ?? item.progress ?? item.next ?? null;
+function RowState({ item }: { item: WorkSummaryItem }) {
+  const status = taskStatus(item);
+  return (
+    <span className="flex justify-center pt-0.5">
+      <span className="flex items-center gap-1">
+        <StateMark state={status} />
+        {taskWorking(item) && !["working", "checking"].includes(status) && (
+          <StateMark state="working" className="size-3" />
+        )}
+      </span>
+    </span>
+  );
+}
+
+function RowProviders({ threads }: { threads: WorkSummaryItem["threads"] }) {
   const providers = [
     ...new Map(
-      item.threads.flatMap((thread) =>
+      threads.flatMap((thread) =>
         thread.provider ? [[thread.provider.instanceId, thread.provider] as const] : [],
       ),
     ).values(),
   ];
-  const content: ReactNode = (
-    <>
-      <span className="flex justify-center pt-0.5">
-        <span className="flex items-center gap-1">
-          <StateMark state={taskStatus(item)} />
-          {taskWorking(item) && !["working", "checking"].includes(taskStatus(item)) && (
-            <StateMark state="working" className="size-3" />
-          )}
-        </span>
-      </span>
-      <span className="flex min-w-0 flex-col">
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span
-            className={cn(
-              "truncate text-[0.8125rem]",
-              finished(item) ? "text-muted-foreground" : "text-foreground/90",
-            )}
-          >
-            {item.title}
-          </span>
-          {item.project && (
-            <span className="flex max-w-[9rem] shrink-0 items-center gap-1 self-center text-muted-foreground">
-              <ProjectFavicon project={project} className="size-3" />
-              <span className="truncate">{item.project}</span>
-            </span>
-          )}
-        </span>
-        {providers.length > 0 && (
-          <span className="flex items-center gap-1 text-muted-foreground">
-            {providers.map((provider) => (
-              <ProviderIcon
-                key={provider.instanceId}
-                driverKind={provider.driverKind}
-                label={provider.name}
-                className="size-3"
-              />
-            ))}
-            <span className="truncate">
-              {providers.map((provider) => provider.name).join(", ")}
-            </span>
-          </span>
-        )}
-        {detail && !finished(item) && (
-          <span className="truncate text-muted-foreground">{detail}</span>
-        )}
-      </span>
-      <span
-        className={cn(
-          "shrink-0 pr-1 text-right",
-          ["needs-input", "blocked", "budget-wait", "failed"].includes(item.state)
-            ? cn("font-medium", stateTone[item.state])
-            : "text-muted-foreground",
-        )}
-      >
-        {item.label}
-      </span>
-    </>
+  if (!providers.length) return null;
+  return (
+    <span className="flex items-center gap-1 text-muted-foreground">
+      {providers.map((provider) => (
+        <ProviderIcon
+          key={provider.instanceId}
+          driverKind={provider.driverKind}
+          label={provider.name}
+          className="size-3"
+        />
+      ))}
+      <span className="truncate">{providers.map((provider) => provider.name).join(", ")}</span>
+    </span>
   );
+}
+
+function RowProject({ item }: { item: WorkSummaryItem }) {
+  const projects = useDiscoveryProjects();
+  if (!item.project) return null;
+  const project = item.projectId
+    ? projects.find((entry) => entry.id === item.projectId)
+    : undefined;
+  return (
+    <span className="flex max-w-[9rem] shrink-0 items-center gap-1 self-center text-muted-foreground">
+      <ProjectFavicon project={project} className="size-3" />
+      <span className="truncate">{item.project}</span>
+    </span>
+  );
+}
+
+const attentionStates = new Set(["needs-input", "blocked", "budget-wait", "failed"]);
+
+function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => void }) {
+  const done = finished(item);
+  const detail = done ? null : (item.reason ?? item.activity ?? item.progress ?? item.next ?? null);
   const layout =
     "grid min-h-8 w-full min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-start gap-x-1 rounded-md py-1.5 text-left";
   return (
@@ -180,7 +166,32 @@ function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => 
           "outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
         )}
       >
-        {content}
+        <RowState item={item} />
+        <span className="flex min-w-0 flex-col">
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span
+              className={cn(
+                "truncate text-[0.8125rem]",
+                done ? "text-muted-foreground" : "text-foreground/90",
+              )}
+            >
+              {item.title}
+            </span>
+            <RowProject item={item} />
+          </span>
+          <RowProviders threads={item.threads} />
+          {detail && <span className="truncate text-muted-foreground">{detail}</span>}
+        </span>
+        <span
+          className={cn(
+            "shrink-0 pr-1 text-right",
+            attentionStates.has(item.state)
+              ? cn("font-medium", stateTone[item.state])
+              : "text-muted-foreground",
+          )}
+        >
+          {item.label}
+        </span>
       </button>
     </li>
   );

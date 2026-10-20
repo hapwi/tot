@@ -356,10 +356,13 @@ async function command(input: DesktopCommand) {
         await wc.session.clearData({ dataTypes: ["cache"], origins: [selected.origin] });
       else {
         const cookies = await wc.session.cookies.get({ url: selected.href });
-        for (const cookie of cookies.filter(
-          (cookie) => cookie.domain?.replace(/^\./, "") === selected.hostname,
-        ))
-          await wc.session.cookies.remove(`${selected.origin}${cookie.path}`, cookie.name);
+        await Promise.all(
+          cookies
+            .filter((cookie) => cookie.domain?.replace(/^\./, "") === selected.hostname)
+            .map((cookie) =>
+              wc.session.cookies.remove(`${selected.origin}${cookie.path}`, cookie.name),
+            ),
+        );
       }
       break;
     }

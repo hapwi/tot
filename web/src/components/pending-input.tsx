@@ -525,6 +525,73 @@ function QuestionForm({
   );
 }
 
+function CustomAnswer({
+  question,
+  answer,
+  onChange,
+}: {
+  question: PendingInput["questions"][number];
+  answer: QuestionDrafts[string] | undefined;
+  onChange: (value: NonNullable<QuestionDrafts[string]>) => void;
+}) {
+  const selected = answer?.selectedOptionValues ?? [];
+  const combined = answer?.combineWithSelection ?? false;
+  const customLimit = Math.max(
+    0,
+    24000 - (combined && selected.length ? [...new Set(selected)].join("\n").length + 2 : 0),
+  );
+  const label = combined
+    ? "Explanation"
+    : question.options.length
+      ? "Your own answer instead"
+      : "Your answer";
+  return (
+    <div className="mt-1 flex flex-col gap-2 text-sm text-muted-foreground md:text-xs">
+      {question.options.length > 0 && (
+        <label className="flex min-h-10 cursor-pointer items-center gap-2 text-foreground">
+          <input
+            type="checkbox"
+            checked={combined}
+            onChange={(event) =>
+              onChange({ ...answer, combineWithSelection: event.target.checked })
+            }
+            className="size-5 accent-primary"
+          />
+          Add explanation to selected choices
+        </label>
+      )}
+      <span>{label}</span>
+      {combined && (
+        <p className="text-xs">
+          Selected choices and your explanation will be sent together as text.
+        </p>
+      )}
+      {(answer?.customAnswer?.length ?? 0) > customLimit && (
+        <p role="alert" className="text-destructive">
+          Shorten your answer to {customLimit.toLocaleString()} characters before continuing.
+        </p>
+      )}
+      <Textarea
+        aria-label={label}
+        value={answer?.customAnswer ?? ""}
+        maxLength={customLimit}
+        onChange={(event) =>
+          onChange({
+            ...answer,
+            customAnswer: event.target.value,
+            selectedOptionValues: combined
+              ? answer?.selectedOptionValues
+              : question.initialAnswer !== undefined || event.target.value.trim()
+                ? []
+                : answer?.selectedOptionValues,
+          })
+        }
+        className="max-h-[min(9rem,var(--question-body-height,9rem))] min-h-[min(5rem,var(--question-body-height,5rem))] resize-none text-foreground md:max-h-32 md:min-h-16 md:resize-y"
+      />
+    </div>
+  );
+}
+
 function QuestionOptions({
   request,
   question,
@@ -537,11 +604,6 @@ function QuestionOptions({
   onChange: (value: NonNullable<QuestionDrafts[string]>) => void;
 }) {
   const selected = new Set(answer?.selectedOptionValues ?? []);
-  const customLimit = Math.max(
-    0,
-    24000 -
-      (answer?.combineWithSelection && selected.size ? [...selected].join("\n").length + 2 : 0),
-  );
   return (
     <>
       {question.options.map((option, optionIndex) => {
@@ -571,61 +633,7 @@ function QuestionOptions({
         );
       })}
       {question.allowCustomAnswer !== false && (
-        <div className="mt-1 flex flex-col gap-2 text-sm text-muted-foreground md:text-xs">
-          {question.options.length > 0 && (
-            <label className="flex min-h-10 cursor-pointer items-center gap-2 text-foreground">
-              <input
-                type="checkbox"
-                checked={answer?.combineWithSelection ?? false}
-                onChange={(event) =>
-                  onChange({ ...answer, combineWithSelection: event.target.checked })
-                }
-                className="size-5 accent-primary"
-              />
-              Add explanation to selected choices
-            </label>
-          )}
-          <span>
-            {answer?.combineWithSelection
-              ? "Explanation"
-              : question.options.length
-                ? "Your own answer instead"
-                : "Your answer"}
-          </span>
-          {answer?.combineWithSelection && (
-            <p className="text-xs">
-              Selected choices and your explanation will be sent together as text.
-            </p>
-          )}
-          {(answer?.customAnswer?.length ?? 0) > customLimit && (
-            <p role="alert" className="text-destructive">
-              Shorten your answer to {customLimit.toLocaleString()} characters before continuing.
-            </p>
-          )}
-          <Textarea
-            aria-label={
-              answer?.combineWithSelection
-                ? "Explanation"
-                : question.options.length
-                  ? "Your own answer instead"
-                  : "Your answer"
-            }
-            value={answer?.customAnswer ?? ""}
-            maxLength={customLimit}
-            onChange={(event) =>
-              onChange({
-                ...answer,
-                customAnswer: event.target.value,
-                selectedOptionValues: answer?.combineWithSelection
-                  ? answer.selectedOptionValues
-                  : question.initialAnswer !== undefined || event.target.value.trim()
-                    ? []
-                    : answer?.selectedOptionValues,
-              })
-            }
-            className="max-h-[min(9rem,var(--question-body-height,9rem))] min-h-[min(5rem,var(--question-body-height,5rem))] resize-none text-foreground md:max-h-32 md:min-h-16 md:resize-y"
-          />
-        </div>
+        <CustomAnswer question={question} answer={answer} onChange={onChange} />
       )}
     </>
   );

@@ -132,6 +132,7 @@ export class RuntimeTransition {
         if (unfinished && work.run_id && !this.store.get(`stop:${work.id}`)) {
           const run =
             data.recentRuns?.find((run) => run.runId === work.run_id) ??
+            // eslint-disable-next-line react-doctor/async-await-in-loop -- original runs are confirmed in order and cutover stops at the first unfinished run
             (await client.call("t3_thread_wait", {
               threadId: source.threadId,
               runId: work.run_id,

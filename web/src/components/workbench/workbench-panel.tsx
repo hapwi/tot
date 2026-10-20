@@ -24,7 +24,8 @@ import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSurfaceLabel } from "./surface-label";
-import { AddSurfaceMenu, type AddContext } from "./add-surface-menu";
+import { AddSurfaceMenu } from "./add-surface-menu";
+import type { AddContext } from "@/lib/workbench";
 import { SurfaceActiveContext } from "./surface-active";
 
 const tabId = (surface: Surface) => `workbench-tab-${surface.id.replace(/[^\w-]/g, "_")}`;

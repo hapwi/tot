@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -18,9 +25,12 @@ import {
   canOpenExternal,
   hasCapability,
   type BridgeCapability,
+  type DesktopBridge,
+  type DesktopSnapshot,
   type PreviewCommand,
+  type PreviewTab,
 } from "@/lib/workbench-bridge";
-import { useDesktop, useDesktopTab } from "@/state/desktop-store";
+import { useDesktop, useDesktopTab, type DesktopRun } from "@/state/desktop-store";
 import { usePreferences } from "@/components/preferences";
 import { usePreviewBounds } from "@/hooks/use-desktop-preview";
 import { Button } from "@/components/ui/button";
@@ -248,6 +258,111 @@ function ProjectSelect({
     </Select>
   );
 }
+function DiscoveryNotes({
+  discovery,
+  canOpenLocal,
+  onRetry,
+}: {
+  discovery: Discovery | null;
+  canOpenLocal: boolean;
+  onRetry: () => void;
+}) {
+  const data = discovery?.kind === "ready" ? discovery.data : null;
+  return (
+    <>
+      {discovery?.kind === "loading" && (
+        <SurfaceState kind="loading" label="Looking for running project pages…" />
+      )}
+      {discovery?.kind === "error" && (
+        <SurfaceState kind="error" message={discovery.message} onRetry={onRetry} />
+      )}
+      {data?.unavailable && (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          {data.unavailable}
+        </p>
+      )}
+      {data && !data.unavailable && data.servers.length === 0 && (
+        <p role="status" className="text-ui text-muted-foreground">
+          No running HTTP page was verified for this project. Enter an address above or refresh
+          discovery.
+        </p>
+      )}
+      {data?.notice && (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          {data.notice}
+        </p>
+      )}
+      {data && !canOpenLocal && (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          These addresses belong to the service host. Automatic opening requires a matching desktop
+          host. Open the newly installed Tot normally on that host, or enter an already reachable
+          private URL. No ports are forwarded.
+        </p>
+      )}
+    </>
+  );
+}
+function RunningPages({
+  servers,
+  canOpenLocal,
+  onOpen,
+}: {
+  servers: Server[];
+  canOpenLocal: boolean;
+  onOpen: (url: string, explicitServer?: boolean) => void;
+}) {
+  if (!servers.length) return null;
+  return (
+    <Command className="h-auto min-h-0 rounded-lg border">
+      <CommandInput placeholder="Choose a running page…" />
+      <CommandList className="max-h-60 overscroll-contain">
+        <CommandEmpty>No matching pages.</CommandEmpty>
+        <CommandGroup heading="Verified project pages">
+          {servers.map((server) => (
+            <CommandItem
+              key={server.url}
+              value={server.url}
+              disabled={!canOpenLocal}
+              onSelect={() => onOpen(server.url, true)}
+              className="items-start whitespace-normal"
+            >
+              <span className="flex min-w-0 flex-col gap-1">
+                <span>{server.title}</span>
+                <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  {server.url}
+                </span>
+              </span>
+            </CommandItem>
+          ))}
+        </CommandGroup>
+      </CommandList>
+    </Command>
+  );
+}
+function RecentPages({
+  projectId,
+  onOpen,
+}: {
+  projectId: string | null;
+  onOpen: (url: string) => void;
+}) {
+  const recent = readRecent(projectId);
+  if (!recent.length) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <h3 className="text-ui-xs text-muted-foreground">Recent pages</h3>
+      {recent.map((url) => (
+        <button
+          key={url}
+          className="focus-ring truncate rounded-md px-2 py-1.5 text-left text-ui text-muted-foreground hover:bg-accent"
+          onClick={() => onOpen(url)}
+        >
+          {url}
+        </button>
+      ))}
+    </div>
+  );
+}
 function NewPage({
   projectId,
   projects,
@@ -271,8 +386,6 @@ function NewPage({
   canOpenLocal: boolean;
   locked: boolean;
 }) {
-  const recent = readRecent(projectId);
-  const data = discovery?.kind === "ready" ? discovery.data : null;
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto px-5 py-8">
       <div className="m-auto flex w-full max-w-md flex-col gap-4">
@@ -285,61 +398,12 @@ function NewPage({
           disabled={locked}
         />
         <Address initial={address} onEdit={onEdit} onOpen={(url) => onOpen(url)} large />
-        {discovery?.kind === "loading" && (
-          <SurfaceState kind="loading" label="Looking for running project pages…" />
-        )}
-        {discovery?.kind === "error" && (
-          <SurfaceState kind="error" message={discovery.message} onRetry={onRetry} />
-        )}
-        {data?.unavailable && (
-          <p role="status" className="text-ui-xs text-muted-foreground">
-            {data.unavailable}
-          </p>
-        )}
-        {data && !data.unavailable && data.servers.length === 0 && (
-          <p role="status" className="text-ui text-muted-foreground">
-            No running HTTP page was verified for this project. Enter an address above or refresh
-            discovery.
-          </p>
-        )}
-        {data?.notice && (
-          <p role="status" className="text-ui-xs text-muted-foreground">
-            {data.notice}
-          </p>
-        )}
-        {data && !canOpenLocal && (
-          <p role="status" className="text-ui-xs text-muted-foreground">
-            These addresses belong to the service host. Automatic opening requires a matching
-            desktop host. Open the newly installed Tot normally on that host, or enter an already
-            reachable private URL. No ports are forwarded.
-          </p>
-        )}
-        {Boolean(data?.servers.length) && (
-          <Command className="h-auto min-h-0 rounded-lg border">
-            <CommandInput placeholder="Choose a running page…" />
-            <CommandList className="max-h-60 overscroll-contain">
-              <CommandEmpty>No matching pages.</CommandEmpty>
-              <CommandGroup heading="Verified project pages">
-                {data!.servers.map((server) => (
-                  <CommandItem
-                    key={server.url}
-                    value={server.url}
-                    disabled={!canOpenLocal}
-                    onSelect={() => onOpen(server.url, true)}
-                    className="items-start whitespace-normal"
-                  >
-                    <span className="flex min-w-0 flex-col gap-1">
-                      <span>{server.title}</span>
-                      <span className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                        {server.url}
-                      </span>
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </CommandList>
-          </Command>
-        )}
+        <DiscoveryNotes discovery={discovery} canOpenLocal={canOpenLocal} onRetry={onRetry} />
+        <RunningPages
+          servers={discovery?.kind === "ready" ? discovery.data.servers : []}
+          canOpenLocal={canOpenLocal}
+          onOpen={onOpen}
+        />
         {projectId && (
           <Button
             variant="outline"
@@ -350,20 +414,7 @@ function NewPage({
             Refresh running pages
           </Button>
         )}
-        {recent.length > 0 && (
-          <div className="flex flex-col gap-1">
-            <h3 className="text-ui-xs text-muted-foreground">Recent pages</h3>
-            {recent.map((url) => (
-              <button
-                key={url}
-                className="focus-ring truncate rounded-md px-2 py-1.5 text-left text-ui text-muted-foreground hover:bg-accent"
-                onClick={() => onOpen(url)}
-              >
-                {url}
-              </button>
-            ))}
-          </div>
-        )}
+        <RecentPages projectId={projectId} onOpen={onOpen} />
         <p className="text-ui-xs text-muted-foreground">
           Manual browser. Tot can open a page on request; agents cannot drive this browser.
         </p>
@@ -372,32 +423,264 @@ function NewPage({
   );
 }
 
-export function BrowserSurfaceView({
+const unadvertised = "This desktop version does not advertise this control.";
+
+function BrowserMenu({
+  tab,
+  web,
+  unavailable,
+  command,
+}: {
+  tab: PreviewTab;
+  web: boolean;
+  unavailable: (capability: BridgeCapability) => boolean;
+  command: (input: PreviewCommand) => void;
+}) {
+  const control = (capability: BridgeCapability) => ({
+    disabled: unavailable(capability),
+    title: unavailable(capability) ? unadvertised : undefined,
+  });
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label="More browser controls">
+          <MoreHorizontalIcon />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuItem
+          {...control("hardReload")}
+          onSelect={() => command({ type: "hardReload", tabId: tab.id })}
+        >
+          Hard reload
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          {...control("devtools")}
+          onSelect={() => command({ type: "devtools", tabId: tab.id })}
+        >
+          Developer tools
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Zoom · {Math.round((tab.zoomFactor ?? 1) * 100)}%</DropdownMenuLabel>
+        {(
+          [
+            ["out", "Zoom out"],
+            ["in", "Zoom in"],
+            ["reset", "Reset zoom"],
+          ] as const
+        ).map(([value, label]) => (
+          <DropdownMenuItem
+            key={value}
+            {...control("zoom")}
+            onSelect={() => command({ type: "zoom", tabId: tab.id, value })}
+          >
+            {label}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Appearance</DropdownMenuLabel>
+        {(["system", "light", "dark"] as const).map((value) => (
+          <DropdownMenuItem
+            key={value}
+            {...control("colorScheme")}
+            onSelect={() => command({ type: "colorScheme", tabId: tab.id, value })}
+          >
+            {value === (tab.colorScheme ?? "system") ? "✓ " : ""}
+            {value[0].toUpperCase() + value.slice(1)}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        {(["cookies", "cache"] as const).map((data) => (
+          <DropdownMenuItem
+            key={data}
+            disabled={unavailable("clearData") || !web}
+            title={unavailable("clearData") ? unadvertised : "For this site"}
+            onSelect={() => command({ type: "clearData", tabId: tab.id, data })}
+          >
+            Clear site {data}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function BrowserToolbar({
+  tab,
+  projects,
+  snapshot,
+  run,
+  command,
+  onOpen,
+  onCapture,
+}: {
+  tab: PreviewTab;
+  projects: Project[];
+  snapshot: DesktopSnapshot | null;
+  run: DesktopRun;
+  command: (input: PreviewCommand) => void;
+  onOpen: (url: string) => void;
+  onCapture: (file: File) => void;
+}) {
+  const [capturing, setCapturing] = useState(false);
+  const unavailable = (capability: BridgeCapability) => !hasCapability(snapshot, capability);
+  const web = /^https?:\/\//i.test(tab.url);
+  const stopUnavailable = tab.loading && unavailable("stop");
+  return (
+    <div
+      role="toolbar"
+      aria-label="Browser controls"
+      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 p-2 [&_svg]:size-4"
+    >
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Back"
+        disabled={!tab.canGoBack}
+        onClick={() => command({ type: "back", tabId: tab.id })}
+      >
+        <ArrowLeftIcon />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Forward"
+        disabled={!tab.canGoForward}
+        onClick={() => command({ type: "forward", tabId: tab.id })}
+      >
+        <ArrowRightIcon />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={tab.loading ? "Stop loading" : "Reload page"}
+        disabled={stopUnavailable}
+        title={stopUnavailable ? unadvertised : undefined}
+        onClick={() => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id })}
+      >
+        {tab.loading ? <SquareIcon /> : <RotateCwIcon />}
+      </Button>
+      <Address initial={tab.url} onOpen={onOpen} />
+      <ProjectSelect
+        projectId={tab.projectId}
+        projects={projects}
+        disabled={unavailable("setProject")}
+        onProject={(id) => command({ type: "setProject", tabId: tab.id, projectId: id })}
+      />
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Attach screenshot to message"
+        title={canCapture(snapshot) ? "Attach screenshot" : unadvertised}
+        disabled={capturing || !canCapture(snapshot) || !web}
+        onClick={() => {
+          setCapturing(true);
+          void run(async (api) => {
+            const shot = await api.capturePreview({ tabId: tab.id });
+            onCapture(screenshotFile(shot.dataUrl, shot.url));
+          }).finally(() => setCapturing(false));
+        }}
+      >
+        <CameraIcon />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Open externally"
+        title={canOpenExternal(snapshot) ? "Open externally" : unadvertised}
+        disabled={!canOpenExternal(snapshot) || !web}
+        onClick={() => void run((api) => api.openExternal({ url: tab.url }))}
+      >
+        <ExternalLinkIcon />
+      </Button>
+      <BrowserMenu tab={tab} web={web} unavailable={unavailable} command={command} />
+    </div>
+  );
+}
+
+/** Running project pages for a pending tab's project, verified against this Tot connection. */
+function usePreviewDiscovery(
+  enabled: boolean,
+  project: string | null,
+  identity: string,
+  refresh: number,
+) {
+  const [discovery, setDiscovery] = useState<Discovery | null>(null);
+  // eslint-disable-next-line react-doctor/no-set-state-after-await-in-effect -- every setter is gated by this effect's abort signal, which its cleanup aborts
+  useEffect(() => {
+    if (!enabled || !project || !identity.split(":").every(Boolean)) return;
+    const controller = new AbortController();
+    setDiscovery({ kind: "loading" });
+    void apiFetch(`/api/workbench/servers?projectId=${encodeURIComponent(project)}`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error ?? "Preview discovery failed.");
+        if (
+          data.protocol !== "tot-project-previews-v1" ||
+          data.projectId !== project ||
+          `${data.instanceId}:${data.environmentId}` !== identity ||
+          !Array.isArray(data.servers)
+        )
+          throw new Error(
+            "Preview discovery belongs to a different project or connection. Refresh the connection.",
+          );
+        if (!controller.signal.aborted) setDiscovery({ kind: "ready", data });
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted)
+          setDiscovery({
+            kind: "error",
+            message: reason instanceof Error ? reason.message : "Preview discovery failed.",
+          });
+      });
+    return () => controller.abort();
+  }, [enabled, project, identity, refresh]);
+  return [discovery, setDiscovery] as const;
+}
+
+/** A pending tab's discovery is usable only while it is fresh and belongs to this connection. */
+function freshDiscovery(discovery: Discovery | null, project: string | null, identity: string) {
+  if (discovery?.kind !== "ready") return null;
+  const data = discovery.data;
+  return data.projectId === project &&
+    `${data.instanceId}:${data.environmentId}` === identity &&
+    data.expiresAt &&
+    data.expiresAt >= Date.now()
+    ? data
+    : null;
+}
+
+function PendingBrowser({
   surface,
   projects,
+  bridge,
+  snapshot,
+  error,
+  run,
   onRebind,
   onClose,
-  onCapture,
 }: {
   surface: BrowserSurface;
   projects: Project[];
+  bridge: DesktopBridge;
+  snapshot: DesktopSnapshot | null;
+  error: string | null;
+  run: DesktopRun;
   onRebind: (surface: Surface) => void;
   onClose: () => void;
-  onCapture: (file: File) => void;
 }) {
-  const { bridge, snapshot, error, run } = useDesktop();
-  const tab = useDesktopTab(surface.tabId);
   const active = useSurfaceActive();
-  const host = useRef<HTMLDivElement>(null);
   const identity = useStoreSelector(
     (state) => `${state.meta?.instanceId ?? ""}:${state.meta?.connection?.environmentId ?? ""}`,
   );
   const key = `${identity}:${surface.tabId}`;
   const session = pendingBrowser(key, surface.id, surface.projectId);
-  const projectId = session.projectId;
-  const [discovery, setDiscovery] = useState<Discovery | null>(null);
+  const project = session.projectId;
   const [refresh, setRefresh] = useState(0);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
   const live = useRef({ key, active, mounted: true });
   useLayoutEffect(() => {
     live.current = { key, active, mounted: true };
@@ -405,33 +688,21 @@ export function BrowserSurfaceView({
       live.current.mounted = false;
     };
   }, [key, active]);
-  const project = session.projectId;
   const localHost = snapshot?.previewHost;
   const canOpenLocal = Boolean(
     localHost?.locality === "service-host" &&
     `${localHost.instanceId}:${localHost.environmentId}` === identity &&
     hasCapability(snapshot, "idempotentCreate"),
   );
-  const [capturing, setCapturing] = useState(false);
-  const [opening, setOpening] = useState(false);
-  const { prefs } = usePreferences();
-  usePreviewBounds(host, tab?.id ?? null, active, bridge);
-  useEffect(() => {
-    if (active && tab && snapshot?.activeTabId !== tab.id)
-      void run((api) => api.command({ type: "activate", tabId: tab.id }));
-  }, [active, tab?.id, snapshot?.activeTabId, run]);
-  useEffect(() => {
-    if (tab && !tab.loading && !tab.error) remember(tab.projectId, tab.url);
-  }, [tab?.url, tab?.loading, tab?.error, tab?.projectId]);
+  const [discovery, setDiscovery] = usePreviewDiscovery(
+    Boolean(surface.pending && active),
+    project,
+    identity,
+    refresh,
+  );
   const command = (input: PreviewCommand) => void run((api) => api.command(input));
-  const unavailable = (capability: BridgeCapability) => !hasCapability(snapshot, capability);
-  const reason = "This desktop version does not advertise this control.";
   const open = (url: string, automatic = false) => {
-    if (tab) {
-      command({ type: "navigate", tabId: tab.id, url });
-      return;
-    }
-    if (!bridge || session.cancelled || session.navigation) return;
+    if (session.cancelled || session.navigation) return;
     if (!automatic) {
       session.manual = true;
       session.intent = url;
@@ -464,46 +735,10 @@ export function BrowserSurfaceView({
         if (live.current.mounted && live.current.key === key) setOpening(false);
       });
   };
-  useEffect(() => {
-    if (
-      !bridge ||
-      !surface.pending ||
-      tab ||
-      !active ||
-      !project ||
-      !identity.split(":").every(Boolean)
-    )
-      return;
-    const controller = new AbortController();
-    setDiscovery({ kind: "loading" });
-    void apiFetch(`/api/workbench/servers?projectId=${encodeURIComponent(project)}`, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-    })
-      .then(async (response) => {
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error ?? "Preview discovery failed.");
-        if (
-          data.protocol !== "tot-project-previews-v1" ||
-          data.projectId !== project ||
-          `${data.instanceId}:${data.environmentId}` !== identity ||
-          !Array.isArray(data.servers)
-        )
-          throw new Error(
-            "Preview discovery belongs to a different project or connection. Refresh the connection.",
-          );
-        if (!controller.signal.aborted) setDiscovery({ kind: "ready", data });
-      })
-      .catch((reason) => {
-        if (!controller.signal.aborted)
-          setDiscovery({
-            kind: "error",
-            message: reason instanceof Error ? reason.message : "Preview discovery failed.",
-          });
-      });
-    return () => controller.abort();
-  }, [bridge, surface.pending, tab?.id, active, project, identity, refresh]);
-  useEffect(() => {
-    if (!surface.pending || tab || !active || session.cancelled) return;
+  // A pending tab binds to its created native tab once the desktop reports it, or opens the
+  // single verified (or previously chosen) project page.
+  const settlePending = useEffectEvent(() => {
+    if (!surface.pending || !active || session.cancelled) return;
     const createdId = session.creation?.kind === "created" ? session.creation.tabId : null;
     if (
       session.navigation &&
@@ -514,33 +749,21 @@ export function BrowserSurfaceView({
       onRebind(surfaces.browser(createdId, false, session.projectId));
       return;
     }
-    if (session.manual || !canOpenLocal || discovery?.kind !== "ready") return;
-    const data = discovery.data;
-    if (
-      data.projectId !== project ||
-      `${data.instanceId}:${data.environmentId}` !== identity ||
-      data.incomplete ||
-      !data.expiresAt ||
-      data.expiresAt < Date.now()
-    )
-      return;
+    const data =
+      canOpenLocal && !session.manual ? freshDiscovery(discovery, project, identity) : null;
+    if (!data || data.incomplete) return;
     const previous = preferred(data.scopeKey);
     const chosen =
       data.servers.find((server) => server.url === previous) ??
       (data.servers.length === 1 ? data.servers[0] : null);
     if (chosen?.verified === "html" && chosen.access === "service-host-loopback")
       open(chosen.url, true);
-  }, [
-    discovery,
-    active,
-    canOpenLocal,
-    project,
-    identity,
-    session,
-    snapshot,
-    tab?.id,
-    surface.pending,
-  ]);
+  });
+  // The desktop shell creates the tab outside React, so the surface learns its id from the snapshot.
+  useEffect(() => {
+    // eslint-disable-next-line react-doctor/no-pass-data-to-parent, react-doctor/no-pass-live-state-to-parent -- binds a persisted pending surface to the native tab the desktop shell reports
+    settlePending();
+  }, [discovery, active, canOpenLocal, project, identity, session, snapshot, surface.pending]);
   const setProject = (id: string | null) => {
     if (session.creation) return;
     session.projectId = id;
@@ -574,188 +797,84 @@ export function BrowserSurfaceView({
     }
     open(url);
   };
-  if (!bridge)
-    return (
-      <div className="flex h-full flex-col gap-4 p-5">
-        <SurfaceState
-          kind="empty"
-          title="Previews run in the Tot desktop app"
-          description="Open the address in a new browser tab from here."
-        />
-        <Address
-          initial={tab?.url ?? ""}
-          onOpen={(url) => window.open(url, "_blank", "noopener")}
-          large
-        />
-      </div>
-    );
-  if (!tab)
-    return (
-      <section className="flex h-full min-h-0 flex-col">
-        {(openError || error) && <SurfaceState kind="error" message={openError || error!} />}
-        {surface.pending ? (
-          <NewPage
-            projectId={projectId}
-            projects={projects}
-            onProject={setProject}
-            onOpen={manualOpen}
-            address={session.address}
-            onEdit={(text) => {
-              session.manual = true;
-              session.address = text;
-              savePendingBrowser(key, session);
-            }}
-            discovery={discovery}
-            onRetry={() => {
-              setOpenError(null);
-              setRefresh((value) => value + 1);
-            }}
-            canOpenLocal={canOpenLocal}
-            locked={Boolean(session.creation)}
-          />
-        ) : (
-          <SurfaceState
-            kind="empty"
-            title="This browser tab has closed"
-            description={
-              <Button variant="outline" onClick={onClose}>
-                Close tab
-              </Button>
-            }
-          />
-        )}
-        {opening && <SurfaceState kind="loading" label="Opening page…" />}
-      </section>
-    );
-  const web = /^https?:\/\//i.test(tab.url);
+  const failure = openError || error;
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <div
-        role="toolbar"
-        aria-label="Browser controls"
-        className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 p-2 [&_svg]:size-4"
-      >
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Back"
-          disabled={!tab.canGoBack}
-          onClick={() => command({ type: "back", tabId: tab.id })}
-        >
-          <ArrowLeftIcon />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Forward"
-          disabled={!tab.canGoForward}
-          onClick={() => command({ type: "forward", tabId: tab.id })}
-        >
-          <ArrowRightIcon />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={tab.loading ? "Stop loading" : "Reload page"}
-          disabled={tab.loading && unavailable("stop")}
-          title={tab.loading && unavailable("stop") ? reason : undefined}
-          onClick={() => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id })}
-        >
-          {tab.loading ? <SquareIcon /> : <RotateCwIcon />}
-        </Button>
-        <Address initial={tab.url} onOpen={open} />
-        <ProjectSelect
-          projectId={tab.projectId}
+      {failure && <SurfaceState kind="error" message={failure} />}
+      {surface.pending ? (
+        <NewPage
+          projectId={project}
           projects={projects}
-          disabled={unavailable("setProject")}
-          onProject={(id) => command({ type: "setProject", tabId: tab.id, projectId: id })}
-        />
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Attach screenshot to message"
-          title={canCapture(snapshot) ? "Attach screenshot" : reason}
-          disabled={capturing || !canCapture(snapshot) || !web}
-          onClick={() => {
-            setCapturing(true);
-            void run(async (api) => {
-              const shot = await api.capturePreview({ tabId: tab.id });
-              onCapture(screenshotFile(shot.dataUrl, shot.url));
-            }).finally(() => setCapturing(false));
+          onProject={setProject}
+          onOpen={manualOpen}
+          address={session.address}
+          onEdit={(text) => {
+            session.manual = true;
+            session.address = text;
+            savePendingBrowser(key, session);
           }}
-        >
-          <CameraIcon />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Open externally"
-          title={canOpenExternal(snapshot) ? "Open externally" : reason}
-          disabled={!canOpenExternal(snapshot) || !web}
-          onClick={() => void run((api) => api.openExternal({ url: tab.url }))}
-        >
-          <ExternalLinkIcon />
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="More browser controls">
-              <MoreHorizontalIcon />
+          discovery={discovery}
+          onRetry={() => {
+            setOpenError(null);
+            setRefresh((value) => value + 1);
+          }}
+          canOpenLocal={canOpenLocal}
+          locked={Boolean(session.creation)}
+        />
+      ) : (
+        <SurfaceState
+          kind="empty"
+          title="This browser tab has closed"
+          description={
+            <Button variant="outline" onClick={onClose}>
+              Close tab
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-52">
-            <DropdownMenuItem
-              disabled={unavailable("hardReload")}
-              title={unavailable("hardReload") ? reason : undefined}
-              onSelect={() => command({ type: "hardReload", tabId: tab.id })}
-            >
-              Hard reload
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={unavailable("devtools")}
-              title={unavailable("devtools") ? reason : undefined}
-              onSelect={() => command({ type: "devtools", tabId: tab.id })}
-            >
-              Developer tools
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>Zoom · {Math.round((tab.zoomFactor ?? 1) * 100)}%</DropdownMenuLabel>
-            {(["out", "in", "reset"] as const).map((value) => (
-              <DropdownMenuItem
-                key={value}
-                disabled={unavailable("zoom")}
-                title={unavailable("zoom") ? reason : undefined}
-                onSelect={() => command({ type: "zoom", tabId: tab.id, value })}
-              >
-                {value === "out" ? "Zoom out" : value === "in" ? "Zoom in" : "Reset zoom"}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>Appearance</DropdownMenuLabel>
-            {(["system", "light", "dark"] as const).map((value) => (
-              <DropdownMenuItem
-                key={value}
-                disabled={unavailable("colorScheme")}
-                title={unavailable("colorScheme") ? reason : undefined}
-                onSelect={() => command({ type: "colorScheme", tabId: tab.id, value })}
-              >
-                {value === (tab.colorScheme ?? "system") ? "✓ " : ""}
-                {value[0].toUpperCase() + value.slice(1)}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            {(["cookies", "cache"] as const).map((data) => (
-              <DropdownMenuItem
-                key={data}
-                disabled={unavailable("clearData") || !web}
-                title={unavailable("clearData") ? reason : "For this site"}
-                onSelect={() => command({ type: "clearData", tabId: tab.id, data })}
-              >
-                Clear site {data}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+          }
+        />
+      )}
+      {opening && <SurfaceState kind="loading" label="Opening page…" />}
+    </section>
+  );
+}
+
+function OpenBrowser({
+  tab,
+  projects,
+  snapshot,
+  error,
+  run,
+  onCapture,
+}: {
+  tab: PreviewTab;
+  projects: Project[];
+  snapshot: DesktopSnapshot | null;
+  error: string | null;
+  run: DesktopRun;
+  onCapture: (file: File) => void;
+}) {
+  const active = useSurfaceActive();
+  const host = useRef<HTMLDivElement>(null);
+  const { prefs } = usePreferences();
+  usePreviewBounds(host, tab.id, active);
+  useEffect(() => {
+    if (active && snapshot?.activeTabId !== tab.id)
+      void run((api) => api.command({ type: "activate", tabId: tab.id }));
+  }, [active, tab.id, snapshot?.activeTabId, run]);
+  useEffect(() => {
+    if (!tab.loading && !tab.error) remember(tab.projectId, tab.url);
+  }, [tab.url, tab.loading, tab.error, tab.projectId]);
+  const command = (input: PreviewCommand) => void run((api) => api.command(input));
+  return (
+    <section className="flex h-full min-h-0 flex-col">
+      <BrowserToolbar
+        tab={tab}
+        projects={projects}
+        snapshot={snapshot}
+        run={run}
+        command={command}
+        onOpen={(url) => command({ type: "navigate", tabId: tab.id, url })}
+        onCapture={onCapture}
+      />
       {tab.origin === "tot" && (
         <p className="shrink-0 px-3 py-1 text-ui-xs text-muted-foreground">
           Opened by {prefs.nickname.trim() || "Tot"} · Manual browser
@@ -775,5 +894,60 @@ export function BrowserSurfaceView({
         aria-label="Native page preview"
       />
     </section>
+  );
+}
+
+export function BrowserSurfaceView({
+  surface,
+  projects,
+  onRebind,
+  onClose,
+  onCapture,
+}: {
+  surface: BrowserSurface;
+  projects: Project[];
+  onRebind: (surface: Surface) => void;
+  onClose: () => void;
+  onCapture: (file: File) => void;
+}) {
+  const { bridge, snapshot, error, run } = useDesktop();
+  const tab = useDesktopTab(surface.tabId);
+  if (!bridge)
+    return (
+      <div className="flex h-full flex-col gap-4 p-5">
+        <SurfaceState
+          kind="empty"
+          title="Previews run in the Tot desktop app"
+          description="Open the address in a new browser tab from here."
+        />
+        <Address
+          initial={tab?.url ?? ""}
+          onOpen={(url) => window.open(url, "_blank", "noopener")}
+          large
+        />
+      </div>
+    );
+  if (!tab)
+    return (
+      <PendingBrowser
+        surface={surface}
+        projects={projects}
+        bridge={bridge}
+        snapshot={snapshot}
+        error={error}
+        run={run}
+        onRebind={onRebind}
+        onClose={onClose}
+      />
+    );
+  return (
+    <OpenBrowser
+      tab={tab}
+      projects={projects}
+      snapshot={snapshot}
+      error={error}
+      run={run}
+      onCapture={onCapture}
+    />
   );
 }

@@ -1,4 +1,3 @@
-import { isShippedRelease } from "@/lib/release";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -10,6 +9,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { safeHref, type ReleaseEvent } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { keyedItems } from "@/lib/list-keys";
 
 const shippedTime = (value: string) =>
   new Date(value).toLocaleString([], {
@@ -52,8 +52,8 @@ function ReleaseList({ title, items, icon }: { title: string; items: string[]; i
     <section className="min-w-0">
       <h4 className="text-xs font-medium text-muted-foreground">{title}</h4>
       <ul className="mt-1.5 flex flex-col gap-1 text-[0.8125rem] leading-5">
-        {items.map((item, index) => (
-          <li key={index} className="flex min-w-0 gap-2">
+        {keyedItems(items, String).map(({ key, item }) => (
+          <li key={key} className="flex min-w-0 gap-2">
             {icon ? (
               <CheckIcon aria-hidden className="mt-[0.1875rem] size-3.5 shrink-0 text-primary" />
             ) : (

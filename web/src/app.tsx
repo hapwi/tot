@@ -1,6 +1,6 @@
 import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary } from "@/components/work-summary";
-import { NativeWorkAreaContext } from "@/components/workbench/native-work-area";
+import { NativeWorkAreaContext } from "@/lib/native-work-area";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
 import { NativeConversation } from "@/components/native-conversation";
@@ -71,13 +71,11 @@ import { desktopBridge } from "@/lib/workbench-bridge";
 import { Launcher } from "@/components/workbench/launcher";
 import { CoordinatorActivity } from "@/components/workbench/coordinator-activity";
 import { ChangelogSurface } from "@/components/workbench/changelog-surface";
-import {
-  LocalNavigationContext,
-  resolveLocalThread,
-} from "@/components/workbench/local-navigation";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import { resolveLocalThread } from "@/lib/work-area-client";
 import { useWorkAreaActions, surfaceForTarget } from "@/components/workbench/use-work-area-actions";
 import { useOpenedPreviews } from "@/components/workbench/use-opened-previews";
-import type { AddContext } from "@/components/workbench/add-surface-menu";
+import type { AddContext } from "@/lib/workbench";
 import { desktopAvailable, runDesktop } from "@/state/desktop-store";
 import { requestAddMenu } from "@/state/ui-store";
 import { ProjectSurfaceView } from "@/components/workbench/project-surface";

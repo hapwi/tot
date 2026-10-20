@@ -330,6 +330,7 @@ export class PushNotifications {
       if (++checked > 16) break;
       this.store.set(key, { ...previous, status: target.status, checkedAt: this.now() });
       try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- activity checks are capped at sixteen reads and each check is recorded before the next
         const page = await this.worker.call("t3_thread_read", {
           threadId: target.threadId,
           view: "activity",
@@ -380,6 +381,7 @@ export class PushNotifications {
       );
       if (request.status !== "pending" || !target || !(Date.parse(request.firstSeenAt) >= floor))
         continue;
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- each question event claims its durable delivery row before the next
       await this.event({
         ...target,
         id: hash([request.environmentId, request.threadId, request.requestId, "question"]),
@@ -420,6 +422,7 @@ export class PushNotifications {
         url: `/?${new URLSearchParams({ pushThread: event.threadId, pushEnvironment: event.environmentId, pushInstance: this.pairing.instanceId })}`,
       });
       try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each subscription is claimed and its delivery outcome recorded before the next send
         await this.send(JSON.parse(row.subscription) as Subscription, payload, {
           vapidDetails: this.vapid,
           TTL: 3600,

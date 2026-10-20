@@ -806,6 +806,7 @@ export class ProjectRouter {
             "The original assignment still has unfinished children or stopped work. Reconcile it before a replacement.",
           );
         for (const owner of old) {
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- historical owners are confirmed in order and routing stops at the first active owner
           const page = await t3.call("t3_thread_read", {
             threadId: owner.threadId,
             limit: 1,

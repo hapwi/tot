@@ -110,6 +110,7 @@ export async function recordReleaseCoverage(
         pr.host === "github.com" && pr.repository.toLowerCase() === repository.toLowerCase(),
     )
     .slice(0, 20)) {
+    // eslint-disable-next-line react-doctor/async-await-in-loop -- GitHub asks integrations to make API requests serially
     const live = await readGithub(`repos/${repository}/pulls/${pr.number}`);
     if (
       isRecord(live) &&

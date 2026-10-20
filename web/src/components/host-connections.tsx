@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { getJson, post } from "@/lib/api";
 import { MachineControls } from "@/components/machines";
 import { Button } from "@/components/ui/button";
@@ -26,8 +26,9 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const [access, setAccess] = useState("control");
   const [busy, setBusy] = useState(false);
   const refresh = () => getJson<Host>("/api/machines").then(setData);
+  const loadFailed = useEffectEvent((error: Error) => onError(error.message));
   useEffect(() => {
-    void refresh().catch((error) => onError(error.message));
+    void getJson<Host>("/api/machines").then(setData).catch(loadFailed);
   }, []);
   async function invite() {
     setBusy(true);

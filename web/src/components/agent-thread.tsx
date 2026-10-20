@@ -122,17 +122,23 @@ function AgentThreadContext({ agent }: { agent: Agent }) {
   return (
     <div className="flex min-w-0 items-center gap-1.5">
       {driverKind && <ProviderIcon driverKind={driverKind} className="size-3.5 shrink-0" />}
-      {[provider, model, projectTitle].filter(Boolean).map((part, index) => (
-        <span
-          key={index}
-          className={cn(
-            "truncate",
-            index > 0 && "before:me-1.5 before:text-muted-foreground/50 before:content-['·']",
-          )}
-        >
-          {part}
-        </span>
-      ))}
+      {[
+        { role: "provider", part: provider },
+        { role: "model", part: model },
+        { role: "project", part: projectTitle },
+      ]
+        .filter(({ part }) => part)
+        .map(({ role, part }, index) => (
+          <span
+            key={role}
+            className={cn(
+              "truncate",
+              index > 0 && "before:me-1.5 before:text-muted-foreground/50 before:content-['·']",
+            )}
+          >
+            {part}
+          </span>
+        ))}
     </div>
   );
 }

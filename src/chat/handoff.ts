@@ -446,6 +446,7 @@ export class TotChatHandoff {
           for (const worker of this.store.get(`workers:${work.id}`, [])) {
             if (worker.environmentId !== this.roles.worker.connection()?.environmentId)
               throw new Error("An accepted child belongs to a different worker environment.");
+            // eslint-disable-next-line react-doctor/async-await-in-loop -- accepted children are confirmed in order and the handoff stops at the first unsettled child
             const data = await this.roles.worker.call("t3_thread_read", {
               threadId: worker.threadId,
               limit: 1,

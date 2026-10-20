@@ -249,6 +249,7 @@ export class ShipmentCleanup {
           release.id,
           this.perform(release).finally(() => this.inflight.delete(release.id)),
         );
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- release cleanups run one at a time behind the shared inflight guard
       results.push(await this.inflight.get(release.id));
     }
     return results;

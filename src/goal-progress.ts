@@ -199,6 +199,7 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
       throw new Error(
         "Each done summary needs an exact accepted worker item/run evidence reference.",
       );
+    // eslint-disable-next-line react-doctor/async-await-in-loop -- each done summary is checked against its exact item and the first mismatch rejects the update
     const data = await t3.call("t3_thread_read", {
       threadId: e.threadId,
       itemId: e.itemId,

@@ -734,6 +734,7 @@ export class TaskLifecycle {
       for (const target of targets) {
         if (taskLifecycle(store, target)?.status === "superseded")
           throw new Error("Transfer scope directly to its canonical owner.");
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each transfer target is verified before the supersession is recorded
         await this.verify(target, [], false, true);
       }
       result = { status: "superseded", successorWorkId: successor, transfers: input.transfers };

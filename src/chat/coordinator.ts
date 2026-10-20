@@ -182,6 +182,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               this.blockingPending().length
             )
               continue;
+            // eslint-disable-next-line react-doctor/async-await-in-loop -- provider instance mutations apply one at a time while the native session stays idle
             await this.rpc.request(
               "server.updateSettings",
               {
@@ -536,6 +537,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       for (const photoId of this.store.get(`message-photos:${work.id}`, [])) {
         const photo = this.store.get(`photo:${photoId}`);
         if (photo?.claimed !== work.id) throw new Error("The saved attachment binding changed.");
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- photos upload in saved order and stop at the first changed binding
         attachments.push(await this.rpc.upload(photo, session.id));
       }
       if (
@@ -685,6 +687,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     for (const photoId of this.store.get(`message-photos:${work.id}`, [])) {
       const photo = this.store.get(`photo:${photoId}`);
       if (photo?.claimed !== work.id) throw new Error("The saved attachment binding changed.");
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- photos upload in saved order and stop at the first changed binding
       attachments.push(await this.rpc.upload(photo, session.id));
     }
     session = this.requireSession(session.id);
@@ -1712,6 +1715,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     }
     for (const worker of this.store.get(`workers:${id}`, []))
       if (!terminal.has(worker.status) && worker.runId)
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
         await stopRun(this.store, this.worker, worker, true);
     await this.finishStop(id);
     this.notify();
