@@ -645,15 +645,27 @@
          ? createPortal(
              <div
                ref={attachRestingComposerControls}
-@@ -6575,6 +6583,7 @@
+@@ -6544,7 +6552,7 @@
+             </ComposerBanner.Attachment>
+           ) : null}
+         </ComposerBanner.Column>
+-        {!isComposerApprovalState ? (
++        {!hideTotCompactControls && !isComposerApprovalState ? (
+           <ComposerStashBadge
+             count={stashQueue.length}
+             menuOpen={isStashMenuOpen}
+@@ -6575,6 +6583,10 @@
                composerProviderState.composerSurfaceClassName,
              )}
            >
-+            {hideTotCompactControls && activeThreadId ? <TotTaskAttachment threadId={activeThreadId} /> : null}
++            {hideTotCompactControls && activeThreadId ? <div data-tot-composer-context className="flex min-w-0 items-center gap-2 px-2 pt-1 empty:hidden">
++              <TotTaskAttachment threadId={activeThreadId} />
++              {!isComposerApprovalState && <ComposerStashBadge inline count={stashQueue.length} menuOpen={isStashMenuOpen} pulseKey={stashPulse.key} pulsing={stashPulse.active} onToggleMenu={toggleStashMenuStable} />}
++            </div> : null}
              {showCollapsedMobilePromptRow ? (
                <div className="flex items-center justify-between gap-2 px-3 py-2">
                  <button
-@@ -6599,38 +6608,39 @@
+@@ -6599,38 +6611,39 @@
                      : prompt.trim() ||
                        (showProviderUnavailable
                          ? "Enable a provider in Settings"
@@ -723,7 +735,7 @@
                </div>
              ) : null}
  
-@@ -7158,7 +7168,7 @@
+@@ -7158,7 +7171,7 @@
                                  ? "Enable a provider in Settings to send a message"
                                  : phase === "disconnected"
                                    ? DISCONNECTED_COMPOSER_PLACEHOLDER
@@ -732,7 +744,7 @@
                      }
                      disabled={
                        isConnecting ||
-@@ -7291,7 +7301,7 @@
+@@ -7291,7 +7304,7 @@
                      pendingAction={pendingPrimaryAction}
                      isRunning={phase === "running"}
                      canInterrupt={canInterrupt}
@@ -741,7 +753,7 @@
                      canSteer={!isCompacting}
                      alternateShortcutLabel={shortcutLabelForCommand(
                        keybindings,
-@@ -7365,5 +7375,6 @@
+@@ -7365,5 +7378,6 @@
          </ComposerSurface.Main>
        </div>
      </form>
@@ -927,12 +939,13 @@
        <button
          type="button"
          aria-expanded={row.expanded}
-@@ -2575,12 +2606,14 @@
+@@ -2575,12 +2606,25 @@
  
  function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
    const ctx = use(TimelineRowCtx);
 -  const messageText = row.message.text || (row.message.streaming ? "" : "(empty response)");
-+  const rawText = row.message.text || (row.message.streaming ? "" : "(empty response)");
++  const environmentId = ctx.activeThreadEnvironmentId;
++  const rawText = row.message.text || (row.message.streaming || row.message.attachments?.length ? "" : "(empty response)");
 +  const messageText = import.meta.env.VITE_TOT_CHAT === "1" ? publicTaskText(rawText) : rawText;
  
    return (
@@ -941,10 +954,20 @@
 -        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
 +        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
 +        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} />}
++        {environmentId && row.message.attachments?.filter(isImageAttachment).map(image => (
++          <ChatMarkdownAssetImage
++            key={image.id}
++            environmentId={environmentId}
++            resource={{ _tag: "attachment", attachmentId: image.id, mimeType: image.mimeType, fileName: image.name }}
++            alt={image.name}
++            standalone
++            onImageExpand={ctx.onImageExpand}
++          />
++        ))}
          <div data-thread-find-text="true">
            <AssistantCitationSource
              messageId={row.message.id}
-@@ -2640,7 +2673,7 @@
+@@ -2640,7 +2684,7 @@
      capabilities: support.providerSession?.capabilities,
    });
  
@@ -953,7 +976,7 @@
    const runId = projectedItem.item.runId;
  
    return (
-@@ -2725,6 +2758,20 @@
+@@ -2725,6 +2769,20 @@
          showCopyButton={showCopyButton}
          streaming={copyStreaming}
        />
@@ -974,7 +997,7 @@
        {projectedItem?.item.type === "assistant_message" ? (
          <AssistantForkButton projectedItem={projectedItem} />
        ) : null}
-@@ -3518,7 +3565,7 @@
+@@ -3518,7 +3576,7 @@
      "Working..."
    );
    return (
@@ -1466,7 +1489,7 @@
  import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts";
  import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
  import {
-@@ -5542,3 +5542,80 @@
+@@ -5542,3 +5542,91 @@
      }
    });
  });
@@ -1545,5 +1568,49 @@
 +    ]);
 +    expect(collapsedRows.find(row => row.kind === "turn-fold")).toMatchObject({ expanded: false });
 +    expect(collapsedRows.some(row => row.id === "work-entry-1")).toBe(false);
++    const withImage = deriveMessagesTimelineRows({
++      timelineEntries: timelineEntries.map(entry => entry.id === "assistant-first-entry" && entry.kind === "message" ? {
++        ...entry, message: { ...entry.message, text: "", attachments: [{ type: "image" as const, id: "thread-public-image" as never, name: "Generated image.png", mimeType: "image/png", sizeBytes: 68 }] },
++      } : entry),
++      isWorking: false,
++      activeTurnStartedAt: null,
++      turnDiffSummaries: [],
++      supportsConversationRollback: false,
++    });
++    expect(withImage.find(row => row.kind === "message" && row.message.id === "assistant-first")?.kind).toBe("message");
++    expect(withImage.find(row => row.kind === "turn-fold")).toMatchObject({ expanded: false });
 +  } finally { vi.unstubAllEnvs(); }
 +});
+--- a/apps/web/src/components/chat/ComposerStashBadge.tsx
++++ b/apps/web/src/components/chat/ComposerStashBadge.tsx
+@@ -6,6 +6,7 @@
+ 
+ export const ComposerStashBadge = memo(function ComposerStashBadge(props: {
+   count: number;
++  inline?: boolean;
+   menuOpen: boolean;
+   pulseKey: number;
+   pulsing: boolean;
+@@ -25,6 +26,22 @@
+     </ComposerBanner.Count>
+   );
+ 
++  if (props.inline)
++    return (
++      <button
++        type="button"
++        data-prompt-stash-badge="true"
++        aria-label={`Stashed prompts: ${props.count}. Open stash.`}
++        aria-expanded={props.menuOpen}
++        onPointerDown={(event) => event.preventDefault()}
++        onClick={props.onToggleMenu}
++        className="ml-auto flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
++      >
++        <BookmarkIcon aria-hidden className="size-3.5" />
++        <span>Stash</span>
++        {count}
++      </button>
++    );
+   return (
+     <ComposerBanner.Root
+       density="comfortable"

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Persist focused task ownership and one-off follow-through across restarts, reuse related owners, isolate concurrent writers, distinguish budget waits from manual holds, and show blockers alongside live activity. Keep routine delivery separate from combined test builds and verified releases.
+- Deliver generated assistant images as owned inline attachments in the public conversation, with persisted metadata and native signed image previews. Keep ordinary download links as links.
+- Keep stash inside the composer without a reserved empty banner, and attach Tasks even while a background window is not painting.
 
 - Keep Tasks above the composer and move running agents, input requests and worker controls into the top-right popover. Show canonical task details, project/provider identity, independent blockers and active spinners, with brief finished-task retention.
 - Add removable task references inside the native composer and compact task context beside sent messages and replies. Preserve drafts through panel navigation, clock updates and stale-client notices, and keep public progress outside collapsed work.
