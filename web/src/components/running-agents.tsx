@@ -336,9 +336,18 @@ export function AgentsPopover() {
       frame.contentDocument ? [frame.contentDocument] : [],
     );
     const close = () => setOpen(false);
-    for (const frame of frames) frame.addEventListener("pointerdown", close, true);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) close();
+    };
+    for (const frame of frames) {
+      frame.addEventListener("pointerdown", close, true);
+      frame.addEventListener("keydown", escape);
+    }
     return () => {
-      for (const frame of frames) frame.removeEventListener("pointerdown", close, true);
+      for (const frame of frames) {
+        frame.removeEventListener("pointerdown", close, true);
+        frame.removeEventListener("keydown", escape);
+      }
     };
   }, [open]);
   if (!summary.count && !requests.length && !error) return null;
