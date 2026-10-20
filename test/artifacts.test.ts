@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import type { ChatMessage } from "../web/src/lib/api.ts";
+import type { WorkRow, MessageRow } from "../src/shared/records.ts";
 import { Store } from "../src/store.ts";
 import {
   captureArtifacts,
@@ -23,6 +26,14 @@ import {
   replyTarget,
   responseSegments,
 } from "../web/src/lib/thread-presentation.ts";
+
+const at = "2026-10-17T10:00:00Z";
+const message = (value: Pick<ChatMessage, "text"> & Partial<ChatMessage>): ChatMessage => ({
+  id: "message",
+  role: "assistant",
+  created_at: at,
+  ...value,
+});
 
 test("published images are scoped and HTML visualizations persist without reading T3 storage", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "tot-artifacts-"));
@@ -59,6 +70,7 @@ test("published images are scoped and HTML visualizations persist without readin
   };
   captureArtifacts(store, "work", [item, item]);
   const refs = store.get("artifacts:work");
+  assert.ok(refs);
   assert.equal(refs.length, 1);
   const html = artifactDocument(store, refs[0].id);
   assert.match(html, /data:image\/png;base64/);
@@ -68,27 +80,47 @@ test("published images are scoped and HTML visualizations persist without readin
   let calls = 0;
   const text = JSON.stringify(tool);
   const partial = { ...item, itemId: "partial", text: text.slice(0, 100), nextTextOffset: 100 };
-  const t3 = {
-    async call() {
-      calls++;
-      return { items: [{ itemId: "partial", text: text.slice(100), nextTextOffset: null }] };
-    },
-  };
+  const t3 = new T3(store);
+  t.mock.method(t3, "call", async () => {
+    calls++;
+    return { items: [{ itemId: "partial", text: text.slice(100), nextTextOffset: null }] };
+  });
   await readPublishedArtifacts(store, t3, "long-work", "thread", [partial]);
   await readPublishedArtifacts(store, t3, "long-work", "thread", [partial]);
   assert.equal(calls, 1);
-  assert.equal(store.get("artifacts:long-work").length, 1);
+  assert.equal(store.get("artifacts:long-work")?.length, 1);
   const reopened = new Store(dir);
   assert.match(artifactDocument(reopened, refs[0].id), /Interactive|onclick=/);
   reopened.close();
 });
 
 test("empty progress does not create bubbles, real media-only messages remain visible", () => {
-  assert.equal(messageHasContent({ text: " \n\t" }), false);
-  assert.equal(messageHasContent({ text: "" }), false);
-  assert.equal(messageHasContent({ text: "", photos: [{ id: "image" }] }), true);
-  assert.equal(messageHasContent({ text: "", artifacts: [{ id: "visual" }] }), true);
-  assert.equal(messageHasContent({ text: "A real update." }), true);
+  assert.equal(messageHasContent(message({ text: " \n\t" })), false);
+  assert.equal(messageHasContent(message({ text: "" })), false);
+  assert.equal(
+    messageHasContent(
+      message({
+        text: "",
+        photos: [
+          {
+            id: "image",
+            name: "Screenshot",
+            mimeType: "image/png",
+            sizeBytes: 8,
+            url: "/image.png",
+          },
+        ],
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    messageHasContent(
+      message({ text: "", artifacts: [{ id: "visual", title: "Chart", height: 400 }] }),
+    ),
+    true,
+  );
+  assert.equal(messageHasContent(message({ text: "A real update." })), true);
 });
 
 test("published tool identity projects once as its own durable visual message, including truncation recovery and responsive heights", async (t) => {
@@ -98,7 +130,17 @@ test("published tool identity projects once as its own durable visual message, i
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const work = {
+  const work: WorkRow = {
+    coordinator_id: "tot",
+    request: "Chart",
+    prompt: "",
+    status: "completed",
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
+    created_at: at,
     id: "request-a",
     project_id: "project-a",
     thread_id: "thread-a",
@@ -130,22 +172,35 @@ test("published tool identity projects once as its own durable visual message, i
       status: "completed",
       updatedAt: work.updated_at,
     };
-  await readPublishedArtifacts(
-    store,
-    { call: async () => ({ items: [{ ...source, text: text.slice(500), nextTextOffset: null }] }) },
-    work.id,
-    work.thread_id,
-    [{ ...source, text: text.slice(0, 500), nextTextOffset: 500 }],
-  );
-  const assistant = { id: "reply-item", role: "assistant", work_id: work.id, text: "Result" };
+  const t3 = new T3(store);
+  t.mock.method(t3, "call", async () => ({
+    items: [{ ...source, text: text.slice(500), nextTextOffset: null }],
+  }));
+  assert.ok(work.thread_id);
+  await readPublishedArtifacts(store, t3, work.id, work.thread_id, [
+    { ...source, text: text.slice(0, 500), nextTextOffset: 500 },
+  ]);
+  const assistant: MessageRow = {
+    project_id: work.project_id,
+    created_at: at,
+    id: "reply-item",
+    role: "assistant",
+    work_id: work.id,
+    text: "Result",
+  };
   store.set("message-source:reply-item", { itemId: "different-assistant-item" });
   persistArtifactMessages(store, work, "environment-a");
   persistArtifactMessages(store, work, "environment-a");
   const messages = store.all("messages");
   assert.equal(messages.length, 1);
   assert.equal(messages[0].text, "");
+  assert.equal(messages[0].role, "assistant");
   assert.equal(
-    messageHasContent({ ...messages[0], artifacts: messageArtifacts(store, messages[0]) }),
+    messageHasContent({
+      ...messages[0],
+      role: "assistant",
+      artifacts: messageArtifacts(store, messages[0]),
+    }),
     true,
   );
   assert.deepEqual(
@@ -155,14 +210,15 @@ test("published tool identity projects once as its own durable visual message, i
   );
   const [artifact] = messageArtifacts(store, messages[0]);
   const segments = responseSegments([
-    { id: "ack", text: "Checking" },
-    { ...messages[0], artifacts: [artifact] },
-    { id: "final", text: "Done" },
+    message({ id: "ack", text: "Checking" }),
+    { ...messages[0], role: "assistant", artifacts: [artifact] },
+    message({ id: "final", text: "Done" }),
   ]);
   assert.deepEqual(
     segments.map((segment) => segment.kind),
     ["prose", "visual", "prose"],
   );
+  assert.equal(segments[1].kind, "visual");
   assert.equal(segments[1].message.id, messages[0].id);
   assert.equal(artifact.attachmentId, "published-a");
   assert.equal(artifact.itemId, "tool-item");
@@ -182,10 +238,10 @@ test("published tool identity projects once as its own durable visual message, i
 
 test("reply reference resolves the saved user message despite interleaved replies", () => {
   const messages = [
-    { id: "A", role: "user", text: "Request A" },
-    { id: "B", role: "user", text: "Request B" },
-    { id: "reply-b", role: "assistant", text: "B done", work_id: "B" },
-    { id: "reply-a", role: "assistant", text: "A done", work_id: "A" },
+    message({ id: "A", role: "user", text: "Request A" }),
+    message({ id: "B", role: "user", text: "Request B" }),
+    message({ id: "reply-b", role: "assistant", text: "B done", work_id: "B" }),
+    message({ id: "reply-a", role: "assistant", text: "A done", work_id: "A" }),
   ];
   assert.equal(replyTarget(messages, "A"), messages[0]);
   assert.equal(replyTarget(messages, "B"), messages[1]);
@@ -225,6 +281,7 @@ test("agent work logs group adjacent tools and label actual commands", () => {
   ];
   const rows = agentRows(items);
   assert.equal(rows.length, 3);
+  assert.equal(rows[1].kind, "activity");
   assert.equal(rows[1].items.length, 2);
   assert.equal(activityLabel(items[1]), "vp run build");
   assert.equal(activityLabel(items[2]), "Edit src/app.tsx");

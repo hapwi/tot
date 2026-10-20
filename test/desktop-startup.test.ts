@@ -7,88 +7,25 @@ import {
   type IncomingMessage,
 } from "node:http";
 import { serviceConnection } from "../desktop/service-startup.ts";
-import type {
-  PromiseWithChild,
-  ExecFileOptionsWithBufferEncoding,
-  ExecFileOptionsWithStringEncoding,
-  ExecFileOptions,
-} from "node:child_process";
-
 const capability = { preview: "desktop-only", authorizedProjectIds: [] };
 async function fixture(
   t: test.TestContext,
   handler: RequestListener<typeof IncomingMessage, typeof ServerResponse> | undefined,
 ) {
   const server = createServer(handler);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(
     () =>
-      new Promise((resolve) => {
-        server.close(resolve);
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
         server.closeAllConnections();
       }),
   );
-  return `http://127.0.0.1:${server.address().port}`;
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  return `http://127.0.0.1:${address.port}`;
 }
-function connection(
-  t: test.TestContext,
-  options:
-    | {
-        fetchService?:
-          | {
-              (input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-              (input: string | URL | Request, init?: RequestInit): Promise<Response>;
-            }
-          | undefined;
-        run?:
-          | {
-              (file: string): PromiseWithChild<{ stdout: string; stderr: string }>;
-              (
-                file: string,
-                args: readonly string[] | undefined | null,
-              ): PromiseWithChild<{ stdout: string; stderr: string }>;
-              (
-                file: string,
-                options: ExecFileOptionsWithBufferEncoding,
-              ): PromiseWithChild<{ stdout: NonSharedBuffer; stderr: NonSharedBuffer }>;
-              (
-                file: string,
-                args: readonly string[] | undefined | null,
-                options: ExecFileOptionsWithBufferEncoding,
-              ): PromiseWithChild<{ stdout: NonSharedBuffer; stderr: NonSharedBuffer }>;
-              (
-                file: string,
-                options: ExecFileOptionsWithStringEncoding,
-              ): PromiseWithChild<{ stdout: string; stderr: string }>;
-              (
-                file: string,
-                args: readonly string[] | undefined | null,
-                options: ExecFileOptionsWithStringEncoding,
-              ): PromiseWithChild<{ stdout: string; stderr: string }>;
-              (
-                file: string,
-                options: ExecFileOptions | undefined | null,
-              ): PromiseWithChild<{
-                stdout: string | NonSharedBuffer;
-                stderr: string | NonSharedBuffer;
-              }>;
-              (
-                file: string,
-                args: readonly string[] | undefined | null,
-                options: ExecFileOptions | undefined | null,
-              ): PromiseWithChild<{
-                stdout: string | NonSharedBuffer;
-                stderr: string | NonSharedBuffer;
-              }>;
-            }
-          | undefined;
-        platform?: NodeJS.Platform | undefined;
-        timeoutMs?: number | undefined;
-        probeMs?: number | undefined;
-        retryMs?: number | undefined;
-      }
-    | undefined,
-) {
+function connection(t: test.TestContext, options: Parameters<typeof serviceConnection>[0] = {}) {
   const service = serviceConnection({
     platform: "linux",
     timeoutMs: 300,
@@ -101,27 +38,29 @@ function connection(
 }
 async function managedFixture(
   t: test.TestContext,
-  handler = (_req, res) => res.end(JSON.stringify(capability)),
+  handler: RequestListener = (_req, res) => res.end(JSON.stringify(capability)),
 ) {
   const server = createServer(handler);
-  const start = () =>
-    new Promise((resolve) => server.listen(server.port ?? 0, "127.0.0.1", resolve));
+  let port = 0;
+  const start = () => new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   const stop = () =>
-    new Promise((resolve) => {
-      server.close(resolve);
+    new Promise<void>((resolve) => {
+      server.close(() => resolve());
       server.closeAllConnections();
     });
   await start();
-  server.port = server.address().port;
-  const origin = `http://127.0.0.1:${server.port}`;
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  port = address.port;
+  const origin = `http://127.0.0.1:${port}`;
   await stop();
   t.after(() => (server.listening ? stop() : undefined));
   return { origin, start, stop };
 }
 
 test("an already-running Tot at the exact custom origin needs no service command", async (t) => {
-  const paths: unknown = [],
-    commands: unknown = [];
+  const paths: (string | undefined)[] = [],
+    commands: unknown[][] = [];
   const origin = await fixture(t, (req, res: { end: (arg0: string) => void }) => {
     paths.push(req.url);
     res.end(JSON.stringify(capability));
@@ -135,7 +74,7 @@ test("an already-running Tot at the exact custom origin needs no service command
 
 test("concurrent cold opens start only the existing managed unit and wait for readiness", async (t) => {
   let ready = false;
-  const commands: unknown = [];
+  const commands: unknown[][] = [];
   const managed = await managedFixture(t, (_req, res) => {
     res.statusCode = ready ? 200 : 503;
     res.end(JSON.stringify(ready ? capability : { error: "Starting" }));
@@ -229,6 +168,7 @@ test("readiness is bounded and never falls back to a different origin", async (t
     },
   });
   await assert.rejects(service.connect(), (error) => {
+    assert.ok(error instanceof Error);
     assert.ok(error.message.includes(`did not become ready at ${origin}`));
     assert.match(error.message, /systemctl --user status tot-local\.service/);
     return true;
@@ -289,8 +229,8 @@ test("an unresponsive occupied port has bounded probes and never starts another 
 test("a busy listener that disappears during readiness can recover once it is absent", async (t) => {
   let ready = false,
     starts = 0;
-  let observedBusy: (value: unknown) => void;
-  const busy = new Promise((resolve) => {
+  let observedBusy!: () => void;
+  const busy = new Promise<void>((resolve) => {
     observedBusy = resolve;
   });
   const managed = await managedFixture(t, (_req, res) => {
@@ -362,9 +302,9 @@ test("closing the desktop cancels readiness without stopping the persistent serv
     res.writeHead(503);
     res.end();
   });
-  const commands: unknown = [];
-  let started: (value: unknown) => void;
-  const starting = new Promise((resolve) => {
+  const commands: unknown[][] = [];
+  let started!: () => void;
+  const starting = new Promise<void>((resolve) => {
     started = resolve;
   });
   const service = connection(t, {
@@ -415,11 +355,11 @@ test("insecure remote or inexact origins are rejected before any startup attempt
 
 test("an exact HTTPS service connects without starting a local service", async (t) => {
   let starts = 0;
-  const requested: unknown = [];
+  const requested: unknown[][] = [];
   const service = connection(t, {
     origin: "https://tot.example",
     fetchService: async (url, options) => {
-      requested.push([url, options.redirect]);
+      requested.push([url, options?.redirect]);
       return Response.json(capability);
     },
     run: async () => {
