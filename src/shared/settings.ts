@@ -415,6 +415,11 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `chat-browser:${string}`]: {
+    environmentId: string;
+    deviceId: string | null;
+    expiresAt: string;
+  };
   "chat-result-previews": ResultPreview[];
   [key: `thread-visual:${string}`]: string;
   [key: `artifact:${string}`]: { html: string };
