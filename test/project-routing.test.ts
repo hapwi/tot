@@ -448,7 +448,7 @@ test("manual retry tracking rejects unrelated runs and preserves user stops and 
   await assert.rejects(
     f.router.dispatch({
       ...input,
-      manualContinuation: { ...input.manualContinuation, runId: "unrelated-run" },
+      manualContinuation: { ...input.manualContinuation!, runId: "unrelated-run" },
     }),
     /could not be verified/,
   );
