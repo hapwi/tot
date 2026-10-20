@@ -1,7 +1,7 @@
 import type { WorkRow } from "../shared/records.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
-import { requestWorkflow, withWorkflowContext } from "../hapstack-context.ts";
+import { requestWorkflow } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
@@ -75,7 +75,8 @@ export function prepareDeveloperBrief(
       )
     : null;
   const content = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;
-  const message = withWorkflowContext(content, requestWorkflow(store, assignmentWorkId));
+  requestWorkflow(store, assignmentWorkId);
+  const message = content;
   const record = {
     sourceWorkId: source.id,
     assignmentWorkId,

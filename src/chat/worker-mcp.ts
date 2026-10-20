@@ -40,7 +40,7 @@ function acceptance(value: unknown): NativeMcpAcceptance {
     ...(selection ? { modelSelection: selection } : {}),
   };
 }
-import { requestWorkflow, withWorkflowContext } from "../hapstack-context.ts";
+import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { rememberNativePullRequests } from "./result-cards.ts";
@@ -219,9 +219,25 @@ export class WorkerMcp {
     if ((launch || send) && typeof args.message === "string") {
       const content = selectedBrief?.content ?? args.message;
       const workflowWorkId = owner?.id ?? requestWorkId;
-      args.message = withWorkflowContext(
+      const priorWorker =
+        send && owner
+          ? store
+              .get(`workers:${owner.id}`, [])
+              .find((item) => item.threadId === threadId && item.environmentId === environmentId)
+          : undefined;
+      const priorReceipt = priorWorker?.routingReceipt?.startsWith("native-mcp:")
+        ? store.get(priorWorker.routingReceipt as `native-mcp:${string}`)
+        : undefined;
+      const initialized =
+        priorReceipt?.phase === "accepted" &&
+        priorReceipt.accepted?.threadId === threadId &&
+        priorReceipt.environmentId === environmentId
+          ? priorReceipt.workflow
+          : undefined;
+      args.message = workerWorkflowContext(
         content,
         requestWorkflow(store, workflowWorkId, () => chat.engine?.bundleFor(workflowWorkId)),
+        initialized,
       );
     }
     if (launch) {

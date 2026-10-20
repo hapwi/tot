@@ -1,3 +1,4 @@
+import type { WorkflowPin } from "./settings.ts";
 import type { T3 } from "../t3.ts";
 import type { FocusedScope } from "../autonomous-coordination.ts";
 import type { WorkspaceBinding } from "../autonomous-coordination.ts";
@@ -33,7 +34,7 @@ export interface NativeMcpReceipt {
   projectId?: string;
   workspaceStrategy: WorkspaceBinding | null;
   coordination: FocusedScope | null;
-  workflow?: unknown;
+  workflow?: WorkflowPin;
   brief: DeveloperBrief | null;
   createdAt: string;
   accepted?: NativeMcpAcceptance;
