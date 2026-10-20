@@ -1,3 +1,4 @@
+import type { RouteReceipt, ContinuationLink } from "./routing.ts";
 import type { CoordinatorCatalog } from "../provider/catalog.ts";
 import type { ChatCatalog, SavedChatRequest, ChatCommand } from "../chat/contracts.ts";
 import type {
@@ -63,7 +64,7 @@ export interface WorkerRecord {
   assignmentWorkId?: string;
   taskId?: string;
   originRunId?: string;
-  previousRunId?: string;
+  previousRunId?: string | null;
   startedAt?: string | null;
   requestedAt?: string | null;
   completedAt?: string | null;
@@ -72,9 +73,9 @@ export interface WorkerRecord {
   continuationOf?: SourceLink;
   routingReceipt?: string;
   manualSourceItemId?: string;
-  acceptedContinuations?: SourceLink[];
-  continuations?: SourceLink[];
-  userContinuations?: SourceLink[];
+  acceptedContinuations?: ContinuationLink[];
+  continuations?: ContinuationLink[];
+  userContinuations?: ContinuationLink[];
   acceptedContinuationObservedAt?: string;
   continuationObservedAt?: string;
   userContinuationObservedAt?: string;
@@ -113,7 +114,7 @@ export interface QueueItem {
   createdAt: string;
   updatedAt: string;
   kind?: string;
-  completion?: string;
+  completion?: string | null;
   evidence?: string;
   error?: string | null;
   blockKind?: string | null;
@@ -403,6 +404,8 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `project-route:${string}`]: RouteReceipt;
+  [key: `project-route-owner:${string}`]: `project-route:${string}`;
   [key: `ordered-update:${string}`]: { version: number; recorded: boolean; fingerprint: string };
   [key: `ordered-control:${string}`]: {
     version: number;
@@ -587,7 +590,7 @@ export interface Settings {
     evidence: string;
     runtimeAssessment?: number;
     workersBasis?: string;
-    completion?: string;
+    completion?: string | null;
     review?: { kind: string; needs: string } | null;
     source?: WorkSource | null;
     assessedAt?: string;

@@ -14,9 +14,6 @@ import type { T3 } from "../t3.ts";
 import type { Engine } from "../engine.ts";
 import type { ProjectRouter } from "../project-routing.ts";
 import type { WorkerStream } from "./worker-stream.ts";
-import type { CoordinatorCatalog } from "./catalog.ts";
-import type { JsonValue } from "../shared/json.ts";
-import type { NativeProviderSession } from "../shared/settings.ts";
 import { taskWakes } from "../autonomous-coordination.ts";
 import { taskRows } from "../task-lifecycle.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
@@ -45,7 +42,6 @@ import {
 import { finishQueuedWork } from "../queue.ts";
 
 import { prepareTaskReport } from "../task-reports.ts";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Store } from "../store.ts";
 const hash = (value: unknown) =>
   createHash("sha256")
@@ -317,14 +313,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return this.shipmentCleanup.reconcile(release.id);
     }
     if (name === "tot_route") {
-      assertOrderedContinuation(this.store, binding.sourceWorkId);
+      assertOrderedContinuation(this.store, binding.sourceWorkId ?? binding.workId);
       const result = await this.router.dispatch({ ...args, ...binding });
-      if (result.phase === "accepted")
-        bindOrderedContinuation(
-          this.store,
-          binding.sourceWorkId,
-          args.assignmentWorkId ?? binding.workId,
-        );
+      // dispatch returns only a confirmed native acceptance; uncertain sends throw.
+      bindOrderedContinuation(
+        this.store,
+        binding.sourceWorkId ?? binding.workId,
+        args.assignmentWorkId ?? binding.workId,
+      );
       return result;
     }
     if (name === "tot_route_receipt")

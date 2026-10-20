@@ -1,3 +1,5 @@
+import type { WorkRow } from "./shared/records.ts";
+import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { T3 } from "./t3.ts";
 const active = new Set([
   "saved",
@@ -13,7 +15,7 @@ const active = new Set([
 ]);
 export const workById = (store: Pick<Store, "all">, id: string) => store.all("work", "id=?", id)[0];
 
-export function retainUnassessedAssignment(store: Store, work) {
+export function retainUnassessedAssignment(store: Store, work: WorkRow) {
   const input = store.get(`provider-input:${work.id}`),
     source = store.get(`work-source:${work.id}`);
   if (
@@ -38,15 +40,20 @@ export function retainUnassessedAssignment(store: Store, work) {
 export function coordinatorSource(
   store: Store,
   t3: T3,
-  { workId, coordinatorRunId, sourceWorkId = workId },
+  { workId, coordinatorRunId, sourceWorkId = workId }: CoordinatorBinding,
 ) {
-  if (["tot-provider", "tot-t3"].includes(store.get(`work-source:${sourceWorkId}`)?.backend)) {
+  if (
+    ["tot-provider", "tot-t3"].includes(store.get(`work-source:${sourceWorkId}`)?.backend ?? "")
+  ) {
     if (!t3.roles?.provider) throw new Error("The Tot-provider source service is unavailable.");
     return t3.roles.provider.source({ workId, coordinatorRunId, sourceWorkId });
   }
   const target = workById(store, workId),
     source = workById(store, sourceWorkId);
   t3 = sourceClient(store, t3, source);
+  if (!target || !source?.thread_id)
+    throw new Error("The coordinator source is no longer available.");
+  const sourceThreadId = source.thread_id;
   const environmentId = t3.connection()?.environmentId;
   const assertCurrent = () => {
     const now = workById(store, sourceWorkId),
@@ -81,7 +88,7 @@ export function coordinatorSource(
   assertCurrent();
   const verify = async () => {
     const data = await t3.call("t3_thread_read", {
-      threadId: source.thread_id,
+      threadId: sourceThreadId,
       limit: 1,
       runLimit: 1,
       maxCharsPerItem: 1,
@@ -94,10 +101,17 @@ export function coordinatorSource(
       data.thread.activeRunId !== coordinatorRunId
     )
       throw new Error("The coordinator source is no longer the live run.");
-    let provenance = {
+    let provenance: {
+      workId: string;
+      environmentId?: string;
+      threadId: string;
+      runId: string;
+      messageId?: string;
+      itemId?: string;
+    } = {
       workId: sourceWorkId,
       environmentId,
-      threadId: source.thread_id,
+      threadId: sourceThreadId,
       runId: coordinatorRunId,
     };
     if (sourceWorkId !== workId) {
@@ -105,7 +119,7 @@ export function coordinatorSource(
         throw new Error("The current source has no accepted message identity.");
       const itemId = `turn-item:message:${encodeURIComponent(source.message_id)}`;
       const page = await t3.call("t3_thread_read", {
-        threadId: source.thread_id,
+        threadId: sourceThreadId,
         itemId,
         limit: 1,
         runLimit: 1,

@@ -277,3 +277,16 @@ test('managed workflow startup fits task context without dropping saved approval
   assert.deepEqual(orderedWork(f.store), saved);
   assert.equal(orderedWork(f.store).items[1].gate, 'check');
 });
+
+
+test('a successful route binds its accepted owner without a receipt phase on the native result', async t => {
+  const f = fixture(t);
+  f.update([task('next'), task('held', 'deferred')]);
+  f.session.activeInputId = 'user';
+  f.store.set('provider-input:user', { workId: 'user', phase: 'accepted' });
+  f.chat.router = { dispatch: async () => ({ threadId: 'accepted-owner', runId: 'accepted-run', status: 'running' }) };
+  const result = await f.chat.tool('chat', 'tot_route', { routeId: 'accepted-route-1234', projectId: 'tot', workspaceRoot: '/tot', intent: 'new', message: 'Complete next' });
+  assert.equal(result.threadId, 'accepted-owner');
+  assert.equal(orderedWork(f.store).items[0].workId, 'user');
+  assert.equal(orderedWork(f.store).items[1].gate, 'deferred');
+});

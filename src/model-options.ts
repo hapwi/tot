@@ -1,17 +1,16 @@
 import type { Model, ModelOptionValues } from "../web/src/lib/api.ts";
-import type { DiscoveryRecord } from "./shared/settings.ts";
 import { isRecord } from "./shared/json.ts";
 
-type AvailableModel = Model & { available?: boolean };
-type ModelCatalog = Omit<DiscoveryRecord, "providers"> & {
-  providers: (Omit<DiscoveryRecord["providers"][number], "models"> & {
-    enabled?: boolean;
-    models: AvailableModel[];
-  })[];
+type AvailableModel = Omit<Model, "options"> & {
+  options?: Model["options"] | null;
+  available?: boolean;
+};
+type ModelCatalog = {
+  providers: { providerInstanceId: string; enabled?: boolean; models: AvailableModel[] }[];
 };
 
 export function modelOptions(
-  model: Pick<Model, "options"> | null | undefined,
+  model: Pick<AvailableModel, "options"> | null | undefined,
   requested: unknown = {},
 ): ModelOptionValues {
   if (!isRecord(requested)) throw new Error("Model options must be an object.");
