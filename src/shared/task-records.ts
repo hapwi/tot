@@ -121,7 +121,7 @@ export interface CleanupOutcome {
   path?: string;
   head?: string;
   commonGitDir?: string;
-  files?: string[];
+  files?: { changedOrUntracked: number; ignored: number; ignoredGroups: Record<string, number> };
 }
 export interface CleanupOwner {
   workId: string;

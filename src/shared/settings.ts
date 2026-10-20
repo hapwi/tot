@@ -404,6 +404,9 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `message-final:${string}`]: { eventAt: string };
+  [key: `live-response:${string}`]: { text: string; createdAt: string };
+  [key: `provider-current-control:${string}`]: string;
   [key: `project-route:${string}`]: RouteReceipt;
   [key: `project-route-owner:${string}`]: `project-route:${string}`;
   [key: `ordered-update:${string}`]: { version: number; recorded: boolean; fingerprint: string };
@@ -536,8 +539,8 @@ export interface Settings {
   discovery: DiscoveryRecord;
   "discovery:managed": DiscoveryRecord;
   preferences: Partial<Preferences>;
-  selection: Selection;
-  "selection:managed": Selection;
+  selection: Selection & { projectId?: string; projectTitle?: string };
+  "selection:managed": Selection & { projectId?: string; projectTitle?: string };
   "chat-selection": Selection;
   "provider-selection": ProviderSelection;
   "provider-config": ProviderConfiguration;

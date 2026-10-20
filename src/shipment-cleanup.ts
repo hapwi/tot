@@ -1,122 +1,428 @@
-import type { T3 } from './t3.ts';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { localWorkerConnection } from './provider/host-source.ts';
-import type { Store } from './store.ts';
+import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type {
+  CleanupReceipt,
+  CleanupOutcome,
+  CleanupOwner,
+  CleanupCandidate,
+} from "./shared/task-records.ts";
+import { errorMessage } from "./shared/json.ts";
+import type { T3 } from "./t3.ts";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { realpath } from "node:fs/promises";
+import { resolve } from "node:path";
+import { localWorkerConnection } from "./provider/host-source.ts";
+import type { Store } from "./store.ts";
 
 const execute = promisify(execFile);
 const stamp = () => new Date().toISOString();
-const nextAction = 'Use a supported path-scoped managed lifecycle that reserves the checkout, verifies delivery, dependencies, files and non-use, and releases eligible idle shared bindings without deleting history. Revalidate this exact receipt before removal, then verify local and remote refs separately.';
+const nextAction =
+  "Use a supported path-scoped managed lifecycle that reserves the checkout, verifies delivery, dependencies, files and non-use, and releases eligible idle shared bindings without deleting history. Revalidate this exact receipt before removal, then verify local and remote refs separately.";
 
-export function cleanupReceipt(store: Store       , release) {
-  return store.get(`shipment-cleanup:${release.id}`) ?? { releaseId: release.id, required: true, status: 'pending', candidates: [], reason: 'Post-shipment cleanup inventory has not been reconciled.', nextAction: 'Reconcile this release with tot_cleanup. Delivery and thread settlement do not complete cleanup.' };
+export function cleanupReceipt(
+  store: Pick<Store, "get">,
+  release: Pick<ReleaseEvent, "id">,
+): CleanupReceipt {
+  return (
+    store.get(`shipment-cleanup:${release.id}`) ?? {
+      releaseId: release.id,
+      required: true,
+      status: "pending",
+      candidates: [],
+      reason: "Post-shipment cleanup inventory has not been reconciled.",
+      nextAction:
+        "Reconcile this release with tot_cleanup. Delivery and thread settlement do not complete cleanup.",
+    }
+  );
 }
 
-export async function inspectCleanupCandidate(root: string        , candidate) {
-  const git = async (...args: string[]          ) => (await execute('git', ['-C', root, ...args], { timeout: 15000, maxBuffer: 64 * 1024 * 1024 })).stdout;
-  const inventory = (await git('worktree', 'list', '--porcelain', '-z')).split('\0\0').filter(Boolean).map(record => Object.fromEntries(record.split('\0').filter(Boolean).map(field => { const space = field.indexOf(' '); return space < 0 ? [field, true] : [field.slice(0, space), field.slice(space + 1)]; })));
-  const entry = inventory.find(entry => resolve(entry.worktree) === resolve(candidate.path));
-  if (!entry) return { status: 'blocked', reason: 'The recorded path is absent from Git inventory. A missing path alone does not verify managed cleanup or release stale bindings.', nextAction };
-  if (entry.worktree === inventory[0]?.worktree || resolve(candidate.path) === resolve(root)) return { status: 'retained', reason: 'Primary project checkout is protected.', nextAction: 'Preserve the primary checkout and its default branch.' };
-  if (entry.locked || entry.prunable) return { status: 'retained', reason: 'Git reports a locked or prunable worktree.', nextAction: 'Resolve its exact owner or missing-path state without unlocking or pruning it for cleanup.' };
-  if (entry.branch !== candidate.branchRef || !/^[a-f0-9]{40}$/.test(entry.HEAD ?? '')) return { status: 'blocked', reason: 'Branch identity changed or the checkout has no verifiable full HEAD.', nextAction };
+export async function inspectCleanupCandidate(
+  root: string,
+  candidate: Pick<CleanupCandidate, "path" | "branchRef"> &
+    Partial<Pick<CleanupCandidate, "deliveredCommit">>,
+): Promise<CleanupOutcome> {
+  const git = async (...args: string[]) =>
+    (await execute("git", ["-C", root, ...args], { timeout: 15000, maxBuffer: 64 * 1024 * 1024 }))
+      .stdout;
+  const inventory = (await git("worktree", "list", "--porcelain", "-z"))
+    .split("\0\0")
+    .filter(Boolean)
+    .map((record) =>
+      Object.fromEntries<string | true>(
+        record
+          .split("\0")
+          .filter(Boolean)
+          .map((field) => {
+            const space = field.indexOf(" ");
+            return space < 0 ? [field, true] : [field.slice(0, space), field.slice(space + 1)];
+          }),
+      ),
+    );
+  const entry = inventory.find(
+    (entry) =>
+      typeof entry.worktree === "string" && resolve(entry.worktree) === resolve(candidate.path),
+  );
+  if (!entry || typeof entry.worktree !== "string")
+    return {
+      status: "blocked",
+      reason:
+        "The recorded path is absent from Git inventory. A missing path alone does not verify managed cleanup or release stale bindings.",
+      nextAction,
+    };
+  if (entry.worktree === inventory[0]?.worktree || resolve(candidate.path) === resolve(root))
+    return {
+      status: "retained",
+      reason: "Primary project checkout is protected.",
+      nextAction: "Preserve the primary checkout and its default branch.",
+    };
+  if (entry.locked || entry.prunable)
+    return {
+      status: "retained",
+      reason: "Git reports a locked or prunable worktree.",
+      nextAction:
+        "Resolve its exact owner or missing-path state without unlocking or pruning it for cleanup.",
+    };
+  if (
+    entry.branch !== candidate.branchRef ||
+    typeof entry.HEAD !== "string" ||
+    !/^[a-f0-9]{40}$/.test(entry.HEAD)
+  )
+    return {
+      status: "blocked",
+      reason: "Branch identity changed or the checkout has no verifiable full HEAD.",
+      nextAction,
+    };
   const path = await realpath(candidate.path);
-  if (path !== resolve(candidate.path)) return { status: 'retained', reason: 'Worktree path is not canonical.', nextAction: 'Resolve path ownership without following a replacement symlink.' };
-  const at = async (...args: string[]          ) => (await execute('git', ['-C', path, ...args], { timeout: 15000, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  if (path !== resolve(candidate.path))
+    return {
+      status: "retained",
+      reason: "Worktree path is not canonical.",
+      nextAction: "Resolve path ownership without following a replacement symlink.",
+    };
+  const at = async (...args: string[]) =>
+    (await execute("git", ["-C", path, ...args], { timeout: 15000, maxBuffer: 64 * 1024 * 1024 }))
+      .stdout;
   const [common, expectedCommon, status] = await Promise.all([
-    at('rev-parse', '--path-format=absolute', '--git-common-dir'), git('rev-parse', '--path-format=absolute', '--git-common-dir'),
-    at('status', '--porcelain', '-z', '--untracked-files=all', '--ignored', '--ignore-submodules=none'),
+    at("rev-parse", "--path-format=absolute", "--git-common-dir"),
+    git("rev-parse", "--path-format=absolute", "--git-common-dir"),
+    at(
+      "status",
+      "--porcelain",
+      "-z",
+      "--untracked-files=all",
+      "--ignored",
+      "--ignore-submodules=none",
+    ),
   ]);
-  if (await realpath(common.trim()) !== await realpath(expectedCommon.trim())) throw new Error('The cleanup candidate belongs to another repository.');
+  if ((await realpath(common.trim())) !== (await realpath(expectedCommon.trim())))
+    throw new Error("The cleanup candidate belongs to another repository.");
   if (candidate.deliveredCommit) {
-    try { await git('merge-base', '--is-ancestor', entry.HEAD, candidate.deliveredCommit); }
-    catch { return { status: 'retained', head: entry.HEAD, reason: 'This exact tip is not proven delivered by the recorded shipment commit.', nextAction: 'Verify delivery of the current tip before any cleanup.' }; }
+    try {
+      await git("merge-base", "--is-ancestor", entry.HEAD, candidate.deliveredCommit);
+    } catch {
+      return {
+        status: "retained",
+        head: entry.HEAD,
+        reason: "This exact tip is not proven delivered by the recorded shipment commit.",
+        nextAction: "Verify delivery of the current tip before any cleanup.",
+      };
+    }
   }
-  const rows = status.split('\0').filter(Boolean), ignored = rows.filter(row => row.startsWith('!! '));
-  const ignoredGroups = {};
-  for (const row of ignored) { const name = row.slice(3).split('/')[0]; ignoredGroups[name] = (ignoredGroups[name] ?? 0) + 1; }
+  const rows = status.split("\0").filter(Boolean),
+    ignored = rows.filter((row) => row.startsWith("!! "));
+  const ignoredGroups: Record<string, number> = {};
+  for (const row of ignored) {
+    const name = row.slice(3).split("/")[0];
+    ignoredGroups[name] = (ignoredGroups[name] ?? 0) + 1;
+  }
   // Names identify artifact candidates, not authority to discard their contents.
-  const files = { changedOrUntracked: rows.length - ignored.length, ignored: ignored.length, ignoredGroups };
-  return { path, head: entry.HEAD, commonGitDir: common.trim(), files, status: 'blocked', reason: 'The connected T3 API has no supported path-scoped managed removal and idle shared-binding release operation. Raw vcs.removeWorktree and server.runStorageCleanup cannot satisfy these gates.', nextAction };
+  const files = {
+    changedOrUntracked: rows.length - ignored.length,
+    ignored: ignored.length,
+    ignoredGroups,
+  };
+  return {
+    path,
+    head: entry.HEAD,
+    commonGitDir: common.trim(),
+    files,
+    status: "blocked",
+    reason:
+      "The connected T3 API has no supported path-scoped managed removal and idle shared-binding release operation. Raw vcs.removeWorktree and server.runStorageCleanup cannot satisfy these gates.",
+    nextAction,
+  };
 }
 
 // Audit and retain required work while the connected native lifecycle lacks scoped
 // removal. Never substitute a global sweep, raw VCS call or local filesystem delete.
 export class ShipmentCleanup {
-  store;
-  t3;
-  notify;
-  inspect;
-  inflight;
+  store: Store;
+  t3: T3;
+  notify: (topics?: string[]) => void;
+  inspect: typeof inspectCleanupCandidate;
+  inflight = new Map<string, Promise<CleanupReceipt>>();
 
-  constructor(store: Store       , t3: T3, notify = () => {}, { inspect = inspectCleanupCandidate } = {}) { this.store = store; this.t3 = t3; this.notify = notify; this.inspect = inspect; this.inflight = new Map(); }
-  register(releaseId: string        , scope) {
-    if (this.inflight.has(releaseId)) throw new Error('Wait for the current exact cleanup reconciliation before changing its scope.');
-    const release = this.store.get('release-events', []).find((release) => release.id === releaseId);
-    const environmentId = this.t3.connection()?.environmentId;
-    if (!release || this.store.get(`release-source:${releaseId}`)?.environmentId !== environmentId || !Array.isArray(scope) || scope.length > 20) throw new Error('Select bounded exact accepted implementation owners and a verified release in this environment.');
-    for (const owner of scope) if (!this.store.get(`workers:${owner.workId}`, []).some((worker) => worker.threadId === owner.threadId && worker.runId === owner.runId && worker.environmentId === environmentId && worker.projectId === release.projectId)) throw new Error('An implementation owner is not an exact accepted worker of this released project.');
-    const old = cleanupReceipt(this.store, release), merged = [...(old.scope ?? [])];
-    for (const owner of scope) if (!merged.some(previous => previous.workId === owner.workId && previous.threadId === owner.threadId && previous.runId === owner.runId)) merged.push({ workId: owner.workId, threadId: owner.threadId, runId: owner.runId });
-    if (merged.length > 20) throw new Error('Keep the cleanup receipt scoped to at most 20 exact accepted owners.');
-    this.store.set(`shipment-cleanup:${release.id}`, { ...old, scope: merged, status: 'pending', reason: 'Explicit implementation scope awaits fresh native inventory.', nextAction: 'Reconcile the exact registered owners.' });
+  constructor(
+    store: Store,
+    t3: T3,
+    notify: (topics?: string[]) => void = () => {},
+    { inspect = inspectCleanupCandidate } = {},
+  ) {
+    this.store = store;
+    this.t3 = t3;
+    this.notify = notify;
+    this.inspect = inspect;
+    this.inflight = new Map();
   }
-  async reconcile(releaseId: string|undefined                  ) {
+  register(releaseId: string, scope: CleanupOwner[]) {
+    if (this.inflight.has(releaseId))
+      throw new Error(
+        "Wait for the current exact cleanup reconciliation before changing its scope.",
+      );
+    const release = this.store
+      .get("release-events", [])
+      .find((release) => release.id === releaseId);
     const environmentId = this.t3.connection()?.environmentId;
-    const releases = this.store.get('release-events', []).filter((release) => (releaseId ? release.id === releaseId : this.store.get(`shipment-cleanup:${release.id}`)) && this.store.get(`release-source:${release.id}`)?.environmentId === environmentId);
+    if (
+      !release ||
+      this.store.get(`release-source:${releaseId}`)?.environmentId !== environmentId ||
+      !Array.isArray(scope) ||
+      scope.length > 20
+    )
+      throw new Error(
+        "Select bounded exact accepted implementation owners and a verified release in this environment.",
+      );
+    for (const owner of scope)
+      if (
+        !this.store
+          .get(`workers:${owner.workId}`, [])
+          .some(
+            (worker) =>
+              worker.threadId === owner.threadId &&
+              worker.runId === owner.runId &&
+              worker.environmentId === environmentId &&
+              worker.projectId === release.projectId,
+          )
+      )
+        throw new Error(
+          "An implementation owner is not an exact accepted worker of this released project.",
+        );
+    const old = cleanupReceipt(this.store, release),
+      merged = [...(old.scope ?? [])];
+    for (const owner of scope)
+      if (
+        !merged.some(
+          (previous) =>
+            previous.workId === owner.workId &&
+            previous.threadId === owner.threadId &&
+            previous.runId === owner.runId,
+        )
+      )
+        merged.push({ workId: owner.workId, threadId: owner.threadId, runId: owner.runId });
+    if (merged.length > 20)
+      throw new Error("Keep the cleanup receipt scoped to at most 20 exact accepted owners.");
+    this.store.set(`shipment-cleanup:${release.id}`, {
+      ...old,
+      scope: merged,
+      status: "pending",
+      reason: "Explicit implementation scope awaits fresh native inventory.",
+      nextAction: "Reconcile the exact registered owners.",
+    });
+  }
+  async reconcile(releaseId?: string) {
+    const environmentId = this.t3.connection()?.environmentId;
+    const releases = this.store
+      .get("release-events", [])
+      .filter(
+        (release) =>
+          (releaseId
+            ? release.id === releaseId
+            : this.store.get(`shipment-cleanup:${release.id}`)) &&
+          this.store.get(`release-source:${release.id}`)?.environmentId === environmentId,
+      );
     const results = [];
     for (const release of releases) {
       const old = cleanupReceipt(this.store, release);
-      if (!releaseId && Date.now() - Date.parse(old.checkedAt ?? '') < 300000) continue;
-      if (!this.inflight.has(release.id)) this.inflight.set(release.id, this.perform(release).finally(() => this.inflight.delete(release.id)));
+      if (!releaseId && Date.now() - Date.parse(old.checkedAt ?? "") < 300000) continue;
+      if (!this.inflight.has(release.id))
+        this.inflight.set(
+          release.id,
+          this.perform(release).finally(() => this.inflight.delete(release.id)),
+        );
       results.push(await this.inflight.get(release.id));
     }
     return results;
   }
-  async perform(release) {
-    const { store, t3 } = this, source = store.get(`release-source:${release.id}`), environmentId = t3.connection()?.environmentId;
-    const old = cleanupReceipt(store, release), candidates = structuredClone(old.candidates), retained = new Set();
-    const save = (patch) => {
-      const receipt = { ...old, required: true, ...patch, candidates, checkedAt: stamp() };
-      store.set(`shipment-cleanup:${release.id}`, receipt); this.notify(['releases', 'work']); return receipt;
+  async perform(release: ReleaseEvent) {
+    const { store, t3 } = this,
+      source = store.get(`release-source:${release.id}`),
+      environmentId = t3.connection()?.environmentId;
+    const old = cleanupReceipt(store, release),
+      candidates = structuredClone(old.candidates),
+      retained = new Set<string>();
+    const save = (patch: Partial<CleanupReceipt>) => {
+      const receipt: CleanupReceipt = {
+        ...old,
+        required: true,
+        ...patch,
+        candidates,
+        checkedAt: stamp(),
+      };
+      store.set(`shipment-cleanup:${release.id}`, receipt);
+      this.notify(["releases", "work"]);
+      return receipt;
     };
-    if (release.status !== 'shipped' || source?.verification !== 'github_default_branch_and_package_version' || source.environmentId !== environmentId) return save({ status: 'blocked', reason: 'Exact shipment verification or environment ownership is unavailable.', nextAction: 'Restore the original verified connection and delivery receipt.' });
-    const project = store.get('discovery')?.projects.find((project) => project.id === release.projectId);
-    if (!project) return save({ status: 'blocked', reason: 'The authorized project is unavailable.', nextAction: 'Restore authorized project discovery.' });
+    if (
+      release.status !== "shipped" ||
+      source?.verification !== "github_default_branch_and_package_version" ||
+      source.environmentId !== environmentId
+    )
+      return save({
+        status: "blocked",
+        reason: "Exact shipment verification or environment ownership is unavailable.",
+        nextAction: "Restore the original verified connection and delivery receipt.",
+      });
+    const project = store
+      .get("discovery")
+      ?.projects.find((project) => project.id === release.projectId);
+    if (!project?.workspaceRoot)
+      return save({
+        status: "blocked",
+        reason: "The authorized project is unavailable.",
+        nextAction: "Restore authorized project discovery.",
+      });
     try {
-      const workers = store.get(`workers:${release.workId}`, []).filter((worker) => worker.projectId === release.projectId && worker.environmentId === environmentId).map((worker) => ({ ...worker, workId: release.workId }));
+      const workers = store
+        .get(`workers:${release.workId}`, [])
+        .filter(
+          (worker) =>
+            worker.projectId === release.projectId && worker.environmentId === environmentId,
+        )
+        .map((worker) => ({ ...worker, workId: release.workId }));
       for (const owner of old.scope ?? []) {
-        const worker = store.get(`workers:${owner.workId}`, []).find((worker) => worker.threadId === owner.threadId && worker.runId === owner.runId && worker.projectId === release.projectId && worker.environmentId === environmentId);
-        if (!worker) throw new Error('A registered implementation owner no longer matches its accepted reference.');
+        const worker = store
+          .get(`workers:${owner.workId}`, [])
+          .find(
+            (worker) =>
+              worker.threadId === owner.threadId &&
+              worker.runId === owner.runId &&
+              worker.projectId === release.projectId &&
+              worker.environmentId === environmentId,
+          );
+        if (!worker)
+          throw new Error(
+            "A registered implementation owner no longer matches its accepted reference.",
+          );
         workers.push({ ...worker, workId: owner.workId });
       }
-      if (!workers.length) throw new Error('No exact accepted workers are available for cleanup inventory.');
+      if (!workers.length)
+        throw new Error("No exact accepted workers are available for cleanup inventory.");
       for (const worker of workers) {
-        const page = await t3.call('t3_thread_read', { threadId: worker.threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
-        if (page.thread.threadId !== worker.threadId || page.thread.projectId !== release.projectId) throw new Error('Native cleanup inventory returned a different thread or project.');
+        const page = await t3.call("t3_thread_read", {
+          threadId: worker.threadId,
+          limit: 1,
+          runLimit: 50,
+          maxCharsPerItem: 1,
+        });
+        if (page.thread.threadId !== worker.threadId || page.thread.projectId !== release.projectId)
+          throw new Error("Native cleanup inventory returned a different thread or project.");
+        if (!worker.runId) throw new Error("The accepted worker has no verified run.");
         const thread = page.thread;
-        if (thread.worktreePath === undefined) throw new Error('Native thread inspection omitted the worktree binding.');
+        if (thread.worktreePath === undefined)
+          throw new Error("Native thread inspection omitted the worktree binding.");
         if (!thread.worktreePath) continue;
-        const branchRef = thread.branch?.startsWith('refs/heads/') ? thread.branch : thread.branch && `refs/heads/${thread.branch}`;
-        if (!branchRef) throw new Error('Native worktree binding has no exact branch ref.');
-        let candidate = candidates.find((candidate) => candidate.path === thread.worktreePath && candidate.branchRef === branchRef);
-        if (!candidate) { candidate = { path: thread.worktreePath, branchRef, deliveredCommit: release.commit, owners: [], worktree: { status: 'pending' }, localBranch: { status: 'retained', reason: 'Retain refs until supported worktree removal is verified.' }, remoteBranch: { status: 'blocked', reason: 'Remote ref deletion requires separate exact merged-head and dependency verification.' } }; candidates.push(candidate); }
-        if (!candidate.owners.some((owner) => owner.threadId === worker.threadId && owner.runId === worker.runId)) candidate.owners.push({ workId: worker.workId, threadId: worker.threadId, runId: worker.runId, ...(worker.taskId ? { taskId: worker.taskId } : {}) });
-        if (thread.activeRunId || thread.pendingRequestCount || thread.latestRunId !== worker.runId || !page.recentRuns?.some((run) => run.runId === worker.runId && run.status === 'completed')) {
-          retained.add(candidate.path); candidate.worktree = { status: 'retained', reason: 'The exact accepted owner has active, pending, newer or unfinished work.', nextAction: 'Wait for its existing owner to finish. Do not interrupt, archive or detach it for cleanup.' }; continue;
+        const branchRef = thread.branch?.startsWith("refs/heads/")
+          ? thread.branch
+          : thread.branch && `refs/heads/${thread.branch}`;
+        if (!branchRef) throw new Error("Native worktree binding has no exact branch ref.");
+        let candidate = candidates.find(
+          (candidate) =>
+            candidate.path === thread.worktreePath && candidate.branchRef === branchRef,
+        );
+        if (!candidate) {
+          candidate = {
+            path: thread.worktreePath,
+            branchRef,
+            deliveredCommit: release.commit,
+            owners: [],
+            worktree: { status: "pending" },
+            localBranch: {
+              status: "retained",
+              reason: "Retain refs until supported worktree removal is verified.",
+            },
+            remoteBranch: {
+              status: "blocked",
+              reason:
+                "Remote ref deletion requires separate exact merged-head and dependency verification.",
+            },
+          };
+          candidates.push(candidate);
+        }
+        if (
+          !candidate.owners.some(
+            (owner) => owner.threadId === worker.threadId && owner.runId === worker.runId,
+          )
+        )
+          candidate.owners.push({
+            workId: worker.workId,
+            threadId: worker.threadId,
+            runId: worker.runId,
+            ...(worker.taskId ? { taskId: worker.taskId } : {}),
+          });
+        if (
+          thread.activeRunId ||
+          thread.pendingRequestCount ||
+          thread.latestRunId !== worker.runId ||
+          !page.recentRuns?.some((run) => run.runId === worker.runId && run.status === "completed")
+        ) {
+          retained.add(candidate.path);
+          candidate.worktree = {
+            status: "retained",
+            reason: "The exact accepted owner has active, pending, newer or unfinished work.",
+            nextAction:
+              "Wait for its existing owner to finish. Do not interrupt, archive or detach it for cleanup.",
+          };
+          continue;
         }
         if (retained.has(candidate.path)) continue;
-        if (!localWorkerConnection(t3.connection())) { candidate.worktree = { status: 'blocked', reason: 'This T3 checkout is remote and cannot be inspected from the Tot host.', nextAction }; continue; }
+        if (!localWorkerConnection(t3.connection())) {
+          candidate.worktree = {
+            status: "blocked",
+            reason: "This T3 checkout is remote and cannot be inspected from the Tot host.",
+            nextAction,
+          };
+          continue;
+        }
         const observed = await this.inspect(project.workspaceRoot, candidate);
-        if (candidate.observedHead && observed.head && candidate.observedHead !== observed.head) candidate.worktree = { status: 'retained', reason: 'The candidate gained or changed commits after its cleanup receipt was recorded.', nextAction: 'Obtain fresh delivery and ownership proof for the changed tip.' };
-        else { candidate.observedHead ??= observed.head; candidate.worktree = observed; }
+        if (candidate.observedHead && observed.head && candidate.observedHead !== observed.head)
+          candidate.worktree = {
+            status: "retained",
+            reason:
+              "The candidate gained or changed commits after its cleanup receipt was recorded.",
+            nextAction: "Obtain fresh delivery and ownership proof for the changed tip.",
+          };
+        else {
+          candidate.observedHead ??= observed.head;
+          candidate.worktree = observed;
+        }
       }
-      if (t3.connection()?.environmentId !== environmentId) throw new Error('The worker environment changed during cleanup inspection.');
-      return save({ status: 'blocked', reason: 'Cleanup remains required. Native T3 lacks a scoped managed lifecycle to reserve paths and resolve independent idle owners. Delivery and settlement are recorded separately.', nextAction, inventoryComplete: true });
+      if (t3.connection()?.environmentId !== environmentId)
+        throw new Error("The worker environment changed during cleanup inspection.");
+      return save({
+        status: "blocked",
+        reason:
+          "Cleanup remains required. Native T3 lacks a scoped managed lifecycle to reserve paths and resolve independent idle owners. Delivery and settlement are recorded separately.",
+        nextAction,
+        inventoryComplete: true,
+      });
     } catch (error) {
-      return save({ status: 'blocked', reason: error.message, nextAction: 'Restore the exact native inspection capability and reconcile this release. Do not delete from a partial inventory.', inventoryComplete: false });
+      return save({
+        status: "blocked",
+        reason: errorMessage(error),
+        nextAction:
+          "Restore the exact native inspection capability and reconcile this release. Do not delete from a partial inventory.",
+        inventoryComplete: false,
+      });
     }
   }
 }

@@ -6,10 +6,13 @@ export function validBotName(value: unknown): value is string {
     value === value.trim() &&
     value.length >= 1 &&
     value.length <= 32 &&
-    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value)
+    !Array.from(value).some((char) => {
+      const code = char.codePointAt(0)!;
+      return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+    })
   );
 }
-export function botName(store: Store) {
+export function botName(store: Pick<Store, "get">) {
   const name = store.get("preferences")?.nickname;
   return validBotName(name) ? name : "Tot";
 }

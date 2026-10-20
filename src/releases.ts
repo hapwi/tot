@@ -1,62 +1,209 @@
-import type { T3 } from './t3.ts';
-import { verifyFocusedReadiness } from './autonomous-coordination.ts';
-import { workerEnvironment } from './connections.ts';
-import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { localWorkerConnection } from './provider/host-source.ts';
-import { cleanupReceipt } from './shipment-cleanup.ts';
-import type { Store } from './store.ts';
-import type { JsonValue } from './shared/json.ts';
+import type { T3 } from "./t3.ts";
+import { verifyFocusedReadiness } from "./autonomous-coordination.ts";
+import { workerEnvironment } from "./connections.ts";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { localWorkerConnection } from "./provider/host-source.ts";
+import { cleanupReceipt } from "./shipment-cleanup.ts";
+import type { Store } from "./store.ts";
+import { isRecord } from "./shared/json.ts";
+import type { TotToolArguments } from "./shared/tool-contracts.ts";
+import type { Project } from "../web/src/lib/api.ts";
 const execute = promisify(execFile);
-const shortText = (value: string        , limit: number        ) => typeof value === 'string' && value.trim() && value.length <= limit;
+const shortText = (value: string, limit: number) =>
+  typeof value === "string" && value.trim() && value.length <= limit;
 
-export async function recordRelease(store: Store       , t3: T3, input, { readRepository = async (project: { workspaceRoot: string; })                             => {
-  if (!localWorkerConnection(t3.connection())) throw new Error('Repository verification requires a local Tot-host checkout. Remote T3 filesystem paths cannot be read here.');
-  return (await execute('git', ['-C', project.workspaceRoot, 'remote', 'get-url', 'origin'], { timeout: 5000 })).stdout.trim();
-}, readGithub = async (path: string)         => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
-  const work = store.all('work', 'id=?', input.workId)[0], environmentId = t3.connection()?.environmentId;
-  if (!work || !environmentId || workerEnvironment(store, work.id) !== environmentId || store.get(`stop:${work.id}`)) throw new Error('The release assignment is unavailable or belongs to another environment.');
+export async function recordRelease(
+  store: Store,
+  t3: T3,
+  input: TotToolArguments["tot_record_shipment"],
+  {
+    readRepository = async (project: Project) => {
+      if (!project.workspaceRoot)
+        throw new Error("The authorized project has no local checkout root.");
+      if (!localWorkerConnection(t3.connection()))
+        throw new Error(
+          "Repository verification requires a local Tot-host checkout. Remote T3 filesystem paths cannot be read here.",
+        );
+      return (
+        await execute("git", ["-C", project.workspaceRoot, "remote", "get-url", "origin"], {
+          timeout: 5000,
+        })
+      ).stdout.trim();
+    },
+    readGithub = async (path: string): Promise<unknown> =>
+      JSON.parse(
+        (await execute("gh", ["api", path], { timeout: 15000, maxBuffer: 1000000 })).stdout,
+      ),
+  }: {
+    readRepository?: (project: Project) => Promise<string>;
+    readGithub?: (path: string) => Promise<unknown>;
+  } = {},
+) {
+  const work = store.all("work", "id=?", input.workId)[0],
+    environmentId = t3.connection()?.environmentId;
+  if (
+    !work ||
+    !environmentId ||
+    workerEnvironment(store, work.id) !== environmentId ||
+    store.get(`stop:${work.id}`)
+  )
+    throw new Error("The release assignment is unavailable or belongs to another environment.");
   const readiness = await verifyFocusedReadiness(store, t3, work.id);
-  const worker = store.get(`workers:${work.id}`, []).find((worker) => worker.threadId === input.threadId && worker.runId === input.runId && worker.projectId === input.projectId);
-  const project = store.get('discovery')?.projects.find((project) => project.id === input.projectId);
-  if (!worker || !project || (worker.environmentId && worker.environmentId !== environmentId)) throw new Error('This release has no tracked worker in the authorized project.');
-  if (!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(input.repository ?? '') || !/^[a-f0-9]{40}$/.test(input.commit ?? '') || !/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,79}$/.test(input.version ?? '')) throw new Error('Provide an exact repository, commit and version.');
-  if (!shortText(input.summary, 500) || ![input.changes, input.checks].every(list => Array.isArray(list) && list.length > 0 && list.length <= 12 && list.every(value => shortText(value, 300)))) throw new Error('Provide concise release changes and actual check summaries.');
-  const data = await t3.call('t3_thread_read', { threadId: worker.threadId, itemId: input.itemId, runLimit: 50, maxCharsPerItem: 12000 });
+  const worker = store
+    .get(`workers:${work.id}`, [])
+    .find(
+      (worker) =>
+        worker.threadId === input.threadId &&
+        worker.runId === input.runId &&
+        worker.projectId === input.projectId,
+    );
+  const project = store
+    .get("discovery")
+    ?.projects.find((project) => project.id === input.projectId);
+  if (!worker || !project || (worker.environmentId && worker.environmentId !== environmentId))
+    throw new Error("This release has no tracked worker in the authorized project.");
+  if (
+    !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(input.repository ?? "") ||
+    !/^[a-f0-9]{40}$/.test(input.commit ?? "") ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,79}$/.test(input.version ?? "")
+  )
+    throw new Error("Provide an exact repository, commit and version.");
+  if (
+    !shortText(input.summary, 500) ||
+    ![input.changes, input.checks].every(
+      (list) =>
+        Array.isArray(list) &&
+        list.length > 0 &&
+        list.length <= 12 &&
+        list.every((value) => shortText(value, 300)),
+    )
+  )
+    throw new Error("Provide concise release changes and actual check summaries.");
+  const data = await t3.call("t3_thread_read", {
+    threadId: worker.threadId,
+    itemId: input.itemId,
+    runLimit: 50,
+    maxCharsPerItem: 12000,
+  });
   const run = data.recentRuns?.find((run) => run.runId === worker.runId);
-  const item = data.items.find((item) => item.itemId === input.itemId && item.runId === worker.runId);
-  if (data.thread.projectId !== project.id || run?.status !== 'completed' || !run.completedAt || !item || item.createdBy !== 'agent' || !['message', 'assistant_message'].includes(item.type) || item.nextTextOffset != null || item.textTruncated || !item.text?.trim()) throw new Error('Read a complete terminal release receipt from the exact tracked worker run first.');
+  const item = data.items.find(
+    (item) => item.itemId === input.itemId && item.runId === worker.runId,
+  );
+  if (
+    data.thread.projectId !== project.id ||
+    run?.status !== "completed" ||
+    !run.completedAt ||
+    !item ||
+    item.createdBy !== "agent" ||
+    !["message", "assistant_message"].includes(item.type) ||
+    item.nextTextOffset != null ||
+    item.textTruncated ||
+    !item.text?.trim()
+  )
+    throw new Error(
+      "Read a complete terminal release receipt from the exact tracked worker run first.",
+    );
   const repository = input.repository.toLowerCase();
   const remote = await readRepository(project);
-  const boundRepository = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(remote)?.[1]?.toLowerCase();
-  if (boundRepository !== repository) throw new Error('The release repository does not match the authorized project remote.');
-  const repo = await readGithub(`repos/${repository}`);
-  if (repo.full_name?.toLowerCase() !== repository || !repo.default_branch) throw new Error('GitHub returned a different repository.');
-  const comparison = await readGithub(`repos/${repository}/compare/${input.commit}...${encodeURIComponent(repo.default_branch)}`);
-  if (!['identical', 'ahead'].includes(comparison.status) || comparison.merge_base_commit?.sha !== input.commit) throw new Error('The commit is not shipped on the repository default branch.');
-  const manifest = await readGithub(`repos/${repository}/contents/package.json?ref=${input.commit}`);
+  const boundRepository = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/
+    .exec(remote)?.[1]
+    ?.toLowerCase();
+  if (boundRepository !== repository)
+    throw new Error("The release repository does not match the authorized project remote.");
+  const githubObject = async (path: string) => {
+    const value = await readGithub(path);
+    if (!isRecord(value)) throw new Error("GitHub returned invalid release verification data.");
+    return value;
+  };
+  const repo = await githubObject(`repos/${repository}`);
+  if (
+    typeof repo.full_name !== "string" ||
+    repo.full_name.toLowerCase() !== repository ||
+    typeof repo.default_branch !== "string" ||
+    !repo.default_branch
+  )
+    throw new Error("GitHub returned a different repository.");
+  const comparison = await githubObject(
+    `repos/${repository}/compare/${input.commit}...${encodeURIComponent(repo.default_branch)}`,
+  );
+  if (
+    !["identical", "ahead"].includes(String(comparison.status)) ||
+    !isRecord(comparison.merge_base_commit) ||
+    comparison.merge_base_commit.sha !== input.commit
+  )
+    throw new Error("The commit is not shipped on the repository default branch.");
+  const manifest = await githubObject(
+    `repos/${repository}/contents/package.json?ref=${input.commit}`,
+  );
   let version;
-  try { version = JSON.parse(Buffer.from(manifest.content, 'base64').toString()).version; } catch {}
-  if (version !== input.version) throw new Error('The shipped package version does not match the receipt.');
-  const id = `release:${createHash('sha256').update(JSON.stringify([environmentId, project.id, repository, input.commit, input.version])).digest('hex').slice(0, 32)}`;
-  const event = { id, workId: work.id, projectId: project.id, projectTitle: project.title, version: input.version, status: 'shipped', shippedAt: run.completedAt,
-    summary: input.summary.trim(), changes: input.changes.map((value: string)         => value.trim()), checks: input.checks.map((value: string)         => value.trim()), repositoryUrl: `https://github.com/${repo.full_name}`, commit: input.commit, commitUrl: `https://github.com/${repo.full_name}/commit/${input.commit}` };
-  if (readiness !== await verifyFocusedReadiness(store, t3, work.id)) throw new Error('The focused contribution owners changed during release verification.');
+  try {
+    if (typeof manifest.content !== "string") throw new Error("Missing package manifest content.");
+    const value: unknown = JSON.parse(Buffer.from(manifest.content, "base64").toString());
+    version = isRecord(value) ? value.version : undefined;
+  } catch {}
+  if (version !== input.version)
+    throw new Error("The shipped package version does not match the receipt.");
+  const id = `release:${createHash("sha256")
+    .update(JSON.stringify([environmentId, project.id, repository, input.commit, input.version]))
+    .digest("hex")
+    .slice(0, 32)}`;
+  const event = {
+    id,
+    workId: work.id,
+    projectId: project.id,
+    projectTitle: project.title,
+    version: input.version,
+    status: "shipped",
+    shippedAt: run.completedAt,
+    summary: input.summary.trim(),
+    changes: input.changes.map((value: string) => value.trim()),
+    checks: input.checks.map((value: string) => value.trim()),
+    repositoryUrl: `https://github.com/${repo.full_name}`,
+    commit: input.commit,
+    commitUrl: `https://github.com/${repo.full_name}/commit/${input.commit}`,
+  };
+  if (readiness !== (await verifyFocusedReadiness(store, t3, work.id)))
+    throw new Error("The focused contribution owners changed during release verification.");
   store.transaction(() => {
-    if (store.get(`stop:${work.id}`) || workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('The assignment stopped or changed environment during verification.');
-    const events = store.get('release-events', []);
-    if (!events.some((previous: { id: string; })                  => previous.id === id)) store.set('release-events', [...events, event]);
-    if (!store.get(`release-source:${id}`)) store.set(`release-source:${id}`, { environmentId, threadId: worker.threadId, runId: worker.runId, itemId: item.itemId, verifiedAt: new Date().toISOString(), verification: 'github_default_branch_and_package_version' });
-    if (!store.get(`shipment-cleanup:${id}`)) store.set(`shipment-cleanup:${id}`, cleanupReceipt(store, event));
+    if (
+      store.get(`stop:${work.id}`) ||
+      workerEnvironment(store, work.id) !== t3.connection()?.environmentId
+    )
+      throw new Error("The assignment stopped or changed environment during verification.");
+    const events = store.get("release-events", []);
+    if (!events.some((previous: { id: string }) => previous.id === id))
+      store.set("release-events", [...events, event]);
+    if (!store.get(`release-source:${id}`))
+      store.set(`release-source:${id}`, {
+        environmentId,
+        threadId: worker.threadId,
+        runId: worker.runId,
+        itemId: item.itemId,
+        verifiedAt: new Date().toISOString(),
+        verification: "github_default_branch_and_package_version",
+      });
+    if (!store.get(`shipment-cleanup:${id}`))
+      store.set(`shipment-cleanup:${id}`, cleanupReceipt(store, event));
   });
-  return store.get('release-events').find((event: { id: string; })                  => event.id === id);
+  return store.get("release-events", []).find((event: { id: string }) => event.id === id);
 }
 
-export function releaseEvents(store: Store       , environmentId: string        ) {
-  const projects = new Set(store.get('discovery')?.projects.map((project) => project.id));
-  return store.get('release-events', []).flatMap((event) => {
+export function releaseEvents(store: Pick<Store, "get">, environmentId: string | undefined) {
+  const projects = new Set(store.get("discovery")?.projects.map((project) => project.id));
+  return store.get("release-events", []).flatMap((event) => {
     const source = store.get(`release-source:${event.id}`);
-    return source?.environmentId === environmentId && projects.has(event.projectId) ? [{ ...event, verifiedAt: source.verifiedAt, verification: source.verification, settlement: store.get(`shipment-settlement:${event.id}`), cleanup: cleanupReceipt(store, event) }] : [];
+    return source && source.environmentId === environmentId && projects.has(event.projectId)
+      ? [
+          {
+            ...event,
+            verifiedAt: source.verifiedAt,
+            verification: source.verification,
+            settlement: store.get(`shipment-settlement:${event.id}`),
+            cleanup: cleanupReceipt(store, event),
+          },
+        ]
+      : [];
   });
 }
