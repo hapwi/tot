@@ -847,7 +847,7 @@
        : paintedExpandedAttemptIds;
  
 +  if (import.meta.env.VITE_TOT_CHAT === "1") for (const entry of timelineEntries) {
-+    if (entry.kind === "message" && entry.message.runId) rememberTotTask(entry.message.runId, entry.message.text);
++    if (entry.kind === "message" && entry.message.runId) rememberTotTask(entry.message.runId, entry.message.text, entry.message.role === "assistant");
 +  }
    const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
      timelineEntries,

@@ -41,10 +41,10 @@ export type TotTaskLive = {
   working: boolean;
   label: string;
   runs: string[];
-  latestRun: string | null;
 };
 const liveTasks = new Map<string, TotTaskLive>();
 const liveRuns = new Map<string, string>();
+const shownRuns = new Set<string>();
 const runOrdinal = (runId: string) => Number(/:ordinal:(\d+)$/.exec(runId)?.[1] ?? -1);
 /** The shell's current tasks, each with the chat runs whose replies are about it. */
 export function setTotTaskContext(tasks: TotTaskLive[]) {
@@ -54,23 +54,30 @@ export function setTotTaskContext(tasks: TotTaskLive[]) {
     const reference = parseTaskReference(value.reference);
     if (!reference || !Array.isArray(value.runs)) continue;
     const task = { ...value, reference, runs: value.runs.filter((run) => typeof run === "string") };
-    const latestRun = task.runs.reduce<string | null>(
-      (latest, run) => (!latest || runOrdinal(run) > runOrdinal(latest) ? run : latest),
-      null,
-    );
-    liveTasks.set(task.reference.taskId, { ...task, latestRun });
-    for (const run of task.runs) liveRuns.set(run, task.reference.taskId);
+    liveTasks.set(reference.taskId, task);
+    for (const run of task.runs) liveRuns.set(run, reference.taskId);
   }
   taskChanged();
 }
-/** What a message is about, with live status only on the task's latest reply. */
+/** What a message is about. Live status marks only the task's latest run that has a visible message. */
 export function liveTotTask(text: string, runId?: string | null) {
   const reference = messageTotTask(text, runId);
   const live = liveTasks.get(reference?.taskId ?? (runId ? (liveRuns.get(runId) ?? "") : ""));
   const task = reference ?? live?.reference ?? null;
-  return task ? { reference: task, live: live && live.latestRun === runId ? live : null } : null;
+  const latest = live?.runs
+    .filter((run) => shownRuns.has(run))
+    .reduce<string | null>(
+      (best, run) => (!best || runOrdinal(run) > runOrdinal(best) ? run : best),
+      null,
+    );
+  return task ? { reference: task, live: live && latest === runId ? live : null } : null;
 }
-export function rememberTotTask(runId: string, text: string) {
+export function rememberTotTask(runId: string, text: string, assistant = false) {
+  if (assistant && text.trim() && !shownRuns.has(runId)) {
+    shownRuns.add(runId);
+    if (shownRuns.size > 2000) shownRuns.delete(shownRuns.values().next().value!);
+    queueMicrotask(taskChanged);
+  }
   const { reference } = taskMessage(text);
   if (reference) {
     taskRuns.set(runId, reference);
