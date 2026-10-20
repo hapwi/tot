@@ -27,6 +27,7 @@ test('Tot Chat gateway distinguishes MCP credentials from runtime sessions', asy
     const gateway = Object.create(T3ChatCoordinator.prototype);
     Object.assign(gateway, {
       active: () => true, session: () => session,
+      store: { get: (key: string) => key === 'chat-current-session' ? session.id : null },
       rpc: { runtime: () => ({ secretFile }), request: async () => ({
         runs: [{ id: 'run', status, providerThreadId: 'provider-thread' }],
         providerThreads: [{ id: 'provider-thread', providerSessionId: claims.runtimeProviderSessionId }],
@@ -38,7 +39,7 @@ test('Tot Chat gateway distinguishes MCP credentials from runtime sessions', asy
     await gateway.handleMcp({ method: 'POST', headers: { authorization: `Bearer ${encoded}.${signature}` } }, {
       writeHead: (status) => { httpStatus = status; }, end: (body: string)         => { response = JSON.parse(body); },
     }, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'tot_context', arguments: { kind: 'projects' } } });
-    assert.equal(calls, accepted ? 1 : 0);
+    assert.equal(calls, accepted ? 1 : 0, JSON.stringify(response));
     if (toolError) { assert.equal(response.result.isError, true); assert.equal(response.result.content[0].text, toolError.replace('Bearer private-credential', '[redacted]')); }
     else if (accepted) { assert.equal(httpStatus, 200); assert.deepEqual(JSON.parse(response.result.content[0].text), { projects: [] }); }
     else assert.ok(httpStatus === 403 || response.result.isError);

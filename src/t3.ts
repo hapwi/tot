@@ -96,7 +96,7 @@ export class T3 {
   readonly discoveryKey: "discovery" | "discovery:managed";
   readonly pendingAuthKey: "pendingAuth" | "pendingAuth:managed";
   readonly selectionKey: "selection" | "selection:managed";
-  readonly store: Store;
+  readonly store: Pick<Store, "get" | "set">;
   readonly fetch: typeof fetch;
   serial: number;
   initializing: Promise<McpResult> | null;
@@ -106,7 +106,7 @@ export class T3 {
   verifiedAt: number;
   reads: Map<string, Promise<unknown>>;
   roles?: Connections;
-  constructor(store: Store, { fetchImpl = fetch, role = "worker" } = {}) {
+  constructor(store: Pick<Store, "get" | "set">, { fetchImpl = fetch, role = "worker" } = {}) {
     if (!["worker", "managed"].includes(role)) throw new Error("Unknown T3 connection role.");
     this.role = role;
     this.connectionKey = role === "worker" ? "connection" : "connection:managed";

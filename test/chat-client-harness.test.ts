@@ -34,6 +34,7 @@ test('Tot browser tools use the native session, retain live-source checks and re
   assert.equal(sent, 1);
   const isolated = new NativeMcp({ rpc: { runtime: () => ({ environmentId: 'native' }) } });
   assert.throws(() => isolated.client({ environmentId: 'regular', nativeAuthorizationHeader: 'Bearer secret' }), /unavailable/);
+  assert.throws(() => isolated.client({ environmentId: 'native', nativeAuthorizationHeader: `Bearer ${'x'.repeat(32)}` }), /unavailable/);
 });
 
 test('native input connects to its originating authorized client without dispatching; older and wrong-thread inputs are rejected', () => {
