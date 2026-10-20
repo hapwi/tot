@@ -2,6 +2,8 @@
 
 ## Unreleased (0.4.0-alpha.8)
 
+- Let assessed finished tasks leave the list after two minutes even when an older worker notification still needs delivery reconciliation.
+
 - Reconnect the Linux desktop after a service restart without reloading a healthy conversation page or disturbing its draft and scroll.
 
 - Keep older fingerprinted shell assets available through updates so open windows can load their existing code without a forced reload.

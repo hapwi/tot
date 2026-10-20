@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { workSummary } from "../src/work-summary.ts";
+import { taskVisible } from "../web/src/lib/task-presentation.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
 function fixture(t: test.TestContext) {
@@ -75,6 +76,29 @@ const task = (store: Store, id: string) => {
   assert.ok(item, `Expected task ${id}`);
   return item;
 };
+
+test("a stale delivery retry cannot keep assessed finished work in the task list", (t) => {
+  const { store } = fixture(t);
+  store.set("worker-wake:late-login", {
+    key: "late-login",
+    workId: "login",
+    phase: "retry-blocked",
+    environmentId: "regular",
+    threadId: "login-thread",
+    runId: "r2",
+    error: "The worker notification no longer matches its accepted source.",
+  });
+  assert.equal(task(store, "login").state, "blocked");
+  const finishedAt = "2026-10-20T04:59:00Z";
+  store.set("provider-outcome:login", { status: "completed", assessedAt: finishedAt });
+  const finished = task(store, "login");
+  assert.deepEqual(
+    [finished.state, finished.blocked, finished.reason, finished.finishedAt],
+    ["done", false, null, finishedAt],
+  );
+  assert.equal(taskVisible(finished, Date.parse(finishedAt) + 119_999), true);
+  assert.equal(taskVisible(finished, Date.parse(finishedAt) + 120_001), false);
+});
 
 test("the summary lists requested T3 work once per request with readable states", (t) => {
   const { store } = fixture(t);

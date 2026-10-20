@@ -432,10 +432,12 @@ export function workSummary(
       currentRows.find((row) => row.outcome?.status === "blocked")?.outcome?.evidence ??
       null;
     const stalledWake = stalledWakes.find((wake) => wake.workId && workIds.has(wake.workId));
-    const wakeBlocker =
-      (stalledWake
-        ? brief(humanText(stalledWake.error ?? ""), 140) || "Result delivery needs reconciliation."
-        : null) ?? wakes.find((wake) => wake.blockedReason)?.blockedReason;
+    const wakeBlocker = FINISHED.has(state)
+      ? null
+      : ((stalledWake
+          ? brief(humanText(stalledWake.error ?? ""), 140) ||
+            "Result delivery needs reconciliation."
+          : null) ?? wakes.find((wake) => wake.blockedReason)?.blockedReason);
     if (wakeBlocker && !isWorking && !FINISHED.has(state) && state !== "held") {
       state = "blocked";
       label = "Delivery blocked";
