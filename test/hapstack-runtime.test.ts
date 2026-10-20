@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
+import { isRecord } from "../src/shared/json.ts";
+import { nativeRun, nativeMessage } from "./fixtures/native-projection.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { Store } from "../src/store.ts";
 import { HapstackUpdates, HAPSTACK_REPOSITORY } from "../src/hapstack-updates.ts";
 import { Engine } from "../src/engine.ts";
@@ -29,7 +34,7 @@ function files(version: string) {
 test("managed workflow is injected automatically, carried by native worker calls, suppressed by Off and refreshed only at idle", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "tot-hap-runtime-")),
     store = new Store(dir),
-    sent = [];
+    sent: { arguments: { message: string } }[] = [];
   const workspace = join(dir, "coordinator");
   mkdirSync(workspace);
   let commit = "a".repeat(40),
@@ -49,86 +54,105 @@ test("managed workflow is injected automatically, carried by native worker calls
   store.set("chat-native-client-since", "2026-01-01T00:00:00Z");
   store.set("chat-session:s", {
     id: "s",
+    backend: "tot-t3",
+    projectId: "project",
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
     epoch: "epoch",
     environmentId: "tot",
     threadId: "main",
     state: "idle",
-    selection: { providerId: "codex", modelId: "model", runtimeMode: "approval-required" },
-  });
-  store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
-  const worker = {
-    connection: () => ({ environmentId: "regular", credentialId: "grant" }),
-    call: async (name: string) =>
-      name === "orchestrator_capabilities"
-        ? { runtimeMode: "approval-required" }
-        : {
-            thread: {
-              threadId: "worker",
-              projectId: "project",
-              latestRunId: "worker-run",
-              status: "running",
-              parentThreadId: null,
-            },
-          },
-    rpc: async (method: string, input) => {
-      if (method === "tools/list")
-        return { tools: [{ name: "t3_thread_launch" }, { name: "t3_thread_send" }] };
-      sent.push(input);
-      return {
-        structuredContent: {
-          threadId: "worker",
-          projectId: "project",
-          runId: "worker-run",
-          status: "running",
-        },
-        content: [],
-      };
+    selection: {
+      providerId: "codex",
+      providerTitle: "Codex",
+      modelId: "model",
+      modelTitle: "Model",
+      runtimeMode: "approval-required",
     },
-  };
+  } satisfies ChatProviderSession);
+  store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
+  const worker = new T3(store);
+  store.set("connection", { environmentId: "regular", credentialId: "grant" });
+  t.mock.method(worker, "call", async (name: T3ToolName) =>
+    name === "orchestrator_capabilities"
+      ? { runtimeMode: "approval-required" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "worker-run",
+            status: "running",
+            parentThreadId: null,
+          },
+        },
+  );
+  t.mock.method(worker, "rpc", async (method: string, input: Record<string, unknown>) => {
+    if (method === "tools/list")
+      return { tools: [{ name: "t3_thread_launch" }, { name: "t3_thread_send" }] };
+    assert.ok(isRecord(input.arguments) && typeof input.arguments.message === "string");
+    sent.push({ arguments: { message: input.arguments.message } });
+    return {
+      structuredContent: {
+        threadId: "worker",
+        projectId: "project",
+        runId: "worker-run",
+        status: "running",
+      },
+      content: [],
+    };
+  });
   const chat = new T3ChatCoordinator(store, worker, dir, "http://127.0.0.1:4317", () => {});
-  chat.rpc = {
-    runtime: () => ({ workspace, instructionsFile: join(dir, "instructions.txt") }),
-    close() {},
-  };
-  chat.blockingPending = () => [];
+  t.mock.method(chat.rpc, "runtime", () => ({
+    workspace,
+    instructionsFile: join(dir, "instructions.txt"),
+  }));
+  t.mock.method(chat, "blockingPending", () => []);
   chat.engine = new Engine(store, worker, () => {}, { hapstackManager: manager });
   t.after(() => {
     chat.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  const workflow = () => {
+    const pin = chat.requireSession().workflow;
+    assert.ok(pin?.enabled);
+    return pin.bundle;
+  };
   await chat.refreshInstructions();
   const first = readFileSync(join(dir, "instructions.txt"), "utf8");
   assert.match(first, /Hapstack is ON/);
   assert.ok(first.includes(commit));
   assert.ok(first.includes(manager.current().entryPath));
   assert.match(first, /Read that entry and its references\/runtime.md automatically/);
-  assert.equal(chat.session().workflow.bundle.source, "app-managed");
-  chat.receiveRun({ id: "run", threadId: "main", userMessageId: "input", status: "running" });
-  chat.adoptNativeMessage({
-    id: "input",
-    threadId: "main",
-    role: "user",
-    createdBy: "user",
-    creationSource: "web",
-    runId: "run",
-    text: "Fix the bug.",
-    createdAt: "2026-10-19T10:00:00Z",
-  });
-  chat.receiveRun({ id: "run", threadId: "main", userMessageId: "input", status: "running" });
+  assert.equal(workflow().source, "app-managed");
+  chat.receiveRun(nativeRun("run", "main", "running", { userMessageId: "input" }));
+  chat.adoptNativeMessage(
+    nativeMessage("input", {
+      id: "input",
+      threadId: "main",
+      role: "user",
+      createdBy: "user",
+      creationSource: "web",
+      runId: "run",
+      text: "Fix the bug.",
+      createdAt: "2026-10-19T10:00:00Z",
+    }),
+  );
+  chat.receiveRun(nativeRun("run", "main", "running", { userMessageId: "input" }));
   const originalPin = store.get("work-hapstack:input");
+  assert.ok(originalPin);
   commit = "b".repeat(40);
   version = "0.5.1";
   await manager.check();
   assert.equal(readFileSync(join(dir, "instructions.txt"), "utf8"), first);
-  assert.equal(store.get("work-hapstack:input").commit, originalPin.commit);
-  chat.source = () => ({
+  assert.equal(store.get("work-hapstack:input")?.commit, originalPin.commit);
+  t.mock.method(chat, "source", () => ({
     verify: async () => ({
-      thread: { runtimeMode: "approval-required" },
-      provenance: { environmentId: "tot", runId: "run" },
+      thread: { threadId: "main", runtimeMode: "approval-required", interactionMode: "default" },
+      provenance: { workId: "input", environmentId: "tot", threadId: "main", runId: "run" },
     }),
     assertCurrent() {},
-  });
+  }));
   const bridge = new WorkerMcp(chat),
     binding = { workId: "input", sourceWorkId: "input", coordinatorRunId: "run" };
   const launch = {
@@ -152,23 +176,28 @@ test("managed workflow is injected automatically, carried by native worker calls
   await bridge.call(binding, "t3_thread_launch", launch);
   assert.equal(sent.length, 2);
   assert.equal(readFileSync(join(dir, "instructions.txt"), "utf8"), first);
-  chat.saveSession({ ...chat.session(), state: "idle", activeInputId: null, activeRunId: null });
+  chat.saveSession({
+    ...chat.requireSession(),
+    state: "idle",
+    activeInputId: null,
+    activeRunId: null,
+  });
   await chat.refreshInstructions();
   assert.match(readFileSync(join(dir, "instructions.txt"), "utf8"), /Hapstack is OFF/);
   assert.ok(!readFileSync(join(dir, "instructions.txt"), "utf8").includes(originalPin.entryPath));
   store.set("preferences", { hapstack: true });
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
   await chat.instructionRefresh;
   assert.ok(readFileSync(join(dir, "instructions.txt"), "utf8").includes(commit));
-  assert.equal(chat.session().workflow.bundle.version, "0.5.1");
+  assert.equal(workflow().version, "0.5.1");
   commit = "c".repeat(40);
   version = "0.5.2";
   await manager.check();
-  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setImmediate(resolve));
   await chat.instructionRefresh;
   assert.ok(readFileSync(join(dir, "instructions.txt"), "utf8").includes(commit));
-  assert.equal(chat.session().workflow.bundle.version, "0.5.2");
-  assert.equal(store.get("work-hapstack:input").commit, originalPin.commit);
+  assert.equal(workflow().version, "0.5.2");
+  assert.equal(store.get("work-hapstack:input")?.commit, originalPin.commit);
   const success = manager.view().update.lastSuccessfulAt;
   offline = true;
   await manager.check();
