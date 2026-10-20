@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 
 type Clock = { now: number; listeners: Set<() => void>; timer: ReturnType<typeof setInterval> | undefined }
 const clocks = new Map<number, Clock>()
@@ -33,9 +33,10 @@ function subscribe(clock: Clock, intervalMs: number, listener: () => void) {
 /** The current time, shared by every subscriber of the same interval. With no subscriber there is no timer. */
 export function useNow(intervalMs = 1000) {
   const clock = clockFor(intervalMs)
-  const read = () => {
+  const read = useCallback(() => {
     if (!clock.listeners.size && Date.now() - clock.now >= intervalMs) clock.now = Date.now()
     return clock.now
-  }
-  return useSyncExternalStore(listener => subscribe(clock, intervalMs, listener), read, read)
+  }, [clock, intervalMs])
+  const listen = useCallback((listener: () => void) => subscribe(clock, intervalMs, listener), [clock, intervalMs])
+  return useSyncExternalStore(listen, read, read)
 }

@@ -1,3 +1,5 @@
+import { TaskDetail } from '@/components/task-detail'
+import { useWorkSummary } from '@/components/work-summary'
 import { NativeWorkAreaContext } from '@/components/workbench/native-work-area'
 import { usePushNavigation } from '@/hooks/use-push-navigation'
 import { ProjectChangesMenu } from '@/components/workbench/project-changes-menu'
@@ -22,7 +24,7 @@ import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { AgentThreadView } from '@/components/agent-thread'
-import { RunningAgents } from '@/components/running-agents'
+import { AgentsPopover, RunningAgents } from '@/components/running-agents'
 import { Companion } from '@/components/companion'
 import { AppSidebar } from '@/components/app-sidebar'
 import { Composer, type ReplyTarget } from '@/components/composer'
@@ -152,7 +154,7 @@ function Shell() {
   const { capabilities, refresh: refreshCapabilities } = useWorkbenchCapabilities(connectionKey)
   const name = prefs.nickname.trim() || 'Tot'
 
-  const showNotice = useCallback((message: string) => setNotice(message), [])
+  const showNotice = useCallback((message: string) => { setNotice(message); window.dispatchEvent(new CustomEvent('tot-ui-notice', { detail: message })) }, [])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(null), 12000)
@@ -287,13 +289,13 @@ function Shell() {
   const nativeVisibility = useCallback((visible: boolean, id: string | null) => {
     setNativePanelOpen(visible)
     if (!visible) dispatch({ type: 'hide' })
-    else if (id && benchRef.current.surfaces.some(surface => surface.id === id)) dispatch({ type: 'activate', id: id as Surface['id'] })
+    else if (id && benchRef.current.surfaces.some(surface => surface.id === id) && benchRef.current.activeId !== id) dispatch({ type: 'activate', id: id as Surface['id'] })
   }, [])
   // Closing a tab removes only that view; T3 already chose which tab stays selected.
   const nativeClosed = useCallback((ids: string[], activeId: string | null) => {
     for (const id of ids) { const surface = benchRef.current.surfaces.find(item => item.id === id); if (surface) closeSurface(surface) }
     if (activeId && benchRef.current.surfaces.some(surface => surface.id === activeId)) dispatch({ type: 'activate', id: activeId as Surface['id'] })
-    else dispatch({ type: 'hide' })
+    else if (!benchRef.current.surfaces.some(surface => !ids.includes(surface.id))) dispatch({ type: 'hide' })
   }, [closeSurface])
   return (
     <NativeWorkAreaContext.Provider value={{ bench, add, render: surfaceBody, visibility: nativeVisibility, closed: nativeClosed }}><LocalNavigationContext.Provider value={navigation}><SidebarProvider defaultOpen={false} className="tot-viewport min-h-0" style={{ '--sidebar-width': '15rem' } as CSSProperties}>
@@ -335,6 +337,8 @@ function Shell() {
 
 function WorkSurface({ workId, name, onError, onOpenAgent, onOpenProject }: { workId: string; name: string; onError: (message: string) => void; onOpenAgent: (agent: Agent) => void; onOpenProject: (projectId: string, threadId?: string) => void }) {
   const work = useWork(workId)
+  const task = useWorkSummary().find(item => item.id === workId || item.workIds.includes(workId))
+  if (task) return <TaskDetail task={task} />
   if (!work) return <p className="px-4 py-4 text-ui text-muted-foreground">This assignment is no longer in {name}’s records.</p>
   return <div data-work-area-ready="true" className="h-full min-h-0"><WorkAssignment work={work} name={name} onError={onError} onOpenAgent={onOpenAgent} onOpenProject={onOpenProject} /></div>
 }
@@ -368,6 +372,7 @@ function ShellHeader({ nativePanelOpen, name, working, bench, onShowWorkArea, on
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
       <div className={cn("ml-auto flex items-center gap-2", nativePanelOpen && "mr-20")}>
+        {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {disconnected && (
           <Tooltip>

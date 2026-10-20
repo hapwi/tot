@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Tasks above the composer and move running agents, input requests and worker controls into the top-right popover. Show canonical task details, project/provider identity, independent blockers and active spinners, with brief finished-task retention.
+- Add removable task references inside the native composer and compact task context beside sent messages and replies. Preserve drafts through panel navigation, clock updates and stale-client notices, and keep public progress outside collapsed work.
+
 - Keep the Tot browser focused on its persistent conversation, with project and new-conversation creation reserved for the separate T3 work environment.
 
 ## 0.4.0-alpha.7 - 2026-10-20

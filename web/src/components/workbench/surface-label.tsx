@@ -1,14 +1,13 @@
 import { useState, type ReactNode } from 'react'
-import { CalendarClockIcon, FileTextIcon, FlagIcon, GlobeIcon, PlusIcon } from 'lucide-react'
+import { CalendarClockIcon, FileTextIcon, FlagIcon, GlobeIcon, PlusIcon, ListChecksIcon, MessageCircleIcon } from 'lucide-react'
 
 import { hasLiveExecution, isAgentExecuting } from '../../../../src/work-execution'
 import type { Surface } from '@/lib/workbench'
 import { isScratch } from '@/lib/scratch-project'
-import { useAgentList, useDiscoveryProjects, useWork } from '@/state/selectors'
+import { useAgentList, useDiscoveryProjects, useWork, useStoreSelector } from '@/state/selectors'
 import { useDesktopTab } from '@/state/desktop-store'
 import { usePreferences } from '@/components/preferences'
 import { ProjectFavicon } from '@/components/agent-task'
-import { ProviderIcon } from '@/components/provider-icon'
 
 export type SurfaceLabel = {
   label: string
@@ -32,6 +31,7 @@ function TabFavicon({ src }: { src: string | null | undefined }) {
 /** A tab's label, icon and live mark, read from the store so only that tab renders when its subject changes. */
 export function useSurfaceLabel(surface: Surface): SurfaceLabel {
   const work = useWork(surface.kind === 'work' || surface.kind === 'coordinator' ? surface.workId : null)
+  const task = useStoreSelector(state => surface.kind === 'work' ? state.meta?.workSummary?.items.find(item => item.id === surface.workId || item.workIds.includes(surface.workId)) : undefined)
   const agents = useAgentList()
   const projects = useDiscoveryProjects()
   const tab = useDesktopTab(surface.kind === 'browser' ? surface.tabId : '')
@@ -52,10 +52,10 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
     }
     case 'changelog': return { label: `${projects.find(p => p.id === surface.projectId)?.title ?? 'Project'} changelog`, icon: <FlagIcon />, live: false }
     case 'coordinator': return { label: 'Tot activity', icon: <FlagIcon />, live: Boolean(work && hasLiveExecution(work)) }
-    case 'work': return { label: work ? work.request.split('\n')[0] : 'Assignment', icon: <FlagIcon />, live: Boolean(work && hasLiveExecution(work)) }
+    case 'work': return { label: task?.title ?? (work ? work.request.split('\n')[0] : 'Task'), icon: <ListChecksIcon />, live: Boolean(work && hasLiveExecution(work)) }
     case 'agent': {
       const agent = agents.find(item => item.threadId === surface.agent.threadId) ?? surface.agent
-      return { label: agent.title, icon: <ProviderIcon driverKind={agent.driverKind} className="size-3.5" />, live: isAgentExecuting(agent) }
+      return { label: agent.title, icon: <MessageCircleIcon />, live: isAgentExecuting(agent) }
     }
     case 'project': {
       const project = projectFor(surface.projectId)

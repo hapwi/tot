@@ -22,8 +22,8 @@ function fileDetail(item: DraftPhoto) {
 
 type AttachmentProps = { item: DraftPhoto; removeDisabled: boolean; onRemove: () => void; onRetry: () => void; onOpen?: () => void }
 
-// Small overlay controls keep a 32px touch target while drawing a 20px chip.
-const overlayButton = 'relative size-5 rounded-full border border-border/70 bg-background/90 p-0 text-foreground shadow-xs backdrop-blur-sm hover:bg-background after:absolute after:-inset-1.5 [&_svg:not([class*=size-])]:size-3'
+// The 20px chip has a 44px pointer target.
+const overlayButton = 'relative size-5 rounded-full border border-border/70 bg-background/90 p-0 text-foreground shadow-xs backdrop-blur-sm hover:bg-background after:absolute after:-inset-3 [&_svg:not([class*=size-])]:size-3'
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -45,7 +45,7 @@ function UploadProgress({ item }: { item: DraftPhoto }) {
 export function ComposerImage({ item, removeDisabled, onRemove, onRetry }: AttachmentProps) {
   return (
     <div data-slot="composer-image" title={item.error ?? item.name} className={cn('relative size-16 shrink-0 overflow-hidden rounded-xl border border-border/80 bg-muted', item.error && 'border-destructive/50')}>
-      <ImageView url={item.url} alt={item.name} className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" imageClassName={cn('size-full object-cover transition-opacity', (item.uploading || item.error || isQueued(item)) && 'opacity-60')} />
+      <ImageView url={item.url} alt={item.name} className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" imageClassName={cn('size-full object-contain transition-opacity', (item.uploading || item.error || isQueued(item)) && 'opacity-60')} />
       <UploadProgress item={item} />
       {item.error && <>
         <span role="alert" className="sr-only">{item.name}: {item.error}</span>

@@ -1,9 +1,7 @@
-import { PendingInputPanel } from '@/components/pending-input'
 import { createPortal } from 'react-dom'
-import { post, type Agent } from '@/lib/api'
+import { post } from '@/lib/api'
 import { useTotStore } from '@/state/tot-store'
 import { useAgentsSummary, useDiscoveryProjects } from '@/state/selectors'
-import { RunningAgents } from '@/components/running-agents'
 import { WorkSummary, useWorkSummary } from '@/components/work-summary'
 import { LocalNavigationContext } from '@/components/workbench/local-navigation'
 import { useCallback, useContext, useEffect, useRef, useState } from 'react'
@@ -52,7 +50,8 @@ export function NativeConversation() {
   const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
   const pendingInputs = useStoreSelector(state => state.pendingInputs)
   const agents = useAgentsSummary()
-  const tasks = useWorkSummary().length
+  const workItems = useWorkSummary()
+  const tasks = workItems.length
   // An accepted message whose work-area link failed is reported as one T3 toast per message.
   const linkFailures = useRef(new Map<string, NativeInputLinkFailure>())
   const reportLink = useCallback((id: string, state: object) => frame.current?.contentWindow?.postMessage({ type: 'tot-input-link', id, ...state }, location.origin), [])
@@ -78,8 +77,11 @@ export function NativeConversation() {
     let column: Element | null = null
     const center = () => {
       const rect = column?.getAttribute('data-chat-column-maximized-away') === 'false' ? column.getBoundingClientRect() : null
-      if (rect?.width) root.style.setProperty('--tot-conversation-center', `${rect.left + rect.width / 2}px`)
-      else root.style.removeProperty('--tot-conversation-center')
+      const value = rect?.width ? `${rect.left + rect.width / 2}px` : ''
+      if (root.style.getPropertyValue('--tot-conversation-center') !== value) {
+        if (value) root.style.setProperty('--tot-conversation-center', value)
+        else root.style.removeProperty('--tot-conversation-center')
+      }
     }
     const resize = nativeDocument.defaultView ? new nativeDocument.defaultView.ResizeObserver(center) : null
     const read = () => {
@@ -104,6 +106,7 @@ export function NativeConversation() {
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow || event.origin !== location.origin) return
       if (event.data?.type === 'tot-client-ready') setNativeReady(value => value + 1)
+      if (event.data?.type === 'tot-open-task' && typeof event.data.taskId === 'string') navigation?.work(event.data.taskId)
       if (event.data?.type === 'tot-shortcut') window.dispatchEvent(new CustomEvent('tot-shell-shortcut', { detail: event.data.command }))
       if (event.data?.type === 'tot-native-panel-state') workArea?.visibility(event.data.open === true, typeof event.data.id === 'string' ? event.data.id : null)
       if (event.data?.type === 'tot-close-workarea' && Array.isArray(event.data.ids) && event.data.ids.every((id: unknown) => typeof id === 'string')) workArea?.closed(event.data.ids, typeof event.data.activeId === 'string' ? event.data.activeId : null)
@@ -121,12 +124,12 @@ export function NativeConversation() {
     window.addEventListener('tot-close-native-panel', closePanel)
     window.addEventListener('tot-toggle-native-panel', togglePanel)
     return () => { window.removeEventListener('message', receive); window.removeEventListener('tot-open-native-browser', browser); window.removeEventListener('tot-close-native-panel', closePanel); window.removeEventListener('tot-toggle-native-panel', togglePanel) }
-  }, [store, hapstackPending, workArea?.visibility, workArea?.closed])
+  }, [store, hapstackPending, workArea?.visibility, workArea?.closed, navigation])
   useEffect(() => {
     if (harnessPending || !workArea?.bench.open || !workArea.bench.activeId || !nativeDocument) return
     const surface = workArea.bench.surfaces.find(item => item.id === workArea.bench.activeId)
     if (!surface) return
-    const title = surface.kind === 'file' ? surface.path.split('/').pop() : surface.kind === 'project' ? `${projects.find(project => project.id === surface.projectId)?.title ?? 'Project'} · ${surface.view === 'changes' ? 'Diff' : surface.view}` : surface.kind === 'changelog' ? 'Changelog' : surface.kind === 'agent' ? surface.agent.title : surface.kind === 'work' ? 'Assignment' : 'Tot activity'
+    const title = surface.kind === 'file' ? surface.path.split('/').pop() : surface.kind === 'project' ? `${projects.find(project => project.id === surface.projectId)?.title ?? 'Project'} · ${surface.view === 'changes' ? 'Diff' : surface.view}` : surface.kind === 'changelog' ? 'Changelog' : surface.kind === 'agent' ? surface.agent.title : surface.kind === 'work' ? workItems.find(item => item.id === surface.workId || item.workIds.includes(surface.workId))?.title ?? 'Task' : 'Tot activity'
     frame.current?.contentWindow?.postMessage({ type: 'tot-open-workarea', id: surface.id, title }, location.origin)
   }, [workArea?.bench.open, workArea?.bench.activeId, nativeDocument, nativeReady, harnessPending])
   useEffect(() => {
@@ -155,12 +158,16 @@ export function NativeConversation() {
     return () => { observer.disconnect(); window.removeEventListener('message', ready); window.removeEventListener('resize', publish) }
   }, [url, prefs.theme, prefs.hapstack, hapstackPending, hapstackError, agents.count, pendingInputs.length, tasks])
   useEffect(() => {
+    const notice = (event: Event) => frame.current?.contentWindow?.postMessage({ type: 'tot-ui-notice', message: (event as CustomEvent).detail }, location.origin)
+    window.addEventListener('tot-ui-notice', notice)
+    const attachTask = (event: Event) => frame.current?.contentWindow?.postMessage({ type: 'tot-task-reference', reference: (event as CustomEvent).detail, environmentId: session?.environmentId, threadId: session?.threadId }, location.origin)
+    window.addEventListener('tot-task-reference', attachTask)
     const insert = (event: Event) => {
       const detail = (event as CustomEvent<{ text: string; replace: boolean }>).detail
       frame.current?.contentWindow?.postMessage({ type: 'tot-composer-insert', ...detail, environmentId: session?.environmentId, threadId: session?.threadId }, location.origin)
     }
     window.addEventListener('tot-composer-insert', insert)
-    return () => window.removeEventListener('tot-composer-insert', insert)
+    return () => { window.removeEventListener('tot-composer-insert', insert); window.removeEventListener('tot-task-reference', attachTask); window.removeEventListener('tot-ui-notice', notice) }
   }, [session?.environmentId, session?.threadId])
   useEffect(() => {
     const abort = new AbortController()
@@ -180,6 +187,6 @@ export function NativeConversation() {
     const surface = workArea?.bench.surfaces.find(item => item.id === id)
     return <div id="workbench-surface" className="flex min-h-0 flex-1 flex-col">{surface && workArea ? workArea.render(surface) : <p className="p-4 text-sm text-muted-foreground">This project view is no longer available. Choose a connected project from the + menu.</p>}</div>
   }
-  if (error) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
-  return url ? <div className={`flex h-full min-h-0 w-full flex-1 flex-col ${nativeModal ? 'relative z-20' : ''}`}><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className={`h-full min-h-0 w-full flex-1 border-0 ${nativeDocument ? '' : 'invisible'}`} />{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><WorkSummary onOpen={workId => navigation?.work(workId)} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
+  if (error && !url) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
+  return url ? <div className={`flex h-full min-h-0 w-full flex-1 flex-col ${nativeModal ? 'relative z-20' : ''}`}><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className={`h-full min-h-0 w-full flex-1 border-0 ${nativeDocument ? '' : 'invisible'}`} />{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : <><WorkSummary onOpen={workId => navigation?.work(workId)} /></>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
 }

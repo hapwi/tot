@@ -1,9 +1,15 @@
 // Inset, attached utility surface adapted from T3 Code ComposerBanner/ComposerTasksBadge
 // (MIT, see vendor/t3/LICENSE): one-line header with count and chevron above the composer.
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { probe } from '@/lib/profile-probe'
 import { ChevronDownIcon, LayersIcon, MessageCircleQuestionIcon, PlayIcon, SquareIcon, TelescopeIcon } from 'lucide-react'
 
+import { PendingInputPanel } from '@/components/pending-input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { LocalNavigationContext } from '@/components/workbench/local-navigation'
+import { useTotStore } from '@/state/tot-store'
+import { useDiscoveryProjects, useStoreSelector } from '@/state/selectors'
+import { Button } from '@/components/ui/button'
 import { post, type Agent, type Project } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { orderAgents } from '../../../src/agent-order'
@@ -195,4 +201,58 @@ function DockRow({ agent, projects, busy, onOpen, onAct }: { agent: Agent; proje
       </button>
     </li>
   )
+}
+
+export function AgentsPopover() {
+  const summary = useAgentsSummary();
+  const projects = useDiscoveryProjects();
+  const requests = useStoreSelector((state) => state.pendingInputs);
+  const store = useTotStore();
+  const navigation = useContext(LocalNavigationContext);
+  const error = useAgentsError();
+  const [open, setOpen] = useState(false);
+  if (!summary.count && !requests.length && !error) return null;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="floating"
+          size="sm"
+          className="pointer-events-auto min-h-8 gap-1.5 px-2 [@media(pointer:coarse)]:min-h-11"
+          aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
+        >
+          <LiveDot live={summary.live > 0} />
+          <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} />
+          <span className="tabular-nums">{summary.live}</span>
+          {requests.length > 0 && (
+            <MessageCircleQuestionIcon className="size-3.5 text-(--tot-waiting)" />
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={8}
+        className="max-h-[min(32rem,70dvh)] w-[min(27rem,calc(100vw-2rem))] overflow-y-auto text-xs"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
+        <h2 className="px-2 py-1 font-medium">Agents</h2>
+        <PendingInputPanel requests={requests} onChanged={store.refresh} />
+        <AgentRows
+          projects={projects}
+          onOpen={(agent) => {
+            navigation?.thread(agent.threadId);
+            setOpen(false);
+          }}
+          onChanged={async () => {
+            await Promise.all([store.loadAgents(), store.refresh()]);
+          }}
+        />
+        {error && (
+          <p role="alert" className="px-2 text-destructive">
+            {error}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
 }
