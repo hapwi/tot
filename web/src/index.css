@@ -49,19 +49,6 @@
   overscroll-behavior: contain;
   pointer-events: auto;
 }
-.tot-agent-dot[data-motion="on"] {
-  animation: tot-agent-pulse 2s ease-in-out infinite;
-}
-@keyframes tot-agent-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tot-agent-dot[data-motion="on"] {
-    animation: none;
-  }
-}
 .tot-composer-form {
   position: relative;
 }

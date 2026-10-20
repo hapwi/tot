@@ -22,7 +22,6 @@ import { cn } from "@/lib/utils";
 import { orderAgents } from "../../../src/agent-order";
 import { isAgentExecuting } from "../../../src/work-execution";
 import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
-import { usePreferences } from "@/components/preferences";
 import { ProviderIcon } from "@/components/provider-icon";
 import { providerLabel } from "@/lib/provider-label";
 import { isScratch } from "@/lib/scratch-project";
@@ -60,20 +59,6 @@ function barLabel(summary: AgentsSummary, open: boolean) {
     : "";
 
   return `Running agents: ${summary.count} ${summary.count === 1 ? "agent" : "agents"}${needs ? `, ${needs}` : ""}. ${open ? "Hide" : "Show"} list`;
-}
-
-function LiveDot({ live }: { live: boolean }) {
-  const { animate } = usePreferences();
-  return (
-    <span
-      aria-hidden
-      data-motion={live && animate ? "on" : "off"}
-      className={cn(
-        "tot-agent-dot size-1.5 shrink-0 rounded-full",
-        live ? "bg-primary" : "bg-muted-foreground/60",
-      )}
-    />
-  );
 }
 
 function ProviderMarks({ providers }: { providers: string[] }) {
@@ -162,7 +147,6 @@ export function RunningAgents({
           onPointerDown={preserveEditorFocus}
           className="flex h-full w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
         >
-          <LiveDot live={summary.live > 0} />
           <span className="font-medium tabular-nums">{countText}</span>
           <ProviderMarks providers={providers} />
           <ChevronDownIcon
@@ -355,7 +339,6 @@ export function AgentsPopover() {
           className="pointer-events-auto min-h-8 gap-1.5 px-2 [@media(pointer:coarse)]:min-h-11"
           aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
         >
-          <LiveDot live={summary.live > 0} />
           <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} />
           <span className="tabular-nums">{summary.live}</span>
           {requests.length > 0 && (
