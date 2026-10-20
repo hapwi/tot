@@ -403,6 +403,13 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `ordered-update:${string}`]: { version: number; recorded: boolean; fingerprint: string };
+  [key: `ordered-control:${string}`]: {
+    version: number;
+    itemId: string;
+    revision: number;
+    userCursor?: string;
+  };
   "ordered-work": OrderedPlan;
   "release-coverages": ReleaseCoverage[];
   [key: `task-lifecycle:${string}`]: LifecycleReceipt;

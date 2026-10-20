@@ -1,4 +1,4 @@
-import type { Coordinators } from './chat/coordinators.ts';
+import type { Coordinators } from "./chat/coordinators.ts";
 import type { WorkRow } from "./shared/records.ts";
 import type { WorkSource, SourceLink } from "./shared/settings.ts";
 import type { Store } from "./store.ts";
@@ -6,7 +6,7 @@ import { T3 } from "./t3.ts";
 export const isTotSource = (source: WorkSource | null): source is WorkSource =>
   ["tot-provider", "tot-t3"].includes(source?.backend ?? "");
 
-export const workerEnvironment = (store: Store, workId: string) =>
+export const workerEnvironment = (store: Pick<Store, "get">, workId: string) =>
   store.get(`work-worker-environment:${workId}`, store.get(`work-environment:${workId}`));
 export const sourceClient = (store: Store, t3: T3, work: WorkRow) =>
   t3.roles ? t3.roles.forWork(work) : t3;
