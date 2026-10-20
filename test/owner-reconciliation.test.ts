@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName, T3ToolOutput } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-owner-")),
     store = new Store(dir),
-    calls = [];
+    calls: { name: T3ToolName; args: Record<string, unknown> }[] = [];
   const prior = {
     id: "prior",
     project_id: "__workspace__",
@@ -31,10 +33,21 @@ function fixture(t: test.TestContext) {
       status: "completed",
     },
   ]);
-  const threads = new Map([
+  type Page = T3ToolOutput<"t3_thread_read">;
+  type Thread = Partial<Page["thread"]> & {
+    threadId: string;
+    recentRuns: (Partial<Page["recentRuns"][number]> & {
+      runId: string;
+      ordinal: number;
+      status: string;
+      providerInstanceId: string;
+    })[];
+  };
+  const threads = new Map<string, Thread>([
     [
       "owner",
       {
+        recentRuns: [],
         threadId: "owner",
         projectId: "project",
         latestRunId: "owner-run",
@@ -44,29 +57,45 @@ function fixture(t: test.TestContext) {
       },
     ],
   ]);
-  const t3 = {
-    connection: () => ({ environmentId: "fixture" }),
-    async call(name, args: { threadId: string }) {
-      calls.push({ name, args });
-      return {
-        thread: threads.get(args.threadId),
-        recentRuns: threads.get(args.threadId).recentRuns ?? [],
-        items: [],
-      };
-    },
+  const t3 = new T3(store);
+  store.set("connection", { environmentId: "fixture" });
+  type Call = (name: T3ToolName, args: Record<string, unknown>) => Promise<unknown>;
+  let handler: Call = async (name, args) => {
+    calls.push({ name, args });
+    assert.ok(typeof args.threadId === "string");
+    const thread = threads.get(args.threadId);
+    assert.ok(thread);
+    return { thread, recentRuns: thread.recentRuns, items: [] };
   };
+  t.mock.method(t3, "call", (name: T3ToolName, args: Record<string, unknown>) =>
+    handler(name, args),
+  );
   t.after(() => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { store, calls, t3, prior, threads };
+  return {
+    store,
+    calls,
+    t3,
+    prior,
+    threads,
+    get call() {
+      return handler;
+    },
+    setCall(next: Call) {
+      handler = next;
+    },
+  };
 }
-const mutations = (f) => f.calls.filter((call: { name: string }) => call.name !== "t3_thread_read");
+const mutations = (f: ReturnType<typeof fixture>) =>
+  f.calls.filter((call: { name: string }) => call.name !== "t3_thread_read");
 
 test("native user run starts reconcile an unfinished owner across a provider switch, without sending", async (t) => {
   const f = fixture(t);
   const { projectOwner } = await import("../src/project-routing.ts");
   const thread = f.threads.get("owner");
+  assert.ok(thread);
   Object.assign(thread, {
     latestRunId: "codex-run",
     activeRunId: "codex-run",
@@ -93,13 +122,14 @@ test("native user run starts reconcile an unfinished owner across a provider swi
     sourceThreadId: "owner",
     updatedAt: thread.recentRuns[1].requestedAt,
   };
-  const call = f.t3.call;
-  f.t3.call = async (name, args) =>
-    args.view === "messages" ? { thread, items: [item], hasMore: false } : call(name, args);
+  const call = f.call;
+  f.setCall(async (name, args) =>
+    args.view === "messages" ? { thread, items: [item], hasMore: false } : call(name, args),
+  );
   const result = await projectOwner(f.store, f.t3, "prior", "owner");
   assert.equal(result.owner.runId, "codex-run");
   assert.equal(result.owner.previousRunId, "owner-run");
-  assert.equal(f.store.get("workers:prior")[0].runId, "codex-run");
+  assert.equal(f.store.get("workers:prior", [])[0].runId, "codex-run");
   assert.equal(mutations(f).length, 0);
   // An explicit stop still wins over saved reconciliation.
   f.store.set("stop:prior", true);
@@ -118,6 +148,7 @@ for (const invalid of [
     const f = fixture(t);
     const { projectOwner } = await import("../src/project-routing.ts");
     const thread = f.threads.get("owner");
+    assert.ok(thread);
     Object.assign(thread, {
       latestRunId: "new",
       providerInstanceId: "codex",
@@ -149,11 +180,12 @@ for (const invalid of [
     if (invalid === "missing-run") thread.recentRuns[1].ordinal = 3;
     if (invalid === "stopped-run") f.store.set("stopped-run:owner-run", true);
     if (invalid === "settled") thread.settled = true;
-    const call = f.t3.call;
-    f.t3.call = async (name, args) =>
-      args.view === "messages" ? { thread, items: [item], hasMore: false } : call(name, args);
+    const call = f.call;
+    f.setCall(async (name, args) =>
+      args.view === "messages" ? { thread, items: [item], hasMore: false } : call(name, args),
+    );
     await assert.rejects(projectOwner(f.store, f.t3, "prior", "owner"), /moved to another run/);
-    assert.equal(f.store.get("workers:prior")[0].runId, "owner-run");
+    assert.equal(f.store.get("workers:prior", [])[0].runId, "owner-run");
     assert.equal(mutations(f).length, 0);
   });
 
@@ -161,6 +193,7 @@ test("accepted MCP continuation followed by a user provider switch retains both 
   const f = fixture(t);
   const { projectOwner } = await import("../src/project-routing.ts");
   const thread = f.threads.get("owner");
+  assert.ok(thread);
   const old = {
     runId: "owner-run",
     ordinal: 1,
@@ -220,14 +253,14 @@ test("accepted MCP continuation followed by a user provider switch retains both 
     creationSource: "web",
     updatedAt: latest.requestedAt,
   };
-  f.t3.call = async (_, args) => ({
+  f.setCall(async (_, args) => ({
     thread,
     recentRuns: thread.recentRuns,
     items: args.itemId ? [mcp] : args.view ? [user] : [],
     hasMore: false,
-  });
+  }));
   const result = await projectOwner(f.store, f.t3, "prior", "owner");
   assert.equal(result.owner.runId, "user-run");
-  assert.equal(result.owner.acceptedContinuations[0].from, "owner-run");
-  assert.equal(result.owner.userContinuations[0].from, "accepted");
+  assert.equal(result.owner.acceptedContinuations?.[0].from, "owner-run");
+  assert.equal(result.owner.userContinuations?.[0].from, "accepted");
 });
