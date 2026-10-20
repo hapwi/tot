@@ -7,6 +7,9 @@
 - Keep the image viewer and the file-drop outline inside the status-bar and home-indicator safe areas, and let open conversation dialogs cover Tot's floating header instead of sitting beneath its buttons.
 - Start on the themed background instead of gray placeholders, and show the conversation frame only once its own page has loaded, removing an intermittent blank frame during startup.
 - Use T3's smaller attachment remove button on phones; touch devices keep a 44px hit area.
+- Keep a sent message linked to the window that sent it after the phone suspends the page, instead of reporting it as belonging to an earlier Tot window. A different window still cannot take over the assignment, and no warning appears while the assignment's own window is connected.
+- Show a failed work-area link for a sent message as one dismissible toast below the header, with Retry link for connection failures or Open assignment when another window owns it, in place of the red paragraph under the composer.
+- Join reconnecting, syncing and task banners to the agent bar as one aligned stack above the composer.
 - Physical iPhone testing of these corrections is pending.
 
 ## 0.4.0-alpha.6 - 2026-10-19

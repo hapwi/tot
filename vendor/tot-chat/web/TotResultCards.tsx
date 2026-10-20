@@ -3,6 +3,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { MenuCheckboxItem } from '../components/ui/menu';
 import { nativeColorTokens } from '@tot/lib/native-theme';
 import { ComposerBanner } from '../components/chat/ComposerBanner';
+import { toastManager } from '../components/ui/toast';
 
 let harness = { hapstack: true, pending: false, error: '', agentActivity: false };
 const listeners = new Set<() => void>();
@@ -12,6 +13,28 @@ if (import.meta.env.VITE_TOT_CHAT === '1') window.addEventListener('message', ev
   for (const listener of listeners) listener();
 });
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+// The shell reports an accepted message whose work-area link failed; one toast per message, updated in place.
+if (import.meta.env.VITE_TOT_CHAT === '1') window.addEventListener('message', event => {
+  const data = event.data;
+  if (event.source !== window.parent || event.origin !== window.location.origin || data?.type !== 'tot-input-link' || typeof data.id !== 'string') return;
+  const id = `tot-input-link:${data.id}`;
+  if (data.state === 'linked') { toastManager.close(id); return; }
+  const retry = data.state === 'retry', pending = data.pending === true;
+  toastManager.add({
+    id,
+    type: 'warning',
+    title: 'Message sent',
+    description: retry ? 'Its work-area link didn’t connect.' : 'Its assignment is linked to an earlier Tot window.',
+    timeout: 0,
+    actionProps: {
+      children: retry ? (pending ? 'Retrying…' : 'Retry link') : 'Open assignment',
+      disabled: pending,
+      onClick: () => window.parent.postMessage({ type: 'tot-input-link-action', id: data.id }, location.origin),
+    },
+    data: { hideCopyButton: true, ...(retry && typeof data.detail === 'string' ? { expandableContent: data.detail } : {}) },
+  });
+});
 export function TotHapstackControl() {
   const state = useSyncExternalStore(subscribe, () => harness);
   return <><MenuCheckboxItem checked={state.hapstack} disabled={state.pending} onCheckedChange={enabled => window.parent.postMessage({ type: 'tot-hapstack-change', enabled }, location.origin)}>Use Hapstack</MenuCheckboxItem>{state.error ? <p role="alert" className="max-w-64 px-2 py-1 text-xs text-destructive">{state.error}</p> : null}</>;

@@ -66,9 +66,12 @@ test('a window whose work-area registration lapsed (iOS suspension) still links 
   assert.equal(await linkNativeInput(input, dependencies), null);
   assert.deepEqual(store.get(`work-client:${messageId}`), { clientId: window.clientId, bootId: workArea.bootId, environmentId: 'regular' });
   assert.equal(await linkNativeInput(input, dependencies), null);
-  // A different, newer window cannot adopt the accepted message, and the existing owner is kept.
+  // A newer window sees no warning while the owner is live, and cannot adopt the message once the owner lapses.
   const newer = workArea.register({ visible: true }, {}).clientToken;
-  const stranger = await linkNativeInput(input, { ...dependencies, clientToken: async () => newer });
+  const linkFromNewer = { ...dependencies, clientToken: async () => newer };
+  assert.equal(await linkNativeInput(input, linkFromNewer), null);
+  window.expiresAt = Date.now() - 1;
+  const stranger = await linkNativeInput(input, linkFromNewer);
   assert.deepEqual({ retry: stranger.retry, workId: stranger.workId }, { retry: false, workId: messageId });
   assert.equal(store.get(`work-client:${messageId}`).clientId, window.clientId);
 });
@@ -79,8 +82,7 @@ test('linkage partial success offers a link-only retry with the same accepted me
   let unavailable = true;
   const dependencies = { clientToken: async () => 'window', post: async (path, body) => { calls.push({ path, body }); if (unavailable) throw Error('Work area disconnected'); } };
   const failure = await linkNativeInput(input, dependencies);
-  assert.match(failure.error, /^Your message was sent\./);
-  assert.match(failure.error, /Work area disconnected/);
+  assert.deepEqual({ retry: failure.retry, detail: failure.detail }, { retry: true, detail: 'Work area disconnected' });
   unavailable = false;
   assert.equal(await linkNativeInput(failure.input, dependencies), null);
   assert.deepEqual(calls[0], calls[1]);

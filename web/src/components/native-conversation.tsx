@@ -12,7 +12,7 @@ import { usePreferences } from '@/components/preferences'
 import { Button } from '@/components/ui/button'
 import { nativeColorTokens } from '@/lib/native-theme'
 import { totClientToken } from '@/lib/work-area-client'
-import { linkNativeInput, nativeInputReference, type NativeInputReference } from '@/lib/native-input-link'
+import { linkNativeInput, nativeInputReference, type NativeInputLinkFailure, type NativeInputReference } from '@/lib/native-input-link'
 import { ConnectedProjectPicker, NativeWorkAreaContext, nativeWorkAreaViews } from '@/components/workbench/native-work-area'
 
 // Unkeyed portals match by index, so a slot appearing earlier in T3's page would remount every later portal.
@@ -45,18 +45,24 @@ export function NativeConversation() {
   const frame = useRef<HTMLIFrameElement>(null)
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [association, setAssociation] = useState<{ input: NativeInputReference; error: string | null; pending: boolean } | null>(null)
   const [attempt, setAttempt] = useState(0)
   const session = useStoreSelector(state => state.meta?.coordinator?.session)
   const startupUrl = useRef(store.getState().meta?.nativeClientUrl)
   const harnessPending = useStoreSelector(state => state.meta?.harnessPending === true)
   const pendingInputs = useStoreSelector(state => state.pendingInputs)
   const agents = useAgentsSummary()
+  // An accepted message whose work-area link failed is reported as one T3 toast per message.
+  const linkFailures = useRef(new Map<string, NativeInputLinkFailure>())
+  const reportLink = useCallback((id: string, state: object) => frame.current?.contentWindow?.postMessage({ type: 'tot-input-link', id, ...state }, location.origin), [])
   const associateInput = useCallback(async (input: NativeInputReference) => {
-    setAssociation(current => ({ input, error: current?.input.id === input.id ? current.error : null, pending: true }))
+    const previous = linkFailures.current.get(input.id)
+    if (previous?.retry) reportLink(input.id, { state: 'retry', pending: true, detail: previous.detail })
     const failed = await linkNativeInput(input, { clientToken: totClientToken, post: nativePost })
-    setAssociation(current => current?.input.id !== input.id ? current : failed ? { ...failed, pending: false } : null)
-  }, [])
+    if (failed) linkFailures.current.set(input.id, failed)
+    else linkFailures.current.delete(input.id)
+    if (failed) reportLink(input.id, failed.retry ? { state: 'retry', detail: failed.detail } : { state: 'owned' })
+    else if (previous) reportLink(input.id, { state: 'linked' })
+  }, [reportLink])
   const publish = () => {
     const styles = getComputedStyle(window.document.documentElement)
     const palette = Object.fromEntries(nativeColorTokens.map(token => [token, styles.getPropertyValue(`--${token}`).trim()]))
@@ -123,13 +129,20 @@ export function NativeConversation() {
   }, [workArea?.bench.open, workArea?.bench.activeId, nativeDocument, nativeReady, harnessPending])
   useEffect(() => {
     const associate = (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow || event.origin !== location.origin || event.data?.type !== 'tot-native-input') return
+      if (event.source !== frame.current?.contentWindow || event.origin !== location.origin) return
+      if (event.data?.type === 'tot-input-link-action' && typeof event.data.id === 'string') {
+        const failure = linkFailures.current.get(event.data.id)
+        if (failure?.retry) void associateInput(failure.input)
+        else if (failure) { navigation?.work(failure.workId); linkFailures.current.delete(event.data.id); reportLink(event.data.id, { state: 'linked' }) }
+        return
+      }
+      if (event.data?.type !== 'tot-native-input') return
       const input = nativeInputReference(event.data, session)
       if (input) void associateInput(input)
     }
     window.addEventListener('message', associate)
     return () => window.removeEventListener('message', associate)
-  }, [session?.environmentId, session?.threadId, associateInput])
+  }, [session?.environmentId, session?.threadId, associateInput, reportLink, navigation])
   useEffect(() => {
     const observer = new MutationObserver(publish)
     const ready = (event: MessageEvent) => { if (event.source === frame.current?.contentWindow && event.origin === location.origin && event.data?.type === 'tot-client-ready') publish() }
@@ -166,5 +179,5 @@ export function NativeConversation() {
     return <div id="workbench-surface" className="flex min-h-0 flex-1 flex-col">{surface && workArea ? workArea.render(surface) : <p className="p-4 text-sm text-muted-foreground">This project view is no longer available. Choose a connected project from the + menu.</p>}</div>
   }
   if (error) return <div role="alert" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-sm"><p>{error}</p><Button onClick={() => setAttempt(value => value + 1)}>Reconnect</Button></div>
-  return url ? <div className={`flex h-full min-h-0 w-full flex-1 flex-col ${nativeModal ? 'relative z-20' : ''}`}><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className={`h-full min-h-0 w-full flex-1 border-0 ${nativeDocument ? '' : 'invisible'}`} />{association?.error && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2 text-xs text-destructive"><p className="min-w-0 flex-1">{association.error}</p><Button size="sm" variant="outline" disabled={association.pending} onClick={() => void associateInput(association.input)}>{association.pending ? 'Reconnecting…' : 'Retry work-area connection'}</Button></div>}{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
+  return url ? <div className={`flex h-full min-h-0 w-full flex-1 flex-col ${nativeModal ? 'relative z-20' : ''}`}><iframe ref={frame} src={url} title="Tot Code thread" onLoad={() => { setDocument(frame.current?.contentDocument ?? null); publish() }} allow="clipboard-read; clipboard-write" className={`h-full min-h-0 w-full flex-1 border-0 ${nativeDocument ? '' : 'invisible'}`} />{slots.map(({ element: slot }) => createPortal(slot.hasAttribute('data-tot-workarea-slot') ? renderWorkArea(slot) : <><PendingInputPanel requests={pendingInputs} onChanged={store.refresh} /><RunningAgents native projects={projects} onOpen={(agent: Agent) => navigation?.thread(agent.threadId)} onChanged={store.refresh} /></>, slot, portalKey(slot)))}</div> : <div role="status" aria-live="polite" className="sr-only">Connecting to your conversation…</div>
 }

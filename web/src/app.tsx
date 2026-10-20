@@ -254,8 +254,9 @@ function Shell() {
     },
     thread: (threadId: string) => { void resolveLocalThread(threadId).then(target => { if (target.kind === 'conversation') returnConversation(); else if (target.kind !== 'preview') open(surfaceForTarget(target)) }).catch(error => showNotice(error.message)) },
     activity: (workId: string) => open(surfaces.coordinator(workId)),
+    work: openWork,
     refine: (workId: string, title: string) => { const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId }; setReplyTo(next); localStorage.setItem(REPLY_KEY, JSON.stringify(next)); returnConversation() },
-  }), [open, returnConversation, showNotice, REPLY_KEY])
+  }), [open, openWork, returnConversation, showNotice, REPLY_KEY])
   const pushReady = useStoreSelector(state => state.loaded && state.connected)
   const pushEnvironment = useStoreSelector(state => state.meta?.connection?.environmentId)
   const pushInstance = useStoreSelector(state => state.meta?.instanceId)

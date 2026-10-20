@@ -1039,7 +1039,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,83 @@
+@@ -2367,3 +2367,94 @@
      }
    }
  }
@@ -1122,6 +1122,17 @@
 +}
 +[data-tot-composer-stack="true"]:has([data-question-card]) [data-testid="composer-editor"] {
 +  max-height: 20dvh;
++}
++/* Tot's agent bar is an attachment outside T3's form: T3's own seam rule cannot see it, so the
++   first banner beneath it (reconnecting, syncing, tasks) joins it the way T3 stacks banners. */
++div:has(> [data-tot-agent-dock]) + [data-chat-composer-form] > [data-slot="composer-banner-attachment"]:first-child [data-composer-banner-surface="attached"]::before {
++  border-top-left-radius: 0;
++  border-top-right-radius: 0;
++  border-top-width: 0;
++}
++/* T3's top toasts start below the shell's floating header and companion. */
++:root[data-tot-embedded] [data-slot="toast-viewport"][data-position*="top"] {
++  top: calc(var(--tot-shell-safe-top, 0px) + 6rem);
 +}
 --- a/apps/web/src/lib/imageCompression.ts
 +++ b/apps/web/src/lib/imageCompression.ts
