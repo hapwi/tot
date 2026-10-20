@@ -1,3 +1,4 @@
+import type { WorkerEvent } from "./worker-events.ts";
 import type { WorkSource, WorkerRecord } from "./settings.ts";
 import type { DurableWake } from "../autonomous-coordination.ts";
 
@@ -152,13 +153,7 @@ export interface CleanupReceipt {
 }
 export interface WorkerReport {
   key: string;
-  event: {
-    workId: string;
-    environmentId: string;
-    threadId: string;
-    runId: string;
-    update: { kind: string; state?: string };
-  };
+  event: WorkerEvent & { update: NonNullable<WorkerEvent["update"]> };
   phase: string;
   kind?: string;
   status?: string;

@@ -104,6 +104,9 @@ export class Coordinators {
   ) {
     return (this.store.get(`chat-request:${input.key}`) ? this.chat : this.native).answer(input);
   }
+  canRetryReport(input: Parameters<T3ChatCoordinator["canRetryReport"]>[0]) {
+    return this.owner(input.workId).canRetryReport(input);
+  }
   retainedEventWork(event: Parameters<T3ChatCoordinator["retainedEventWork"]>[0]) {
     return this.current().retainedEventWork(event);
   }
