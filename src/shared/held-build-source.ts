@@ -28,7 +28,12 @@ export function parseHeldBuildSource(value: unknown): HeldBuildSource {
     throw new Error("The held build-source record is incomplete.");
   const paths = pathsFor(value.changes);
   const entries = Object.entries(value.files);
-  if (!paths || entries.length !== paths.length || entries.some(([path]) => !paths.includes(path)))
+  const expectedPaths = new Set(paths ?? []);
+  if (
+    !paths ||
+    entries.length !== paths.length ||
+    entries.some(([path]) => !expectedPaths.has(path))
+  )
     throw new Error("Only the held README and retained runtime assets may be recorded.");
   const files = Object.fromEntries(
     entries.map(([path, digest]): [string, string] => {
