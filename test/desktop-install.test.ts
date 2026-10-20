@@ -19,7 +19,7 @@ async function fixture(t: test.TestContext) {
   t.after(() => rm(base, { recursive: true, force: true }));
   const root = join(base, `checkout space % $ ' "`),
     home = join(base, "home space");
-  const environment = {
+  const environment: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     XDG_CONFIG_HOME: join(home, "config space"),
     XDG_DATA_HOME: join(home, "data space"),
@@ -52,10 +52,10 @@ async function fixture(t: test.TestContext) {
   );
   const node = join(base, "node runtime % $");
   await symlink(process.execPath, node);
-  const unitPath = join(environment.XDG_CONFIG_HOME, "systemd/user/tot-local.service");
-  const commands = [];
+  const unitPath = join(home, "config space/systemd/user/tot-local.service");
+  const commands: [string, readonly string[]][] = [];
   let shown = "LoadState=not-found\n";
-  const run = async (command: unknown, args: unknown) => {
+  const run = async (command: string, args: readonly string[]) => {
     commands.push([command, args]);
     if (command === node && args[0] === "--version") return exec(command, args);
     if (command === "systemd-analyze") {
@@ -300,7 +300,7 @@ test("failed daemon reload leaves a recoverable unit and preserves the previous 
   const launcher = join(f.home, ".local/bin/tot-desktop");
   await mkdir(dirname(launcher), { recursive: true });
   await writeFile(launcher, "# Tot managed desktop launcher\nprevious launcher\n");
-  const run = async (command, args: string | string[]) => {
+  const run = async (command: string, args: readonly string[]) => {
     if (args.includes("daemon-reload")) throw new Error("Controlled reload failure");
     return f.options.run(command, args);
   };
@@ -325,9 +325,11 @@ function words(value: string, argumentsExpanded = false) {
 test("after a simulated reboot independent desktop processes start one persistent service with the same env and data", async (t) => {
   const f = await fixture(t);
   const reserve = createServer();
-  await new Promise((resolve) => reserve.listen(0, "127.0.0.1", resolve));
-  const port = reserve.address().port;
-  await new Promise((resolve) => reserve.close(resolve));
+  await new Promise<void>((resolve) => reserve.listen(0, "127.0.0.1", resolve));
+  const reserved = reserve.address();
+  assert.ok(reserved && typeof reserved === "object");
+  const port = reserved.port;
+  await new Promise<void>((resolve) => reserve.close(() => resolve()));
   await writeFile(
     join(f.root, ".env.local"),
     `TOT_PORT=${port}\nTOT_DATA_DIR=${JSON.stringify(f.data)}\nTOT_PUBLIC_ORIGIN=https://private.example.invalid\nDO_NOT_COPY=fixture-only-sentinel\n`,
@@ -343,8 +345,8 @@ createServer((_req, res) => res.end(JSON.stringify({ preview: preserved ? 'deskt
   );
   await installDesktop(f.options);
   f.commands.length = 0;
-  let serviceProcess: ChildProcess,
-    starting,
+  let serviceProcess: ChildProcess | undefined,
+    starting: Promise<void> | undefined,
     processCount = 0;
   t.after(() => {
     serviceProcess?.kill();
@@ -354,16 +356,19 @@ createServer((_req, res) => res.end(JSON.stringify({ preview: preserved ? 'deskt
       processCount++;
       const unit = await readFile(f.unitPath, "utf8");
       const environment = { ...process.env };
-      for (const name of unit.match(/^UnsetEnvironment=(.*)$/m)[1].split(" "))
-        delete environment[name];
+      const unset = unit.match(/^UnsetEnvironment=(.*)$/m);
+      const start = unit.match(/^ExecStart=(.*)$/m);
+      const cwd = unit.match(/^WorkingDirectory=(.*)$/m);
+      assert.ok(unset && start && cwd);
+      for (const name of unset[1].split(" ")) delete environment[name];
       for (const line of unit.matchAll(/^Environment=(.*)$/gm)) {
         const entry = words(line[1])[0],
           index = entry.indexOf("=");
         environment[entry.slice(0, index)] = entry.slice(index + 1);
       }
-      const command = words(unit.match(/^ExecStart=(.*)$/m)[1], true);
+      const command = words(start[1], true);
       serviceProcess = spawn(command[0], command.slice(1), {
-        cwd: unit.match(/^WorkingDirectory=(.*)$/m)[1].replaceAll("%%", "%"),
+        cwd: cwd[1].replaceAll("%%", "%"),
         env: environment,
         stdio: "ignore",
       });
@@ -371,19 +376,21 @@ createServer((_req, res) => res.end(JSON.stringify({ preview: preserved ? 'deskt
     await starting;
     res.end("requested");
   });
-  await new Promise((resolve) => control.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => control.listen(0, "127.0.0.1", resolve));
   t.after(
     () =>
-      new Promise((resolve) => {
-        control.close(resolve);
+      new Promise<void>((resolve) => {
+        control.close(() => resolve());
         control.closeAllConnections();
       }),
   );
+  const controlAddress = control.address();
+  assert.ok(controlAddress && typeof controlAddress === "object");
   const bin = join(f.base, "adapter bin");
   await mkdir(bin);
   await writeFile(
     join(bin, "systemctl"),
-    `#!${process.execPath}\nconst assert=require('node:assert/strict');assert.deepEqual(process.argv.slice(2),['--user','start','--no-block','tot-local.service']);fetch('http://127.0.0.1:${control.address().port}',{method:'POST'}).then(r=>{if(!r.ok)process.exitCode=1});\n`,
+    `#!${process.execPath}\nconst assert=require('node:assert/strict');assert.deepEqual(process.argv.slice(2),['--user','start','--no-block','tot-local.service']);fetch('http://127.0.0.1:${controlAddress.port}',{method:'POST'}).then(r=>{if(!r.ok)process.exitCode=1});\n`,
     { mode: 0o700 },
   );
   const source = `import { serviceConnection } from ${JSON.stringify(startupModule)};const connection=serviceConnection({origin:'http://127.0.0.1:${port}'});await connection.connect();connection.close();console.log('ready');`;

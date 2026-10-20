@@ -1,4 +1,4 @@
-import type { IpcMainInvokeEvent, WebContents, Rectangle } from "electron";
+import type { IpcMainInvokeEvent, Rectangle } from "electron";
 const httpProtocols = new Set(["http:", "https:"]);
 export function serviceOrigin(value: string | URL) {
   const url = new URL(value);
@@ -49,7 +49,12 @@ export function browserUrl(value: unknown, blockedOrigin?: string) {
     );
   return url.href;
 }
-export function trustedSender(event: IpcMainInvokeEvent, webContents: WebContents, origin: string) {
+type SenderFrame = Pick<NonNullable<IpcMainInvokeEvent["senderFrame"]>, "url">;
+export function trustedSender(
+  event: { sender: object; senderFrame: SenderFrame | null },
+  webContents: { mainFrame: SenderFrame },
+  origin: string,
+) {
   if (
     !event.senderFrame ||
     event.sender !== webContents ||

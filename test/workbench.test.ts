@@ -4,11 +4,13 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { Store } from "../src/store.ts";
 import { projectFiles, projectFile, projectContent, projectChanges } from "../src/workbench.ts";
 import { browserUrl, serviceOrigin, trustedSender, previewBounds } from "../desktop/guards.ts";
 
 test("project browser reads actual files and git changes and rejects escaped/secret/unauthorized paths", async () => {
   const parent = await mkdtemp(join(tmpdir(), "tot-workbench-"));
+  const store = new Store(join(parent, "data"));
   try {
     const root = join(parent, "repo");
     await mkdir(root);
@@ -32,18 +34,19 @@ test("project browser reads actual files and git changes and rejects escaped/sec
       "baseline",
     ]);
     await writeFile(join(root, "src/a.ts"), "export const x = 2;\n");
-    const store = {
-      get: (key: string) =>
-        key === "connection"
-          ? { endpoint: "http://127.0.0.1:3773", environmentId: "local" }
-          : { environmentId: "local", projects: [{ id: "p", workspaceRoot: root }] },
-    };
+    store.set("connection", { endpoint: "http://127.0.0.1:3773", environmentId: "local" });
+    store.set("discovery", {
+      environmentId: "local",
+      projects: [{ id: "p", title: "Fixture", workspaceRoot: root }],
+    });
     const listed = await projectFiles(store, "p");
     assert.deepEqual(
       listed.entries.map((x) => x.name),
       ["src"],
     );
-    assert.equal((await projectFile(store, "p", "src/a.ts")).text, "export const x = 2;\n");
+    const file = await projectFile(store, "p", "src/a.ts");
+    assert.equal(file.kind, "text");
+    assert.equal(file.text, "export const x = 2;\n");
     for (const path of [
       "../outside",
       "/etc/passwd",
@@ -55,7 +58,8 @@ test("project browser reads actual files and git changes and rejects escaped/sec
       await assert.rejects(() => projectFile(store, "p", path));
     await assert.rejects(() => projectFiles(store, "unknown"));
     const changes = await projectChanges(store, "p", "src/a.ts");
-    assert.equal(changes.files.find((x) => x.path === "src/a.ts").status, "modified");
+    assert.equal(changes.files.find((x) => x.path === "src/a.ts")?.status, "modified");
+    assert.ok(typeof changes.diff === "string");
     assert.match(changes.diff, /\+export const x = 2/);
     assert.ok(changes.files.every((x) => !x.path.startsWith(".env")));
     await assert.rejects(() => projectChanges(store, "p", "--output=outside"));
@@ -63,10 +67,12 @@ test("project browser reads actual files and git changes and rejects escaped/sec
     assert.equal((await projectFile(store, "p", "binary")).kind, "unsupported");
     await writeFile(join(root, "large.txt"), "x".repeat(1024 * 1024 + 5));
     const large = await projectFile(store, "p", "large.txt");
+    assert.equal(large.kind, "text");
     assert.equal(large.text.length, 1024 * 1024);
     assert.equal(large.truncated, true);
     await assert.rejects(() => projectContent(store, "p", "src/a.ts"));
   } finally {
+    store.close();
     await rm(parent, { recursive: true, force: true });
   }
 });

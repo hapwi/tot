@@ -294,18 +294,18 @@ export async function projectFile(
   if (file.mimeType)
     return {
       ...base,
-      kind: "image",
+      kind: "image" as const,
       mimeType: file.mimeType,
       url: `/api/workbench/content?${new URLSearchParams({ projectId: file.projectId, path: file.path, ...(file.workspace.threadId ? { threadId: file.workspace.threadId } : {}) })}`,
     };
-  if (file.bytes.includes(0)) return { ...base, kind: "unsupported" };
+  if (file.bytes.includes(0)) return { ...base, kind: "unsupported" as const };
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(file.bytes, {
       stream: file.truncated,
     });
-    return { ...base, kind: "text", text, lineCount: text ? text.split("\n").length : 0 };
+    return { ...base, kind: "text" as const, text, lineCount: text ? text.split("\n").length : 0 };
   } catch {
-    return { ...base, kind: "unsupported" };
+    return { ...base, kind: "unsupported" as const };
   }
 }
 export async function projectContent(
