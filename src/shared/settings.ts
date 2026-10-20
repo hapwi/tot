@@ -389,6 +389,50 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  [key: `completion-run:${string}`]: { deliveryKey: string; workers: string };
+  [key: `conversation-yield:${string}`]: { requestId: string; at?: string };
+  [key: `worker-delivery:${string}`]: T3ToolOutput<"t3_thread_send">;
+  [key: `completion-intent:${string}`]: {
+    deliveryKey: string;
+    clientRequestId: string;
+    environmentId?: string;
+    phase: string;
+    workers: (string | null | undefined)[][];
+    runId?: string | null;
+    itemId?: string;
+    outcomeStatus?: string;
+    error?: string;
+  };
+  [key: `release-source:${string}`]: {
+    environmentId: string;
+    threadId: string;
+    runId: string;
+    itemId: string;
+    verifiedAt: string;
+    verification: "github_default_branch_and_package_version";
+  };
+  [key: `guidance:${string}`]: {
+    workId: string;
+    credential: string;
+    text: string;
+    savedAt: string;
+    sent?: boolean;
+    targetEnvironmentId?: string;
+    targetCredential?: string;
+    threadId?: string;
+    runId?: string;
+    error?: string | null;
+  };
+  [key: `coordinator-context:${string}`]: Record<
+    "identity" | "policy" | "projects" | "knowledge" | "unfinished" | "setup",
+    string
+  >;
+  [key: `prompt-context:${string}`]: Record<
+    "identity" | "policy" | "projects" | "knowledge" | "unfinished" | "setup",
+    string
+  >;
+  [key: `worker-event:${string}`]: { workId: string; sent: boolean; runId?: string };
+  [key: `worker-event-delivery:${string}`]: T3ToolOutput<"t3_thread_send">;
   [key: `worker-control:${string}`]: {
     workId: string;
     environmentId: string;

@@ -487,14 +487,18 @@ export class T3 {
       const error = new T3Error(message);
       if (
         name === "t3_thread_launch" &&
-        (/^Invalid parameters for tool 't3_thread_launch':/.test(error.message) ||
+        (error.message.startsWith("Invalid parameters for tool 't3_thread_launch':") ||
           error.message ===
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.")
       )
         error.nonAccepted = true;
       throw error;
     }
-    if (!['t3_attachment_discard', 't3_thread_organize', 't3_thread_interrupt'].includes(name) && !isRecord(structured)) throw new Error(`T3 returned no structured result for ${name}.`);
+    if (
+      !["t3_attachment_discard", "t3_thread_organize", "t3_thread_interrupt"].includes(name) &&
+      !isRecord(structured)
+    )
+      throw new Error(`T3 returned no structured result for ${name}.`);
     return structured;
   }
   async discover() {
@@ -522,6 +526,8 @@ export class T3 {
       checkedAt: new Date().toISOString(),
       environmentId: this.connection()!.environmentId,
     });
-    return this.catalog();
+    const discovered = this.catalog();
+    if (!discovered) throw new Error("The T3 catalog changed while discovery completed.");
+    return discovered;
   }
 }

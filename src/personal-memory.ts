@@ -1,16 +1,24 @@
-import { createHash, randomUUID } from 'node:crypto';
-import type { Store } from './store.ts';
-import type { DatabaseSync } from 'node:sqlite';
+import { createHash, randomUUID } from "node:crypto";
+import type { Store } from "./store.ts";
+import type { WorkRow } from "./shared/records.ts";
+import type { DatabaseSync } from "node:sqlite";
 
-const workspace = '__workspace__';
-const categories = new Set(['profile', 'preference', 'decision', 'commitment', 'project']);
-const hash = (value: string|NodeJS.ArrayBufferView<ArrayBufferLike>)                                                 => createHash('sha256').update(value).digest('hex');
-export function safeMemoryText(text: string        ) {
-  return typeof text === 'string' && !/(?:\b(?:sk-|github_pat_|gh[pousr]_|xox[baprs]-)[\w-]{8,}|\bBearer\s+[\w.\/-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:password|secret|token|api[_ -]?key|access[_ -]?token|credential)["\']?\s*[:=]\s*["\']?\S+|https?:\/\/[^\s/]+:[^\s/]+@)/i.test(text);
+const workspace = "__workspace__";
+const categories = new Set(["profile", "preference", "decision", "commitment", "project"]);
+const hash = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
+  createHash("sha256").update(value).digest("hex");
+export function safeMemoryText(text: string) {
+  return (
+    typeof text === "string" &&
+    !/(?:\b(?:sk-|github_pat_|gh[pousr]_|xox[baprs]-)[\w-]{8,}|\bBearer\s+[\w./-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:password|secret|token|api[_ -]?key|access[_ -]?token|credential)["']?\s*[:=]\s*["']?\S+|https?:\/\/[^\s/]+:[^\s/]+@)/i.test(
+      text,
+    )
+  );
 }
-export function memoryScopes(store: Store       , projectId = workspace) {
-  const projects = store.get('discovery')?.projects?.map((project) => project.id) ?? [];
-  if (projectId !== workspace && !projects.includes(projectId)) throw new Error('This project is not in the authorized T3 inventory.');
+export function memoryScopes(store: Store, projectId = workspace) {
+  const projects = store.get("discovery")?.projects?.map((project) => project.id) ?? [];
+  if (projectId !== workspace && !projects.includes(projectId))
+    throw new Error("This project is not in the authorized T3 inventory.");
   return projectId === workspace ? [workspace, ...projects] : [projectId];
 }
 export function migratePersonalMemory(db: DatabaseSync) {
@@ -46,117 +54,360 @@ export function migratePersonalMemory(db: DatabaseSync) {
       INSERT INTO memory_message_search(rowid,text) VALUES(new.rowid,new.text); END;`);
   try {
     if (!db.prepare("SELECT 1 FROM settings WHERE key='personal-memory-v1'").get()) {
-      const rows = db.prepare('SELECT * FROM knowledge').all();
+      const rows = db.prepare("SELECT * FROM knowledge").all();
       for (const row of rows) {
-        db.prepare('INSERT OR IGNORE INTO knowledge_history VALUES (?,?,?,?,?)').run('legacy:' + hash(row.project_id + row.text + row.details), row.project_id, row.text, row.details ?? '{}', row.updated_at);
-        if (row.text.trim() && safeMemoryText(row.text)) db.prepare('INSERT OR IGNORE INTO memory_journal VALUES (?,?,?,?,?,?)').run('legacy:' + hash(row.project_id + row.text), row.project_id, 'legacy', row.text, JSON.stringify({ kind: 'legacy', reference: 'knowledge:' + row.project_id }), row.updated_at);
+        db.prepare("INSERT OR IGNORE INTO knowledge_history VALUES (?,?,?,?,?)").run(
+          "legacy:" + hash(row.project_id + row.text + row.details),
+          row.project_id,
+          row.text,
+          row.details ?? "{}",
+          row.updated_at,
+        );
+        if (row.text.trim() && safeMemoryText(row.text))
+          db.prepare("INSERT OR IGNORE INTO memory_journal VALUES (?,?,?,?,?,?)").run(
+            "legacy:" + hash(row.project_id + row.text),
+            row.project_id,
+            "legacy",
+            row.text,
+            JSON.stringify({ kind: "legacy", reference: "knowledge:" + row.project_id }),
+            row.updated_at,
+          );
         let details;
-        try { details = JSON.parse(row.details ?? '{}'); } catch { details = {}; }
+        try {
+          details = JSON.parse(row.details ?? "{}");
+        } catch {
+          details = {};
+        }
         for (const [key, correction] of Object.entries(details.corrections ?? {})) {
-          const source = JSON.stringify({ kind: 'correction', reference: correction.source || 'Legacy explicit correction' });
-          if (/^[a-z0-9][a-z0-9.-]{0,99}$/.test(key) && correction.fact?.trim() && correction.fact.length <= 3000 && safeMemoryText(correction.fact + source)) {
-            db.prepare('INSERT OR IGNORE INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?)').run(row.project_id, key, row.project_id === workspace ? 'profile' : 'project', correction.fact, 'current', source, 1, row.updated_at, correction.updatedAt ?? row.updated_at);
+          const source = JSON.stringify({
+            kind: "correction",
+            reference: correction.source || "Legacy explicit correction",
+          });
+          if (
+            /^[a-z0-9][a-z0-9.-]{0,99}$/.test(key) &&
+            correction.fact?.trim() &&
+            correction.fact.length <= 3000 &&
+            safeMemoryText(correction.fact + source)
+          ) {
+            db.prepare("INSERT OR IGNORE INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?)").run(
+              row.project_id,
+              key,
+              row.project_id === workspace ? "profile" : "project",
+              correction.fact,
+              "current",
+              source,
+              1,
+              row.updated_at,
+              correction.updatedAt ?? row.updated_at,
+            );
           }
         }
       }
       db.exec("INSERT INTO memory_message_search(memory_message_search) VALUES('rebuild')");
-      db.prepare('INSERT INTO settings VALUES (?,?)').run('personal-memory-v1', JSON.stringify({ version: 1, migratedAt: new Date().toISOString() }));
+      db.prepare("INSERT INTO settings VALUES (?,?)").run(
+        "personal-memory-v1",
+        JSON.stringify({ version: 1, migratedAt: new Date().toISOString() }),
+      );
     }
-    db.exec('COMMIT');
-  } catch (error) { db.exec('ROLLBACK'); throw error; }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
-export function rememberFact(store: Store       , input) {
+export function rememberFact(store: Store, input) {
   const scope = input.projectId ?? workspace;
   memoryScopes(store, scope);
-  if (!/^[a-z0-9][a-z0-9.-]{0,99}$/.test(input.key ?? '') || !categories.has(input.category) || !input.value?.trim() || input.value.length > 3000 || !safeMemoryText(input.value)
-    || /^(?:hi|hey|hello|thanks|i (?:am|feel|'m feeling) (?:sad|angry|tired|happy|frustrated))\b/i.test(input.value)) throw new Error('Use a stable key and a relevant, non-secret durable fact.');
+  if (
+    !/^[a-z0-9][a-z0-9.-]{0,99}$/.test(input.key ?? "") ||
+    !categories.has(input.category) ||
+    !input.value?.trim() ||
+    input.value.length > 3000 ||
+    !safeMemoryText(input.value) ||
+    /^(?:hi|hey|hello|thanks|i (?:am|feel|'m feeling) (?:sad|angry|tired|happy|frustrated))\b/i.test(
+      input.value,
+    )
+  )
+    throw new Error("Use a stable key and a relevant, non-secret durable fact.");
   const source = input.source;
-  if (!source?.reference || !['user', 'correction', 'coordinator', 'legacy'].includes(source.kind) || !safeMemoryText(JSON.stringify(source))) throw new Error('Memory needs a non-secret source reference.');
-  const previous = store.db.prepare('SELECT * FROM memory_facts WHERE scope=? AND key=?').get(scope, input.key);
-  const corrected = source.kind === 'correction' ? 1 : 0;
-  if (previous?.corrected && !corrected) return { saved: false, reason: 'An explicit correction takes precedence.' };
-  const status = input.category === 'commitment' ? input.status ?? 'open' : 'current';
-  if (!['current', 'open', 'completed', 'cancelled'].includes(status)) throw new Error('Unknown memory status.');
+  if (
+    !source?.reference ||
+    !["user", "correction", "coordinator", "legacy"].includes(source.kind) ||
+    !safeMemoryText(JSON.stringify(source))
+  )
+    throw new Error("Memory needs a non-secret source reference.");
+  const previous = store.db
+    .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
+    .get(scope, input.key);
+  const corrected = source.kind === "correction" ? 1 : 0;
+  if (previous?.corrected && !corrected)
+    return { saved: false, reason: "An explicit correction takes precedence." };
+  const status = input.category === "commitment" ? (input.status ?? "open") : "current";
+  if (!["current", "open", "completed", "cancelled"].includes(status))
+    throw new Error("Unknown memory status.");
   const value = input.value.trim();
-  if (previous?.value === value && previous.category === input.category && previous.status === status && previous.corrected >= corrected) return { saved: false, reason: 'Already remembered.' };
+  if (
+    previous?.value === value &&
+    previous.category === input.category &&
+    previous.status === status &&
+    previous.corrected >= corrected
+  )
+    return { saved: false, reason: "Already remembered." };
   const now = new Date().toISOString();
-  if (previous) store.db.prepare('INSERT INTO memory_revisions(scope,key,category,value,status,source,corrected,recorded_at) VALUES(?,?,?,?,?,?,?,?)').run(scope, previous.key, previous.category, previous.value, previous.status, previous.source, previous.corrected, now);
-  store.db.prepare(`INSERT INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,key) DO UPDATE SET category=excluded.category,value=excluded.value,status=excluded.status,source=excluded.source,corrected=excluded.corrected,updated_at=excluded.updated_at`).run(scope, input.key, input.category, value, status, JSON.stringify(source), corrected, previous?.created_at ?? now, now);
+  if (previous)
+    store.db
+      .prepare(
+        "INSERT INTO memory_revisions(scope,key,category,value,status,source,corrected,recorded_at) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        scope,
+        previous.key,
+        previous.category,
+        previous.value,
+        previous.status,
+        previous.source,
+        previous.corrected,
+        now,
+      );
+  store.db
+    .prepare(
+      `INSERT INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,key) DO UPDATE SET category=excluded.category,value=excluded.value,status=excluded.status,source=excluded.source,corrected=excluded.corrected,updated_at=excluded.updated_at`,
+    )
+    .run(
+      scope,
+      input.key,
+      input.category,
+      value,
+      status,
+      JSON.stringify(source),
+      corrected,
+      previous?.created_at ?? now,
+      now,
+    );
   return { saved: true, key: input.key };
 }
-export function journalEntry(store: Store, { id = randomUUID(), projectId = workspace, kind = 'decision', text, source }) {
+export function journalEntry(
+  store: Store,
+  { id = randomUUID(), projectId = workspace, kind = "decision", text, source },
+) {
   memoryScopes(store, projectId);
-  if (!text?.trim() || text.length > 4000 || !safeMemoryText(text) || !safeMemoryText(JSON.stringify(source))) return false;
-  return store.db.prepare('INSERT OR IGNORE INTO memory_journal VALUES(?,?,?,?,?,?)').run(id, projectId, kind, text.trim(), JSON.stringify(source), new Date().toISOString()).changes > 0;
+  if (
+    !text?.trim() ||
+    text.length > 4000 ||
+    !safeMemoryText(text) ||
+    !safeMemoryText(JSON.stringify(source))
+  )
+    return false;
+  return (
+    store.db
+      .prepare("INSERT OR IGNORE INTO memory_journal VALUES(?,?,?,?,?,?)")
+      .run(id, projectId, kind, text.trim(), JSON.stringify(source), new Date().toISOString())
+      .changes > 0
+  );
 }
 export function preserveKnowledge(store: Store, row) {
-  if (row) store.db.prepare('INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)').run(hash(row.project_id + row.text + row.details), row.project_id, row.text, row.details ?? '{}', new Date().toISOString());
+  if (row)
+    store.db
+      .prepare("INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)")
+      .run(
+        hash(row.project_id + row.text + row.details),
+        row.project_id,
+        row.text,
+        row.details ?? "{}",
+        new Date().toISOString(),
+      );
 }
-export function mergeLegacyKnowledge(store: Store       , projectId: string        , text: string        , source) {
+export function mergeLegacyKnowledge(store: Store, projectId: string, text: string, source) {
   if (!safeMemoryText(text)) return;
-  const previous = store.all('knowledge', 'project_id=?', projectId)[0];
+  const previous = store.all("knowledge", "project_id=?", projectId)[0];
   preserveKnowledge(store, previous);
-  const additions = text.trim().split('\n').filter((line: string)         => line.trim() && !previous?.text.includes(line));
+  const additions = text
+    .trim()
+    .split("\n")
+    .filter((line: string) => line.trim() && !previous?.text.includes(line));
   if (!additions.length) return;
-  store.put('knowledge', { project_id: projectId, text: [previous?.text, ...additions].filter(Boolean).join('\n'), details: previous?.details ?? '{}', updated_at: new Date().toISOString() });
-  journalEntry(store, { id: 'legacy-update:' + hash(projectId + text), projectId, kind: 'legacy', text: text.slice(0, 4000), source });
+  store.put("knowledge", {
+    project_id: projectId,
+    text: [previous?.text, ...additions].filter(Boolean).join("\n"),
+    details: previous?.details ?? "{}",
+    updated_at: new Date().toISOString(),
+  });
+  journalEntry(store, {
+    id: "legacy-update:" + hash(projectId + text),
+    projectId,
+    kind: "legacy",
+    text: text.slice(0, 4000),
+    source,
+  });
 }
-export function searchPersonalMemory(store: Store, { projectId = workspace, query = '', limit = 8 } = {}) {
-  const scopes = memoryScopes(store, projectId), marks = scopes.map(() => '?').join(',');
+export function searchPersonalMemory(
+  store: Store,
+  { projectId = workspace, query = "", limit = 8 } = {},
+) {
+  const scopes = memoryScopes(store, projectId),
+    marks = scopes.map(() => "?").join(",");
   const terms = query.match(/[\p{L}\p{N}_-]+/gu)?.slice(0, 12) ?? [];
   if (!terms.length) return [];
-  const match = terms.map(term => '"' + term.replaceAll('"', '""') + '"').join(' OR ');
-  return store.db.prepare(`SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ? AND scope IN (${marks}) ORDER BY rank LIMIT ?`).all(match, ...scopes, Math.min(20, Math.max(1, limit))).filter((row) => safeMemoryText(row.text));
+  const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
+  return store.db
+    .prepare(
+      `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ? AND scope IN (${marks}) ORDER BY rank LIMIT ?`,
+    )
+    .all(match, ...scopes, Math.min(20, Math.max(1, limit)))
+    .filter((row) => safeMemoryText(row.text));
 }
-export function memoryProfile(store: Store       , { projectId = workspace, query = '', budget = 7000 } = {}) {
-  const scopes = memoryScopes(store, projectId), marks = scopes.map(() => '?').join(',');
-  const facts = store.db.prepare(`SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY (category='profile') DESC,(category='preference') DESC,(scope='__workspace__') DESC,corrected DESC,updated_at DESC LIMIT 40`).all(...scopes).filter((row) => safeMemoryText(row.value)).map((row) => ({ projectId: row.scope, key: row.key, category: row.category, value: row.value, status: row.status, source: JSON.parse(row.source), createdAt: row.created_at, updatedAt: row.updated_at, corrected: Boolean(row.corrected) }));
-  const journal = store.db.prepare(`SELECT scope,kind,text,source,created_at FROM memory_journal WHERE scope IN (${marks}) ORDER BY created_at DESC LIMIT 6`).all(...scopes).filter((row) => safeMemoryText(row.text));
+export function memoryProfile(
+  store: Store,
+  { projectId = workspace, query = "", budget = 7000 } = {},
+) {
+  const scopes = memoryScopes(store, projectId),
+    marks = scopes.map(() => "?").join(",");
+  const facts = store.db
+    .prepare(
+      `SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY (category='profile') DESC,(category='preference') DESC,(scope='__workspace__') DESC,corrected DESC,updated_at DESC LIMIT 40`,
+    )
+    .all(...scopes)
+    .filter((row) => safeMemoryText(row.value))
+    .map((row) => ({
+      projectId: row.scope,
+      key: row.key,
+      category: row.category,
+      value: row.value,
+      status: row.status,
+      source: JSON.parse(row.source),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      corrected: Boolean(row.corrected),
+    }));
+  const journal = store.db
+    .prepare(
+      `SELECT scope,kind,text,source,created_at FROM memory_journal WHERE scope IN (${marks}) ORDER BY created_at DESC LIMIT 6`,
+    )
+    .all(...scopes)
+    .filter((row) => safeMemoryText(row.text));
   const retrieved = searchPersonalMemory(store, { projectId, query, limit: 6 });
-  const result = { facts, journal, retrieved, retrieval: { keyword: 'SQLite FTS5', semantic: 'not configured; no embedding model/service is installed by Tot' } };
+  const result = {
+    facts,
+    journal,
+    retrieved,
+    retrieval: {
+      keyword: "SQLite FTS5",
+      semantic: "not configured; no embedding model/service is installed by Tot",
+    },
+  };
   while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
   while (JSON.stringify(result).length > budget && result.retrieved.length) result.retrieved.pop();
   while (JSON.stringify(result).length > budget && result.facts.length) result.facts.pop();
   return result;
 }
-export function exportPersonalMemory(store: Store       , { projectId = workspace } = {}) {
-  const scopes = memoryScopes(store, projectId), marks = scopes.map(() => '?').join(',');
-  const sections = [['Facts', 'memory_facts'], ['Prior fact values', 'memory_revisions'], ['Journal', 'memory_journal'], ['Legacy knowledge snapshots', 'knowledge_history']];
-  return 'Secret-bearing records are omitted from this export; original legacy snapshots remain in the private database.\n\n' + sections.map(([title, table]) => '# ' + title + '\n' + store.db.prepare(`SELECT * FROM ${table} WHERE scope IN (${marks})`).all(...scopes).filter((row) => safeMemoryText(JSON.stringify(row))).map((row) => JSON.stringify(row)).join('\n')).join('\n\n');
+export function exportPersonalMemory(store: Store, { projectId = workspace } = {}) {
+  const scopes = memoryScopes(store, projectId),
+    marks = scopes.map(() => "?").join(",");
+  const sections = [
+    ["Facts", "memory_facts"],
+    ["Prior fact values", "memory_revisions"],
+    ["Journal", "memory_journal"],
+    ["Legacy knowledge snapshots", "knowledge_history"],
+  ];
+  return (
+    "Secret-bearing records are omitted from this export; original legacy snapshots remain in the private database.\n\n" +
+    sections
+      .map(
+        ([title, table]) =>
+          "# " +
+          title +
+          "\n" +
+          store.db
+            .prepare(`SELECT * FROM ${table} WHERE scope IN (${marks})`)
+            .all(...scopes)
+            .filter((row) => safeMemoryText(JSON.stringify(row)))
+            .map((row) => JSON.stringify(row))
+            .join("\n"),
+      )
+      .join("\n\n")
+  );
 }
 
-export function factEnvelope(response: string|string[]                 ) {
+export function factEnvelope(response: string) {
   const match = /<tot-facts>([\s\S]*?)<\/tot-facts>\s*$/.exec(response);
-  const start = match?.index ?? (response.includes('</tot-facts>') ? -1 : response.lastIndexOf('<tot-facts>'));
+  const start =
+    match?.index ?? (response.includes("</tot-facts>") ? -1 : response.lastIndexOf("<tot-facts>"));
   if (start < 0) return { text: response, blocks: [] };
   const prefix = response.slice(0, start);
-  if ((prefix.match(/```/g)?.length ?? 0) % 2 || /^\s*>/.test(prefix.split('\n').at(-1))) return { text: response, blocks: [] };
+  if ((prefix.match(/```/g)?.length ?? 0) % 2 || /^\s*>/.test(prefix.split("\n").at(-1)))
+    return { text: response, blocks: [] };
   return { text: prefix.trimEnd(), blocks: match ? [match[1]] : [] };
 }
-export function applyMemoryCandidates(store: Store       , work, response: string        , itemId: string        ) {
+export function applyMemoryCandidates(
+  store: Store,
+  work: WorkRow,
+  response: string,
+  itemId?: string,
+) {
   const result = { saved: 0, rejected: 0 };
   const { text: visible, blocks } = factEnvelope(response);
   for (const block of blocks) {
     let candidates;
-    try { candidates = JSON.parse(block.slice(0, 16000)); } catch { result.rejected++; continue; }
-    if (!Array.isArray(candidates)) { result.rejected++; continue; }
+    try {
+      candidates = JSON.parse(block.slice(0, 16000));
+    } catch {
+      result.rejected++;
+      continue;
+    }
+    if (!Array.isArray(candidates)) {
+      result.rejected++;
+      continue;
+    }
     for (const candidate of candidates.slice(0, 20)) {
       try {
         const quote = candidate.evidence;
-        if (typeof quote !== 'string' || quote.length < 4 || quote.length > 2000) throw Error('Missing source quote.');
-        const paragraphs = work.request.replace(/```[\s\S]*?```/g, '').replace(/^>.*$/gm, '').split(/\n\s*\n/);
-        const userSource = paragraphs.find((paragraph: string|string[])                  => paragraph.includes(quote) && !/\b(?:example|illustrative|suppose|fictional|sample)\b/i.test(paragraph));
-        const kind = userSource ? (candidate.correction && /\b(?:actually|correction|instead|from now on|no longer|rather than)\b/i.test(userSource) ? 'correction' : 'user') : 'coordinator';
-        if (!userSource && (!['decision', 'commitment'].includes(candidate.category) || !visible.includes(quote))) throw Error('Ungrounded candidate.');
+        if (typeof quote !== "string" || quote.length < 4 || quote.length > 2000)
+          throw Error("Missing source quote.");
+        const paragraphs = work.request
+          .replace(/```[\s\S]*?```/g, "")
+          .replace(/^>.*$/gm, "")
+          .split(/\n\s*\n/);
+        const userSource = paragraphs.find(
+          (paragraph: string | string[]) =>
+            paragraph.includes(quote) &&
+            !/\b(?:example|illustrative|suppose|fictional|sample)\b/i.test(paragraph),
+        );
+        const kind = userSource
+          ? candidate.correction &&
+            /\b(?:actually|correction|instead|from now on|no longer|rather than)\b/i.test(
+              userSource,
+            )
+            ? "correction"
+            : "user"
+          : "coordinator";
+        if (
+          !userSource &&
+          (!["decision", "commitment"].includes(candidate.category) || !visible.includes(quote))
+        )
+          throw Error("Ungrounded candidate.");
         const projectId = candidate.projectId ?? work.project_id;
-        if (work.project_id !== workspace && projectId !== work.project_id) throw Error('Memory scope changed.');
+        if (work.project_id !== workspace && projectId !== work.project_id)
+          throw Error("Memory scope changed.");
         const source = { kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote };
-        const saved = rememberFact(store, { ...candidate, projectId, status: candidate.category === 'commitment' ? 'open' : 'current', source });
+        const saved = rememberFact(store, {
+          ...candidate,
+          projectId,
+          status: candidate.category === "commitment" ? "open" : "current",
+          source,
+        });
         if (saved.saved) {
           result.saved++;
-          journalEntry(store, { id: hash(work.id + candidate.key + candidate.value), projectId, kind: candidate.category, text: candidate.value, source });
+          journalEntry(store, {
+            id: hash(work.id + candidate.key + candidate.value),
+            projectId,
+            kind: candidate.category,
+            text: candidate.value,
+            source,
+          });
         }
-      } catch { result.rejected++; }
+      } catch {
+        result.rejected++;
+      }
     }
   }
   return result;
