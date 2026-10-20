@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-Tot 0.4.0-alpha.7 is the current candidate for the repository default branch under the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
+Tot 0.4.0-alpha.7 is delivered to the repository default branch under the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
 ## Install a private GitHub development snapshot
 

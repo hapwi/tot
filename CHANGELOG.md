@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.0-alpha.7 - 2026-10-20
+
+Delivered through [PR #9](https://github.com/hapwi/tot/pull/9) at `51d1dbf5c9923f9cb6eab19000c788a0f94056cd`. Claude's unfinished task-detail/reference UI, held README work, native iPhone app and isolated development setup are excluded. Managed worktree cleanup remains a separate unfinished obligation. This source shipment publishes no tags or GitHub Release assets.
+
 - Reconcile task delivery, verified shipment, remaining cleanup and explicit holds durably across restarts. Preserve original projects, thread and PR associations when task scope changes.
 - Treat assessed routine delivery as done and reserve user review for a named unresolved check or decision. Keep unknown release targets Unreleased and verify exact contribution coverage against shipped commits.
 
