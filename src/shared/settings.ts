@@ -11,6 +11,17 @@ import type {
   VisualArtifact,
 } from "../../web/src/lib/api.ts";
 import type { T3ToolOutput } from "./t3-contracts.ts";
+import type {
+  OrderedPlan,
+  ReleaseCoverage,
+  LifecycleReceipt,
+  LifecycleCommandReceipt,
+  TaskReviewReceipt,
+  ResumeAuthorization,
+  BudgetWait,
+  CleanupReceipt,
+  WorkerReport,
+} from "./task-records.ts";
 
 export interface ConnectionRecord {
   endpoint: string;
@@ -389,6 +400,24 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  "ordered-work": OrderedPlan;
+  "release-coverages": ReleaseCoverage[];
+  [key: `task-lifecycle:${string}`]: LifecycleReceipt;
+  [key: `task-lifecycle-command:${string}`]: {
+    fingerprint: string;
+    receipt: LifecycleCommandReceipt;
+  };
+  [key: `task-review:${string}`]: TaskReviewReceipt;
+  [key: `task-resume-authorization:${string}`]: ResumeAuthorization;
+  [key: `task-budget-wait:${string}`]: BudgetWait;
+  [key: `task-cleanup-owner:${string}`]: {
+    workId: string;
+    releaseIds: string[];
+    status: string;
+    reason: string;
+  };
+  [key: `shipment-cleanup:${string}`]: CleanupReceipt;
+  [key: `worker-report:${string}`]: WorkerReport;
   [key: `completion-run:${string}`]: { deliveryKey: string; workers: string };
   [key: `conversation-yield:${string}`]: { requestId: string; at?: string };
   [key: `worker-delivery:${string}`]: T3ToolOutput<"t3_thread_send">;

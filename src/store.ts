@@ -8,6 +8,7 @@ import { migratePersonalMemory } from "./personal-memory.ts";
 
 type Change = [table: string, key: string | undefined];
 type ChangeListener = (...change: Change) => void;
+export type ReadStore = Pick<Store, "db" | "get" | "all">;
 export class Store {
   readonly db: DatabaseSync;
   private statements: Map<string, StatementSync>;
