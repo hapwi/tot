@@ -1,3 +1,4 @@
+import { recordHeldBuildSource, verifyHeldBuildSource } from "../src/shared/held-build-source.ts";
 import { nativeWebExtensions, runtimeSource } from "./source-build.ts";
 import { nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
 import { isRecord } from "../src/shared/json.ts";
@@ -23,6 +24,7 @@ const sourceChanges = (
   await exec("git", ["status", "--porcelain"], { cwd: root })
 ).stdout.trimEnd();
 const sourceDirty = Boolean(sourceChanges);
+const heldSource = await recordHeldBuildSource(root, sourceChanges);
 const heldReadmeSha256 =
   sourceChanges === " M README.md" ? hash(await readFile(join(root, "README.md"))) : null;
 if (process.argv.includes("--activate")) {
@@ -37,13 +39,20 @@ if (process.argv.includes("--activate")) {
     heldReadmeSha256 === expectedReadme &&
     artifact.sourceChanges === sourceChanges &&
     artifact.heldReadmeSha256 === expectedReadme;
+  const heldSourceIndex = process.argv.indexOf("--held-source-sha256");
+  const heldSourceOnly = await verifyHeldBuildSource(
+    root,
+    artifact.heldSource,
+    heldSourceIndex < 0 ? undefined : process.argv[heldSourceIndex + 1],
+    sourceChanges,
+  );
   if (
-    ((sourceDirty || artifact.sourceDirty) && !heldReadmeOnly) ||
+    ((sourceDirty || artifact.sourceDirty) && !heldReadmeOnly && !heldSourceOnly) ||
     artifact.sourceCommit !== sourceCommit ||
     artifact.upstreamCommit !== pin.commit
   )
     throw new Error(
-      "Activate only the exact clean native client build, or the explicitly fingerprinted held README exception.",
+      "Activate only the exact clean native client build, or explicitly fingerprinted held documentation and retained runtime assets.",
     );
   for (const [name, digest] of Object.entries(artifact.files))
     if (hash(await readFile(join(artifact.distribution, name))) !== digest)
@@ -186,6 +195,7 @@ await writeFile(
       sourceDirty,
       sourceChanges,
       heldReadmeSha256,
+      heldSource,
       upstreamCommit: pin.commit,
       webArchiveSha256: pin.webSha256,
       revision,

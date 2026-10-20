@@ -1,4 +1,5 @@
 import { isRecord, parseJson } from "./json.ts";
+import { parseHeldBuildSource, type HeldBuildSource } from "./held-build-source.ts";
 
 export interface RuntimeManifest {
   files: Record<string, string>;
@@ -19,6 +20,7 @@ export interface ChatRuntimeArtifact extends RuntimeManifest {
   lockSha256: string;
   sourceCommit: string;
   sourceDirty: boolean;
+  heldSource?: HeldBuildSource | null;
   sourceDirectory: string;
   platform: string;
   arch: string;
@@ -58,6 +60,7 @@ export function chatRuntimeArtifact(text: string): ChatRuntimeArtifact {
   )
     throw new Error("The Tot Chat build artifact is incomplete.");
   runtimeManifest(value);
+  if (value.heldSource != null) parseHeldBuildSource(value.heldSource);
   return value as unknown as ChatRuntimeArtifact;
 }
 
@@ -66,6 +69,7 @@ export interface NativeWebArtifact {
   sourceDirty: boolean;
   sourceChanges: string;
   heldReadmeSha256: string | null;
+  heldSource?: HeldBuildSource | null;
   upstreamCommit: string;
   webArchiveSha256: string;
   revision: string;
@@ -89,5 +93,6 @@ export function nativeWebArtifact(text: string): NativeWebArtifact {
   )
     throw new Error("The native client build artifact is incomplete.");
   runtimeManifest({ files: value.files, links: {} });
+  if (value.heldSource != null) parseHeldBuildSource(value.heldSource);
   return value as unknown as NativeWebArtifact;
 }

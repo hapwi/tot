@@ -1,3 +1,4 @@
+import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
 import { HapstackUpdates } from "../hapstack-updates.ts";
 import { writeSessionInstructions } from "./session-instructions.ts";
 import { execFile } from "node:child_process";
@@ -94,7 +95,10 @@ export class TotChatRuntime {
     this.directory = directory;
     this.root = root;
   }
-  async install({ update = false } = {}) {
+  async install({
+    update = false,
+    heldSourceSha256,
+  }: { update?: boolean; heldSourceSha256?: string } = {}) {
     if (process.platform !== "linux" || process.arch !== "x64")
       throw new Error(
         "Tot Chat is hosted on the existing Linux service. Other devices connect to it remotely.",
@@ -104,12 +108,27 @@ export class TotChatRuntime {
     );
     if (
       artifact.product !== "Tot Chat" ||
-      artifact.sourceDirty ||
+      (artifact.sourceDirty && !heldSourceSha256) ||
       sha(await readFile(artifact.entry)) !== artifact.entrySha256
     )
       throw new Error("Build the exact clean Tot Chat fork before installing its service.");
     await verifyDistribution(artifact);
-    const current = (await exec("git", ["rev-parse", "HEAD"], { cwd: this.root })).stdout.trim();
+    const [head, status] = await Promise.all([
+      exec("git", ["rev-parse", "HEAD"], { cwd: this.root }),
+      exec("git", ["status", "--porcelain"], { cwd: this.root }),
+    ]);
+    const current = head.stdout.trim();
+    const changes = status.stdout.trimEnd();
+    const held = await verifyHeldBuildSource(
+      this.root,
+      artifact.heldSource,
+      heldSourceSha256,
+      changes,
+    );
+    if ((artifact.sourceDirty || changes) && !held)
+      throw new Error(
+        "Build the exact clean Tot Chat fork or verify the explicitly fingerprinted held source before installing.",
+      );
     if (current !== artifact.sourceCommit)
       throw new Error("The Tot Chat artifact is from another source commit.");
     const saved = this.store.get("chat-t3-runtime");

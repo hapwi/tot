@@ -1,3 +1,4 @@
+import { recordHeldBuildSource } from "../src/shared/held-build-source.ts";
 import { isRecord } from "../src/shared/json.ts";
 import { packageRuntime } from "./tot-chat-runtime-package.ts";
 import { readFile, writeFile, mkdir, readdir, lstat, readlink } from "node:fs/promises";
@@ -91,9 +92,11 @@ await run(
 const server = join(directory, "apps/server");
 await run(join(directory, "node_modules/.bin/vp"), ["pack"], server);
 const sourceCommit = (await exec("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
-const sourceDirty = Boolean(
-  (await exec("git", ["status", "--porcelain"], { cwd: root })).stdout.trim(),
-);
+const sourceChanges = (
+  await exec("git", ["status", "--porcelain"], { cwd: root })
+).stdout.trimEnd();
+const sourceDirty = Boolean(sourceChanges);
+const heldSource = await recordHeldBuildSource(root, sourceChanges);
 const distribution = join(
   root,
   "out/tot-chat-package",
@@ -146,6 +149,7 @@ const artifact = {
   lockSha256: hash(await readFile(join(directory, "pnpm-lock.yaml"))),
   sourceCommit,
   sourceDirty,
+  heldSource,
   sourceDirectory: directory,
   platform: process.platform,
   arch: process.arch,

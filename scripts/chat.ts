@@ -60,7 +60,11 @@ try {
     await chat.discover();
   const result =
     command === "update"
-      ? await runtime.install({ update: true })
+      ? await runtime.install({
+          update: true,
+          heldSourceSha256:
+            typeof input.heldSourceSha256 === "string" ? input.heldSourceSha256 : undefined,
+        })
       : command === "status"
         ? handoff.view()
         : command === "setup"
