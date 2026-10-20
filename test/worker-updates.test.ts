@@ -24,7 +24,7 @@ function fixture(t: test.TestContext                  ) {
   const questions = [{ id: 'q', question: 'Use the already authorized documentation-only scope?', options: [{ label: 'Yes' }], allowCustomAnswer: false }];
   const worker = { connection: () => ({ environmentId: 'regular' }), catalog: () => ({ projects: [{ id: 'project' }] }), call: async (name: string|undefined                  , input) => {
     calls.push({ name, input });
-    if (name === 't3_thread_read') return { thread: { threadId: 'worker', projectId: 'project', title: 'README', pendingRequestCount: requestIds.length, itemCount: 10 }, recentRuns: [{ runId, status }], items: [] };
+    if (name === 't3_thread_read') return { thread: { threadId: 'worker', projectId: 'project', title: 'README', latestRunId: runId, pendingRequestCount: requestIds.length, itemCount: 10 }, recentRuns: [{ runId, status }], items: [] };
     if (name === 't3_pending_request_list') return { requestIds };
     if (name === 't3_pending_request_read') return { requestId: input.requestId, questions };
     if (name === 't3_pending_request_respond') { requestIds = []; return { sequence: 45 }; }
@@ -41,7 +41,8 @@ function fixture(t: test.TestContext                  ) {
   stream.pendingInputs = pending;
   const target = { key: hash(['regular', 'worker']), environmentId: 'regular', threadId: 'worker', projectId: 'project' };
   const receive = async (next: string        , sequence) => { status = next; stream.receive(target, { kind: 'event', sequence, event: { type: 'run.updated', payload: { id: runId, threadId: 'worker', status } } }); await stream.wake(); };
-  return { directory, store, chat, stream, worker, pending, deliveries, calls, receive, setStatus: (value: string)         => { status = value }, setRun: (value: string)         => { runId = value }, question: () => { requestIds = ['question'] }, lose: () => { lost = true } };
+  const forceRetryDue = () => { for (const row of store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'").all()) { const wake = JSON.parse(row.value); store.set(row.key, { ...wake, nextAttemptAt: '2000-01-01T00:00:00Z' }); } };
+  return { forceRetryDue, directory, store, chat, stream, worker, pending, deliveries, calls, receive, setStatus: (value: string)         => { status = value }, setRun: (value: string)         => { runId = value }, question: () => { requestIds = ['question'] }, lose: () => { lost = true } };
 }
 
 test('waiting to completed and duplicate events report one terminal run, using separate internal control and durable evidence', async t => {
@@ -66,6 +67,7 @@ test('waiting to completed and duplicate events report one terminal run, using s
   // A second sequence for the same real terminal state survives in audit but
   // cannot create another coordinator input, including after a process restart.
   f.store.set('worker-wake:duplicate', { key: 'worker-wake:duplicate', environmentId: 'regular', threadId: 'worker', runId: 'run1', workId: 'owner', sequence: 3, status: 'completed', observedAt: new Date().toISOString(), phase: 'pending' });
+  for (const row of f.store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'").all()) { const wake = JSON.parse(row.value); f.store.set(row.key, { ...wake, nextAttemptAt: '2000-01-01T00:00:00Z' }); }
   const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
   await restarted.wake(); assert.equal(f.deliveries.length, 1);
   assert.equal(f.store.get('worker-wake:duplicate').phase, 'coalesced');
@@ -159,10 +161,11 @@ test('accepted notifications without visible reports survive restart and retry o
   const f = fixture(t);
   await f.receive('completed', 1);
   const event = f.deliveries[0].events[0], inputId = `worker:${hash([event])}`;
+  for (const row of f.store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'").all()) { const wake = JSON.parse(row.value); f.store.set(row.key, { ...wake, nextAttemptAt: '2000-01-01T00:00:00Z' }); }
   const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
   await restarted.wake(); assert.equal(f.deliveries.length, 1);
   f.store.set(`provider-input:${inputId}`, { ...f.store.get(`provider-input:${inputId}`), phase: 'terminal', status: 'completed' });
-  await restarted.wake();
+  await restarted.wake(); f.forceRetryDue(); await restarted.wake();
   assert.equal(f.deliveries.length, 2);
   assert.equal(f.deliveries[1].events[0].reportKey, event.reportKey);
   assert.equal(f.deliveries[1].events[0].deliveryAttempt, 1);
@@ -190,7 +193,8 @@ test('retrying a pending completed report grants delivery only and preserves sto
   const event = f.deliveries[0].events[0], inputId = `worker:${hash([event])}`;
   f.store.set(`provider-input:${inputId}`, { ...f.store.get(`provider-input:${inputId}`), phase: 'terminal', status: 'completed' });
   Object.assign(f.chat.session(), { activeRunId: null, activeInputId: null, state: 'idle' });
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  const retryStream = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  await retryStream.wake(); f.forceRetryDue(); await retryStream.wake();
   const retry = f.deliveries[1], nextInputId = `worker:${hash(retry.events)}`;
   assert.equal(retry.events[0].reportOnly, true);
   f.chat.update(retry.control.id, { run_id: 'retry-run' });
@@ -344,6 +348,7 @@ test('oversized worker snapshots recover completion through bounded reads withou
   f.store.set(`worker-stream-bounded:${targetKey}`, { reason: 'Worker frame exceeds bound (5125205 bytes).' });
   f.store.set(`worker-stream-cursor:${targetKey}`, 42);
   f.setStatus('completed');
+  for (const row of f.store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'").all()) { const wake = JSON.parse(row.value); f.store.set(row.key, { ...wake, nextAttemptAt: '2000-01-01T00:00:00Z' }); }
   const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
   await restarted.recover();
   assert.equal(f.deliveries[0].events[0].update.kind, 'completed');
@@ -373,4 +378,29 @@ test('a visible report reads as a short reply to the original request and keeps 
   assert.equal(prepared.text, '🟡 **Review ready** · Tot · Request-linked project updates\n> You asked: “Also, I feel like we need to make you handle projects better, cause like I’m following up a lot asking…”\n\nProject tracking is ready to try.\n\n- Not shipped');
   const report = f.store.get(f.deliveries[0].events[0].reportKey);
   assert.deepEqual([report.context.workId, report.context.worker.threadId, report.context.worker.runId], ['owner', 'worker', 'run1']);
+});
+
+test('verified budget failure schedules a durable same-owner wake while manual holds never arm one', async t => {
+  const f = fixture(t);
+  const resetAt = new Date(Date.now() - 1000).toISOString();
+  f.stream.threadControls = async () => ({ thread: { id: 'worker', latestRunId: 'run1', providerInstanceId: 'codex' }, turnItems: [{ runId: 'run1', type: 'error', failure: { class: 'usage_limit', resetAt } }] });
+  const call = f.worker.call;
+  f.worker.call = async (name, args) => name === 't3_queue_list' ? { items: [], nextCursor: null } : call(name, args);
+  await f.receive('failed', 1);
+  assert.equal(f.store.get('task-budget-wait:owner').at, resetAt);
+  await f.stream.wake();
+  const wake = f.deliveries.find(delivery => delivery.events[0].wakeKey);
+  assert.deepEqual([wake.events[0].workId, wake.events[0].threadId, wake.events[0].runId], ['owner', 'worker', 'run1']);
+  assert.equal(wake.events[0].update.wakeKind, 'usage-reset');
+  assert.equal(f.chat.work('owner').run_id, 'original-tot-run');
+  assert.equal(f.calls.some(call => call.name === 't3_thread_launch'), false);
+  const count = f.deliveries.length;
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  assert.equal(f.deliveries.length, count);
+  f.store.set('ordered-work', { version: 1, items: [{ id: 'hold', workId: 'owner', gate: 'deferred', title: 'Held phone work' }] });
+  f.store.set('workers:owner', [{ environmentId: 'regular', threadId: 'worker', runId: 'run2', projectId: 'project', status: 'running' }]);
+  f.setRun('run2');
+  await f.receive('failed', 2);
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'task-wake:*'").get().n, 1);
+  assert.equal(f.store.get('ordered-work').items[0].gate, 'deferred');
 });

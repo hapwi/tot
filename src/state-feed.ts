@@ -161,7 +161,7 @@ function entities(before, after, patches = false) {
   return { upsert, remove: before.filter((row: { id: unknown; })                   => !next.has(row.id)).map((row) => row.id), ...(textPatches.length ? { patches: textPatches } : {}) };
 }
 // The work summary derives from these records; see work-summary.js.
-const SUMMARY_SOURCES = /^(task-lifecycle:|task-review:|task-target:|task-cleanup-owner:|task-resume-authorization:|shipment-cleanup:|release-source:|release-coverages$|work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|pull-request-cards$|discovery$)/;
+const SUMMARY_SOURCES = /^(task-wake:|task-budget-wait:|focused-scope:|worker-wake:|task-lifecycle:|task-review:|task-target:|task-cleanup-owner:|task-resume-authorization:|shipment-cleanup:|release-source:|release-coverages$|work-goal:|work-kind:|workers:|goal:|stop:|provider-outcome:|worker-report:|pending-input|ordered-work$|release-events$|pull-request-cards$|discovery$)/;
 export function changeTopics(table: string        , key = '') {
   const topics = feedTopics(table, key);
   return table === 'work' || SUMMARY_SOURCES.test(key) ? [...topics, 'workSummary'] : topics;

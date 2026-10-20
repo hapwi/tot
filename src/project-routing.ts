@@ -4,7 +4,8 @@ import { normalizeModelSelection } from './model-options.ts';
 import { coordinatorSource, retainUnassessedAssignment } from './coordinator-source.ts';
 import { recordTaskTarget, taskTarget, versionedTitle } from './task-target.ts';
 import { ensureGoal, goalView } from './goal-progress.ts';
-import { Store } from './store.ts';
+import { assertWriterAvailable, continuationGate, reserveFocusedScope } from './autonomous-coordination.ts';
+import { type Store } from './store.ts';
 
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
 const unfinished = new Set([...active, 'blocked', 'failed']);
@@ -243,7 +244,7 @@ export class ProjectRouter {
     if (pendingRoute && !['accepted', 'rejected'].includes(store.get(pendingRoute)?.phase)) throw new Error('A prior route for this assignment/project has uncertain acceptance. Reconcile it instead of using a new routeId.');
     if (!store.get('discovery')?.projects.some((project) => project.id === projectId) || (work.project_id !== '__workspace__' && work.project_id !== projectId)) throw new Error('The project is outside this assignment’s authorized scope.');
     const priorGoal = goalView(store, work);
-    if (priorGoal && priorGoal.projectId !== projectId) throw new Error('This request already has a goal in another project. Keep independent project outcomes separate.');
+    if (priorGoal && priorGoal.projectId !== projectId && !input.coordination) throw new Error('This request already has a goal in another project. Keep independent project outcomes separate.');
     const project = await t3.call('t3_project_read', { projectId });
     if (project.id !== projectId || project.deletedAt || project.workspaceRoot !== workspaceRoot) throw new Error('The registered project/root binding changed. Resolve the actual root before dispatch.');
     const target = recordTaskTarget(store, workId, projectId, input.targetVersion, [work]);
@@ -254,7 +255,7 @@ export class ProjectRouter {
       const prior = workById(store, assignmentWorkId);
       if (assignmentWorkId !== workId && (!prior || unfinished.has(prior.status) || stopped.has(prior.status) || store.get(`stop:${assignmentWorkId}`))) throw new Error('The original assignment is unfinished or stopped. Preserve its owner and children instead of duplicating it.');
       const existing = store.get(`workers:${workId}`, []).filter((worker) => worker.projectId === projectId);
-      if (existing.length) throw new Error('This assignment already has project work. Inspect its exact owner and children before another launch.');
+      if (existing.length && !input.coordination) throw new Error('This assignment already has project work. Supply a distinct focused scope with native isolation, or continue its exact owner.');
       if (prior && assignmentWorkId !== workId) {
         const old = store.get(`workers:${assignmentWorkId}`, []);
         if (old.some((worker: { status: string; })                      => active.has(worker.status) || stopped.has(worker.status))) throw new Error('The original assignment still has unfinished children or stopped work. Reconcile it before a replacement.');
@@ -263,10 +264,10 @@ export class ProjectRouter {
           if (page.thread.activeRunId || page.thread.pendingRequestCount || stopped.has(page.thread.status)) throw new Error('The historical owner is active, waiting or stopped. Reconcile the original assignment first.');
         }
       }
-      if (!input.title?.trim() || input.title.length > 160 || input.workspaceStrategy?.type !== 'root') throw new Error('Provide a concise title and explicit root workspaceStrategy. Other workspace strategies require a separately verified route.');
+      if (!input.title?.trim() || input.title.length > 160 || !['root', 'worktree', 'existing_worktree'].includes(input.workspaceStrategy?.type)) throw new Error('Provide a concise title and explicit native workspaceStrategy.');
       name = 't3_thread_launch';
       if (`${title} [tot:${routeId}]`.length > 160) throw new Error('The title and route marker together must fit 160 characters.');
-      args = { projectId, workspaceStrategy: { type: 'root' }, title: `${title} [tot:${routeId}]`, message, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
+      args = { projectId, workspaceStrategy: input.workspaceStrategy, title: `${title} [tot:${routeId}]`, message, ...(input.modelSelection ? { modelSelection: normalizeModelSelection(input.modelSelection, await t3.call('orchestrator_capabilities')) } : {}) };
     } else {
       if (!threadId) throw new Error('An exact owner threadId is required.');
       if (intent === 'reopen') {
@@ -274,6 +275,9 @@ export class ProjectRouter {
         // action-specific authority in the original, app-recorded user request.
         if (!/\b(?:resume|reopen|unsettle|continue)\b/i.test(work.request) || !work.request.includes(threadId)) throw new Error('Explicit reopen requires the exact threadId and resume/reopen instruction in the recorded user request.');
       }
+      const gate = continuationGate(store, assignmentWorkId);
+      if (gate && intent !== 'reopen') throw new Error(gate);
+      if (intent !== 'reopen') assertWriterAvailable(store, assignmentWorkId, threadId);
       candidate = await projectOwner(store, t3, assignmentWorkId, threadId, { reopen: intent === 'reopen', shipment: input.purpose === 'shipment' && /\b(?:ship|release|merge)\b/i.test(work.request), manualContinuation: input.manualContinuation });
       if (candidate.thread.projectId !== projectId) throw new Error('The owner belongs to another project.');
       if (intent === 'reopen' && (candidate.thread.activeRunId || candidate.thread.pendingRequestCount)) throw new Error('The requested reopen target is busy or waiting. Preserve its current run.');
@@ -308,7 +312,9 @@ export class ProjectRouter {
         || [...(candidate.owner.continuations ?? []), ...(candidate.owner.acceptedContinuations ?? [])].some(link => store.get(`stopped-run:${link.from}`) || store.get(`stopped-run:${link.to}`)))) throw new Error('The assignment owner was stopped during routing.');
     };
     current(); ownerAvailable();
-    store.set(key, { fingerprint, decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }), intent, projectId, assignmentWorkId, threadId, environmentId, source: verifiedSource.provenance, phase: 'dispatching', createdAt: new Date().toISOString() });
+    if (intent === 'new') reserveFocusedScope(store, { workId, projectId, environmentId, receiptKey: key, workspace: input.workspaceStrategy,
+      scope: input.coordination ?? { key: workId, files: ['*'], dependsOn: [], integrationOwnerWorkId: workId } });
+    store.set(key, { fingerprint, decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }), intent, projectId, assignmentWorkId, threadId, environmentId, source: verifiedSource.provenance, workspaceStrategy: input.workspaceStrategy ?? null, coordination: input.coordination ?? null, phase: 'dispatching', createdAt: new Date().toISOString() });
     store.set(slot, key);
     let accepted, dispatchAttempted = false;
     try {

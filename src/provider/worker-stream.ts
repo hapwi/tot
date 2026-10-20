@@ -1,10 +1,11 @@
+import { AutonomousCoordination, assertWriterAvailable, canonicalTaskId, continuationGate, retryWake } from '../autonomous-coordination.ts';
 import { createHash } from 'node:crypto';
 import { localProviderDirectory } from './host-source.ts';
 import { retainUnassessedAssignment } from '../coordinator-source.ts';
 import { reconcileTaskReports } from '../task-reports.ts';
-import { Coordinators } from '../chat/coordinators.ts';
-import { Store } from '../store.ts';
-import { ProviderCoordinator } from './coordinator.ts';
+import { type Coordinators } from '../chat/coordinators.ts';
+import { type Store } from '../store.ts';
+import { type ProviderCoordinator } from './coordinator.ts';
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
 
@@ -16,7 +17,7 @@ export class WorkerStream {
   notify;
   sockets;
 
-  constructor(store: Store       , worker, coordinator: Coordinators|ProviderCoordinator|undefined                                            , notify) { Object.assign(this, { store, worker, coordinator, notify }); this.sockets = new Map(); }
+  constructor(store: Store       , worker, coordinator: Coordinators|ProviderCoordinator|undefined                                            , notify) { Object.assign(this, { store, worker, coordinator, notify }); this.sockets = new Map(); this.autonomy = new AutonomousCoordination(store, () => worker.connection()?.environmentId); }
   view() {
     const auth = this.store.get('worker-stream-auth');
     return { authenticated: Boolean(auth && auth.expiresAt > Date.now() && auth.environmentId === this.worker.connection()?.environmentId), environmentId: auth?.environmentId ?? this.worker.connection()?.environmentId, expiresAt: auth?.expiresAt ?? null,
@@ -93,7 +94,7 @@ export class WorkerStream {
       if (accepted.environmentId !== environmentId || !accepted.threadId || !accepted.runId || this.store.get(`work-worker-environment:${work.id}`) !== environmentId) continue;
       const key = hash([environmentId, accepted.threadId]);
       const target = targets.get(key) ?? { key, environmentId, threadId: accepted.threadId, projectId: accepted.projectId, runs: [] };
-      target.runs.push({ workId: work.id, runId: accepted.runId }); targets.set(key, target);
+      if (!target.runs.some(owner => canonicalTaskId(this.store, owner.workId) === canonicalTaskId(this.store, work.id) && owner.runId === accepted.runId)) target.runs.push({ workId: work.id, runId: accepted.runId }); targets.set(key, target);
     }
     return targets;
   }
@@ -186,13 +187,13 @@ export class WorkerStream {
         const previous = workers.find((worker) => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId);
         if (previous?.status === status) continue;
         this.store.set(`workers:${owner.workId}`, workers.map((worker) => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId ? { ...worker, status, completedAt: run.completedAt ?? worker.completedAt } : worker));
-        const key = `worker-wake:${hash([target.environmentId, target.threadId, owner.runId, sequence])}`;
+        const key = `worker-wake:${hash([canonicalTaskId(this.store, owner.workId), target.environmentId, target.threadId, owner.runId, sequence])}`;
         this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status, observedAt: now(), phase: 'pending' });
       }
       // Public results and questions can change without a run-status transition.
       if (activity?.runId && (item.event.type === 'runtime-request.updated' || activity.type === 'assistant_message' && activity.streaming === false || activity.role === 'assistant' && activity.streaming === false)) {
         for (const owner of this.targets().get(target.key)?.runs ?? []) if (owner.runId === activity.runId) {
-          const key = `worker-wake:${hash([target.environmentId, target.threadId, owner.runId, sequence])}`;
+          const key = `worker-wake:${hash([canonicalTaskId(this.store, owner.workId), target.environmentId, target.threadId, owner.runId, sequence])}`;
           this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status: 'activity', observedAt: now(), phase: 'pending' });
         }
       }
@@ -220,6 +221,18 @@ export class WorkerStream {
         return { kind: 'question', state: hash(questions.map((request) => [request.requestId, request.schemaHash])), questions: questions.map(({ key, requestId, schemaHash, questions }) => ({ key, requestId, schemaHash, questions })) };
       }
     }
+    if (run.status === 'failed' && this.view().authenticated && !continuationGate(this.store, event.workId)) {
+      let projection;
+      try { projection = await this.threadControls(event.threadId); }
+      catch (error) { this.store.set(`budget-inspection:${event.workId}`, { reason: error.message, observedAt: now() }); }
+      const failure = projection?.turnItems?.filter(item => item.runId === event.runId && item.type === 'error').at(-1)?.failure;
+      if (failure?.class === 'usage_limit' && Number.isFinite(Date.parse(failure.resetAt)) && projection.thread?.id === event.threadId
+        && projection.thread.latestRunId === event.runId) {
+        const wake = this.autonomy.schedule({ workId: event.workId, threadId: event.threadId, runId: event.runId, kind: 'usage-reset',
+          at: failure.resetAt, timeZone: 'UTC', identity: `usage-reset:${failure.resetAt}`, reason: 'Provider budget reached. Continue the same authorized scope after its reset.' });
+        this.store.set(`task-budget-wait:${canonicalTaskId(this.store, event.workId)}`, { ...wake, providerInstanceId: projection.thread.providerInstanceId });
+      }
+    }
     if (['completed', 'failed'].includes(run.status)) return { kind: run.status, state: run.status };
     // Waiting alone is neither completion nor a question. Do not spend a model
     // turn (or reserve a timer row) to rediscover that nothing needs reporting.
@@ -230,9 +243,10 @@ export class WorkerStream {
     return result && { kind: 'progress', state: hash([result.itemId, result.text]), itemId: result.itemId };
   }
   async flush() {
+    this.autonomy.pump();
     reconcileTaskReports(this.store);
     const session = this.coordinator.session();
-    if (!this.view().authenticated || !this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().some((request: { blocking: boolean; })                         => request.blocking !== false)) {
+    if (!this.coordinator.active() || session?.state !== 'idle' || this.coordinator.pending().some((request: { blocking: boolean; })                         => request.blocking !== false)) {
       await this.followthrough?.pump(); return;
     }
     // Message-mode questions can outlive a terminal provider turn. The native
@@ -254,21 +268,42 @@ export class WorkerStream {
     }
     for (const row of this.store.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%' AND json_extract(value,'$.phase')='accepted'").all()) {
       const wake = JSON.parse(row.value), input = this.store.get(`provider-input:${wake.inputId}`), report = wake.event?.reportKey && this.store.get(wake.event.reportKey);
+      if (wake.event?.wakeKey && input?.phase === 'terminal' && input.status === 'failed') {
+        const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
+        if (attempt > 4) { this.store.set(row.key, { ...wake, phase: 'retry-blocked', error: 'The coordinator could not continue this wake. Reconcile its saved failed input.' }); continue; }
+        const event = { ...wake.event, key: `${row.key}:retry-${attempt}`, deliveryAttempt: attempt };
+        this.store.set(row.key, { ...wake, event, phase: 'pending', nextAttemptAt: new Date(Date.now() + Math.min(300000, 5000 * 2 ** (attempt - 1))).toISOString() });
+        continue;
+      }
       if (!report || ['delivered', 'dismissed'].includes(report.phase) || input?.phase !== 'terminal' || ['cancelled', 'interrupted'].includes(input.status) || this.store.get(`stop:${input.workId}`)) continue;
       try { if (!await this.coordinator.canRetryReport(input)) continue; }
       catch (error) { this.store.set(row.key, { ...wake, error: error.message }); continue; }
       if (this.store.get(wake.event.reportKey)?.phase === 'delivered') continue;
       const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
+      if (attempt > 4) { this.store.set(row.key, { ...wake, phase: 'retry-blocked', error: 'The result could not be visibly delivered after bounded retries. Reconcile its saved provider input.' }); continue; }
+      if (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now()) continue;
       const event = { ...wake.event, key: `${row.key}:report-${attempt}`, deliveryAttempt: attempt, reportOnly: this.coordinator.work(wake.workId)?.status === 'completed', reportText: report.text };
-      this.store.set(row.key, { ...wake, event, phase: 'pending' });
+      this.store.set(row.key, { ...wake, event, phase: 'pending', nextAttemptAt: new Date(Date.now() + Math.min(300000, 5000 * 2 ** (attempt - 1))).toISOString() });
     }
     const rows = this.store.db.prepare("SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND settings.key NOT LIKE 'worker-wake:ordered-%' AND json_extract(settings.value,'$.phase')='pending' AND work.status NOT IN ('cancelled','interrupted','rolled_back') ORDER BY CASE WHEN json_extract(settings.value,'$.event.update.kind')='question' OR json_extract(settings.value,'$.status')='waiting' THEN 0 WHEN json_extract(settings.value,'$.status') IN ('completed','failed') THEN 1 ELSE 2 END, settings.rowid LIMIT 32").all();
     for (const row of rows) {
       const saved = JSON.parse(row.value);
+      if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) continue;
       const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
       let event = saved.event ?? { key, environmentId, threadId, runId, workId, sequence, status, observedAt, ...(saved.terminalRecheck ? { terminalRecheck: true } : {}) }, work = this.coordinator.work(event.workId);
       if (!work || this.store.get(`stop:${work.id}`) || this.store.get(`stopped-run:${event.runId}`) || ['interrupted', 'cancelled'].includes(event.status)) continue;
       try {
+        if (event.wakeKey) {
+          work = retainUnassessedAssignment(this.store, work);
+          const gate = continuationGate(this.store, work.id);
+          if (gate) { this.store.set(event.wakeKey, { ...this.store.get(event.wakeKey), phase: 'held', blockedReason: gate }); continue; }
+          const page = await this.worker.call('t3_thread_read', { threadId, limit: 1, runLimit: 50, maxCharsPerItem: 1 });
+          if (page.thread?.latestRunId !== runId || page.thread.projectId !== event.projectId || page.thread.archived || page.thread.settled) { this.store.set(row.key, { ...saved, phase: 'observed' }); continue; }
+          if (page.thread.activeRunId || page.thread.pendingRequestCount) continue;
+          assertWriterAvailable(this.store, work.id, threadId);
+          const [pending, queued] = await Promise.all([this.worker.call('t3_pending_request_list', { threadId }), this.worker.call('t3_queue_list', { threadId, limit: 1 })]);
+          if (!Array.isArray(pending.requestIds) || pending.requestIds.length || !Array.isArray(queued.items) || queued.items.length || queued.nextCursor != null) continue;
+        }
         if (!saved.event) {
           const update = await this.inspect(event);
           if (update?.defer) continue;
@@ -284,17 +319,18 @@ export class WorkerStream {
         // A monitoring turn must not overwrite the original user request/run.
         if (this.coordinator.work(event.workId)?.status === 'completed') event.reportOnly = true;
         work = this.coordinator.retainedEventWork(event);
-      } catch (error) { this.store.set(row.key, { ...saved, error: error.message }); continue; }
+      } catch (error) { retryWake(this.store, row.key, error); continue; }
       const source = this.store.get(`work-source:${work.id}`);
       if (source.sessionId !== session.id || source.epoch !== session.epoch) continue;
       if (this.coordinator.session()?.state !== 'idle' || this.coordinator.pending().some((request: { blocking: boolean; })                         => request.blocking !== false)) return;
       const inputId = `worker:${hash([event])}`;
       this.store.transaction(() => {
-        this.store.set(row.key, { ...event, event, inputId, phase: 'dispatching' });
+        this.store.set(row.key, { ...saved, ...event, event, inputId, phase: 'dispatching' });
         if (event.reportKey) this.store.set(event.reportKey, { ...this.store.get(event.reportKey), key, inputId, event, observedAt: now() });
       });
-      try { await this.coordinator.dispatch(work, [event]); this.store.set(row.key, { ...event, event, inputId, phase: this.store.get(event.reportKey)?.phase === 'delivered' ? 'delivered' : 'accepted' }); }
-      catch (error) { this.store.set(row.key, { ...event, event, inputId, phase: error.nonAccepted || !this.store.get(`provider-input:${inputId}`) ? 'pending' : 'uncertain', error: error.message }); }
+      try { await this.coordinator.dispatch(work, [event]); this.store.set(row.key, { ...event, event, inputId, phase: event.reportKey && this.store.get(event.reportKey)?.phase === 'delivered' ? 'delivered' : 'accepted' }); }
+      catch (error) { if (error.nonAccepted || !this.store.get(`provider-input:${inputId}`)) retryWake(this.store, row.key, error);
+        else this.store.set(row.key, { ...this.store.get(row.key), phase: 'uncertain', error: error.message }); }
       return;
     }
     await this.followthrough?.pump();

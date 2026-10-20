@@ -78,7 +78,7 @@ test('deferred Claude outranks failed history and a verified native hold restore
   await assert.rejects(f.service.command(f.command('native', { requestId: 'close-native' })), /Explicit holds/);
 });
 
-test('installer delivery is done while a prepared or delivered local-review report retains user testing', async t => {
+test('routine delivery is done while a generic local-review report does not invent a required user test', async t => {
   const f = fixture(t); f.accepted('install'); f.accepted('test');
   f.store.set('worker-report:install', { event: { workId: 'install' }, status: 'local-review', phase: 'prepared' });
   f.store.set('worker-report:test', { event: { workId: 'test' }, status: 'local-review', phase: 'delivered' });
@@ -87,9 +87,9 @@ test('installer delivery is done while a prepared or delivered local-review repo
   assert.equal(taskLifecycle(f.store, 'install').completion, 'delivery');
   f.store.set('worker-report:install', { event: { workId: 'install' }, status: 'local-review', phase: 'delivered' });
   assert.equal(f.summary().find(item => item.id === 'install').state, 'done', 'report acknowledgement must not reopen delivered installation');
-  assert.equal(f.summary().find(item => item.id === 'test').state, 'ready-to-test');
+  assert.equal(f.summary().find(item => item.id === 'test').state, 'done');
   f.store.set('worker-report:test', { event: { workId: 'test' }, status: 'completed', phase: 'prepared' });
-  f.service.refresh(); assert.equal(f.summary().find(item => item.id === 'test').state, 'ready-to-test');
+  f.service.refresh(); assert.equal(f.summary().find(item => item.id === 'test').state, 'done');
   f.store.set('worker-report:test', { event: { workId: 'test' }, status: 'completed', phase: 'delivered' });
   f.service.refresh(); assert.equal(f.summary().find(item => item.id === 'test').state, 'done');
 });

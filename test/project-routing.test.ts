@@ -13,15 +13,17 @@ function fixture(t: test.TestContext                  ) {
   const prior = { ...work, id: 'prior', status: 'completed', request: 'Admin CRM, delivered in PR 83.' };
   const threads = new Map([
     ['owner', { threadId: 'owner', projectId: 'project', latestRunId: 'owner-run', status: 'completed', settled: true, parentThreadId: null, runtimeMode: 'approval-required' }],
-    ['coordinator', { threadId: 'coordinator', latestRunId: 'coordinator-run', runtimeMode: 'approval-required', interactionMode: 'default' }],
+    ['coordinator', { threadId: 'coordinator', latestRunId: 'coordinator-run', activeRunId: 'coordinator-run', projectId: 'project', runtimeMode: 'approval-required', interactionMode: 'default' }],
   ]);
   store.put('work', work); store.put('work', prior);
+  store.put('coordinators', { id: 'coordinator', project_id: 'project', title: 'Coordinator', thread_id: 'coordinator', selection: '{}' });
   store.set('discovery', { projects: [{ id: 'project', workspaceRoot: '/projects/client' }] });
   for (const id of ['current', 'prior']) store.set(`work-environment:${id}`, 'fixture');
   store.set('workers:prior', [{ threadId: 'owner', runId: 'owner-run', projectId: 'project', environmentId: 'fixture', status: 'completed' }]);
   let failLaunch = false, prState = 'merged';
   const t3 = { connection: () => ({ environmentId: 'fixture', credentialId: 'credential' }), async call(name: string|undefined                  , args) {
     calls.push({ name, args });
+    if (name === 'orchestrator_capabilities') return { runtimeMode: 'approval-required', providers: [] };
     if (name === 't3_project_read') return { id: 'project', title: 'Client', workspaceRoot: '/projects/client' };
     if (name === 't3_thread_read') { const thread = threads.get(args.threadId); return { thread, recentRuns: thread.recentRuns ?? [], items: args.itemId && thread.manualMessage ? [thread.manualMessage] : [] }; }
     if (name === 'list_thread_pull_requests') return { pullRequests: [{ state: prState, number: 83 }] };
@@ -127,9 +129,9 @@ test('shipping reviewed open work can retain its owner; merged historical PR lin
 test('root mismatch and a stale coordinator cannot dispatch; uncertain launch never retries', async t => {
   const f = fixture(t);
   await assert.rejects(f.router.dispatch({ ...f.input, workspaceRoot: '/scratch' }), /root binding changed/);
-  f.threads.get('coordinator').latestRunId = 'other-run';
-  await assert.rejects(f.router.dispatch(f.input), /coordinator has moved/);
-  f.threads.get('coordinator').latestRunId = 'coordinator-run'; f.failLaunch();
+  f.threads.get('coordinator').activeRunId = 'other-run';
+  await assert.rejects(f.router.dispatch(f.input), /no longer the live run/);
+  f.threads.get('coordinator').activeRunId = 'coordinator-run'; f.failLaunch();
   await assert.rejects(f.router.dispatch(f.input), /Connection lost/);
   await assert.rejects(f.router.dispatch(f.input), /acceptance is uncertain/);
   await assert.rejects(f.router.dispatch({ ...f.input, routeId: 'routing-fixture-0002' }), /uncertain acceptance/);
@@ -178,7 +180,7 @@ test('an active coordinator can route while a later follow-up is queued', async 
 test('a different active coordinator rejects a stale caller even when latest matches', async t => {
   const f = fixture(t);
   Object.assign(f.threads.get('coordinator'), { activeRunId: 'other-active-run', latestRunId: 'coordinator-run' });
-  await assert.rejects(f.router.dispatch(f.input), /coordinator has moved/);
+  await assert.rejects(f.router.dispatch(f.input), /no longer the live run/);
   assert.equal(mutations(f).length, 0);
 });
 
@@ -219,7 +221,7 @@ test('manual retry tracking rejects unrelated runs and preserves user stops and 
   await assert.rejects(f.router.dispatch(input), /historical/);
   f.threads.get('owner').settled = false;
   f.store.set('stopped-run:owner-run', true);
-  await assert.rejects(f.router.dispatch(input), /could not be verified/);
+  await assert.rejects(f.router.dispatch(input), /Explicitly stopped/);
   assert.equal(mutations(f).length, 0);
 });
 test('a stop arriving during manual retry verification prevents tracking changes', async t => {
@@ -229,7 +231,7 @@ test('a stop arriving during manual retry verification prevents tracking changes
     if (name === 't3_thread_read' && args.threadId === 'coordinator') f.store.set('stop:prior', true);
     return result;
   };
-  await assert.rejects(f.router.dispatch(input), /changed or stopped/);
+  await assert.rejects(f.router.dispatch(input), /stopped during routing/);
   assert.equal(f.store.get('workers:prior')[0].runId, 'owner-run');
   assert.equal(mutations(f).length, 0);
 });

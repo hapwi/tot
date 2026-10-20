@@ -1,4 +1,5 @@
 import type { T3 } from './t3.ts';
+import { verifyFocusedReadiness } from './autonomous-coordination.ts';
 import { workerEnvironment } from './connections.ts';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -16,6 +17,7 @@ export async function recordRelease(store: Store       , t3: T3, input, { readRe
 }, readGithub = async (path: string)         => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
   const work = store.all('work', 'id=?', input.workId)[0], environmentId = t3.connection()?.environmentId;
   if (!work || !environmentId || workerEnvironment(store, work.id) !== environmentId || store.get(`stop:${work.id}`)) throw new Error('The release assignment is unavailable or belongs to another environment.');
+  const readiness = await verifyFocusedReadiness(store, t3, work.id);
   const worker = store.get(`workers:${work.id}`, []).find((worker) => worker.threadId === input.threadId && worker.runId === input.runId && worker.projectId === input.projectId);
   const project = store.get('discovery')?.projects.find((project) => project.id === input.projectId);
   if (!worker || !project || (worker.environmentId && worker.environmentId !== environmentId)) throw new Error('This release has no tracked worker in the authorized project.');
@@ -40,6 +42,7 @@ export async function recordRelease(store: Store       , t3: T3, input, { readRe
   const id = `release:${createHash('sha256').update(JSON.stringify([environmentId, project.id, repository, input.commit, input.version])).digest('hex').slice(0, 32)}`;
   const event = { id, workId: work.id, projectId: project.id, projectTitle: project.title, version: input.version, status: 'shipped', shippedAt: run.completedAt,
     summary: input.summary.trim(), changes: input.changes.map((value: string)         => value.trim()), checks: input.checks.map((value: string)         => value.trim()), repositoryUrl: `https://github.com/${repo.full_name}`, commit: input.commit, commitUrl: `https://github.com/${repo.full_name}/commit/${input.commit}` };
+  if (readiness !== await verifyFocusedReadiness(store, t3, work.id)) throw new Error('The focused contribution owners changed during release verification.');
   store.transaction(() => {
     if (store.get(`stop:${work.id}`) || workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('The assignment stopped or changed environment during verification.');
     const events = store.get('release-events', []);

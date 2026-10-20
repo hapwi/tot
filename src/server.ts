@@ -11,7 +11,7 @@ import { PushNotifications } from './push.ts';
 import { Connections } from './connections.ts';
 import { validateSelection, holdsDispatch } from './runtime-transition.ts';
 import { sourceIdentity } from './source-identity.ts';
-import { createServer, IncomingMessage, ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, resolve, sep } from 'node:path';
 import { homedir, hostname } from 'node:os';
@@ -105,6 +105,9 @@ const chatRuntime = new TotChatRuntime(store, dataDir, fileURLToPath(new URL('..
 const chatHandoff = new TotChatHandoff(store, connections, nativeProvider, chatProvider, chatRuntime, notify);
 nativeProvider.chatHandoff = chatHandoff;
 provider.stream = workerStream;
+nativeProvider.autonomy = workerStream.autonomy;
+chatProvider.autonomy = workerStream.autonomy;
+taskLifecycle.autonomy = workerStream.autonomy;
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const serviceVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const serviceIdentity = sourceIdentity();

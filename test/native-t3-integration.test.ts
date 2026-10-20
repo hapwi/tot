@@ -36,9 +36,9 @@ test('native intake is observed once, including steering, without dispatching an
   assert.equal(store.get('work-source:steer').primaryMessageId, 'user');
   chat.receiveMessage({ id: 'answer', threadId: 'thread', role: 'assistant', runId: 'run', text: 'Here is the result', streaming: true, createdAt: '2026-10-19T01:00:03Z' });
   const id = 'tot-chat-message:tot:answer';
-  assert.equal(store.all('messages', 'id=?', id)[0].work_id, 'steer');
+  assert.equal(store.all('messages', 'id=?', id)[0].work_id, 'user');
   chat.receiveMessage({ id: 'answer', threadId: 'thread', role: 'assistant', runId: 'run', text: 'Here is the result.', streaming: false, createdAt: '2026-10-19T01:00:03Z' });
-  assert.equal(store.all('messages', 'id=?', id)[0].work_id, 'steer');
+  assert.equal(store.all('messages', 'id=?', id)[0].work_id, 'user');
   assert.equal(store.get('chat-intake:user'), null);
 });
 
@@ -77,6 +77,7 @@ test('regular MCP schemas and launch inputs are reused; caller model inheritance
 
 test('lost native acceptance cannot be retried as a second launch', async t => {
   const { store, chat } = fixture(t);
+  chat.adoptNativeMessage(user);
   chat.source = () => ({ verify: async () => ({ thread: { runtimeMode: 'approval-required' }, provenance: { environmentId: 'tot' } }), assertCurrent() {} });
   chat.worker.call = async () => ({ runtimeMode: 'approval-required' });
   let launches = 0;
@@ -253,7 +254,7 @@ test('an earlier accepted request can be assessed in the same live native turn w
   chat.receiveRun({ id: 'run', threadId: 'thread', userMessageId: 'user', status: 'running' });
   chat.receiveMessage({ ...user, id: 'hapstack', text: 'Then update Hapstack', createdAt: '2026-10-19T01:00:02Z' });
   store.set('workers:user', [{ threadId: 'worker', runId: 'worker-run', projectId: 'project', environmentId: 'regular', status: 'completed' }]);
-  chat.worker.call = async () => ({ thread: { threadId: 'worker', projectId: 'project', activeRunId: null, pendingRequestCount: 0 }, recentRuns: [{ runId: 'worker-run', status: 'completed' }] });
+  chat.worker.call = async () => ({ thread: { threadId: 'worker', projectId: 'project', latestRunId: 'worker-run', activeRunId: null, pendingRequestCount: 0 }, recentRuns: [{ runId: 'worker-run', status: 'completed' }] });
   const binding = { workId: 'user', sourceWorkId: 'hapstack', coordinatorRunId: 'run' };
   const source = store.get('work-source:user');
   for (const patch of [{ epoch: 'old' }, { threadId: 'other' }, { primaryMessageId: 'different' }]) {
@@ -285,4 +286,23 @@ test('returning to a prior worker never reassigns the current request from anoth
   assert.equal(store.get('work-goal:hapstack'), 'hapstack');
   assert.equal(store.get('goal:hapstack').projectId, 'hapstack-project');
   assert.equal(store.get('goal:user').projectId, 'project');
+});
+
+test('native routing reuses a selected unfinished owner and rejects an independent launch for the same task', async t => {
+  const { store, chat } = fixture(t);
+  chat.adoptNativeMessage(user);
+  store.set('workers:user', [{ threadId: 'worker', runId: 'old-run', projectId: 'project', environmentId: 'regular', status: 'running' }]);
+  chat.adoptNativeMessage({ ...user, id: 'followup', text: 'Keep the same fix scoped\n<tot-task-reference>{"taskId":"user"}</tot-task-reference>' });
+  chat.source = () => ({ verify: async () => ({ thread: { runtimeMode: 'approval-required' }, provenance: { environmentId: 'tot' } }), assertCurrent() {} });
+  const calls = [];
+  chat.worker.call = async () => ({ thread: { threadId: 'worker', projectId: 'project', latestRunId: 'old-run', status: 'running' } });
+  chat.worker.rpc = async (method, input) => method === 'tools/list' ? { tools: [{ name: 't3_thread_launch' }, { name: 't3_thread_send' }] } : (calls.push(input), { structuredContent: { threadId: 'worker', runId: 'new-run', status: 'running' } });
+  const bridge = new WorkerMcp(chat), binding = { workId: 'followup', sourceWorkId: 'followup', coordinatorRunId: 'run' };
+  await assert.rejects(bridge.call(binding, 't3_thread_launch', { projectId: 'project', message: 'Duplicate' }), /unfinished canonical task/);
+  await bridge.call(binding, 't3_thread_send', { threadId: 'worker', message: 'Keep the same fix scoped' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 't3_thread_send');
+  assert.match(calls[0].arguments.clientRequestId, /^tot-send-/);
+  assert.equal(store.get('work-goal:followup'), 'user');
+  assert.equal(chat.work('followup').request, 'Keep the same fix scoped');
 });

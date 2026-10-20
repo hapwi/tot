@@ -2,6 +2,7 @@ import { requestWorkflow, withWorkflowContext } from '../hapstack-context.ts';
 import { recordTaskTarget } from '../task-target.ts';
 import { createHash } from 'node:crypto';
 import { assertOrderedContinuation, orderedWork } from '../ordered-work.ts';
+import { focusedScope } from '../autonomous-coordination.ts';
 import { type Store } from '../store.ts';
 
 const bounded = (value: string        , max: number        ) => typeof value === 'string' && value.trim() && value.length <= max;
@@ -25,13 +26,14 @@ export function prepareDeveloperBrief(store       , source, input) {
   if (projectId && !store.get('discovery')?.projects.some((project) => project.id === projectId)) throw new Error('Choose an authorized project for this brief.');
   for (const id of ids) {
     const goal = store.get(`goal:${store.get(`work-goal:${id}`) ?? id}`);
-    if (goal && projectId && goal.projectId !== projectId) throw new Error('This feedback already belongs to another project.');
+    if (goal && projectId && goal.projectId !== projectId && !input.coordination) throw new Error('This feedback already belongs to another project.');
   }
   if (input.targetVersion && !projectId) throw new Error('A release target needs an explicit project.');
+  const coordination = input.coordination ? focusedScope(input.coordination, assignmentWorkId) : null;
   const target = recordTaskTarget(store, assignmentWorkId, projectId, input.targetVersion, feedback.filter((work) => ids.includes(work.id)));
   const content = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ''}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string)         => `- ${item.trim()}`).join('\n')}`;
   const message = withWorkflowContext(content, requestWorkflow(store, assignmentWorkId));
-  const record = { sourceWorkId: source.id, assignmentWorkId, projectId, targetVersion: target?.version, content, runId: source.run_id, feedbackIds: ordered ? [orderedWork(store).source.workId] : ids, message, fingerprint: createHash('sha256').update(message).digest('hex') };
+  const record = { sourceWorkId: source.id, assignmentWorkId, projectId, coordination, targetVersion: target?.version, content, runId: source.run_id, feedbackIds: ordered ? [orderedWork(store).source.workId] : ids, message, fingerprint: createHash('sha256').update(message).digest('hex') };
   store.set(`developer-brief:${source.id}`, record);
   return record;
 }
