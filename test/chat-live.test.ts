@@ -101,6 +101,8 @@ test("finished activity retires against saved data regardless of its steering ow
         id: "request",
         request: "Retained request",
         status: "completed",
+        created_at: "2026-10-19T09:00:00Z",
+        updated_at: "2026-10-19T09:01:00Z",
         activity: [],
         threadActivity: [{ itemId: "thinking", title: "Thinking" }],
       },

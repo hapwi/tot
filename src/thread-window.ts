@@ -6,6 +6,7 @@ export type ThreadWindowOptions = {
   afterPosition?: number;
 };
 import type { T3 } from "./t3.ts";
+import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 // T3's supported activity positions are contiguous zero-based visible-item indexes
 // (ProjectionStore.getTimelinePage). Use those cursors, never private storage.
 const PAGE_SIZE = 50;
@@ -15,7 +16,7 @@ export async function readThreadWindow(
   t3: T3,
   threadId: string,
   options: ThreadWindowOptions = {},
-) {
+): Promise<T3ToolOutput<"t3_thread_read"> & { historyBefore?: number | null }> {
   if (options.itemId)
     return t3.call("t3_thread_read", {
       ...base,
