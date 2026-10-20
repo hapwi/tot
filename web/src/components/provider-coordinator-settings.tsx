@@ -31,7 +31,7 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
   return <FieldSet>
     <FieldLegend variant="label">Tot Bot coordinator</FieldLegend>
     <FieldDescription>Tot owns the assistant session. Normal T3 stays connected for project workers. Existing work keeps its exact owner until an acknowledged handoff.</FieldDescription>
-    <p className="text-sm">{status.backend === 'tot-provider' ? 'Tot-owned provider session' : status.backend === 'paused' ? 'Coordinator intake paused' : 'Existing coordinator retained'}</p>
+    <p className="text-sm">{status.backend === 'tot-provider' ? 'Tot-owned provider session' : 'Existing coordinator retained'}</p>
     <div className="flex flex-wrap gap-2">
       {status.workerStream.authenticated && !status.session?.nativeThreadId && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('configure', { fromWorker: true })}>Use T3's configured Codex profile</Button>}
       {!status.config && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('configure')}>Use logged-in user Codex CLI</Button>}
@@ -90,7 +90,6 @@ export function ProviderCoordinatorSettings({ status, onError, refresh }: Props)
         <Button size="sm" disabled={busy} onClick={() => void action('handoff/activate', { epoch: handoff.epoch })}>Continue acknowledged handoff</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action('handoff/cancel', { epoch: handoff.epoch })}>Cancel pending handoff</Button>
       </>}
-      {status.backend === 'paused' && handoff?.phase === 'rolled-back' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('handoff/resume', { rollbackEpoch: handoff.rollbackEpoch, targetAck: status.session?.instructionHash })}>Resume acknowledged session</Button>}
       {status.backend === 'tot-provider' && handoff?.phase === 'active' && <Button size="sm" variant="outline" disabled={busy || status.session?.state !== 'idle'} onClick={() => void action('handoff/rollback', { epoch: handoff.epoch, targetAck: status.session?.instructionHash })}>Pause at rollback boundary</Button>}
       {status.session?.state === 'unverified' && <Button size="sm" variant="outline" disabled={busy} onClick={() => void action('reconcile', { sessionId: status.session?.id })}>Reconcile saved provider turn</Button>}
     </div>

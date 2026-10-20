@@ -23,7 +23,7 @@ export class TotChatHandoff {
   runtime;
   notify;
 
-  constructor(store: Store       , roles: Connections             , native: ProviderCoordinator                     , chat: T3ChatCoordinator                   , runtime: TotChatRuntime                , notify) { Object.assign(this, { store, roles, native, chat, runtime, notify }); }
+  constructor(store: Store       , roles: Connections             , native: ProviderCoordinator                     , chat: T3ChatCoordinator                   , runtime: TotChatRuntime                , notify) { this.store = store; this.roles = roles; this.native = native; this.chat = chat; this.runtime = runtime; this.notify = notify; }
   async setup() {
     const installed = await this.runtime.install();
     await this.chat.rpc.provisionAuthorization();

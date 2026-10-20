@@ -38,7 +38,7 @@ export class PushNotifications {
   enabled;
 
   constructor(store: Store       , worker, pendingInputs: PendingInputConnections                         , pairing: Pairing         , { env = process.env, send = webpush.sendNotification.bind(webpush), now = Date.now } = {}) {
-    Object.assign(this, { store, worker, pendingInputs, pairing, send, now });
+    this.store = store; this.worker = worker; this.pendingInputs = pendingInputs; this.pairing = pairing; this.send = send; this.now = now;
     this.vapid = { subject: env.TOT_PUSH_SUBJECT, publicKey: env.TOT_PUSH_PUBLIC_KEY, privateKey: env.TOT_PUSH_PRIVATE_KEY };
     this.enabled = false;
     if (env.TOT_PUSH_ENABLED === '1') {
@@ -77,7 +77,7 @@ export class PushNotifications {
     this.store.db.prepare('INSERT INTO push_subscriptions VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET subscription=excluded.subscription').run(id, owner, origin, access.device?.deviceId ?? null, JSON.stringify(subscription), this.now());
     // First opt-in establishes a baseline, so historical terminal runs do not alert.
     for (const target of this.targets()) {
-      const key = `push-run:${hash([target.environmentId, target.threadId, target.runId])}`;
+      const key = `push-run:${hash([target.environmentId, target.threadId, target.runId])}` as const;
       if (!this.store.get(key)) this.store.set(key, { status: target.status, done: terminal.has(target.status) });
     }
     return { id };
@@ -117,7 +117,7 @@ export class PushNotifications {
     if (!this.enabled || !this.subscriptions().length || this.closed) return;
     const targets = this.targets(), floor = Math.min(...this.subscriptions().map((row) => row.created_at));
     const observations = targets.map(target => {
-      const key = `push-run:${hash([target.environmentId, target.threadId, target.runId])}`;
+      const key = `push-run:${hash([target.environmentId, target.threadId, target.runId])}` as const;
       return { target, key, previous: this.store.get(key) };
     }).sort((a, b) => (a.previous?.checkedAt ?? 0) - (b.previous?.checkedAt ?? 0));
     let checked = 0;

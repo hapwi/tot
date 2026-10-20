@@ -6,7 +6,7 @@ import type { Store } from './store.ts';
 const clean = (value) => String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 const excerpt = (value) => clean(value).slice(0, 240);
 
-function reportContext(store, work, worker, goal) {
+function reportContext(store: Store, work, worker, goal) {
   const source = store.get(`work-source:${work.id}`);
   const project = store.get('discovery')?.projects.find((project) => project.id === worker.projectId);
   const ordered = store.get('ordered-work')?.items ?? [];
@@ -27,7 +27,7 @@ function reportContext(store, work, worker, goal) {
 const LABELS = { completed: '🟢 **Done**', 'local-review': '🟡 **Ready for your review**', 'needs-input': '🟠 **Needs your input**', blocked: '🔴 **Blocked**', failed: '🔴 **Failed**', running: '🔵 **In progress**' };
 const PART_STATES = { planned: 'planned', accepted: 'starting', preparing: 'starting', running: 'in progress', blocked: 'blocked', 'local-review': 'ready for review' };
 const GATES = { continue: 'next', check: 'asks first', stopped: 'stopped', deferred: 'on hold' };
-function contextText(context, input: { kind: string; status: string; summary: string; }                                                    , store) {
+function contextText(context, input: { kind: string; status: string; summary: string; }                                                    , store: Store) {
   const project = plain(context.project), title = withoutProject(plain(context.title), project);
   const label = input.kind === 'review' && input.status !== 'needs-input' ? '🟡 **Review ready**' : LABELS[input.status];
   const lines = [[label, project, title].filter(Boolean).join(' · ')];
@@ -78,12 +78,12 @@ export function prepareTaskReport(store: Store       , control, input) {
   return { text: report.text, guidance: 'Output this complete text once in a visible reply. Delivery is acknowledged only after that reply is saved.' };
 }
 
-export function reconcileTaskReports(store) {
+export function reconcileTaskReports(store: Store) {
   const rows = store.db.prepare("SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND EXISTS (SELECT 1 FROM settings reports WHERE reports.key GLOB 'worker-report:*' AND json_extract(reports.value,'$.phase')='prepared' AND json_extract(reports.value,'$.source.runId')=json_extract(settings.value,'$.runId') AND json_extract(reports.value,'$.source.sessionId')=json_extract(settings.value,'$.sessionId'))").all();
   for (const row of rows) acknowledgeTaskReports(store, row.id);
 }
 
-export function acknowledgeTaskReports(store, messageId: string        ) {
+export function acknowledgeTaskReports(store: Store, messageId: string        ) {
   const message = store.all('messages', 'id=?', messageId)[0], source = store.get(`message-source:${messageId}`);
   if (message?.role !== 'assistant' || !source || source.streaming !== false || !message.text.trim()) return;
   for (const row of store.db.prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='prepared'").all()) {

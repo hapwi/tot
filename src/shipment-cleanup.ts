@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpath } from 'node:fs/promises';
@@ -50,7 +51,7 @@ export class ShipmentCleanup {
   inspect;
   inflight;
 
-  constructor(store: Store       , t3, notify = () => {}, { inspect = inspectCleanupCandidate } = {}) { Object.assign(this, { store, t3, notify, inspect }); this.inflight = new Map(); }
+  constructor(store: Store       , t3: T3, notify = () => {}, { inspect = inspectCleanupCandidate } = {}) { this.store = store; this.t3 = t3; this.notify = notify; this.inspect = inspect; this.inflight = new Map(); }
   register(releaseId: string        , scope) {
     if (this.inflight.has(releaseId)) throw new Error('Wait for the current exact cleanup reconciliation before changing its scope.');
     const release = this.store.get('release-events', []).find((release) => release.id === releaseId);

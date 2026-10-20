@@ -8,7 +8,7 @@ const hash = (value: string|NodeJS.ArrayBufferView<ArrayBufferLike>)            
 export function safeMemoryText(text: string        ) {
   return typeof text === 'string' && !/(?:\b(?:sk-|github_pat_|gh[pousr]_|xox[baprs]-)[\w-]{8,}|\bBearer\s+[\w.\/-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:password|secret|token|api[_ -]?key|access[_ -]?token|credential)["\']?\s*[:=]\s*["\']?\S+|https?:\/\/[^\s/]+:[^\s/]+@)/i.test(text);
 }
-export function memoryScopes(store       , projectId = workspace) {
+export function memoryScopes(store: Store       , projectId = workspace) {
   const projects = store.get('discovery')?.projects?.map((project) => project.id) ?? [];
   if (projectId !== workspace && !projects.includes(projectId)) throw new Error('This project is not in the authorized T3 inventory.');
   return projectId === workspace ? [workspace, ...projects] : [projectId];
@@ -84,12 +84,12 @@ export function rememberFact(store: Store       , input) {
   store.db.prepare(`INSERT INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,key) DO UPDATE SET category=excluded.category,value=excluded.value,status=excluded.status,source=excluded.source,corrected=excluded.corrected,updated_at=excluded.updated_at`).run(scope, input.key, input.category, value, status, JSON.stringify(source), corrected, previous?.created_at ?? now, now);
   return { saved: true, key: input.key };
 }
-export function journalEntry(store, { id = randomUUID(), projectId = workspace, kind = 'decision', text, source }) {
+export function journalEntry(store: Store, { id = randomUUID(), projectId = workspace, kind = 'decision', text, source }) {
   memoryScopes(store, projectId);
   if (!text?.trim() || text.length > 4000 || !safeMemoryText(text) || !safeMemoryText(JSON.stringify(source))) return false;
   return store.db.prepare('INSERT OR IGNORE INTO memory_journal VALUES(?,?,?,?,?,?)').run(id, projectId, kind, text.trim(), JSON.stringify(source), new Date().toISOString()).changes > 0;
 }
-export function preserveKnowledge(store, row) {
+export function preserveKnowledge(store: Store, row) {
   if (row) store.db.prepare('INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)').run(hash(row.project_id + row.text + row.details), row.project_id, row.text, row.details ?? '{}', new Date().toISOString());
 }
 export function mergeLegacyKnowledge(store: Store       , projectId: string        , text: string        , source) {
@@ -101,7 +101,7 @@ export function mergeLegacyKnowledge(store: Store       , projectId: string     
   store.put('knowledge', { project_id: projectId, text: [previous?.text, ...additions].filter(Boolean).join('\n'), details: previous?.details ?? '{}', updated_at: new Date().toISOString() });
   journalEntry(store, { id: 'legacy-update:' + hash(projectId + text), projectId, kind: 'legacy', text: text.slice(0, 4000), source });
 }
-export function searchPersonalMemory(store, { projectId = workspace, query = '', limit = 8 } = {}) {
+export function searchPersonalMemory(store: Store, { projectId = workspace, query = '', limit = 8 } = {}) {
   const scopes = memoryScopes(store, projectId), marks = scopes.map(() => '?').join(',');
   const terms = query.match(/[\p{L}\p{N}_-]+/gu)?.slice(0, 12) ?? [];
   if (!terms.length) return [];

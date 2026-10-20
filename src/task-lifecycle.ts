@@ -130,7 +130,7 @@ export class TaskLifecycle {
   async command(input, authority = { kind: 'host-user' }) {
     const { store } = this;
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestId ?? '') || typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 3000) throw new Error('Provide a stable request id and bounded evidence explaining this lifecycle change.');
-    const fingerprint = hash([input, authority]), key = `task-lifecycle-command:${input.requestId}`, prior = store.get(key);
+    const fingerprint = hash([input, authority]), key = `task-lifecycle-command:${input.requestId}` as const, prior = store.get(key);
     if (prior) {
       if (prior.fingerprint !== fingerprint) throw new Error('This lifecycle request id has different content.');
       return prior.receipt;

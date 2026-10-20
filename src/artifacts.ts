@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, sep } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -21,7 +22,7 @@ export function rememberMedia(store: Store       , messageId: string        , te
   if (JSON.stringify(store.get(`media-message:${messageId}`, [])) !== JSON.stringify(paths)) store.set(`media-message:${messageId}`, paths);
 }
 
-function mediaFile(store, source) {
+function mediaFile(store: Store, source) {
   const path = localMediaPath(source);
   if (!path) throw new Error('Unsupported media reference.');
   const real = realpathSync(path);
@@ -82,7 +83,7 @@ export function captureArtifacts(store: Store       , workId: string        , it
 // Keep that identity in Tot too; tool and assistant IDs are deliberately different.
 export function persistArtifactMessages(store: Store       , work: WorkRow, environmentId: string        ) {
   for (const artifact of store.get(`artifacts:${work.id}`, [])) {
-    const key = `thread-visual:${artifact.threadId ?? work.thread_id}:${artifact.itemId ?? artifact.attachmentId ?? artifact.id}`;
+    const key = `thread-visual:${artifact.threadId ?? work.thread_id}:${artifact.itemId ?? artifact.attachmentId ?? artifact.id}` as const;
     const id = store.get(key) ?? `visual:${artifact.id}`;
     const existing = store.all('messages', 'id=?', id)[0];
     if (existing && existing.work_id !== work.id) continue;
@@ -100,7 +101,7 @@ export function messageArtifacts(store: Store       , message: MessageRow) {
   return store.get(`artifacts:${message.work_id}`, []).filter((artifact: { id: unknown; })                   => ids.has(artifact.id));
 }
 
-export async function readPublishedArtifacts(store: Store       , t3, workId: string        , threadId: string        , items) {
+export async function readPublishedArtifacts(store: Store       , t3: T3, workId: string        , threadId: string        , items) {
   const visuals = [];
   for (const item of items) {
     if (item.type !== 'dynamic_tool' || !/completed|succeeded/.test(item.status ?? '') || !item.text?.includes('html_render') || store.get(`artifact-item:${workId}:${item.itemId}`)) continue;

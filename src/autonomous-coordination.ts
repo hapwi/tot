@@ -105,7 +105,7 @@ export class AutonomousCoordination {
     new Intl.DateTimeFormat('en', { timeZone: input.timeZone }).format();
     const owner = (this.store.get<AcceptedOwner[]>(`workers:${input.workId}`, []) ?? []).find(worker => worker.threadId === input.threadId && worker.runId === input.runId && worker.environmentId === this.environment());
     if (!owner) throw new Error('A wake must retain an exact accepted owner in the connected environment.');
-    const key = `task-wake:${digest([canonicalTaskId(this.store, input.workId), owner.environmentId, input.threadId, input.runId, input.kind, input.identity])}`;
+    const key = `task-wake:${digest([canonicalTaskId(this.store, input.workId), owner.environmentId, input.threadId, input.runId, input.kind, input.identity])}` as const;
     const prior = this.store.get<DurableWake>(key);
     if (prior) {
       if (['timer', 'prerequisite'].includes(input.kind) && (prior.at !== new Date(input.at).toISOString() || prior.reason !== input.reason || prior.timeZone !== input.timeZone)) throw new Error('This wake identity already has different content.');
@@ -125,7 +125,7 @@ export class AutonomousCoordination {
         if (!link.workId || !link.threadId || ['done', 'shipped', 'superseded'].includes(lifecycleStatus(this.store, link.workId) ?? '')) continue;
         const owner = (this.store.get<AcceptedOwner[]>(`workers:${link.workId}`, []) ?? []).find(worker => worker.threadId === link.threadId && worker.environmentId === this.environment());
         if (!owner || !['completed', 'failed'].includes(owner.status)) continue;
-        const key = `task-pr-event:${digest([canonicalTaskId(this.store, link.workId), card.id])}`;
+        const key = `task-pr-event:${digest([canonicalTaskId(this.store, link.workId), card.id])}` as const;
         const prior = this.store.get<{ identity: string; revision: number } | string>(key);
         if ((typeof prior === 'string' ? prior : prior?.identity) === identity) continue;
         const revision = (prior && typeof prior === 'object' ? prior.revision : 0) + 1;

@@ -3,7 +3,7 @@ import { rememberFact, preserveKnowledge } from './personal-memory.ts';
 import type { Store } from './store.ts';
 
 export function knowledgeDetails(row) { try { return JSON.parse(row?.details ?? '{}'); } catch { return {}; } }
-function applyKnowledge(store, input) {
+function applyKnowledge(store: Store, input) {
   validateScope(store, input.projectId);
   const now = new Date().toISOString();
   const row = store.all('knowledge', 'project_id=?', input.projectId)[0] ?? { project_id: input.projectId, text: '', updated_at: now };

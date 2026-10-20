@@ -1,7 +1,8 @@
+import type { T3 } from './t3.ts';
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering', 'unverified']);
-export const workById = (store, id: string        ) => store.all('work', 'id=?', id)[0];
+export const workById = (store: Store, id: string        ) => store.all('work', 'id=?', id)[0];
 
-export function retainUnassessedAssignment(store, work) {
+export function retainUnassessedAssignment(store: Store, work) {
   const input = store.get(`provider-input:${work.id}`), source = store.get(`work-source:${work.id}`);
   if (work.status === 'completed' && input?.nativeClient && input.phase === 'terminal' && input.status === 'completed'
     && source?.backend === 'tot-t3' && source.sessionId === store.get('chat-current-session')
@@ -13,7 +14,7 @@ export function retainUnassessedAssignment(store, work) {
   return work;
 }
 
-export function coordinatorSource(store: Store       , t3, { workId, coordinatorRunId, sourceWorkId = workId }) {
+export function coordinatorSource(store: Store       , t3: T3, { workId, coordinatorRunId, sourceWorkId = workId }) {
   if (['tot-provider', 'tot-t3'].includes(store.get(`work-source:${sourceWorkId}`)?.backend)) {
     if (!t3.roles?.provider) throw new Error('The Tot-provider source service is unavailable.');
     return t3.roles.provider.source({ workId, coordinatorRunId, sourceWorkId });

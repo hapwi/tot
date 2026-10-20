@@ -1,3 +1,4 @@
+import type { Store } from './store.ts';
 import type { randomUUID } from 'node:crypto';
 import { modelOptions, type optionSelections } from './model-options.ts';
 import { workerEnvironment } from './connections.ts';
@@ -23,7 +24,7 @@ export class RuntimeTransition {
   store;
   roles;
 
-  constructor(store, roles) { this.store = store; this.roles = roles; }
+  constructor(store: Store, roles) { this.store = store; this.roles = roles; }
   async quiescent(record) {
     const cursors = [], sources = [], workers = new Map(), retainedWorkers = [];
     for (const source of record.from) {

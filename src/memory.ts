@@ -37,7 +37,7 @@ export function readMemory(store: Store       , { projectId = WORKSPACE_ID, quer
   return { scope: projectId, totalMessages, firstUserMessage, storedNotes, results, hasMore, nextCursor: hasMore ? results.at(-1).id : null, profile: memoryProfile(store, { projectId, query }), matchedHistory: query ? searchConversation(store, { projectId, query, limit: count }) : [] };
 }
 
-export function searchConversation(store, { projectId = '__workspace__', query = '', limit = 5 } = {}) {
+export function searchConversation(store: Store, { projectId = '__workspace__', query = '', limit = 5 } = {}) {
   const scopes = memoryScopes(store, projectId);
   const terms = (query.match(/[\p{L}\p{N}_-]+/gu) ?? []).filter(term => term.length > 2 && !/^(what|when|where|about|that|this|with|have|does|did|the|and|for|you|our|was|are|can|please|remember)$/i.test(term)).slice(0, 12);
   if (!terms.length) return [];

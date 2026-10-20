@@ -1,4 +1,5 @@
 // Isolated UI fixture. No Tot service, T3 connection or proxy is used.
+// Isolated UI fixture. No Tot service, T3 connection or proxy is used.
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';

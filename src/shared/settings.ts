@@ -1,0 +1,400 @@
+import type { CoordinatorCatalog } from '../provider/catalog.ts';
+import type {
+  Discovery,
+  Preferences,
+  Selection,
+  Photo,
+  ReleaseEvent,
+  PullRequest,
+  PendingInput,
+} from "../../web/src/lib/api.ts";
+import type { T3ToolOutput } from "./t3-contracts.ts";
+
+export interface ConnectionRecord {
+  endpoint: string;
+  token: string;
+  expiresAt: number;
+  credentialId: string;
+  environmentId: string;
+  version?: string;
+  label?: string;
+  scope?: string;
+}
+export type DiscoveryRecord = Discovery & {
+  runtimeMode?: string;
+  projectsNextCursor?: number | null;
+};
+export interface SourceLink {
+  threadId: string;
+  runId: string;
+  environmentId?: string;
+  itemId?: string;
+}
+export interface WorkerRecord {
+  threadId: string;
+  runId?: string | null;
+  title?: string;
+  status: string;
+  projectId?: string;
+  projectTitle?: string;
+  providerInstanceId?: string;
+  driverKind?: string;
+  model?: string;
+  environmentId?: string;
+  sourceEnvironmentId?: string;
+  sourceThreadId?: string;
+  sourceRunId?: string;
+  sourceItemId?: string;
+  sourcePosition?: number;
+  assignmentWorkId?: string;
+  taskId?: string;
+  originRunId?: string;
+  previousRunId?: string;
+  startedAt?: string | null;
+  requestedAt?: string | null;
+  completedAt?: string | null;
+  error?: string;
+  delegatedFrom?: SourceLink;
+  continuationOf?: SourceLink;
+  routingReceipt?: string;
+  manualSourceItemId?: string;
+  acceptedContinuations?: SourceLink[];
+  continuations?: SourceLink[];
+  userContinuations?: SourceLink[];
+  acceptedContinuationObservedAt?: string;
+  continuationObservedAt?: string;
+  userContinuationObservedAt?: string;
+  delegatedTasks?: { taskId: string; threadId?: string; runId?: string; status?: string }[];
+  consumedTasks?: string[];
+  modelSelection?: {
+    instanceId: string;
+    model: string;
+    options?: { id: string; value: string | boolean }[];
+  };
+}
+export interface WorkSource {
+  backend: "tot-provider" | "tot-t3" | "legacy-t3";
+  sessionId?: string;
+  epoch?: string;
+  nativeTurnId?: string;
+  inputId?: string;
+  runId?: string;
+  environmentId?: string;
+  threadId?: string;
+  messageId?: string;
+  primaryMessageId?: string;
+  assignmentWorkId?: string | null;
+}
+export interface QueueItem {
+  id: string;
+  projectId: string;
+  title: string;
+  request: string;
+  finishCriteria: string;
+  dependsOn: string[];
+  status: string;
+  attempt: number;
+  workId: string;
+  createdAt: string;
+  updatedAt: string;
+  kind?: string;
+  completion?: string;
+  evidence?: string;
+  error?: string | null;
+  blockKind?: string | null;
+}
+export interface GoalRecord {
+  workId: string;
+  projectId: string;
+  projectIds?: string[];
+  ownerWorkId?: string;
+  currentWorkId?: string;
+  title: string;
+  summary: string;
+  done: { text: string; evidence: SourceLink & { itemId: string } }[];
+  next: string[];
+  revisions: { workId: string; request: string; at: string }[];
+  version: number;
+  stage?: string;
+  createdAt: string;
+  updatedAt?: string;
+  parts?: {
+    id: string;
+    label: string;
+    state: string;
+    ownerWorkId: string;
+    next?: string | null;
+    blocker?: string | null;
+    evidence?: string | {text: string; evidence: SourceLink & {itemId: string}} | null;
+    source?: {workId: string; runId: string; requestId: string};
+  }[];
+  source?: Record<string, unknown>;
+}
+export interface InputReceipt {
+  id: string;
+  workId: string;
+  sessionId: string;
+  epoch?: string;
+  assignmentWorkId?: string | null;
+  backend?: string;
+  kind: string;
+  phase: string;
+  nativeTurnId?: string;
+  createdAt: string;
+  status?: string;
+  messageId?: string;
+  commandId?: string;
+  commandSequence?: number;
+  runId?: string;
+  delivery?: string;
+  targetRunId?: string;
+  nativeClient?: boolean;
+  observedAt?: string;
+  rejection?: string;
+  rejectedAttempt?: InputReceipt;
+  command?: Record<string, unknown>;
+}
+export type ProviderSelection = {
+  profileId: string;
+  modelId: string;
+  effort?: string;
+  serviceTier: string;
+  runtimeMode: string;
+  selectionHash: string;
+  catalogHash?: string;
+  evidence?: Record<string, unknown>;
+};
+export type SessionRecord = {
+  id: string;
+  backend: string;
+  epoch: string;
+  state: string;
+  environmentId?: string;
+  threadId?: string;
+  projectId?: string;
+  nativeThreadId?: string | null;
+  nativeSessionId?: string | null;
+  activeInputId?: string | null;
+  activeTurnId?: string | null;
+  activeRunId?: string | null;
+  importedNativeThreadId?: string;
+  instructionHash?: string;
+  instructionVersion?: number;
+  createdAt: string;
+  updatedAt: string;
+  previousEmptyThreadId?: string;
+  creationUncertain?: boolean;
+  nativeChildGate?: boolean;
+  modelMismatch?: boolean;
+  effectivePolicy?: Record<string, unknown>;
+  workflow?: Record<string, unknown>;
+  readiness?: Record<string, unknown>;
+};
+
+export type NativeProviderSession = SessionRecord & {backend: 'tot-provider'; selection: ProviderSelection};
+export type ChatProviderSession = SessionRecord & {backend: 'tot-t3'; selection: Selection};
+export type ProviderSession = NativeProviderSession | ChatProviderSession;
+export interface ProviderConfiguration {
+  executable: string;
+  executableSha256: string;
+  version: string;
+  home: string;
+  launchArgv: string[];
+  customModels: unknown[];
+  profileId: string;
+  protocol: Record<string, string>;
+  source: {kind: string; providerInstanceId?: string; environmentId?: string; settingsMode?: string; providerVersion?: string; configuredModelCount?: number; requestedModel?: {slug: string; isCustom: boolean; capabilities?: unknown} | null; settingsHash?: string};
+}
+
+export interface RuntimeRecord {
+  version: string;
+  executable: string;
+  executableSha256: string;
+  baseDir: string;
+  workspace: string;
+  endpoint: string;
+  unit: string;
+  unitPath: string;
+  environmentId?: string;
+  phase: string;
+  error?: string | null;
+  pid?: number;
+  observedAt?: string;
+}
+export interface ChatRuntimeRecord extends RuntimeRecord {
+  sourceCommit: string;
+  upstreamCommit: string;
+  entry: string;
+  entrySha256: string;
+  distribution: string;
+  distributionSha256: string;
+  manifestPath: string;
+  instructionsFile: string;
+  secretFile: string;
+  instructionHash: string;
+  instructionVersion: number;
+  unitSha256: string;
+}
+export interface ManagedRuntimeRecord extends RuntimeRecord {
+  archiveSha256: string;
+  environment: Record<string, string>;
+  descriptor?: EnvironmentDescriptor;
+}
+export interface RuntimeSource {
+  backend?: string;
+  coordinatorId: string;
+  environmentId?: string;
+  projectId?: string;
+  threadId?: string | null;
+  sessionId?: string;
+  nativeThreadId?: string | null;
+}
+export interface RuntimeMigration {
+  epoch: string;
+  phase: string;
+  direction: string;
+  from: RuntimeSource[];
+  to: RuntimeSource;
+  workIds: string[];
+  error?: string;
+  acknowledgedAt?: string;
+  activatedAt?: string;
+  handoff?: { phase: string; threadId?: string; runId?: string; messageId?: string };
+}
+export interface RuntimeHandoff extends Omit<RuntimeMigration, "from"> {
+  from: RuntimeSource;
+}
+
+/** Settings keys written by Tot, distinct from source T3 execution records. */
+export interface Settings {
+  [key: `chat-upload:${string}`]: {attachmentId: string; relativeUrl: string; expiresAt: number | 'Infinity' | '-Infinity' | 'NaN'; phase: string};
+  [key: `worker-stream-cursor:${string}`]: number;
+  "worker-stream-auth": {environmentId: string; endpoint: string; accessToken: string; expiresAt: number; grantId: string};
+  "worker-stream-state": {phase: string; observedAt?: string; reason?: string; threadId?: string};
+  "managed-runtime": ManagedRuntimeRecord;
+  "chat-t3-runtime": ChatRuntimeRecord;
+  "chat-t3-auth": {
+    environmentId: string;
+    endpoint: string;
+    accessToken: string;
+    expiresAt: number;
+    grantId: string;
+    scopes: string[];
+  };
+  "runtime-migration": RuntimeMigration;
+  [key: `runtime-handoff:${string}`]: RuntimeHandoff;
+  pendingAuth: PendingAuth;
+  "pendingAuth:managed": PendingAuth;
+  connection: ConnectionRecord;
+  "connection:managed": ConnectionRecord;
+  discovery: DiscoveryRecord;
+  "discovery:managed": DiscoveryRecord;
+  preferences: Partial<Preferences>;
+  selection: Selection;
+  "selection:managed": Selection;
+  "chat-selection": Selection;
+  "provider-selection": ProviderSelection;
+  "provider-config": ProviderConfiguration;
+  "provider-catalog": CoordinatorCatalog;
+  "coordinator-backend": "tot-t3" | "tot-provider" | "legacy-t3" | "paused";
+  "runtime-coordinator-role": "worker" | "managed";
+  queue: QueueItem[];
+  "release-events": ReleaseEvent[];
+  "pull-request-cards": PullRequest[];
+  "pending-input-records": PendingInput[];
+  "chat-current-session": string;
+  "provider-current-session": string;
+  "chat-native-client-since": string;
+  "chat-native-client-ready": boolean;
+  "chat-access-ceiling": string;
+  [key: `work-environment:${string}`]: string;
+  [key: `work-worker-environment:${string}`]: string;
+  [key: `coordinator-environment:${string}`]: string;
+  [key: `work-goal:${string}`]: string;
+  [key: `work-goal-correction:${string}`]: string;
+  [key: `work-kind:${string}`]: string;
+  [key: `work-activity-provider-session:${string}`]: string;
+  [key: `workers:${string}`]: WorkerRecord[];
+  [key: `work-source:${string}`]: WorkSource;
+  [key: `stop:${string}`]: { requestedAt: string; completed?: boolean; runId?: string };
+  [key: `stopped-run:${string}`]:
+    | { requestedAt?: string; observedAt?: string; reason?: string }
+    | boolean;
+  [key: `release-required:${string}`]: boolean;
+  [key: `runtime-retired:${string}`]: boolean;
+  [key: `coordinator-archived:${string}`]: boolean;
+  [key: `goal:${string}`]: GoalRecord;
+  [key: `provider-input:${string}`]: InputReceipt;
+  [key: `chat-session:${string}`]: ChatProviderSession;
+  [key: `provider-session:${string}`]: NativeProviderSession;
+  [key: `assessment-scope:${string}`]: string[];
+  [key: `work-runs:${string}`]: string[];
+  [key: `work-position:${string}`]: number;
+  [key: `thread-position:${string}`]: number;
+  [key: `work-report-position:${string}`]: number;
+  [key: `chat-cursor:${string}`]: number;
+  [key: `message-photos:${string}`]: string[];
+  [key: `photo:${string}`]: Photo & {
+    claimed?: string;
+    environmentId?: string;
+    sessionId?: string;
+    path?: string;
+  };
+  [key: `task-target:${string}`]: {
+    projectId: string;
+    version: string;
+    sourceWorkId: string;
+    selection?: string;
+    policyEvidence?: string;
+  };
+  [key: `run-state:${string}`]: {
+    runId: string;
+    status: string;
+    purpose?: "request" | "report";
+    observedAt: string;
+    backend?: string;
+  };
+  [key: `message-source:${string}`]: {
+    itemId: string;
+    runId?: string;
+    position?: number;
+    streaming?: boolean;
+  };
+  [key: `send-intent:${string}`]: {
+    phase: string;
+    threadId: string;
+    runId?: string;
+    messageId?: string;
+    delivery?: string;
+    reason?: string | null;
+    requestedAt?: string;
+    acceptedAt?: string;
+  };
+}
+export type T3Project = T3ToolOutput<"t3_project_list">["projects"][number];
+export type T3Thread = T3ToolOutput<"t3_thread_read">["thread"];
+export type T3Item = T3ToolOutput<"t3_thread_read">["items"][number];
+export type T3Run = T3ToolOutput<"t3_thread_read">["recentRuns"][number];
+
+export interface EnvironmentDescriptor {
+  environmentId: string;
+  orchestrationProtocolVersion: number;
+  serverVersion: string;
+  label: string;
+}
+export interface OAuthMetadata {
+  issuer: string;
+  registration_endpoint: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+}
+export interface PendingAuth {
+  endpoint: string;
+  descriptor: EnvironmentDescriptor;
+  metadata: OAuthMetadata;
+  clientId: string;
+  redirectUri: string;
+  verifier: string;
+  state: string;
+  createdAt: number;
+}

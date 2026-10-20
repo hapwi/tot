@@ -116,7 +116,7 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
       const index = state.surfaces.findIndex(surface => surface.id === action.id)
       if (index < 0) return state
       const list = state.surfaces.filter((surface, i) => i === index || surface.id !== action.surface.id).map((surface, i) => surface.id === action.id ? action.surface : surface)
-      const swap = (id: string) => id === action.id ? action.surface.id : id
+      const swap = (id: Surface['id']) => id === action.id ? action.surface.id : id
       const recent = [...new Set(state.recent.map(swap))]
       return { ...state, surfaces: list, recent, activeId: state.activeId === null ? null : swap(state.activeId) }
     }

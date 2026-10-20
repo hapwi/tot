@@ -1,3 +1,4 @@
+import type { ChatProviderSession } from '../shared/settings.ts';
 import { taskReference } from '../autonomous-coordination.ts';
 import { requestWorkflow } from '../hapstack-context.ts';
 import { version } from '../version.ts';
@@ -50,8 +51,8 @@ export class T3ChatCoordinator extends ProviderCoordinator {
   }
   active() { return this.store.get('coordinator-backend') === 'tot-t3'; }
   owns(work) { return this.store.get(`work-source:${work?.id}`)?.backend === 'tot-t3'; }
-  session(id = this.store.get('chat-current-session')) { return id && this.store.get(`chat-session:${id}`); }
-  saveSession(session) { this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() }); }
+  session(id: string | null | undefined = this.store.get('chat-current-session')) { return id ? this.store.get(`chat-session:${id}`) : null; }
+  saveSession(session: ChatProviderSession) { this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() }); }
   configuration() { return this.store.get('chat-config'); }
   async discover() {
     if (this.discovery) return this.discovery;

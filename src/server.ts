@@ -1,3 +1,4 @@
+import { runtimeSource } from './runtime-source.ts';
 import { ProviderCoordinator } from './provider/coordinator.ts';
 import { WorkerStream } from './provider/worker-stream.ts';
 import { OrderedFollowThrough } from './ordered-work.ts';
@@ -398,12 +399,12 @@ const server = createServer(async (req, res) => {
     }));
     if (url.pathname === '/theme-init.js') {
       res.setHeader('content-type', 'text/javascript; charset=utf-8');
-      return res.end(readFileSync(new URL('./theme-init.js', import.meta.url)));
+      return res.end(runtimeSource(readFileSync(new URL('./theme-init.ts', import.meta.url), 'utf8')));
     }
     if (url.pathname === '/push-worker.js') {
       res.setHeader('content-type', 'text/javascript; charset=utf-8');
       res.setHeader('service-worker-allowed', '/');
-      return res.end(readFileSync(new URL('../public/push-worker.ts', import.meta.url)));
+      return res.end(runtimeSource(readFileSync(new URL('../public/push-worker.ts', import.meta.url), 'utf8')));
     }
     if (url.pathname === '/api/project-icon') {
       const icon = projectIcon(store, url.searchParams.get('projectId'));

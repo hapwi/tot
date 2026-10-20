@@ -23,7 +23,7 @@ export function readOrderedWork(store: Store       , offset = 0) {
 export function updateOrderedWork(store: Store       , source, input) {
   const previous = orderedWork(store);
   if (store.get(`work-kind:${source.id}`)?.endsWith('control') || !bounded(input.evidence, 2000) || !source.request.includes(input.evidence)) throw new Error('Ordering and authorization changes need exact words from the current user request.');
-  const receiptKey = `ordered-update:${source.id}:${input.version}`, fingerprint = hash(input), receipt = store.get(receiptKey);
+  const receiptKey = `ordered-update:${source.id}:${input.version}` as const, fingerprint = hash(input), receipt = store.get(receiptKey);
   if (receipt) {
     if (receipt.fingerprint !== fingerprint) throw new Error('This ordered-plan revision has different content.');
     return receipt;
@@ -174,7 +174,7 @@ export class OrderedFollowThrough {
       prerequisite: prerequisite ? { title: prerequisite.title, workId: prerequisite.workId, completion: prerequisite.completion } : null,
       guidance: action === 'ask' ? 'Name the verified prerequisite and this next task. Ask once whether the user is ready. Keep stopped work stopped.' : 'Name the verified prerequisite and continue this already-authorized task without asking for extra approval. Preserve all action-specific gates.' }];
     const inputId = `worker:${hash(events)}`;
-    const wakeKey = `worker-wake:ordered-${token}`;
+    const wakeKey = `worker-wake:ordered-${token}` as const;
     const retry = store.get(wakeKey);
     if (retry?.phase === 'retry-blocked' || retry?.nextAttemptAt && Date.parse(retry.nextAttemptAt) > Date.now()) return;
     if (!store.get(`provider-input:${inputId}`)) store.transaction(() => {

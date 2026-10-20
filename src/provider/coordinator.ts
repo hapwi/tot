@@ -1,3 +1,10 @@
+import type { T3 } from '../t3.ts';
+import type { Engine } from '../engine.ts';
+import type { ProjectRouter } from '../project-routing.ts';
+import type { WorkerStream } from './worker-stream.ts';
+import type { CoordinatorCatalog } from './catalog.ts';
+import type { JsonValue } from '../shared/json.ts';
+import type { NativeProviderSession } from '../shared/settings.ts';
 import { taskWakes } from '../autonomous-coordination.ts';
 import { taskRows } from '../task-lifecycle.ts';
 import { requestWorkflow } from '../hapstack-context.ts';
@@ -29,12 +36,12 @@ import { prepareTaskReport, acknowledgeTaskReports } from '../task-reports.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Store } from '../store.ts';
 
-const pin = JSON.parse(readFileSync(new URL('./codex-pin.json', import.meta.url)));
-const hash = (value) => createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
+const pin = JSON.parse(readFileSync(new URL('./codex-pin.json', import.meta.url), 'utf8'));
+const hash = (value: unknown) => createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
 const modes = ['approval-required', 'auto-accept-edits', 'full-access'];
 const finished = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
-const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const schema = (properties: Record<string, JsonValue>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const string = { type: 'string' };
 const focusSchema = schema({ key: string, files: { type: 'array', items: string }, integrationOwnerWorkId: string, dependsOn: { type: 'array', items: string } }, ['key', 'files', 'integrationOwnerWorkId', 'dependsOn']);
 const tools = [
@@ -68,15 +75,20 @@ export class ProviderCoordinator {
   dataDir;
   origin;
   notify;
-  clients;
-  tokens;
-  dispatches;
-  requests;
-  setups;
+  clients: Map<string, CodexTransport>;
+  tokens: Map<string, string>;
+  dispatches: Map<string, {fingerprint: string; promise: Promise<void>}>;
+  requests: Map<string, {sessionId: string; client: CodexTransport; id: string | number}>;
+  setups: Map<string, Promise<CodexTransport>>;
+  engine!: Engine;
+  router!: ProjectRouter;
+  stream!: WorkerStream;
+  closed = false;
+  discovery: Promise<CoordinatorCatalog> | null = null;
   workspace;
 
-  constructor(store: Store       , worker: { connection: () => null; catalog: () => null; call: () => never; }                                                                     , dataDir: string        , origin: string        , notify) {
-    Object.assign(this, { store, worker, dataDir, origin, notify });
+  constructor(store: Store       , worker: T3                                                                     , dataDir: string        , origin: string        , notify: (topics?: string[]) => void) {
+    this.store = store; this.worker = worker; this.dataDir = dataDir; this.origin = origin; this.notify = notify;
     this.clients = new Map(); this.tokens = new Map(); this.dispatches = new Map(); this.requests = new Map(); this.setups = new Map();
     this.workspace = join(dataDir, 'provider', 'workspace');
     mkdirSync(this.workspace, { recursive: true, mode: 0o700 });
@@ -94,8 +106,8 @@ export class ProviderCoordinator {
   active() { return this.store.get('coordinator-backend', 'legacy-t3') === 'tot-provider'; }
   controlFor(workId) { return this.work(this.store.get(`provider-current-control:${workId}`)); }
   owns(work) { return this.store.get(`work-source:${work?.id}`)?.backend === 'tot-provider'; }
-  session(id = this.store.get('provider-current-session')) { return id && this.store.get(`provider-session:${id}`); }
-  saveSession(session) { this.store.set(`provider-session:${session.id}`, { ...session, updatedAt: now() }); }
+  session(id: string | null | undefined = this.store.get('provider-current-session')) { return id ? this.store.get(`provider-session:${id}`) : null; }
+  saveSession(session: NativeProviderSession) { this.store.set(`provider-session:${session.id}`, { ...session, updatedAt: now() }); }
   configuration() { return this.store.get('provider-config'); }
   async configure(input = {}) {
     if (this.session()?.nativeThreadId || this.setups.size || this.discovery || this.clients.has('catalog')) throw new Error('Finish coordinator setup or the current catalog request before changing its execution profile. Existing sessions require a guarded handoff.');
@@ -126,11 +138,11 @@ export class ProviderCoordinator {
     const config = { executable, executableSha256: pin.executableSha256, version: pin.version, home, launchArgv, customModels, source, profileId, protocol: pin.protocol };
     this.store.set('provider-config', config); this.store.set('provider-catalog', null); return { version: config.version, profileId: config.profileId, source: config.source };
   }
-  async transport(session = null) {
+  async transport(session: NativeProviderSession | null = null) {
     const config = this.configuration();
     if (!config || hash(readFileSync(config.executable)) !== pin.executableSha256) throw new Error('Configure the exact pinned native provider executable first.');
     const key = session?.id ?? 'catalog';
-    if (this.clients.has(key)) return this.clients.get(key);
+    if (this.clients.has(key)) return this.clients.get(key)!;
     const client = new CodexTransport({ ...config, cwd: this.workspace });
     this.clients.set(key, client);
     client.on('closed', () => {
@@ -168,7 +180,7 @@ export class ProviderCoordinator {
         cursor = page.nextCursor;
       } while (cursor);
       const config = this.configuration();
-      const catalog = { accountFingerprint: hash(account.account), profileId: config.profileId, authenticated: Boolean(account.account), accountType: account.account?.type ?? null, models: coordinatorModels(models, config.customModels, config.source), rawModelCount: models.length, acceptance: 'unverified', checkedAt: now() };
+      const catalog: CoordinatorCatalog = { accountFingerprint: hash(account.account), profileId: config.profileId, authenticated: Boolean(account.account), accountType: account.account?.type ?? null, models: coordinatorModels(models, config.customModels, config.source), rawModelCount: models.length, acceptance: 'unverified', checkedAt: now() };
       catalog.models.sort((a: { id: string; }                 , b) => a.id.localeCompare(b.id));
       catalog.hash = hash({ profileId: catalog.profileId, accountFingerprint: catalog.accountFingerprint, models: catalog.models });
       this.store.set('provider-catalog', catalog); this.notify(['connection']); return catalog;
@@ -214,11 +226,11 @@ export class ProviderCoordinator {
     session = { id: randomUUID(), backend: 'tot-provider', epoch, state: 'prepared', selection: readiness.selection, readiness, instructionHash: readiness.instructionHash, nativeThreadId: null, nativeSessionId: null, activeInputId: null, activeTurnId: null, createdAt: now() };
     this.saveSession(session); this.store.set('provider-current-session', session.id); return session;
   }
-  ensureSession(session) {
+  ensureSession(session: NativeProviderSession) {
     if (!this.setups.has(session.id)) this.setups.set(session.id, this.setupSession(session.id).finally(() => this.setups.delete(session.id)));
-    return this.setups.get(session.id);
+    return this.setups.get(session.id)!;
   }
-  async setupSession(sessionId) {
+  async setupSession(sessionId: string) {
     let session = this.session(sessionId);
     const client = await this.transport(session), policy = providerInstructions(this.store);
     if (session.state === 'idle' && client.sessionReady?.nativeThreadId === session.nativeThreadId && client.sessionReady?.instructionHash === policy.hash) return client;
@@ -328,7 +340,7 @@ export class ProviderCoordinator {
   }
   async send(session, work, eventBatch: null      ) {
     const inputId = eventBatch ? `worker:${hash(eventBatch)}` : work.id;
-    const key = `provider-input:${inputId}`;
+    const key = `provider-input:${inputId}` as const;
     if (this.store.get(key)) throw new Error('Input was already prepared. Reconcile its recorded acceptance.');
     if (session.activeInputId || this.store.get(`stop:${work.id}`) || this.store.get('provider-handoff')?.phase === 'awaiting-ack') throw new Error('This provider session is busy, stopped or held for handoff.');
     const client = await this.ensureSession(session); session = this.session(session.id);
@@ -351,7 +363,7 @@ export class ProviderCoordinator {
     } finally { this.notify(); }
   }
   accept(sessionId, nativeTurnId, inputId = this.session(sessionId)?.activeInputId) {
-    const session = this.session(sessionId), key = `provider-input:${inputId}`, input = this.store.get(key);
+    const session = this.session(sessionId), key = `provider-input:${inputId}` as const, input = this.store.get(key);
     if (input?.phase === 'terminal' && input.nativeTurnId === nativeTurnId) return;
     if (!input || input.nativeTurnId && input.nativeTurnId !== nativeTurnId) throw new Error('The native provider turn identity changed.');
     const runId = `tot-provider:${session.id}:turn:${nativeTurnId}`;
@@ -391,7 +403,7 @@ export class ProviderCoordinator {
       if (typeof p.delta !== 'string') throw new Error('Invalid provider text delta.');
       const phase = this.store.get(`provider-phase:${sessionId}:${p.itemId}`);
       if (phase != null && !['commentary', 'partial_answer', 'final_answer'].includes(phase)) return;
-      const key = `provider-text:${sessionId}:${p.itemId}`, previous = this.store.get(key, '');
+      const key = `provider-text:${sessionId}:${p.itemId}` as const, previous = this.store.get(key, '');
       if (previous.length + p.delta.length > 500000) throw new Error('Provider reply exceeds the saved response bound.');
       this.store.set(key, previous + p.delta);
       this.projectMessage(session, input, p.itemId, previous + p.delta, false, phase);
@@ -506,7 +518,7 @@ export class ProviderCoordinator {
     const work = this.work(id), binding = this.store.get(`work-source:${id}`), session = this.session(binding?.sessionId);
     if (!this.owns(work) || session?.state !== 'running' || session.activeTurnId !== binding.nativeTurnId || this.store.get(`stop:${id}`)) throw new Error('There is no live unblocked Tot-provider turn to steer.');
     if (typeof text !== 'string' || !text.trim() || text.length > 10000 || !/^[a-zA-Z0-9-]{16,80}$/.test(clientId ?? '')) throw new Error('A bounded instruction and stable message ID are required.');
-    const key = `provider-guidance:${clientId}`, previous = this.store.get(key);
+    const key = `provider-guidance:${clientId}` as const, previous = this.store.get(key);
     if (previous) {
       if (previous.workId !== id || previous.text !== text.trim()) throw new Error('This guidance ID belongs to different input.');
       if (previous.phase !== 'accepted') throw new Error('Guidance acceptance is uncertain. Reconcile before sending again.');

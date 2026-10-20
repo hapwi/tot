@@ -1,3 +1,10 @@
+import type { Coordinators } from './chat/coordinators.ts';
+import type { WorkArea } from './work-area.ts';
+import type { HapstackUpdates } from './hapstack-updates.ts';
+import type { WorkRow, CoordinatorRow } from './shared/records.ts';
+import type { WorkerRecord, T3Item } from './shared/settings.ts';
+type EngineOptions = {memoryOrigin?: string; hapstackManager?: Pick<HapstackUpdates, 'current'>; workArea?: WorkArea};
+import type { T3 } from './t3.ts';
 import { botName } from './bot-name.ts';
 import { holdsDispatch } from './runtime-transition.ts';
 import { sourceClient, assertWorker, workerEnvironment, retainedSource } from './connections.ts';
@@ -26,7 +33,7 @@ export const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupte
 export const WORKSPACE_ID = '__workspace__';
 const active = new Set(['saved', 'sending', 'preparing', 'queued', 'starting', 'running', 'waiting', 'waiting_for_workers', 'recovering']);
 const stamp = () => new Date().toISOString();
-const digest = (value) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+const digest = (value: unknown) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 export const hapstack = JSON.parse(readFileSync(new URL('../vendor/hapstack/SOURCE.json', import.meta.url), 'utf8'));
 const bundlePath = fileURLToPath(new URL('../vendor/hapstack/skills/hap-mode/SKILL.md', import.meta.url));
 const coordinatorInstructions = readFileSync(new URL('./coordinator.md', import.meta.url), 'utf8');
@@ -38,6 +45,7 @@ const routingInstructions = (origin) => `Project routing: POST ${origin}/api/wor
 const workAreaInstructions = (origin) => `Tot UI at ${origin}. POST /api/workbench/action using the lifecycle JSON/Origin/x-tot-request headers with {workId,coordinatorRunId,requestId,target}. requestId is stable 16-80 alphanumeric/hyphen. Targets: {kind:'conversation'}, {kind:'worker',threadId}, {kind:'assignment',workId}, {kind:'coordinator',workId}, {kind:'project',projectId,view:'files'|'changes',workspace:{kind:'checkout'}|{kind:'thread',threadId},scope:'working-tree'|'branch'}, {kind:'file',projectId,path,workspace}, {kind:'changelog',projectId,workspace}, {kind:'preview',projectId,url}. Opening never sends or launches work. GET /api/workbench/action?requestId=... for the exact receipt. Only status accepted with observedAt establishes that the associated Tot client opened the view. Pending is not opened. Hidden, disconnected, unassociated, or unsupported clients report unavailable; never substitute another client/app. Preview acknowledgement establishes native tab plus Tot view opening, not website correctness or browser automation. For goal progress POST /api/work/progress with {workId,coordinatorRunId,requestId,goalWorkId,projectId,version,title,summary,stage,done,next,parts?}. Read goalWorkId/version from live context or /api/work/ID. stage is planned|preparing|running|blocked|local-review. done is at most 5 {text,evidence:{threadId,runId,itemId}} from exact accepted successful worker activity, next is at most 5 short strings. title <=240, summary <=500, each item <=300. These are evidence-linked summaries, not inferred checklists. Completion and shipped labels require existing assessed outcome/release receipts; progress never completes work. Related follow-ups retain original goal identity and revision message provenance. Never merge independent outcomes by project. Optional parts are incremental stable-id updates, at most 12 per update and 32 retained, with {id,label,state,ownerWorkId?,next?,evidenceItemId?}. Omitted parts remain stored. State is planned|accepted|preparing|running|blocked|local-review|done and is checked against accepted owners, recorded blockers, successful local-review item evidence or assessed delivery. Do not drop unfinished requested parts. A source revision is retained with every part update. Refine-goal requests are corrections to the existing unfinished owner, not permission to stop/restart or duplicate it.`;
 
 export class Engine {
+  provider?: Coordinators;
   workArea;
   store;
   t3;
@@ -48,17 +56,17 @@ export class Engine {
   guidanceDelivery;
   stopped;
 
-  constructor(store: Store       , t3, notify = () => {}, { memoryOrigin, hapstackManager, workArea } = {}) { this.workArea = workArea; this.store = store; this.t3 = t3; this.notify = notify; this.memoryOrigin = memoryOrigin; this.hapstackManager = hapstackManager; this.watching = new Set(); this.guidanceDelivery = new Map(); this.stopped = false; }
-  source(work) { return sourceClient(this.store, this.t3, work); }
-  coordinator(threadId) { return this.t3.roles?.forCoordinator(threadId) ?? this.t3; }
+  constructor(store: Store       , t3: T3, notify: () => void = () => {}, { memoryOrigin, hapstackManager, workArea }: EngineOptions = {}) { this.workArea = workArea; this.store = store; this.t3 = t3; this.notify = notify; this.memoryOrigin = memoryOrigin; this.hapstackManager = hapstackManager; this.watching = new Set(); this.guidanceDelivery = new Map(); this.stopped = false; }
+  source(work: WorkRow) { return sourceClient(this.store, this.t3, work); }
+  coordinator(threadId: string) { return this.t3.roles?.forCoordinator(threadId) ?? this.t3; }
   currentCoordinator() { return this.t3.roles?.current() ?? this.t3; }
-  coordinatorDiscovery(coordinator = null) {
+  coordinatorDiscovery(coordinator: CoordinatorRow | null = null) {
     const environmentId = coordinator && this.store.get(`coordinator-environment:${coordinator.id}`);
     const client = environmentId ? this.t3.roles?.forEnvironment(environmentId) ?? this.t3 : this.currentCoordinator();
     return { ...(client.catalog() ?? {}), projects: this.store.get('discovery')?.projects ?? [] };
   }
   policy() { return { hash: digest(coordinatorInstructions), reminderHash: digest(coordinatorReminder) }; }
-  liveContext(id, request: undefined           , projectId: undefined           , coordinator: undefined           , includeStatic = false) {
+  liveContext(id: string, request?: string, projectId?: string, coordinator?: CoordinatorRow | null, includeStatic = false) {
     const work = this.work(id);
     const owner = coordinator ?? (work ? this.store.all('coordinators', 'id=?', work.coordinator_id)[0] : null);
     const context = personalContext(this.store, { projectId: projectId ?? work?.project_id ?? WORKSPACE_ID, request: request ?? work?.request ?? '', setup: this.setupContext(this.coordinatorDiscovery(owner), owner) });
@@ -77,7 +85,7 @@ export class Engine {
   contractContext() {
     return this.memoryOrigin ? `Lifecycle/routing schemas remain available at ${this.memoryOrigin}/api/runtime/instructions. Use /api/work/route for project work; use the runtime workArea schema to navigate the associated Tot app and report durable goal progress; preserve exact work/environment/thread/run identities, stop and permission gates, idempotent retries and verified terminal receipts. Register accepted work before promising monitoring. Local review is not shipped. Do not reopen historical owners or send/publish/deploy without the recorded authority.` : '';
   }
-  continuationContext(id, includeLive = true) {
+  continuationContext(id: string, includeLive = true) {
     const preferences = this.store.get('preferences');
     const bundle = this.bundleFor(id);
     return `${includeLive ? this.liveContext(id) + "\n\n" : ""}${coordinatorReminder}
@@ -92,7 +100,7 @@ ${preferences?.hapstack === false ? 'Hapstack is disabled.' : `Workflow pin for 
     return bundle;
   }
   work(id: string|null         ) { return this.store.all('work', 'id=?', id)[0]; }
-  setupContext(discovery = this.coordinatorDiscovery(), coordinator = null) {
+  setupContext(discovery = this.coordinatorDiscovery(), coordinator: CoordinatorRow | null = null) {
     const selected = coordinator ? JSON.parse(coordinator.selection) : this.store.get(this.currentCoordinator().selectionKey, {});
     const catalog = (discovery?.providers ?? []).map((provider) => ({
       providerInstanceId: provider.providerInstanceId, displayName: provider.displayName, driverKind: provider.driverKind,
@@ -120,7 +128,7 @@ ${preferences?.hapstack === false ? 'Hapstack is disabled.' : `Workflow pin for 
       preferences: { detailedReplies: preferences?.detailedReplies === true, progressUpdates: preferences?.progressUpdates !== false, hapstack: preferences?.hapstack !== false },
     };
   }
-  canDispatch(work) {
+  canDispatch(work: WorkRow) {
     const entry = this.store.get('queue', []).find((item) => item.workId === work.id);
     if (entry?.dependsOn?.some((id) => this.store.get('queue', []).find((item) => item.id === id)?.status !== 'completed')) return false;
     // Serialize coordinator turns, not their project workers. A status question can
@@ -130,14 +138,14 @@ ${preferences?.hapstack === false ? 'Hapstack is disabled.' : `Workflow pin for 
     return !ordered.some((other, i: number        ) => other.id !== work.id && other.coordinator_id === work.coordinator_id && active.has(other.status)
       && other.status !== 'waiting_for_workers' && (other.run_id || i < index));
   }
-  async yieldForConversation(work) {
+  async yieldForConversation(work: WorkRow) {
     const queue = this.store.get('queue', []);
     const entry = queue.find((item) => item.workId === work.id);
     if (entry?.dependsOn?.some((id) => queue.find((item) => item.id === id)?.status !== 'completed')) return false;
     const ordered = this.store.all('work', '1 ORDER BY created_at,rowid');
     return !ordered.slice(0, ordered.findIndex((item) => item.id === work.id)).some((other) => other.coordinator_id === work.coordinator_id && !other.run_id && active.has(other.status));
   }
-  async fullItem(threadId, item, client = this.coordinator(threadId)) {
+  async fullItem(threadId: string, item: T3Item, client = this.coordinator(threadId)) {
     let text = item.text ?? '', offset = item.nextTextOffset;
     while (offset != null) {
       if (text.length > 500000) throw new Error('T3 activity is too large to reconcile safely. The saved request remains unfinished.');
@@ -149,7 +157,7 @@ ${preferences?.hapstack === false ? 'Hapstack is disabled.' : `Workflow pin for 
     return { ...item, text, nextTextOffset: null };
   }
   responseId(work, item) { return item?.itemId ? this.store.get(`thread-response:${this.source(work).connection()?.environmentId}:${work.thread_id}:${item.itemId}`, this.store.get(`response-id:${work.id}:${item.itemId}`, `${work.id}:item:${digest(item.itemId).slice(0, 32)}`)) : `${work.id}:result`; }
-  async unarchiveCoordinator(threadId) {
+  async unarchiveCoordinator(threadId: string) {
     try { await this.coordinator(threadId).call('t3_thread_organize', { threadId, action: 'unarchive' }); }
     catch (error) {
       // T3 or another watcher may already have reopened the saved coordinator.
@@ -186,7 +194,7 @@ ${preferences?.hapstack === false ? 'Hapstack is disabled.' : `Workflow pin for 
     });
     if (!changes.length) return null;
     const identity = changes.map((worker) => `${worker.threadId}:${worker.runId}:${worker.status}`).sort().join('|');
-    const key = `worker-event-delivery:${work.coordinator_id}:${digest(identity)}`;
+    const key = `worker-event-delivery:${work.coordinator_id}:${digest(identity)}` as const;
     for (const worker of changes) this.store.set(eventKey(worker), { workId: work.id, sent: false });
     const existing = this.store.get(key);
     const changed = new Set(changes);
@@ -219,7 +227,7 @@ Read actual results or supported pending requests. Report one useful milestone, 
     if (this.source(work).connection()?.environmentId) this.store.set(`message-environment:${id}`, this.source(work).connection().environmentId);
   }
   rememberRun(work, runId) {
-    const key = `work-runs:${work.id}`;
+    const key = `work-runs:${work.id}` as const;
     this.store.set(key, [...new Set([...this.store.get(key, []), work.run_id, runId].filter(Boolean))]);
   }
   update(id: string        , fields) { const work = this.work(id); if (fields.run_id) this.rememberRun(work, fields.run_id); this.store.put('work', { ...work, ...fields, updated_at: stamp() }); this.notify(); }
@@ -459,7 +467,7 @@ ${request}`;
     if (this.store.get(`coordinator-archived:${work.thread_id}`)) {
       await this.unarchiveCoordinator(work.thread_id);
     }
-    const positionKey = `work-position:${work.id}`;
+    const positionKey = `work-position:${work.id}` as const;
     const afterPosition = this.store.get(positionKey, this.store.get(`thread-position:${this.source(work).connection()?.environmentId}:${work.thread_id}`, this.source(work) === this.t3 ? this.store.get(`thread-position:${work.thread_id}`, 0) : 0));
     this.store.set(positionKey, afterPosition);
     if (work.credential_id) {
@@ -521,7 +529,7 @@ ${request}`;
     return false;
   }
   async workerLineage(work, worker: null|undefined                , data) {
-    const key = `worker-lineage:${work.id}:${worker.threadId}:${worker.runId}`;
+    const key = `worker-lineage:${work.id}:${worker.threadId}:${worker.runId}` as const;
     const saved = this.store.get(key);
     // Latest is only a cache invalidation signal, never a run-ownership source.
     if (saved && saved.latestRunId === data.thread.latestRunId && saved.tasks.every((task) => saved.consumed.includes(task.taskId))) return saved;
@@ -662,7 +670,7 @@ ${request}`;
       const update = await this.publishWorkerUpdate(work, [...workers.values()]);
       if (update) return update.status;
     }
-    const waitingKey = `waiting-workers:${work.id}:${work.run_id}`;
+    const waitingKey = `waiting-workers:${work.id}:${work.run_id}` as const;
     if (status === 'completed' && pendingWorkers.length) {
       this.store.set(waitingKey, true);
       status = 'waiting_for_workers';
@@ -679,7 +687,7 @@ ${request}`;
       }
       const workerRun = [...workers.values()].sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''))[0];
       const retry = report && ['interrupted', 'cancelled'].includes(run?.status) ? `:retry:${work.run_id}` : '';
-      const deliveryKey = `worker-delivery:${work.coordinator_id}:${workerRun?.threadId}:${workerRun?.runId}:${workerFingerprint}${yielded ? `:after:${yielded.requestId}` : ''}${retry}`;
+      const deliveryKey = `worker-delivery:${work.coordinator_id}:${workerRun?.threadId}:${workerRun?.runId}:${workerFingerprint}${yielded ? `:after:${yielded.requestId}` : ''}${retry}` as const;
       const delivery = this.store.get(deliveryKey);
       const related = this.store.all('work').filter((request) => request.coordinator_id === work.coordinator_id && !this.store.get(`stop:${request.id}`) && this.store.get(`workers:${request.id}`, []).some((worker) => worker.threadId === workerRun?.threadId && worker.runId === workerRun?.runId));
       const clientRequestId = `tot-workers-${digest(deliveryKey).slice(0, 40)}`;
@@ -878,7 +886,7 @@ ${request}`;
     for (const target of targets) {
       if (terminal.has(target.status)) continue;
       if (!target.runId) { pending = true; continue; }
-      const key = `stop-target:${work.id}:${target.runId}`;
+      const key = `stop-target:${work.id}:${target.runId}` as const;
       if (this.store.get(key)) continue;
       // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared stop store before the next target is stopped
       const confirmed = await stopRun(this.store, target.threadId === work.thread_id ? this.source(work) : this.t3, target, request);
@@ -906,7 +914,7 @@ ${request}`;
     const w = this.work(id);
     if (!w?.thread_id || !w.run_id || !active.has(w.status)) throw new Error('There is no active T3 work to guide.');
     if (!text?.trim() || text.length > 10000 || !/^[a-zA-Z0-9-]{16,80}$/.test(clientId ?? '')) throw new Error('A short instruction and stable message ID are required.');
-    const key = `guidance:${clientId}`;
+    const key = `guidance:${clientId}` as const;
     const previous = this.store.get(key);
     if (previous && (previous.workId !== id || previous.text !== text.trim())) throw new Error('This guidance ID belongs to a different instruction.');
     if (previous?.sent) return;
@@ -926,7 +934,7 @@ ${request}`;
           const saved = this.store.get(`guidance:${message.id}`); return saved && !saved.sent;
         });
         if (!message) return;
-        const key = `guidance:${message.id}`, saved = this.store.get(key), work = this.work(id);
+        const key = `guidance:${message.id}` as const, saved = this.store.get(key), work = this.work(id);
         try {
           if (saved.credential !== this.source(work).connection().credentialId) throw new Error('Saved guidance needs delivery verification after the T3 connection changed.');
           const workers = this.store.get(`workers:${id}`, []).filter((worker: { status: string; })                      => !terminal.has(worker.status));

@@ -1,9 +1,10 @@
+import type { T3 } from './t3.ts';
 // T3's supported activity positions are contiguous zero-based visible-item indexes
 // (ProjectionStore.getTimelinePage). Use those cursors, never private storage.
 const PAGE_SIZE = 50;
 const base = { view: 'activity', limit: PAGE_SIZE, runLimit: 50, maxCharsPerItem: 10000 };
 
-export async function readThreadWindow(t3, threadId: string        , options = {}) {
+export async function readThreadWindow(t3: T3, threadId: string        , options = {}) {
   if (options.itemId) return t3.call('t3_thread_read', { ...base, threadId, itemId: options.itemId, textOffset: options.textOffset ?? 0 });
   let start;
   if (options.recent) {

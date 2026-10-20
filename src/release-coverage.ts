@@ -1,11 +1,12 @@
+import type { T3 } from './t3.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Store } from './store.ts';
 const execute = promisify(execFile);
-const root = (store, id) => store.get(`work-goal:${id}`) ?? id;
+const root = (store: Store, id) => store.get(`work-goal:${id}`) ?? id;
 
 // Inclusion requires exact native ownership and ancestry of the shipped commit, never a label.
-export async function recordReleaseCoverage(store: Store       , t3, input, { readGithub = async (path: string)         => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
+export async function recordReleaseCoverage(store: Store       , t3: T3, input, { readGithub = async (path: string)         => JSON.parse((await execute('gh', ['api', path], { timeout: 15000, maxBuffer: 1000000 })).stdout) } = {}) {
   const release = store.get('release-events', []).find((release) => release.id === input.releaseId), source = store.get(`release-source:${input.releaseId}`);
   const environmentId = t3.connection()?.environmentId;
   const rows = store.all('work').filter((work) => root(store, work.id) === root(store, input.workId));

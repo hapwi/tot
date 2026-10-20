@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { type Connections, workerEnvironment } from './connections.ts';
 import { createHash } from 'node:crypto';
 import type { Store } from './store.ts';
@@ -40,7 +41,7 @@ export class PendingInputs {
   verified;
   checked;
 
-  constructor(store: Store       , t3, notify = () => {}) {
+  constructor(store: Store       , t3: T3, notify = () => {}) {
     this.store = store; this.t3 = t3; this.notify = notify;
     this.polling = null; this.responding = new Map();
     this.verified = false;

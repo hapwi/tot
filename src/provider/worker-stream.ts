@@ -1,3 +1,8 @@
+import type { Settings } from '../shared/settings.ts';
+type StreamTarget = {key: string; environmentId: string | undefined; threadId: string; projectId?: string; runs: {workId: string; runId: string}[]};
+import type { T3 } from '../t3.ts';
+import type { ChatMethods } from '../shared/chat-contracts.ts';
+type PublicRead = 'server.getConfig' | 'orchestration.getThreadProjection';
 import { AutonomousCoordination, assertWriterAvailable, canonicalTaskId, continuationGate, retryWake } from '../autonomous-coordination.ts';
 import { createHash } from 'node:crypto';
 import { localProviderDirectory } from './host-source.ts';
@@ -6,7 +11,7 @@ import { reconcileTaskReports } from '../task-reports.ts';
 import type { Coordinators } from '../chat/coordinators.ts';
 import type { Store } from '../store.ts';
 import type { ProviderCoordinator } from './coordinator.ts';
-const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const now = () => new Date().toISOString();
 
 // T3's scoped environment auth and Effect JSON stream framing, adapted without Effect.
@@ -15,15 +20,18 @@ export class WorkerStream {
   worker;
   coordinator;
   notify;
-  sockets;
+  sockets: Map<string, WebSocket>;
+  autonomy: AutonomousCoordination;
+  closed = false;
+  recovering = false;
 
-  constructor(store: Store       , worker, coordinator: Coordinators|ProviderCoordinator|undefined                                            , notify) { Object.assign(this, { store, worker, coordinator, notify }); this.sockets = new Map(); this.autonomy = new AutonomousCoordination(store, () => worker.connection()?.environmentId); }
+  constructor(store: Store       , worker: T3, coordinator: Coordinators|ProviderCoordinator|undefined                                            , notify: (topics?: string[]) => void) { this.store = store; this.worker = worker; this.coordinator = coordinator; this.notify = notify; this.sockets = new Map(); this.autonomy = new AutonomousCoordination(store, () => worker.connection()?.environmentId); }
   view() {
     const auth = this.store.get('worker-stream-auth');
     return { authenticated: Boolean(auth && auth.expiresAt > Date.now() && auth.environmentId === this.worker.connection()?.environmentId), environmentId: auth?.environmentId ?? this.worker.connection()?.environmentId, expiresAt: auth?.expiresAt ?? null,
       state: this.store.get('worker-stream-state', { phase: 'awaiting-pairing', reason: 'Create a normal T3 pairing link with orchestration:read only, then connect it here. Existing MCP auth cannot read WebSocket events.' }), subscriptions: this.sockets.size };
   }
-  async authorize({ credential }) {
+  async authorize({ credential }: {credential: string}) {
     if (typeof credential !== 'string' || credential.length !== 12 || !/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]+$/.test(credential)) throw new Error('Supply the supported 12-character T3 pairing code privately in settings.');
     const connection = this.worker.connection();
     if (!connection) throw new Error('Connect normal T3 project workers first.');
@@ -43,12 +51,12 @@ export class WorkerStream {
   async providerConfig() {
     return this.publicRead('server.getConfig', {}, (value) => value.environment?.environmentId === this.worker.connection()?.environmentId);
   }
-  async threadControls(threadId) {
+  async threadControls(threadId: string) {
     return this.publicRead('orchestration.getThreadProjection', { threadId }, (value) => value.thread?.id === threadId);
   }
-  async publicRead(tag: string        , payload, valid) {
+  async publicRead<K extends PublicRead>(tag: K, payload: ChatMethods[K]['input'], valid: (value: ChatMethods[K]['output']) => boolean): Promise<ChatMethods[K]['output']> {
     const auth = this.store.get('worker-stream-auth'), connection = this.worker.connection();
-    if (!this.view().authenticated || auth.endpoint !== connection?.endpoint) throw new Error('Reading public T3 state needs the separate orchestration:read pairing. Existing CLI authentication is unchanged.');
+    if (!auth || !this.view().authenticated || auth.endpoint !== connection?.endpoint) throw new Error('Reading public T3 state needs the separate orchestration:read pairing. Existing CLI authentication is unchanged.');
     const descriptor = await this.worker.descriptor(auth.endpoint);
     if (descriptor.environmentId !== auth.environmentId) throw new Error('The worker environment changed.');
     const response = await fetch(`${auth.endpoint}/api/auth/websocket-ticket`, { method: 'POST', headers: { Authorization: `Bearer ${auth.accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(15000) });
@@ -56,9 +64,9 @@ export class WorkerStream {
     const ticket = await response.json(), url = new URL('/ws', auth.endpoint);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('wsTicket', ticket.ticket); url.searchParams.set('orchestrationProtocol', '2');
-    return new Promise((resolve, reject) => {
+    return new Promise<ChatMethods[K]['output']>((resolve, reject) => {
       const socket = new WebSocket(url);
-      const finish = (error: unknown         , value: unknown         ) => { clearTimeout(timer); socket.close(); error ? reject(error) : resolve(value); };
+      const finish = (error: unknown         , value?: ChatMethods[K]['output']) => { clearTimeout(timer); socket.close(); error ? reject(error) : resolve(value!); };
       const timer = setTimeout(() => finish(new Error('Public T3 state was not confirmed.')), 15000);
       socket.addEventListener('open', () => socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] })));
       socket.addEventListener('message', event => {
@@ -68,7 +76,7 @@ export class WorkerStream {
           if (frame._tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
           if (frame._tag !== 'Exit' || frame.requestId !== '1') return;
           if (frame.exit?._tag !== 'Success') throw new Error('The read grant could not read public T3 state.');
-          const value = frame.exit.value;
+          const value = frame.exit.value as ChatMethods[K]['output'];
           if (this.worker.connection()?.environmentId !== auth.environmentId || !valid(value)) throw new Error('The public T3 read returned a different identity.');
           finish(null, value);
         } catch (error) { finish(error); }
@@ -77,10 +85,11 @@ export class WorkerStream {
       socket.addEventListener('close', () => { clearTimeout(timer); reject(new Error('The public T3 read connection closed before confirmation.')); });
     });
   }
-  async providerProfile(providerInstanceId: string        ) {
+  async providerProfile(providerInstanceId: string | undefined) {
+    if (!providerInstanceId) throw new Error('Choose the exact selected T3 provider instance.');
     const value = await this.providerConfig();
     if (!await localProviderDirectory(value, this.worker.connection())) throw new Error('T3 provider paths are not verified on this Tot host. Configure the provider executable and login once on the Tot Linux host. Remote clients need no provider setup.');
-    const provider = value.providers?.find((p) => p.instanceId === providerInstanceId);
+    const provider = value.providers?.find((p) => p?.instanceId === providerInstanceId);
     const configured = value.settings?.providerInstances?.[providerInstanceId];
     const instance = configured ?? (providerInstanceId === 'codex' ? { driver: 'codex', config: {} } : null);
     if (!provider || provider.driver !== 'codex' || !provider.enabled || !instance || instance.driver !== 'codex' || instance.enabled === false) throw new Error('The exact selected T3 provider instance is not an enabled Codex instance.');
@@ -88,7 +97,7 @@ export class WorkerStream {
     return { environmentId: value.environment.environmentId, providerInstanceId, settingsMode: configured ? 'configured' : 'implicit-default', providerVersion: provider.version, models: provider.models, binaryPath: config.binaryPath || 'codex', homePath: config.homePath || provider.runtimePaths?.homePath || '', launchArgs: config.launchArgs || '', customModels: config.customModels ?? [], shadowHome: Boolean(config.shadowHomePath?.trim() || provider.runtimePaths?.shadowHomePath), environmentOverrides: Boolean(instance.environment?.length) };
   }
   targets() {
-    const targets = new Map(), environmentId = this.worker.connection()?.environmentId;
+    const targets = new Map<string, StreamTarget>(), environmentId = this.worker.connection()?.environmentId;
     for (const work of this.store.all('work').map((work) => retainUnassessedAssignment(this.store, work)).filter((work) => !this.store.get(`stop:${work.id}`) && !['completed', 'cancelled', 'interrupted', 'rolled_back'].includes(work.status))) for (const accepted of this.store.get(`workers:${work.id}`, [])) {
       if (['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back'].includes(accepted.status)) continue;
       if (accepted.environmentId !== environmentId || !accepted.threadId || !accepted.runId || this.store.get(`work-worker-environment:${work.id}`) !== environmentId) continue;
@@ -112,23 +121,23 @@ export class WorkerStream {
     } catch { this.store.set('worker-stream-state', { phase: 'unverified', reason: 'The authenticated worker event stream disconnected. Cursors and accepted work remain saved.', observedAt: now() }); }
     finally { this.recovering = false; }
   }
-  async reconcileBounded(target) {
+  async reconcileBounded(target: StreamTarget) {
     const page = await this.worker.call('t3_thread_read', { threadId: target.threadId, view: 'activity', limit: 1, maxCharsPerItem: 1, runLimit: 50 });
     if (this.closed || page.thread?.threadId !== target.threadId || page.thread.projectId !== target.projectId || this.worker.connection()?.environmentId !== target.environmentId) throw new Error('Worker snapshot identity mismatch.');
     this.store.transaction(() => {
       for (const owner of this.targets().get(target.key)?.runs ?? []) {
         const run = page.recentRuns?.find((run) => run.runId === owner.runId);
-        if (!['preparing', 'queued', 'starting', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted'].includes(run?.status)) continue;
+        if (!['preparing', 'queued', 'starting', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'interrupted'].includes(run?.status ?? '')) continue;
         const workers = this.store.get(`workers:${owner.workId}`, []);
-        this.store.set(`workers:${owner.workId}`, workers.map((worker) => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId ? { ...worker, status: run.status } : worker));
-        const key = `worker-wake:bounded-${hash([owner.workId, target.environmentId, target.threadId, owner.runId, run.status, page.thread.itemCount, page.thread.pendingRequestCount])}`;
-        if (!this.store.get(key)) this.store.set(key, { key, workId: owner.workId, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, status: run.status === 'running' ? 'activity' : run.status, phase: 'pending', observedAt: now() });
+        this.store.set(`workers:${owner.workId}`, workers.map((worker) => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId ? { ...worker, status: run!.status } : worker));
+        const key = `worker-wake:bounded-${hash([owner.workId, target.environmentId, target.threadId, owner.runId, run!.status, page.thread.itemCount, page.thread.pendingRequestCount])}` as const;
+        if (!this.store.get(key)) this.store.set(key, { key, workId: owner.workId, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, status: run!.status === 'running' ? 'activity' : run!.status, phase: 'pending', observedAt: now() });
       }
       this.store.set('worker-stream-state', { phase: 'bounded-polling', threadId: target.threadId, reason: 'The worker snapshot exceeded the stream frame bound. Tracking exact accepted runs through bounded T3 reads.', observedAt: now() });
     });
     this.notify(); await this.wake();
   }
-  async subscribe(target, auth) {
+  async subscribe(target: StreamTarget, auth: Settings['worker-stream-auth']) {
     if (this.closed) return;
     const descriptor = await this.worker.descriptor(auth.endpoint);
     if (descriptor.environmentId !== target.environmentId) throw new Error('The worker environment changed.');
@@ -187,13 +196,13 @@ export class WorkerStream {
         const previous = workers.find((worker) => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId);
         if (previous?.status === status) continue;
         this.store.set(`workers:${owner.workId}`, workers.map((worker) => worker.environmentId === target.environmentId && worker.threadId === target.threadId && worker.runId === owner.runId ? { ...worker, status, completedAt: run.completedAt ?? worker.completedAt } : worker));
-        const key = `worker-wake:${hash([canonicalTaskId(this.store, owner.workId), target.environmentId, target.threadId, owner.runId, sequence])}`;
+        const key = `worker-wake:${hash([canonicalTaskId(this.store, owner.workId), target.environmentId, target.threadId, owner.runId, sequence])}` as const;
         this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status, observedAt: now(), phase: 'pending' });
       }
       // Public results and questions can change without a run-status transition.
       if (activity?.runId && (item.event.type === 'runtime-request.updated' || activity.type === 'assistant_message' && activity.streaming === false || activity.role === 'assistant' && activity.streaming === false)) {
         for (const owner of this.targets().get(target.key)?.runs ?? []) if (owner.runId === activity.runId) {
-          const key = `worker-wake:${hash([canonicalTaskId(this.store, owner.workId), target.environmentId, target.threadId, owner.runId, sequence])}`;
+          const key = `worker-wake:${hash([canonicalTaskId(this.store, owner.workId), target.environmentId, target.threadId, owner.runId, sequence])}` as const;
           this.store.set(key, { key, environmentId: target.environmentId, threadId: target.threadId, runId: owner.runId, workId: owner.workId, sequence, status: 'activity', observedAt: now(), phase: 'pending' });
         }
       }
@@ -215,7 +224,7 @@ export class WorkerStream {
       if (questions.length) {
         if (event.terminalRecheck) return { defer: true };
         if (['completed', 'failed'].includes(run.status)) {
-          const key = `worker-wake:terminal-${hash([event.workId, event.environmentId, event.threadId, event.runId])}`;
+          const key = `worker-wake:terminal-${hash([event.workId, event.environmentId, event.threadId, event.runId])}` as const;
           if (!this.store.get(key)) this.store.set(key, { ...event, key, status: run.status, terminalRecheck: true, phase: 'pending' });
         }
         return { kind: 'question', state: hash(questions.map((request) => [request.requestId, request.schemaHash])), questions: questions.map(({ key, requestId, schemaHash, questions }) => ({ key, requestId, schemaHash, questions })) };
@@ -255,7 +264,7 @@ export class WorkerStream {
       for (const owner of this.store.all('work').filter((work) => !['cancelled', 'interrupted', 'rolled_back'].includes(work.status) && !this.store.get(`work-kind:${work.id}`)?.endsWith('control') && !this.store.get(`stop:${work.id}`))) {
         const accepted = this.store.get(`workers:${owner.id}`, []).find((worker) => worker.environmentId === request.environmentId && worker.threadId === request.threadId);
         if (!accepted?.runId) continue;
-        const key = `worker-wake:${hash(['question', request.environmentId, request.threadId, accepted.runId, request.requestId, request.schemaHash])}`;
+        const key = `worker-wake:${hash(['question', request.environmentId, request.threadId, accepted.runId, request.requestId, request.schemaHash])}` as const;
         if (!this.store.get(key)) this.store.set(key, { key, environmentId: request.environmentId, threadId: request.threadId, runId: accepted.runId, workId: owner.id, status: 'activity', sequence: 0, observedAt: now(), phase: 'pending' });
       }
     }
@@ -308,7 +317,7 @@ export class WorkerStream {
           const update = await this.inspect(event);
           if (update?.defer) continue;
           if (!update) { this.store.set(row.key, { ...saved, phase: 'observed' }); continue; }
-          const legacyKey = `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}`;
+          const legacyKey = `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}` as const;
           const reportKey = this.store.get(legacyKey)?.event.workId === workId ? legacyKey : `worker-report:${hash([workId, environmentId, threadId, runId, update.kind, update.state])}`;
           const earlier = this.store.get(reportKey);
           if (earlier && earlier.key !== key) { this.store.set(row.key, { ...saved, phase: 'coalesced', reportKey, coalescedInto: earlier.key }); continue; }

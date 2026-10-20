@@ -15,7 +15,7 @@ const selection = { scope: 'workspace', providerId: 'provider', modelId: 'real-m
 const discovery = { providers: [{ providerInstanceId: 'provider', canRunChildTask: true, models: [{ id: 'real-model' }] }], projects: [{ id: 'p1', title: 'Project one', workspaceRoot: '/projects/one' }, { id: 'p2', title: 'Project two', workspaceRoot: '/projects/two' }] };
 function fixture(t: test.TestContext                  ) {
   const dir = mkdtempSync(join(tmpdir(), 'tot-test-')); let store = new Store(dir);
-  store.set('selection', selection); store.set('discovery', discovery); store.set('connection', { credentialId: 'credential-one' });
+  store.set('selection', selection); store.set('discovery', discovery); store.set('connection', { credentialId: 'credential-one', environmentId: 'env-test' });
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   return { get store() { return store; }, reopen() { store.close(); store = new Store(dir); return store; } };
 }
@@ -25,7 +25,7 @@ async function settled(engine: Engine        , id: string        ) {
 }
 function fakeT3(store: Store       , overrides = {}) {
   const calls = []; let sent = false; let prompt;
-  return { calls, discover: async () => discovery, connection: () => store.get('connection'),
+  return { calls, selectionKey: 'selection', catalog: () => store.get('discovery'), discover: async () => discovery, connection: () => store.get('connection'),
     async call(name: string        , args) {
       calls.push({ name, args });
       if (overrides[name]) return overrides[name](args);

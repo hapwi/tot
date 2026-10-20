@@ -195,6 +195,13 @@ function ConnectionSummary({ state }: { state: Meta }) {
 }
 
 
+type PreferencesFormProps = {
+  draft: Preferences
+  change: (next: Partial<Preferences>) => void
+  save: (event: React.FormEvent) => Promise<void>
+  nameValid: boolean
+}
+
 function PreferencesForm({ draft, change, save, nameValid, hapstack, onError }: PreferencesFormProps & { hapstack?: HapstackInfo; onError: (message: string) => void }) {
   const { reducedMotion, saved } = usePreferences()
   return (

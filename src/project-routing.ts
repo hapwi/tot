@@ -194,7 +194,7 @@ export class ProjectRouter {
   async reconcileRejection({ input, rejectionItemId }) {
     const { store, t3 } = this;
     if (!input?.workId || !input.routeId || !rejectionItemId) throw new Error('Provide the exact original input and its T3 rejectionItemId.');
-    const key = `project-route:${input.workId}:${input.routeId}`, saved = store.get(key), work = workById(store, input.workId);
+    const key = `project-route:${input.workId}:${input.routeId}` as const, saved = store.get(key), work = workById(store, input.workId);
     if (!saved || saved.accepted || saved.intent !== 'new' || saved.fingerprint !== hash(input) || !work
       || workerEnvironment(store, work.id) !== t3.connection()?.environmentId) throw new Error('This is not an unaccepted route in the saved environment.');
     if (saved.phase === 'rejected') return saved;
@@ -232,7 +232,7 @@ export class ProjectRouter {
     if (input.manualContinuation && (intent !== 'continue' || !/\b(?:restarted|resumed|continued)\b/i.test(work.request)
       || !input.manualContinuation.runId || !input.manualContinuation.itemId)) throw new Error('Manual continuation tracking requires the recorded user restart and exact run/message identities.');
     if (input.purpose != null && (input.purpose !== 'shipment' || !/\b(?:ship|release|merge)\b/i.test(work.request))) throw new Error('Shipment routing requires shipping authority in the recorded user request.');
-    const key = `project-route:${workId}:${routeId}`, fingerprint = hash(input), previous = store.get(key);
+    const key = `project-route:${workId}:${routeId}` as const, fingerprint = hash(input), previous = store.get(key);
     if (previous?.phase === 'rejected' && previous.decision && previous.decision !== hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined })) throw new Error('Use a new routeId for a different routing decision.');
     if (previous) {
       if (previous.environmentId && previous.environmentId !== environmentId) throw new Error('This saved route belongs to another environment.');

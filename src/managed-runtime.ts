@@ -1,3 +1,4 @@
+import type { Store } from './store.ts';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -39,7 +40,7 @@ export class ManagedRuntime {
   directory;
   installing;
 
-  constructor(store, directory: string        ) { this.store = store; this.directory = resolve(directory); this.installing = null; }
+  constructor(store: Store, directory: string        ) { this.store = store; this.directory = resolve(directory); this.installing = null; }
   install() {
     this.installing ??= this.provision().finally(() => { this.installing = null; });
     return this.installing;

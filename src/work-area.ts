@@ -17,7 +17,7 @@ export class WorkArea {
   clients;
   opening;
 
-  constructor(store: Store       , t3: { connection: (() => { environmentId: string; })|(() => { environmentId: string; }); }                                                                                        , origin: string        ) { Object.assign(this, { store, t3, origin }); this.bootId = randomUUID(); this.clients = new Map(); this.opening = new Set(); }
+  constructor(store: Store       , t3: { connection: (() => { environmentId: string; })|(() => { environmentId: string; }); }                                                                                        , origin: string        ) { this.store = store; this.t3 = t3; this.origin = origin; this.bootId = randomUUID(); this.clients = new Map(); this.opening = new Set(); }
   session(token, access: {}    ) {
     const client = this.clients.get(token);
     if (!client || client.device !== deviceKey(access) || client.expiresAt <= Date.now() || client.environmentId !== this.t3.connection()?.environmentId) throw new Error('This Tot client is disconnected. Open Tot and send the request from that app.');

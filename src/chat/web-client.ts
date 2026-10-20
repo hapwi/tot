@@ -20,7 +20,7 @@ export class NativeWebClient {
   unsubscribe;
 
   constructor(store: Store       , chat: T3ChatCoordinator                   , pairing: Pairing         , allowedOrigins: Set<string>             ) {
-    Object.assign(this, { store, chat, pairing, allowedOrigins });
+    this.store = store; this.chat = chat; this.pairing = pairing; this.allowedOrigins = allowedOrigins;
     this.sockets = new Map();
     this.unsubscribe = store.subscribe(() => {
       for (const [socket, binding] of this.sockets) if (!this.active(binding)) socket.destroy();

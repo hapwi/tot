@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { sourceClient, workerEnvironment, isTotSource } from './connections.ts';
 import type { Store } from './store.ts';
 export function normalizeReplyTarget(input: null      ) {
@@ -8,7 +9,7 @@ export function normalizeReplyTarget(input: null      ) {
   return target.kind === 'group' ? { kind: 'group', messageId: target.messageId, workId: target.workId } : { kind: 'message', messageId: target.messageId };
 }
 
-export function replyReference(store: Store       , t3, discovery, input) {
+export function replyReference(store: Store       , t3: T3, discovery, input) {
   const target = normalizeReplyTarget(input);
   if (!target) return null;
   const message = store.all('messages', 'id=?', target.messageId)[0];

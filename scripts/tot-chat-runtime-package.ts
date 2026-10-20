@@ -2,8 +2,8 @@ import { cp, mkdir, readFile, realpath, symlink, lstat } from 'node:fs/promises'
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { join, dirname, relative } from 'node:path';
-import { pathToFileURL, URL } from 'node:url';
-import { PathLike } from 'node:fs';
+import { pathToFileURL, type URL } from 'node:url';
+import type { PathLike } from 'node:fs';
 
 // T3's declared CLI externals, copied from the already frozen installed graph.
 // No registry resolution, range selection, dependency upgrades or lifecycle scripts.

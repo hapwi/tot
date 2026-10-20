@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify, parseEnv } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { FileHandle, access, link, lstat, mkdir, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
-import { constants, PathLike } from 'node:fs';
+import { type FileHandle, access, link, lstat, mkdir, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants, type PathLike } from 'node:fs';
 import { join, resolve, isAbsolute } from 'node:path';
 import { serviceOrigin } from '../desktop/guards.ts';
 

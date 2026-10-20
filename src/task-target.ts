@@ -6,13 +6,13 @@ export function versionedTitle(title: string        , targetVersion: string|null
   if (!title || !targetVersion || versionPattern.test(title ?? '')) return title;
   return `${targetVersion} · ${title}`;
 }
-export function taskTarget(store       , workId, projectId) {
+export function taskTarget(store: Store       , workId, projectId) {
   const rootId = store.get(`work-goal:${workId}`) ?? workId;
   const target = store.get(`task-target:${workId}:${projectId}`) ?? store.get(`task-target:${rootId}:${projectId}`) ?? store.get(`task-target:${workId}`) ?? store.get(`task-target:${rootId}`);
   return target?.projectId === projectId ? target : null;
 }
 const hasVersion = (source: { request: string; }                      , version: string        ) => (source.request?.match(new RegExp(versionPattern.source, 'g')) ?? []).includes(version);
-export function recordTaskTarget(store, workId, projectId, version: string|undefined                  , sources) {
+export function recordTaskTarget(store: Store, workId, projectId, version: string|undefined                  , sources) {
   if (!version) return taskTarget(store, workId, projectId);
   if (typeof version !== 'string' || version.match(versionPattern)?.[0] !== version || version.length > 80
     || !sources.some((source) => hasVersion(source, version) && !store.get(`stop:${source.id}`))) throw new Error('A release target needs the exact known version from accepted task feedback. Never invent a version.');

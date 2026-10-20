@@ -42,7 +42,7 @@ export class TotChatRuntime {
   directory;
   root;
 
-  constructor(store: Store       , directory: string        , root: string        ) { Object.assign(this, { store, directory, root }); }
+  constructor(store: Store       , directory: string        , root: string        ) { this.store = store; this.directory = directory; this.root = root; }
   async install({ update = false } = {}) {
     if (process.platform !== 'linux' || process.arch !== 'x64') throw new Error('Tot Chat is hosted on the existing Linux service. Other devices connect to it remotely.');
     const artifact = JSON.parse(await readFile(join(this.root, 'out/tot-chat-artifact.json'), 'utf8'));

@@ -4,7 +4,7 @@ const stamp = () => new Date().toISOString();
 const done = new Set(['completed', 'cancelled']);
 const validId = (value: string)         => typeof value === 'string' && /^[a-zA-Z0-9-]{16,60}$/.test(value);
 
-export function validateScope(store, projectId: string        ) {
+export function validateScope(store: Store, projectId: string        ) {
   if (projectId !== '__workspace__' && !store.get('discovery')?.projects.some((p) => p.id === projectId)) throw new Error('Choose an authorized project.');
 }
 
@@ -43,7 +43,7 @@ export class WorkQueue {
   notify;
   busy;
 
-  constructor(store, engine, notify = () => {}) { this.store = store; this.engine = engine; this.notify = notify; this.busy = false; }
+  constructor(store: Store, engine, notify = () => {}) { this.store = store; this.engine = engine; this.notify = notify; this.busy = false; }
   list() { return this.store.get('queue', []); }
   change(input) {
     let queue = this.list();

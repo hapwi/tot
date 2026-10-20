@@ -1,9 +1,10 @@
+import type { T3 } from './t3.ts';
 import { taskTarget, versionedTitle } from './task-target.ts';
 import { orderAgents } from './agent-order.ts';
 import type { Store } from './store.ts';
 const running = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 
-export async function agents(t3, store: Store       , pendingInputs = []) {
+export async function agents(t3: T3, store: Store       , pendingInputs = []) {
   const environmentId = t3.connection()?.environmentId ?? null;
   const discovery = store.get('discovery');
   const fresh = discovery?.environmentId === environmentId && Date.now() - Date.parse(discovery.checkedAt ?? '') < 60000;

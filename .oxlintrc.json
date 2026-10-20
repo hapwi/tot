@@ -10,8 +10,7 @@
   "ignorePatterns": [
     "out/**",
     "dist/**",
-    "node_modules/**",
-    "vendor/**"
+    "node_modules/**"
   ],
   "settings": {
     "shadcn": {

@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import type { Store } from './store.ts';
 const formats = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 export const photoView = (photo) => ({ id: photo.id, type: photo.type ?? 'image', name: photo.name, mimeType: photo.mimeType, sizeBytes: photo.sizeBytes, url: `/api/photo?id=${photo.id}` });
 
-export async function uploadPhoto(t3, store: Store       , directory: string        , mimeType: string|undefined                  , name: string        , bytes: string|NodeJS.ArrayBufferView<ArrayBufferLike>|number[]|Buffer<ArrayBuffer>                                                                             , providerSessionId = null) {
+export async function uploadPhoto(t3: T3, store: Store       , directory: string        , mimeType: string|undefined                  , name: string        , bytes: string|NodeJS.ArrayBufferView<ArrayBufferLike>|number[]|Buffer<ArrayBuffer>                                                                             , providerSessionId = null) {
   const type = mimeType?.startsWith('image/') ? 'image' : 'file';
   mimeType ||= 'application/octet-stream';
   if (!bytes.length || bytes.length > (type === 'image' ? MAX_PHOTO_BYTES : 50 * 1024 * 1024) || (type === 'image' && !formats[mimeType])) throw new Error('T3 accepts prepared PNG, JPEG, WebP or GIF images up to 10 MiB, and files up to 50 MiB.');
@@ -42,7 +43,7 @@ export async function uploadPhoto(t3, store: Store       , directory: string    
   return photoView(photo);
 }
 
-export function pendingPhotos(store: Store       , ids, t3, providerSessionId = null) {
+export function pendingPhotos(store: Store       , ids, t3: T3, providerSessionId = null) {
   if (!Array.isArray(ids) || ids.length > MAX_PHOTO_COUNT || new Set(ids).size !== ids.length) throw new Error(`Attach at most ${MAX_PHOTO_COUNT} images.`);
   const photos = ids.map(id => {
     const photo = store.get(`photo:${id}`);
@@ -54,7 +55,7 @@ export function pendingPhotos(store: Store       , ids, t3, providerSessionId = 
   return photos;
 }
 
-export async function discardPhoto(t3, store: Store       , id: string        , providerSessionId = null) {
+export async function discardPhoto(t3: T3, store: Store       , id: string        , providerSessionId = null) {
   const photo = store.get(`photo:${id}`);
   if (!photo) return;
   if (photo.providerSessionId) {

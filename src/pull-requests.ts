@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { sourceClient, assertWorker, isTotSource } from './connections.ts';
 // Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
 // list_thread_pull_requests snapshots. Tot persists references, never T3 state.
@@ -21,8 +22,8 @@ export function githubSnapshot(value) {
     checks: Array.isArray(checks) ? { total: checks.length, passed: checks.filter(check => ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(check.conclusion) || check.state === 'SUCCESS').length, failed: checks.filter(check => ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'].includes(check.conclusion) || ['FAILURE', 'ERROR'].includes(check.state)).length, pending: checks.filter(check => ['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED'].includes(check.status ?? check.state)).length } : null,
     review: value.reviewDecision || null, mergeState: value.mergeStateStatus || null };
 }
-export async function syncPullRequests(store: Store       , t3, work: WorkRow, { readGithub } = {}) {
-  const now = Date.now(), key = `pr-check:${work.id}`;
+export async function syncPullRequests(store: Store       , t3: T3, work: WorkRow, { readGithub } = {}) {
+  const now = Date.now(), key = `pr-check:${work.id}` as const;
   if (now - store.get(key, 0) < 30000) return;
   store.set(key, now);
   const cards = store.get('pull-request-cards', []);

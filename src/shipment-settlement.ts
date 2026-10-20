@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { releaseEvents } from './releases.ts';
 import { workerEnvironment } from './connections.ts';
 import type { Store } from './store.ts';
@@ -12,12 +13,12 @@ export class ShipmentSettlement {
   notify;
   inflight;
 
-  constructor(store: Store       , t3, notify = () => {}) { Object.assign(this, { store, t3, notify }); this.inflight = new Map(); }
+  constructor(store: Store       , t3: T3, notify = () => {}) { this.store = store; this.t3 = t3; this.notify = notify; this.inflight = new Map(); }
   start() {
     const releases = () => releaseEvents(this.store, this.t3.connection()?.environmentId);
     const enqueue = (release) => {
       if (this.store.get(`shipment-settlement:${release.id}`)?.status === 'settled') return;
-      const key = `shipment-settlement-due:${release.id}`, previous = this.store.get(key);
+      const key = `shipment-settlement-due:${release.id}` as const, previous = this.store.get(key);
       this.store.set(key, { revision: (previous?.revision ?? 0) + 1, pending: true });
       queueMicrotask(() => { if (!this.closed) void this.flush(); });
     };
@@ -36,7 +37,7 @@ export class ShipmentSettlement {
     if (this.flushing) return this.flushing;
     this.flushing = (async () => {
       for (const release of releaseEvents(this.store, this.t3.connection()?.environmentId)) {
-        const key = `shipment-settlement-due:${release.id}`;
+        const key = `shipment-settlement-due:${release.id}` as const;
         // A completion can land while an earlier deferral is in flight. Consume
         // that newer revision only after another exact verification pass.
         while (!this.closed && this.store.get(key)?.pending) {
@@ -70,7 +71,7 @@ export class ShipmentSettlement {
   }
   async perform(release) {
     const { store, t3 } = this, source = store.get(`release-source:${release.id}`), environmentId = t3.connection()?.environmentId;
-    const key = `shipment-settlement:${release.id}`;
+    const key = `shipment-settlement:${release.id}` as const;
     const old = store.get(key);
     const save = (patch) => { const record = { ...old, releaseId: release.id, ...source, ...patch, checkedAt: stamp() }; store.set(key, record); this.notify(['work', 'connection', 'releases']); return record; };
     if (old?.status === 'settled') return old.reason ? save({ status: 'settled', reason: null }) : old;

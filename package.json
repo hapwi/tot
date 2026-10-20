@@ -22,10 +22,10 @@
     "chat:web:build": "node scripts/tot-web-build.ts",
     "chat:web:activate": "node scripts/tot-web-build.ts --activate",
     "chat": "node --env-file-if-exists=.env.local scripts/chat.ts",
-    "lint": "oxlint --deny-warnings src web/src desktop scripts test vite.config.ts",
+    "lint": "oxlint --deny-warnings src public web/src vendor/tot-chat/web desktop scripts test vite.config.ts",
     "typecheck": "tsc --noEmit",
-    "format:check": "oxfmt --check src web/src desktop scripts test vite.config.ts",
-    "format": "oxfmt --write src web/src desktop scripts test vite.config.ts",
+    "format:check": "oxfmt --check src public web/src vendor/tot-chat/web desktop scripts test vite.config.ts",
+    "format": "oxfmt --write src public web/src vendor/tot-chat/web desktop scripts test vite.config.ts",
     "test": "node --test test/*.test.ts",
     "check": "npm run typecheck && npm run lint && npm run format:check"
   },

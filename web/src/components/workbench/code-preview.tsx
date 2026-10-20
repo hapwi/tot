@@ -28,11 +28,11 @@ type PreviewProps = SourceProps | DiffProps
 // Controlled CodeView items require a new numeric version when their contents change.
 let itemVersion = 0
 
-function sourceItem(path: string, text: string, rawDiff = false): CodeViewItem {
+function sourceItem(path: string, text: string, rawDiff = false): CodeViewItem<undefined> {
   return { type: 'file', id: path, version: ++itemVersion, file: { name: path, contents: text, ...(rawDiff ? { lang: 'diff' as const } : {}) } }
 }
 
-function diffItems(path: string, diff: string): CodeViewItem[] {
+function diffItems(path: string, diff: string): CodeViewItem<undefined>[] {
   try {
     const files = parsePatchFiles(diff, undefined, true).flatMap(patch => patch.files)
     if (files.length) return files.map((fileDiff, index) => ({ type: 'diff', id: `${path}:${index}`, version: ++itemVersion, fileDiff }))

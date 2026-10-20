@@ -1,3 +1,4 @@
+import type { T3 } from './t3.ts';
 import { open, realpath, readdir, readlink } from 'node:fs/promises';
 import { constants, type PathLike } from 'node:fs';
 import { resolve, relative, isAbsolute, sep, extname } from 'node:path';
@@ -26,7 +27,7 @@ export function relativePath(value = '') {
   if (parts.some(part => part === '..' || denied(part))) fail('This path is outside the project browser’s allowed files.', 403);
   return parts.join('/');
 }
-function authorizedProject(store, projectId) {
+function authorizedProject(store: Store, projectId) {
   const connection = store.get('connection'), discovery = store.get('discovery');
   if (!connection || discovery?.environmentId !== connection.environmentId) fail('Refresh the T3 connection before browsing project files.', 403);
   if (!localWorkerConnection(connection)) fail('Project files and Git views require T3 on the Tot host. Remote T3 filesystem paths are unavailable here.', 403);
@@ -34,7 +35,7 @@ function authorizedProject(store, projectId) {
   if (!project?.workspaceRoot || !isAbsolute(project.workspaceRoot)) fail('This project has no authorized local root.', 403);
   return project;
 }
-async function workspace(store, projectId, options = {}) {
+async function workspace(store: Store, projectId, options = {}) {
   const project = authorizedProject(store, projectId);
   let threadId = options.threadId;
   if (options.target && options.target !== 'checkout') {
@@ -65,7 +66,7 @@ async function workspace(store, projectId, options = {}) {
   if (authorizedProject(store, projectId).workspaceRoot !== project.workspaceRoot) fail('The authorized project root changed. Refresh before browsing.', 403);
   return { scope, projectId, ...(threadId ? { threadId } : {}), root, observedAt: new Date().toISOString() };
 }
-async function projectPath(store, projectId, requestedPath: string|undefined                  , options: {}|undefined              ) {
+async function projectPath(store: Store, projectId, requestedPath: string|undefined                  , options: {}|undefined              ) {
   const selected = await workspace(store, projectId, options);
   const path = relativePath(requestedPath);
   let target;
@@ -83,7 +84,7 @@ export async function projectFiles(store: Store       , projectId: string|null  
   entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
   return { projectId, path: location.path, workspace: location.workspace, entries: entries.slice(0, 500).map(entry => ({ name: entry.name, path: [location.path, entry.name].filter(Boolean).join('/'), kind: entry.isDirectory() ? 'directory' : 'file' })), truncated: entries.length > 500 };
 }
-async function fileBytes(store, projectId, path, options: {}    ) {
+async function fileBytes(store: Store, projectId, path, options: {}    ) {
   const location = await projectPath(store, projectId, path, options);
   const handle = await open(location.target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -182,7 +183,7 @@ export async function projectChanges(store: Store       , projectId: string|null
   }
   return result;
 }
-export async function projectTargets(store: Store       , t3, projectId: string|null             ) {
+export async function projectTargets(store: Store       , t3: T3, projectId: string|null             ) {
   const selected = await workspace(store, projectId);
   const { stdout: branch } = await git(selected.root, ['branch', '--show-current']);
   let baseRef = null; try { baseRef = (await baseRevision(selected.root)).ref; } catch {}

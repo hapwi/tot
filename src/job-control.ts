@@ -1,13 +1,14 @@
+import type { T3 } from './t3.ts';
 import { createHash } from 'node:crypto';
 import { stopRun } from './run-stop.ts';
 import type { Store } from './store.ts';
 const stopped = new Set(['interrupted', 'cancelled']);
-export function rememberStoppedAgent(store, worker) {
+export function rememberStoppedAgent(store: Store, worker) {
   if (!worker.runId || !stopped.has(worker.status)) return;
   const saved = store.get('paused-agents', []).filter((agent) => agent.runId !== worker.runId);
   store.set('paused-agents', [...saved, { ...worker, resumable: true, stoppedByUser: true }].slice(-50));
 }
-export async function stopAgent(store: Store       , t3, { threadId, runId, environmentId }: { threadId: string|null; runId: string|null; }                                                , request = true) {
+export async function stopAgent(store: Store       , t3: T3, { threadId, runId, environmentId }: { threadId: string|null; runId: string|null; }                                                , request = true) {
   if (environmentId && environmentId !== t3.connection()?.environmentId) throw new Error('Choose a normal worker in the authorized environment.');
   const data = await t3.call('t3_thread_read', { threadId, runLimit: 50, limit: 1, maxCharsPerItem: 1 });
   if (!store.get('discovery')?.projects.some((project) => project.id === data.thread.projectId) || store.all('coordinators').some((c) => c.thread_id === threadId)) throw new Error('Choose a project agent from the running list.');
@@ -18,8 +19,8 @@ export async function stopAgent(store: Store       , t3, { threadId, runId, envi
   if (confirmed.status === 'confirmed') rememberStoppedAgent(store, { environmentId: t3.connection()?.environmentId, threadId, runId, status: confirmed.runStatus, completedAt: new Date().toISOString(), startedAt: run.startedAt, title: data.thread.title, projectId: data.thread.projectId, projectTitle: store.get('discovery').projects.find((project) => project.id === data.thread.projectId)?.title, providerInstanceId: data.thread.providerInstanceId, driverKind: store.get('discovery').providers.find((provider) => provider.providerInstanceId === data.thread.providerInstanceId)?.driverKind, model: data.thread.model });
   return confirmed;
 }
-export async function resumeAgent(store: Store       , t3, { threadId, runId }: { threadId: string; runId: string; }                                      ) {
-  const key = `resume-run:${runId}`, saved = store.get(key);
+export async function resumeAgent(store: Store       , t3: T3, { threadId, runId }: { threadId: string; runId: string; }                                      ) {
+  const key = `resume-run:${runId}` as const, saved = store.get(key);
   if (saved?.accepted) return saved.accepted;
   const worker = store.get('paused-agents', []).find((agent) => agent.runId === runId && agent.threadId === threadId && agent.stoppedByUser);
   if (worker?.environmentId && worker.environmentId !== t3.connection()?.environmentId) throw new Error('This stopped worker belongs to another environment.');

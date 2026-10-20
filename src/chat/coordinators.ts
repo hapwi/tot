@@ -16,7 +16,7 @@ export class Coordinators {
   native;
   chat;
 
-  constructor(store: Store       , native: ProviderCoordinator                     , chat: T3ChatCoordinator                   ) { Object.assign(this, { store, native, chat }); }
+  constructor(store: Store       , native: ProviderCoordinator                     , chat: T3ChatCoordinator                   ) { this.store = store; this.native = native; this.chat = chat; }
   current() { return this.store.get('coordinator-backend') === 'tot-t3' ? this.chat : this.native; }
   owner(workId) {
     const source = this.store.get(`work-source:${workId}`);
@@ -33,7 +33,7 @@ export class Coordinators {
   owns(work) { return this.native.owns(work) || this.chat.owns(work); }
   work(id) { return this.native.work(id); }
   controlFor(id) { return this.native.controlFor(id); }
-  session(id: undefined           ) { return id ? this.chat.session(id) ?? this.native.session(id) : this.current().session(); }
+  session(id?: string | null) { return id ? this.chat.session(id) ?? this.native.session(id) : this.current().session(); }
   configuration() { return this.current().configuration(); }
   view() { return this.store.get('coordinator-backend') === 'paused' ? { ...this.chat.view(), backend: 'paused' } : this.current().view(); }
   pending() { return [...this.native.pending(), ...this.chat.pending()]; }

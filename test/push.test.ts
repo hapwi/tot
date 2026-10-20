@@ -1,3 +1,4 @@
+import { runtimeSource } from '../src/runtime-source.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -113,7 +114,7 @@ test('incomplete host configuration never enables subscriptions or delivery', t 
 test('service worker shows visible notifications and focuses the exact same-origin app without reloading a draft', async () => {
   const handlers = {}, shown = [], opened: unknown          = [], messages = []; let focused = 0, work;
   const self = { location: { origin: 'https://tot.example' }, addEventListener: (type: string|number               , callback) => { handlers[type] = callback; }, registration: { showNotification: async (title, options) => shown.push({ title, options }) }, clients: { matchAll: async () => [{ url: 'https://tot.example/', focus: async () => { focused++; }, postMessage: (message) => messages.push(message) }], openWindow: async (url) => opened.push(url) } };
-  runInNewContext(readFileSync(new URL('../public/push-worker.ts', import.meta.url), 'utf8'), { self, URL });
+  runInNewContext(runtimeSource(readFileSync(new URL('../public/push-worker.ts', import.meta.url), 'utf8')), { self, URL });
   assert.equal(handlers.fetch, undefined);
   handlers.push({ data: { json: () => ({ body: 'Project work needs your input.', url: 'https://evil.example/' }) }, waitUntil: (promise) => { work = promise; } }); await work;
   assert.equal(shown[0].options.data.url, 'https://tot.example/');

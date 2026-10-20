@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { projectFile, relativePath } from '../workbench.ts';
 import type { Store } from '../store.ts';
 
-export function resultPreviews(store, environmentId: string        ) {
+export function resultPreviews(store: Store, environmentId: string        ) {
   return store.get('chat-result-previews', []).filter((preview) => preview.environmentId === environmentId);
 }
 
-export async function showResultPreview(store, worker, displayWorkId: string        , input, assertCurrent = () => {}) {
+export async function showResultPreview(store: Store, worker, displayWorkId: string        , input, assertCurrent = () => {}) {
   const environmentId = worker.connection()?.environmentId;
   const accepted = store.get(`workers:${input.workId}`, []).find((item) => item.environmentId === environmentId && item.threadId === input.threadId && item.runId === input.runId);
   if (!accepted || !environmentId || store.get(`work-worker-environment:${input.workId}`) !== environmentId) throw new Error('Choose an exact accepted project worker result.');

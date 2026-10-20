@@ -16,7 +16,7 @@ export class ProviderHandoff {
   notify;
   inspector;
 
-  constructor(store: Store       , roles: Connections             , coordinator: ProviderCoordinator                     , stream: WorkerStream              , notify) { Object.assign(this, { store, roles, coordinator, stream, notify }); this.inspector = new RuntimeTransition(store, roles); }
+  constructor(store: Store       , roles: Connections             , coordinator: ProviderCoordinator                     , stream: WorkerStream              , notify) { this.store = store; this.roles = roles; this.coordinator = coordinator; this.stream = stream; this.notify = notify; this.inspector = new RuntimeTransition(store, roles); }
   async prepare() {
     const existing = this.store.get('provider-handoff');
     if (existing?.phase === 'awaiting-ack') return this.prepareTarget(existing);

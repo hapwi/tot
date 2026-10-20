@@ -52,7 +52,7 @@ export class WorkerMcp {
     if (launch && selectedBrief?.projectId && selectedBrief.projectId !== args.projectId) throw new Error('The launch project differs from the selected request.');
     const ordered = store.get(`ordered-control:${binding.sourceWorkId}`);
     if (ordered && (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name))) assertOrderedContinuation(store, binding.sourceWorkId);
-    const requestKey = `native-mcp:${binding.sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}`;
+    const requestKey = `native-mcp:${binding.sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
     const notification = store.get(`work-kind:${binding.sourceWorkId}`) === 'provider-control';
     if (notification && ['t3_thread_launch', 'create_threads', 'delegate_task'].includes(name)) throw new Error('A worker notification cannot start independent work. Continue only its accepted assignment.');
     let owner, target;

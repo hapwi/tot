@@ -1,10 +1,11 @@
+import type { Store } from './store.ts';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const root = fileURLToPath(new URL('../vendor/hapstack/', import.meta.url));
 const bundled = { ...JSON.parse(readFileSync(join(root, 'SOURCE.json'))), root, source: 'bundled', entryPath: join(root, 'skills/hap-mode/SKILL.md') };
-export function effectiveWorkflow(store) {
+export function effectiveWorkflow(store: Store) {
   return store.get('preferences', {})?.hapstack === false ? { enabled: false } : { enabled: true, bundle: store.get('hapstack-effective') ?? bundled };
 }
 export function workflowGuidance(workflow) {
@@ -12,7 +13,7 @@ export function workflowGuidance(workflow) {
   const bundle = workflow.bundle;
   return `Hapstack is ON for relevant engineering tasks. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically for relevant engineering work, then only the applicable playbook. Ordinary conversation and simple status replies need no workflow lookup. Prefer this exact app-managed pin over independently installed local skills; keep an active task on its recorded pin. User/repository instructions, permissions and explicit stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
 }
-export function requestWorkflow(store, workId, fallback) {
+export function requestWorkflow(store: Store, workId, fallback) {
   if (store.get('preferences', {})?.hapstack === false) return { enabled: false };
   const recorded = store.get(`work-hapstack-state:${workId}`);
   if (recorded) return recorded;
