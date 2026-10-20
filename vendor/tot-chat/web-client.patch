@@ -1614,3 +1614,96 @@
    return (
      <ComposerBanner.Root
        density="comfortable"
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -146,6 +146,7 @@
+ import {
+   Fragment,
+   type SetStateAction,
++  useCallback,
+   useEffect,
+   useEffectEvent,
+   useLayoutEffect,
+@@ -6884,7 +6885,7 @@
+       ctxSelectedModelSelection.options,
+     );
+ 
+-    let failure: AtomCommandResult<unknown, unknown> | null = null;
++    let failure: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }> | null = null;
+ 
+     if (failure === null && isServerThread) {
+       const settingsResult = await persistThreadSettingsForNextTurn({
+@@ -7251,7 +7252,7 @@
+       runtimeMode,
+       interactionMode: nextInteractionMode,
+     });
+-    let failure: AtomCommandResult<unknown, unknown> | null =
++    let failure: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }> | null =
+       settingsResult._tag === "Failure" ? settingsResult : null;
+ 
+     if (failure === null) {
+@@ -7372,7 +7373,7 @@
+         createdAt,
+       },
+     });
+-    let failure: AtomCommandResult<unknown, unknown> | null =
++    let failure: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }> | null =
+       createResult._tag === "Failure" ? createResult : null;
+ 
+     if (failure === null) {
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -139,7 +139,7 @@
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
+-  onAddChangelog?: () => void;
++  onAddChangelog?: (() => void) | undefined;
+-  totMain?: boolean;
++  totMain?: boolean | undefined;
+   browserAvailable: boolean;
+   terminalAvailable: boolean;
+@@ -318,7 +318,7 @@
+   onAddPullRequest: () => void;
+   onAddPullRequests: () => void;
+   onAddDevice: () => void;
+-  onAddChangelog?: () => void;
++  onAddChangelog?: (() => void) | undefined;
+-  totMain?: boolean;
++  totMain?: boolean | undefined;
+   browserAvailable: boolean;
+   terminalAvailable: boolean;
+--- a/apps/web/src/reopenClosedView.ts
++++ b/apps/web/src/reopenClosedView.ts
+@@ -131,6 +131,9 @@
+         if (surface.title) panels.renameDevice(ref, surface.id, surface.title);
+       } else panels.open(ref, "device");
+       break;
++    case "tot":
++      panels.openTot(ref, surface.resourceId, surface.title);
++      break;
+     case "pull-request":
+       panels.openPullRequest(ref, surface);
+       break;
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -1140,7 +1140,7 @@
+ export function selectActiveRightPanel(
+   byThreadKey: Record<string, ThreadRightPanelState>,
+   ref: ScopedThreadRef | null | undefined,
+-): RightPanelKind | null {
++): RightPanelSurface["kind"] | null {
+   const state = selectThreadRightPanelState(byThreadKey, ref);
+   if (!state.isOpen) return null;
+   return state.surfaces.find((surface) => surface.id === state.activeSurfaceId)?.kind ?? null;
+--- a/apps/web/src/router.ts
++++ b/apps/web/src/router.ts
+@@ -5,7 +5,7 @@
+ export function getRouter(history: RouterHistory) {
+   return createRouter({
+     routeTree,
+-    basepath: import.meta.env.VITE_TOT_CHAT === "1" ? "/code" : undefined,
++    ...(import.meta.env.VITE_TOT_CHAT === "1" ? { basepath: "/code" } : {}),
+     history,
+     context: {},
+     defaultPreload: "intent",

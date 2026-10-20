@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep native follow-up actions available and reopen closed Tot work panels with their original resource and title.
+
 - Retain accepted worker ownership through temporary status-read failures so task verification can recover.
 
 - Save work and project notes by their stable IDs regardless of record-field order, preserving stored fields omitted from an update.

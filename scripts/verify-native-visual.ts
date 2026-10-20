@@ -13,7 +13,7 @@ const fixture = join(
   "apps/server/src/mcp/toolkits/tot-visual-isolated.test.ts",
 );
 const output = await mkdtemp(join(tmpdir(), "tot-native-visual-"));
-await copyFile(new URL("test/fixtures/t3-native-visualization.ts", root), fixture);
+await copyFile(new URL("vendor/tot-chat/tests/server/t3-native-visualization.ts", root), fixture);
 try {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(

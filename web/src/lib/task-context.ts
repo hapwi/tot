@@ -35,7 +35,7 @@ export function parseTaskReference(value: unknown): TaskReference | null {
 export function taskMessage(text: string) {
   let reference: TaskReference | null = null;
   const match = suffix.exec(text);
-  if (match) {
+  if (match?.[1]) {
     try {
       reference = parseTaskReference(JSON.parse(match[1]));
     } catch {
@@ -44,7 +44,7 @@ export function taskMessage(text: string) {
     if (reference) text = text.slice(0, match.index).trimEnd();
   }
   const link = contextLink.exec(text);
-  if (link) {
+  if (link?.[1] && link[2]) {
     reference ??= parseTaskReference({ taskId: decodeTaskId(link[2]), title: link[1] });
     if (reference) text = text.replace(link[0], "").trim();
   }

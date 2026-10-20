@@ -616,7 +616,7 @@ export async function post<T = { ok: true }>(
     method: "POST",
     headers: { "content-type": "application/json", "x-tot-request": "1" },
     body: JSON.stringify(body),
-    signal,
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));

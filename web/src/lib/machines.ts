@@ -203,14 +203,18 @@ function parseChange(frame: string): ChangeEvent {
       Array.isArray(list)
         ? list.filter((item): item is string => typeof item === "string")
         : undefined;
+    // The service sends both spellings: {rev, topics} and the aliases {revision, scopes}.
+    const revision = [value.rev, value.revision].find(
+      (item): item is number => typeof item === "number" && Number.isFinite(item),
+    );
+    const scopes = strings(value.topics) ?? strings(value.scopes),
+      workIds = strings(value.workIds),
+      threadIds = strings(value.threadIds);
     return {
-      // The service sends both spellings: {rev, topics} and the aliases {revision, scopes}.
-      revision: [value.rev, value.revision].find(
-        (item): item is number => typeof item === "number" && Number.isFinite(item),
-      ),
-      scopes: strings(value.topics) ?? strings(value.scopes),
-      workIds: strings(value.workIds),
-      threadIds: strings(value.threadIds),
+      ...(revision === undefined ? {} : { revision }),
+      ...(scopes ? { scopes } : {}),
+      ...(workIds ? { workIds } : {}),
+      ...(threadIds ? { threadIds } : {}),
     };
   } catch {
     return {};

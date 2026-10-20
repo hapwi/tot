@@ -1,25 +1,19 @@
 // Runs in the pinned native backend staging tree, never a live Tot conversation.
-// Runs in the pinned native backend staging tree, never a live Tot conversation.
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { McpSchema, McpServer } from "effect/ai";
 import { FetchHttpClient } from "effect/http";
 import * as ServerConfig from "../../config.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
+import { liveThreadShell } from "../McpToolAccess.testkit.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 
 const threadId = ThreadId.make("mcp-core-thread");
@@ -75,15 +69,19 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
       output: result.structuredContent,
     });
     const config = yield* ServerConfig.ServerConfig;
-    const published = readFileSync(
-      join(config.attachmentsDir, `${reference!.attachmentId}.html`),
-      "utf8",
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    expect(reference).not.toBeNull();
+    if (!reference)
+      return yield* Effect.die(new Error("The native tool did not publish an HTML reference."));
+    const output = process.env.TOT_VISUAL_CHECK_DIR;
+    if (!output)
+      return yield* Effect.die(new Error("Use an isolated visualization output directory."));
+    const published = yield* fs.readFileString(
+      path.join(config.attachmentsDir, `${reference.attachmentId}.html`),
     );
-    writeFileSync(join(process.env.TOT_VISUAL_CHECK_DIR!, "example.html"), published);
-    writeFileSync(
-      join(process.env.TOT_VISUAL_CHECK_DIR!, "reference.json"),
-      JSON.stringify(reference),
-    );
+    yield* fs.writeFileString(path.join(output, "example.html"), published);
+    yield* fs.writeFileString(path.join(output, "reference.json"), JSON.stringify(reference));
     expect(reference).toMatchObject({ title: "Isolated interactive example", height: 300 });
     expect(
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
@@ -96,18 +94,14 @@ it.effect("isolated Tot visualization preview and publish use native tools", () 
         Layer.provideMerge(
           ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-html-render-" }),
         ),
-        Layer.provide(NodeServices.layer),
+        Layer.provideMerge(NodeServices.layer),
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
             getThreadShell: () =>
-              Effect.succeed({
-                id: threadId,
-                deletedAt: null,
-                archivedAt: null,
-                activeRunId: RunId.make("mcp-core-run"),
-                providerInstanceId: ProviderInstanceId.make("codex"),
-              } as OrchestrationV2ThreadShell),
+              Effect.succeed(
+                liveThreadShell(threadId, { activeRunId: RunId.make("mcp-core-run") }),
+              ),
           }),
         ),
       ),

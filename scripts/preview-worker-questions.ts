@@ -98,9 +98,9 @@ const server = await createServer({
       ...(nativeSource
         ? {
             "~": `${nativeSource}/apps/web/src`,
-            "virtual:native-style": `${nativeSource}/apps/web/src/index.css`,
+            "virtual:native-style.css": `${nativeSource}/apps/web/src/index.css`,
           }
-        : { "virtual:native-style": `${root}web/src/index.css` }),
+        : { "virtual:native-style.css": `${root}web/src/index.css` }),
     },
   },
   server: {

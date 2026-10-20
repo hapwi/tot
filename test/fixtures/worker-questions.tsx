@@ -9,7 +9,7 @@ import { PreferencesProvider } from "@/components/preferences";
 import { PendingInputPanel } from "@/components/pending-input";
 import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import type { PendingInput } from "@/lib/api";
-import "virtual:native-style";
+import "virtual:native-style.css";
 import "@/index.css";
 
 const request: PendingInput = {

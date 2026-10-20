@@ -73,6 +73,7 @@ it("keeps native inline HTML alive across streamed text, phone resizing and relo
             {
               id: "visual",
               kind: "html-render",
+              runId: null,
               createdAt: "2026-10-19T00:00:00Z",
               htmlRender: {
                 attachmentId: "safe-visual",
