@@ -8,6 +8,11 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import webpush from "web-push";
+import type { PendingInputConnections } from "../src/pending-input.ts";
+import type { PairedDevice } from "../src/shared/pairing.ts";
+import type { Pairing } from "../src/pairing.ts";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import { Store } from "../src/store.ts";
 import { pairingCommand } from "../src/pairing.ts";
 import { PushNotifications, checkedSubscription } from "../src/push.ts";
@@ -25,7 +30,7 @@ const subscription = (id = "device") => ({
   keys: { p256dh: keys.publicKey, auth: Buffer.alloc(16, 1).toString("base64url") },
 });
 
-function fixture(t: test.TestContext, sendOverride) {
+function fixture(t: test.TestContext, sendOverride?: () => unknown) {
   const directory = mkdtempSync(join(tmpdir(), "tot-push-")),
     store = new Store(directory);
   t.after(() => {
@@ -37,35 +42,43 @@ function fixture(t: test.TestContext, sendOverride) {
     environment = "regular",
     project = "project",
     pendingCount = 0,
-    requests: never[] = [];
-  const sent = [],
-    calls = [],
-    devices: never[] = [];
-  const worker = {
-    connection: () => ({ environmentId: environment }),
-    call: async (tool, input) => {
-      calls.push({ tool, input });
-      return {
-        thread: { threadId: "worker", projectId: project, pendingRequestCount: pendingCount },
-        recentRuns: [
-          {
-            runId: "run",
-            status,
-            completedAt: ["completed", "failed"].includes(status)
-              ? new Date(clock).toISOString()
-              : null,
-          },
-        ],
-      };
-    },
-  };
-  const pairing = {
+    requests: ReturnType<PendingInputConnections["view"]> = [];
+  const sent: {
+      sub: webpush.PushSubscription;
+      body: { body: string; url: string };
+      options: webpush.RequestOptions;
+    }[] = [],
+    calls: { tool: T3ToolName; input: Record<string, unknown> }[] = [],
+    devices: PairedDevice[] = [];
+  const worker = new T3(store);
+  t.mock.method(worker, "connection", () => ({ environmentId: environment }));
+  t.mock.method(worker, "call", async (tool: T3ToolName, input: Record<string, unknown>) => {
+    calls.push({ tool, input });
+    return {
+      thread: { threadId: "worker", projectId: project, pendingRequestCount: pendingCount },
+      recentRuns: [
+        {
+          runId: "run",
+          status,
+          completedAt: ["completed", "failed"].includes(status)
+            ? new Date(clock).toISOString()
+            : null,
+        },
+      ],
+    };
+  });
+  const pairing: Pick<Pairing, "instanceId" | "devices" | "active"> = {
     instanceId: "tot-instance",
     devices: () => devices,
-    active: (device) => device && !device.revokedAt && device.expiresAt > clock,
+    active: (device): device is PairedDevice =>
+      !!device && !device.revokedAt && device.expiresAt > clock,
   };
   const pending = { view: () => requests };
-  const send = async (sub, body: string, options) => {
+  const send = async (
+    sub: webpush.PushSubscription,
+    body: string,
+    options: webpush.RequestOptions,
+  ) => {
     sent.push({ sub, body: JSON.parse(body), options });
     if (sendOverride) return sendOverride();
     return { statusCode: 201 };
@@ -95,7 +108,7 @@ function fixture(t: test.TestContext, sendOverride) {
     },
   ]);
   store.set("discovery", { environmentId: "regular", projects: [{ id: "project" }] });
-  const subscribe = (id = "device", owner = "browser:a", device = null) =>
+  const subscribe = (id = "device", owner = "browser:a", device: PairedDevice | null = null) =>
     push.subscribe(owner, "https://tot.example", { device }, { subscription: subscription(id) });
   return {
     store,
@@ -119,9 +132,13 @@ function fixture(t: test.TestContext, sendOverride) {
     project: (value: string) => {
       project = value;
     },
-    questions: (value) => {
+    questions: (value: Partial<ReturnType<PendingInputConnections["view"]>[number]>[]) => {
       pendingCount = value.length;
       requests = value.map((request) => ({
+        key: "regular:worker:question",
+        title: "Question",
+        questions: [],
+        error: undefined,
         environmentId: "regular",
         threadId: "worker",
         requestId: "question",
@@ -151,7 +168,7 @@ test("exact worker evidence produces one private terminal event across duplicate
   );
   assert.equal(f.sent[0].options.TTL, 3600);
   assert.equal(f.calls[0].tool, "t3_thread_read");
-  assert.equal(f.store.db.prepare("SELECT state FROM push_deliveries").get().state, "accepted");
+  assert.equal(f.store.db.prepare("SELECT state FROM push_deliveries").get()?.state, "accepted");
   f.subscribe("new-device", "browser:b");
   f.advance();
   await f.push.poll();
@@ -224,7 +241,7 @@ test("404 and 410 remove expired subscriptions while errors remain failed or unc
     await f.service().poll();
     assert.equal(f.sent.length, 1);
     assert.equal(
-      f.store.db.prepare("SELECT state FROM push_deliveries").get().state,
+      f.store.db.prepare("SELECT state FROM push_deliveries").get()?.state,
       code === 404 || code === 410 ? "expired" : code ? "failed" : "uncertain",
     );
     assert.equal(
@@ -252,7 +269,19 @@ test("subscription ownership, baseline, revoked grants and invalid endpoints fai
   ])
     assert.throws(() => checkedSubscription({ ...subscription(), endpoint }));
   assert.throws(() => checkedSubscription({ ...subscription(), expirationTime: 1 }), /expired/);
-  const device = { deviceId: "paired", expiresAt: Date.now() + 100000 };
+  const device: PairedDevice = {
+    deviceId: "paired",
+    expiresAt: Date.now() + 100000,
+    instanceId: "tot-instance",
+    endpoint: "https://tot.example",
+    origin: "https://tot.example",
+    label: "Fixture",
+    deviceLabel: "Fixture",
+    scopes: ["control"],
+    createdAt: Date.now(),
+    revokedAt: null,
+    tokenHash: "fixture",
+  };
   f.devices.push(device);
   f.subscribe("paired", "paired:paired", device);
   device.revokedAt = 1;
@@ -290,18 +319,28 @@ test("incomplete host configuration never enables subscriptions or delivery", (t
 });
 
 test("service worker shows visible notifications and focuses the exact same-origin app without reloading a draft", async () => {
-  const handlers = {},
-    shown = [],
-    opened: unknown = [],
-    messages = [];
+  interface WorkerEvent {
+    data?: { json: () => unknown };
+    notification?: { close: () => void; data: { url: string } };
+    waitUntil: (promise: Promise<unknown>) => void;
+  }
+  const handlers: Record<string, (event: WorkerEvent) => void> = {},
+    shown: { title: string; options: NotificationOptions & { data: { url: string } } }[] = [],
+    opened: string[] = [],
+    messages: { type: string; url: string }[] = [];
   let focused = 0,
-    work;
+    work: Promise<unknown> | undefined;
   const self = {
     location: { origin: "https://tot.example" },
-    addEventListener: (type: string | number, callback) => {
+    addEventListener: (type: string, callback: (event: WorkerEvent) => void) => {
       handlers[type] = callback;
     },
-    registration: { showNotification: async (title, options) => shown.push({ title, options }) },
+    registration: {
+      showNotification: async (
+        title: string,
+        options: NotificationOptions & { data: { url: string } },
+      ) => shown.push({ title, options }),
+    },
     clients: {
       matchAll: async () => [
         {
@@ -309,10 +348,10 @@ test("service worker shows visible notifications and focuses the exact same-orig
           focus: async () => {
             focused++;
           },
-          postMessage: (message) => messages.push(message),
+          postMessage: (message: { type: string; url: string }) => messages.push(message),
         },
       ],
-      openWindow: async (url) => opened.push(url),
+      openWindow: async (url: string) => opened.push(url),
     },
   };
   runInNewContext(
@@ -354,9 +393,11 @@ test("service worker shows visible notifications and focuses the exact same-orig
 test("real subscription routes preserve auth, origin, request-header and paired-device scopes", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-push-api-"));
   const listener = createServer();
-  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
-  const port = listener.address().port;
-  await new Promise((resolve) => listener.close(resolve));
+  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const address = listener.address();
+  assert.ok(address && typeof address === "object");
+  const port = address.port;
+  await new Promise<void>((resolve) => listener.close(() => resolve()));
   const origin = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, ["--no-warnings", "src/server.ts"], {
     env: {
@@ -371,13 +412,13 @@ test("real subscription routes preserve auth, origin, request-header and paired-
     stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(async () => {
-    await new Promise((resolve) => {
+    await new Promise<void>((resolve) => {
       child.once("exit", resolve);
       child.kill();
     });
     rmSync(directory, { recursive: true, force: true });
   });
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Isolated Tot did not start.")), 15000);
     child.once("exit", () => {
       clearTimeout(timer);
@@ -424,7 +465,9 @@ test("real subscription routes preserve auth, origin, request-header and paired-
   const legacyManifest = await fetch(`${origin}/code/manifest.webmanifest`, { redirect: "manual" });
   assert.equal(legacyManifest.status, 307);
   assert.equal(legacyManifest.headers.get("location"), "/manifest.webmanifest");
-  const cookie = read.headers.get("set-cookie").split(";")[0];
+  const cookieHeader = read.headers.get("set-cookie");
+  assert.ok(cookieHeader);
+  const cookie = cookieHeader.split(";")[0];
   const headers = {
     Origin: origin,
     Cookie: cookie,
@@ -466,7 +509,7 @@ test("real subscription routes preserve auth, origin, request-header and paired-
     return response.json();
   }
   const reader = await pair("read");
-  const auth = (record) => ({
+  const auth = (record: { accessToken: string; instanceId: string }) => ({
     Origin: frontend,
     Authorization: `Bearer ${record.accessToken}`,
     "X-Tot-Instance": record.instanceId,
