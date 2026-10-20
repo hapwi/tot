@@ -9,7 +9,7 @@ Choose the static frontend's HTTPS origin and configure the Tot host's private H
 Replace the example HTTPS origins with your configured host and frontend origins. Run this on the Tot host after activating the pairing-enabled service. Set `TOT_DATA_DIR` if the service uses a non-default directory. The local control socket belongs to that running Tot instance.
 
 ```sh
-node scripts/pair-machine.mjs grant --origin https://tot-client.example --label "My browser" --access control --out /tmp/tot-browser-invitation.json
+node scripts/pair-machine.ts grant --origin https://tot-client.example --label "My browser" --access control --out /tmp/tot-browser-invitation.json
 ```
 
 The output file is private, expires after five minutes, and works once. Select it under **Add a machine with its private invitation** on the website. Never paste the file contents into chat or logs. Delete the file after pairing. The code does not appear in a URL or console output.
@@ -21,8 +21,8 @@ Approved browser access expires after 30 days. **Machines** lists saved devices 
 **Revoke device** invalidates the host grant and closes that device's event streams. **Forget here** removes only the browser record. Host revocation is also available without the browser.
 
 ```sh
-node scripts/pair-machine.mjs list
-node scripts/pair-machine.mjs revoke --device '<device-id>'
+node scripts/pair-machine.ts list
+node scripts/pair-machine.ts revoke --device '<device-id>'
 ```
 
 ## Keep T3 approval on the host
@@ -49,8 +49,8 @@ The frontend origin is trusted with the device token and data it displays. Token
 ## Focused verification
 
 ```sh
-node --test test/pairing.test.js
-node --no-warnings scripts/verify-pairing-live.mjs https://tot-host.example https://tot-client.example
+node --test test/pairing.test.ts
+node --no-warnings scripts/verify-pairing-live.ts https://tot-host.example https://tot-client.example
 ```
 
 The first check starts two isolated real Tot processes and tests authorization, separate state, media, writes, and stream revocation. The second creates a disposable local read-only pairing facade and uses the existing private HTTPS Tot API for state, a fresh T3 read, and SSE. It never extracts a T3 token or sends work. It removes its separate data directory when finished.
@@ -61,4 +61,4 @@ The facade check proves the new guard against actual supported live data and str
 
 This outcome is `c3aa37c7-ba1f-4d96-8d32-6a68bb67c382`. Its baseline is released main `f9263bb49de89bd116cf1cbe68fc49bf05435acf`. The earlier isolated prototype `ee2eef10aeda13197ea5d3486e7129e1914398d7` remains historical and is not the production adapter.
 
-The root owner retains the separate uncommitted status fix in `src/engine.js`, `src/work-execution.ts`, `web/src/components/work-status.tsx`, and `test/running-recovery.test.js`. Pairing does not modify those paths. The released patch contains only explicit pairing, API, resource, scoped client-storage, build, test, and documentation paths. Apply it without resetting or replacing those status changes. Root integration, final combined builds, and actual service activation remain with that owner.
+The root owner retains the separate uncommitted status fix in `src/engine.ts`, `src/work-execution.ts`, `web/src/components/work-status.tsx`, and `test/running-recovery.test.ts`. Pairing does not modify those paths. The released patch contains only explicit pairing, API, resource, scoped client-storage, build, test, and documentation paths. Apply it without resetting or replacing those status changes. Root integration, final combined builds, and actual service activation remain with that owner.

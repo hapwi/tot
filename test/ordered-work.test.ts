@@ -1,0 +1,259 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store.ts';
+import { OrderedFollowThrough, orderedWork, orderedWorkSummary, readOrderedWork, updateOrderedWork, assertOrderedContinuation, stopOrderedWork } from '../src/ordered-work.ts';
+import { T3ChatCoordinator } from '../src/chat/coordinator.ts';
+import { WorkerMcp } from '../src/chat/worker-mcp.ts';
+import { WorkerStream } from '../src/provider/worker-stream.ts';
+import { providerInstructions } from '../src/provider/instructions.ts';
+import { writeSessionInstructions } from '../src/chat/session-instructions.ts';
+import { readFileSync } from 'node:fs';
+
+const alpha3Thread = 'mcp:2b6f0d02-7d0b-458a-bee3-dd971e8dc124';
+const devThread = 'mcp:da4bc02c-7ace-4193-b1ea-68c2e86c77d2';
+const request = 'Ship alpha3 first, then check whether I am ready for the isolated dev/hot-reload/reset/preview task. Keep that worker stopped and hold README and distribution.';
+const task = (id: string        , gate = 'continue', workId = null) => ({ id, title: id, request: `Complete ${id}`, finishCriteria: `Verified ${id} result`, completion: 'outcome', gate, ...(workId ? { workId } : {}) });
+
+function fixture(t: test.TestContext                  ) {
+  const directory = mkdtempSync(join(tmpdir(), 'tot-ordered-'));
+  let store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const source = { id: 'user', project_id: '__workspace__', coordinator_id: 'tot-t3:chat', request, prompt: '', status: 'completed', thread_id: 'main', run_id: 'user-run', activity: '[]', created_at: '2026-10-19T00:00:00Z', updated_at: '2026-10-19T00:00:00Z' };
+  store.set('connection', { environmentId: 'regular' });
+  store.set('discovery', { projects: [{ id: 'tot' }] });
+  store.put('work', source);
+  store.set('work-source:user', { backend: 'tot-t3', sessionId: 'chat', epoch: 'epoch', environmentId: 'native', threadId: 'main', runId: 'user-run' });
+  function accepted(id: string        , threadId: string        , status = 'completed') {
+    store.put('work', { ...source, id, request: id, status, created_at: '2026-10-18T00:00:00Z' });
+    store.set(`work-source:${id}`, store.get('work-source:user'));
+    store.set(`work-worker-environment:${id}`, 'regular');
+    store.set(`workers:${id}`, [{ environmentId: 'regular', projectId: 'tot', threadId, runId: `${id}-run`, status }]);
+  }
+  accepted('alpha3', alpha3Thread); accepted('dev', devThread, 'interrupted');
+  store.set('stop:dev', { completed: true });
+  store.set('provider-outcome:alpha3', { status: 'completed', evidence: 'Exact result inspected.' });
+  const session = { id: 'chat', epoch: 'epoch', environmentId: 'native', threadId: 'main', state: 'idle' };
+  const deliveries = [], calls = []; let lost = false, afterRead: () => void            ;
+  const pages = new Map([[alpha3Thread, { thread: { threadId: alpha3Thread, projectId: 'tot', latestRunId: 'alpha3-run', activeRunId: null, pendingRequestCount: 0 }, recentRuns: [{ runId: 'alpha3-run', status: 'completed' }] }]]);
+  const worker = { connection: () => ({ environmentId: 'regular' }), catalog: () => ({ projects: [{ id: 'tot' }] }), call: async (name: string|undefined                  , input: { threadId: string; }                       ) => {
+    calls.push({ name, input });
+    if (name === 't3_thread_read') { const page = pages.get(input.threadId); afterRead?.(); return page; }
+    if (name === 't3_pending_request_list') return { requestIds: [] };
+    if (name === 't3_queue_list') return { items: [], nextCursor: null };
+    throw Error(name);
+  } };
+  const chat = Object.create(T3ChatCoordinator.prototype);
+  Object.assign(chat, { store, worker, session: () => session, active: () => true, pending: () => [], notify() {}, source: () => ({ assertCurrent() {}, verify: async () => ({ thread: { runtimeMode: 'full-access' }, provenance: {} }) }), dispatch: async (control, events) => {
+    deliveries.push({ control, events });
+    const delivery = orderedWork(store).items.find((item) => item.id === events[0].itemId).delivery;
+    store.set(`provider-input:${delivery.inputId}`, { id: delivery.inputId, workId: control.id, phase: lost ? 'uncertain' : 'accepted' });
+    if (lost) throw Error('Acknowledgement lost');
+  } });
+  const service = () => new OrderedFollowThrough(store, worker, chat);
+  const update = (items) => updateOrderedWork(store, source, { version: orderedWork(store).version, evidence: request, items });
+  const ship = () => { store.set('release-events', [{ id: 'release', workId: 'alpha3', status: 'shipped' }]); store.set('release-source:release', { environmentId: 'regular', threadId: alpha3Thread, runId: 'alpha3-run', verification: 'github_default_branch_and_package_version' }); };
+  return { get store() { return store; }, source, chat, worker, session, deliveries, calls, pages, service, update, ship, accepted,
+    lose() { lost = true; }, afterRead(fn: (() => void)|null                   ) { afterRead = fn; }, restart() { store.close(); store = new Store(directory); chat.store = store; }, directory };
+}
+
+test('alpha3 verified shipment surfaces stopped isolated development once across wakes and restart; held scope survives', async t => {
+  const f = fixture(t);
+  f.update([{ ...task('alpha3', 'continue', 'alpha3'), completion: 'shipment' }, { ...task('dev', 'stopped', 'dev'), request: 'Isolated dev/hot-reload/reset/preview in feat/isolated-tot-dev' }, task('README', 'deferred'), task('distribution', 'deferred')]);
+  await f.service().pump(); assert.equal(f.deliveries.length, 0);
+  f.ship();
+  const stream = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  stream.followthrough = f.service();
+  // Follow-through does not require a worker stream pairing or an executing model.
+  await stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.deepEqual(f.deliveries[0].events.map(({ kind, itemId, action, workId }) => ({ kind, itemId, action, workId })), [{ kind: 'ordered-next', itemId: 'dev', action: 'ask', workId: 'dev' }]);
+  assert.equal(f.store.get('workers:dev')[0].threadId, devThread);
+  assert.equal(f.store.get('stop:dev').completed, true);
+  assert.equal(f.deliveries[0].events[0].prerequisite.title, 'alpha3');
+  assert.throws(() => assertOrderedContinuation(f.store, f.deliveries[0].control.id), /stopped/);
+  f.restart(); await f.service().pump(); await f.service().pump();
+  assert.equal(f.deliveries.length, 1);
+  assert.deepEqual(orderedWork(f.store).items.map((item) => [item.id, item.gate]), [['alpha3', 'continue'], ['dev', 'stopped'], ['README', 'deferred'], ['distribution', 'deferred']]);
+  assert.equal(f.calls.filter(call => call.input.threadId === devThread).length, 0);
+});
+
+test('reordering and cancellation change the next action without dropping deferred scope', async t => {
+  const f = fixture(t);
+  f.update([task('first', 'deferred'), task('second'), task('held', 'deferred')]);
+  await f.service().pump(); assert.equal(f.deliveries.length, 0);
+  f.update([task('second'), task('first', 'deferred'), task('held', 'deferred')]);
+  await f.service().pump();
+  assert.equal(f.deliveries[0].events[0].itemId, 'second');
+  assert.equal(f.deliveries[0].events[0].action, 'continue');
+  f.update([task('second', 'cancelled'), task('first', 'check'), task('held', 'deferred')]);
+  assert.throws(() => assertOrderedContinuation(f.store, f.deliveries[0].control.id), /changed/);
+  await f.service().pump();
+  assert.deepEqual(f.deliveries.map(d => [d.events[0].itemId, d.events[0].action]), [['second', 'continue'], ['first', 'ask']]);
+  assert.throws(() => f.update([task('first', 'check')]), /instead of dropping/);
+  assert.equal(orderedWork(f.store).items.length, 3);
+});
+
+test('an isolated stop stays quiet; a prerequisite can make it ready to discuss, never ready to restart', async t => {
+  const f = fixture(t); f.update([task('dev', 'continue', 'dev')]);
+  assert.equal(orderedWork(f.store).items[0].gate, 'stopped');
+  await f.service().pump(); assert.equal(f.deliveries.length, 0);
+  f.update([task('alpha3', 'continue', 'alpha3'), task('dev', 'continue', 'dev')]);
+  await f.service().pump();
+  assert.equal(f.deliveries[0].events[0].action, 'ask');
+  assert.equal(f.store.get('stop:dev').completed, true);
+});
+
+test('terminal turns, unverified shipments, newer runs, questions and queued follow-ups cannot satisfy prerequisites', async t => {
+  for (const condition of ['no-assessment', 'coordinator-response', 'shipment', 'new-run', 'active-run', 'question', 'saved-question', 'queue', 'failed-run', 'unfinished-part', 'stopped-run']) await t.test(condition, async t => {
+    const f = fixture(t);
+    f.update([task('alpha3', 'continue', 'alpha3'), task('next', 'check')]);
+    const page = f.pages.get(alpha3Thread);
+    if (condition === 'no-assessment' || condition === 'coordinator-response') f.store.set('provider-outcome:alpha3', null);
+    if (condition === 'coordinator-response') f.store.set('queue', [{ workId: 'alpha3', status: 'completed', completion: 'coordinator_response' }]);
+    if (condition === 'shipment') f.store.set('release-required:alpha3', true);
+    if (condition === 'new-run') page.thread.latestRunId = 'iphone-icon-investigation';
+    if (condition === 'active-run') page.thread.activeRunId = 'iphone-icon-investigation';
+    if (condition === 'question') page.thread.pendingRequestCount = 1;
+    if (condition === 'saved-question') f.store.set('pending-input-records', [{ environmentId: 'regular', threadId: alpha3Thread, status: 'unverified' }]);
+    if (condition === 'queue') { const call = f.worker.call; f.worker.call = (name, args) => name === 't3_queue_list' ? { items: [{ id: 'queued' }] } : call(name, args); }
+    if (condition === 'failed-run') page.recentRuns[0].status = 'failed';
+    if (condition === 'unfinished-part') f.store.set('goal:alpha3', { parts: [{ state: 'local-review' }] });
+    if (condition === 'stopped-run') f.store.set('stopped-run:alpha3-run', true);
+    await f.service().pump();
+    assert.equal(f.deliveries.some(d => d.events[0].itemId === 'next'), false);
+    f.store.set('provider-outcome:alpha3', { status: 'completed' }); f.store.set('queue', []); f.store.set('release-required:alpha3', false); f.store.set('pending-input-records', []); f.store.set('goal:alpha3', null); f.store.set('stopped-run:alpha3-run', false);
+    Object.assign(page.thread, { latestRunId: 'alpha3-run', activeRunId: null, pendingRequestCount: 0 }); page.recentRuns[0].status = 'completed';
+    if (condition === 'queue') f.worker.call = async name => name === 't3_thread_read' ? page : name === 't3_queue_list' ? { items: [] } : { requestIds: [] };
+    await f.service().pump();
+    assert.equal(f.deliveries.at(-1).events[0].itemId, 'next');
+  });
+});
+
+test('priority steering during verification and stops revoke continuation durably', async t => {
+  const f = fixture(t);
+  f.update([task('alpha3', 'continue', 'alpha3'), task('next')]);
+  f.afterRead(() => { f.store.put('work', { ...f.source, id: 'steering', request: 'Stop and do something else first', status: 'running', created_at: '2026-10-19T01:00:00Z' }); });
+  await f.service().pump(); assert.equal(f.deliveries.length, 0);
+  f.afterRead(null); f.store.put('work', { ...f.source, id: 'steering', request: 'Stop and do something else first', status: 'completed', created_at: '2026-10-19T01:00:00Z' });
+  f.update([task('alpha3', 'continue', 'alpha3'), task('next', 'check')]);
+  await f.service().pump(); assert.equal(f.deliveries[0].events[0].action, 'ask');
+  stopOrderedWork(f.store, f.deliveries[0].control.id);
+  f.restart(); assert.equal(orderedWork(f.store).items[1].gate, 'stopped');
+  assert.throws(() => assertOrderedContinuation(f.store, f.deliveries[0].control.id), /stopped/);
+});
+
+test('uncertain dispatch and a crash before input preparation reuse durable delivery identities', async t => {
+  const f = fixture(t); f.update([task('next', 'check')]); f.lose();
+  await f.service().pump(); f.restart(); await f.service().pump();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(orderedWork(f.store).items[0].delivery.phase, 'uncertain');
+  const g = fixture(t); g.update([task('next', 'check')]);
+  g.chat.dispatch = async () => { throw Error('Crash before input preparation'); };
+  await g.service().pump();
+  const plan = orderedWork(g.store); plan.items[0].delivery.phase = 'dispatching'; g.store.set('ordered-work', plan);
+  let retry;
+  g.chat.dispatch = async (control, events) => { retry = { control, events }; };
+  g.restart(); await g.service().pump();
+  assert.equal(retry.control.id, plan.items[0].delivery.controlWorkId);
+  assert.equal(retry.events[0].itemId, 'next');
+});
+
+test('a confirmed native notification rejection retries the same delivery through existing recovery receipts', async t => {
+  const f = fixture(t); f.update([task('next', 'check')]);
+  await f.service().pump();
+  const receipt = orderedWork(f.store).items[0].delivery;
+  f.store.set(`provider-input:${receipt.inputId}`, { phase: 'rejected', rejection: 'empty-worker-notification' });
+  await f.service().pump(); await f.service().pump();
+  assert.equal(f.deliveries.length, 2);
+  assert.equal(f.deliveries[0].control.id, f.deliveries[1].control.id);
+  assert.deepEqual(f.deliveries[0].events, f.deliveries[1].events);
+  const wake = f.store.db.prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:ordered-%'").get();
+  assert.equal(JSON.parse(wake.value).inputId, receipt.inputId);
+  assert.equal(JSON.parse(wake.value).phase, 'accepted');
+});
+
+test('the live tool saves exact user ordering idempotently; notification authority cannot rewrite it', async t => {
+  const f = fixture(t);
+  Object.assign(f.session, { activeInputId: 'user' });
+  f.store.set('provider-input:user', { workId: 'user' });
+  const input = { version: 0, evidence: request, items: [task('next', 'check')] };
+  const receipt = await f.chat.tool('chat', 'tot_followthrough', input);
+  assert.equal(receipt.version, 1);
+  assert.deepEqual(await f.chat.tool('chat', 'tot_followthrough', input), receipt);
+  await assert.rejects(f.chat.tool('chat', 'tot_followthrough', { ...input, items: [task('other')] }), /different content/);
+  await assert.rejects(f.chat.tool('chat', 'tot_followthrough', { ...input, version: 1, evidence: 'Invented authorization' }), /exact words/);
+  await f.service().pump();
+  const control = f.deliveries[0].control;
+  f.session.activeInputId = 'notice'; f.store.set('provider-input:notice', { workId: control.id });
+  await assert.rejects(f.chat.tool('chat', 'tot_followthrough', { version: 1, evidence: request, items: [task('next')] }), /current user/);
+  assert.equal((await f.chat.tool('chat', 'tot_followthrough', {})).items[0].gate, 'check');
+});
+
+test('readiness cannot launch a worker; authorized continuation keeps the accepted goal owner', async t => {
+  const f = fixture(t); f.update([task('next', 'check')]); await f.service().pump();
+  const bridge = new WorkerMcp(f.chat);
+  bridge.tools = async () => [{ name: 't3_thread_launch' }, { name: 'orchestrator_capabilities' }];
+  let routed = 0;
+  f.worker.rpc = async () => { routed++; return { structuredContent: { threadId: 'new-worker', runId: 'new-run', projectId: 'tot', status: 'running' } }; };
+  const binding = (control) => ({ workId: control.id, sourceWorkId: control.id, coordinatorRunId: 'control-run' });
+  await assert.rejects(bridge.call(binding(f.deliveries[0].control), 't3_thread_launch', { projectId: 'tot', message: 'Do next' }), /stopped/);
+  assert.equal(routed, 0);
+  f.update([task('next')]); await f.service().pump();
+  f.chat.modelSelection = () => ({ instanceId: 'codex', model: 'model' }); f.session.selection = { runtimeMode: 'full-access' };
+  const call = f.worker.call; f.worker.call = (name, args) => name === 'orchestrator_capabilities' ? { runtimeMode: 'full-access' } : call(name, args);
+  const control = f.deliveries.at(-1).control;
+  await bridge.call(binding(control), 't3_thread_launch', { projectId: 'tot', message: 'Do next' });
+  assert.equal(routed, 1);
+  assert.equal(orderedWork(f.store).items[0].workId, control.id);
+  assert.equal(f.store.get(`goal:${control.id}`).ownerWorkId, control.id);
+  await f.service().pump(); assert.equal(f.deliveries.length, 2);
+});
+
+test('initial user routing binds the ordered task before a subsequent wake can launch it again', async t => {
+  const f = fixture(t); f.update([task('first'), task('held', 'deferred')]);
+  const bridge = new WorkerMcp(f.chat);
+  bridge.tools = async () => [{ name: 't3_thread_launch' }];
+  f.chat.modelSelection = () => ({ instanceId: 'codex', model: 'model' }); f.session.selection = { runtimeMode: 'full-access' };
+  f.worker.call = async () => ({ runtimeMode: 'full-access' });
+  f.worker.rpc = async () => ({ structuredContent: { threadId: 'initial-worker', runId: 'initial-run', projectId: 'tot', status: 'running' } });
+  await bridge.call({ workId: 'user', sourceWorkId: 'user', coordinatorRunId: 'user-run' }, 't3_thread_launch', { projectId: 'tot', message: 'Complete first' });
+  assert.equal(orderedWork(f.store).items[0].workId, 'user');
+  await f.service().pump(); assert.equal(f.deliveries.length, 0);
+  assert.equal(f.store.get('workers:user')[0].threadId, 'initial-worker');
+});
+
+test('authoritative policy and generated compatibility files retain bounded ordered context', async t => {
+  const f = fixture(t);
+  f.update(Array.from({ length: 8 }, (_, index) => ({ ...task(`task-${index}`, 'deferred'), title: 't'.repeat(160), request: 'r'.repeat(4000), finishCriteria: 'f'.repeat(1000) })));
+  assert.equal(readOrderedWork(f.store).nextOffset, 4);
+  assert.equal(readOrderedWork(f.store, 4).items.length, 4);
+  const policy = providerInstructions(f.store);
+  assert.match(policy.text, /Persist "first X, then Y" in tot_followthrough/);
+  assert.match(policy.text, /Ordered work v1/);
+  assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
+  const instructionsFile = join(f.directory, 'instructions');
+  await writeSessionInstructions({ workspace: f.directory, instructionsFile }, policy);
+  assert.equal(readFileSync(instructionsFile, 'utf8'), policy.text);
+  assert.equal(readFileSync(join(f.directory, 'AGENTS.md'), 'utf8'), readFileSync(join(f.directory, 'CLAUDE.md'), 'utf8'));
+});
+
+test('managed workflow startup fits task context without dropping saved approval gates', async t => {
+  const f = fixture(t);
+  const commit = 'a'.repeat(40);
+  f.store.set('coordinator-backend', 'tot-t3');
+  f.store.set('hapstack-effective', { source: 'app-managed', version: '0.5.3', commit, entryPath: `/managed/hapstack/versions/${commit}/skills/hap-mode/SKILL.md` });
+  f.update([
+    { ...task('mobile-fixes-local-testing'), title: 'Finish mobile fixes and load for user testing' },
+    { ...task('next-release-after-user-testing', 'check'), title: 'Ship next version after user testing', completion: 'shipment' },
+  ]);
+  const saved = orderedWork(f.store);
+  const policy = providerInstructions(f.store);
+  assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
+  assert.match(orderedWorkSummary(f.store, 80), /Use tot_followthrough for scope and approval gates/);
+  await writeSessionInstructions({ workspace: f.directory, instructionsFile: join(f.directory, 'instructions') }, policy);
+  assert.deepEqual(orderedWork(f.store), saved);
+  assert.equal(orderedWork(f.store).items[1].gate, 'check');
+});

@@ -272,8 +272,20 @@ export type TotState = {
   connectionError: string | null
   dataDir?: string
 }
-export type WorkSummaryState = 'needs-input' | 'working' | 'checking' | 'queued' | 'ready-to-test' | 'blocked' | 'failed' | 'held' | 'done' | 'shipped'
-export type WorkSummaryItem = { id: string; title: string; project: string; state: WorkSummaryState; label: string; asked: string; updatedAt: string; threadId: string | null }
+export type WorkSummaryState = 'needs-input' | 'working' | 'checking' | 'queued' | 'ready-to-test' | 'blocked' | 'failed' | 'partial' | 'held' | 'done' | 'shipped'
+export type TaskProvider = { instanceId: string; driverKind: string | null; name: string }
+export type TaskThread = { threadId: string; title: string; status: string; provider: TaskProvider | null; model: string | null }
+export type TaskPullRequest = { id: string; url: string; repository: string; number: number; title: string; state: string | null; isDraft: boolean; checks: { total: number; passed: number; failed: number; pending: number } | null; live: boolean }
+export type WorkSummaryItem = {
+  id: string; title: string; project: string; projectId: string | null; state: WorkSummaryState; label: string
+  /** Why it is blocked, failed or held, in plain words. */
+  reason: string | null; next: string | null; progress: string | null
+  asked: string; updatedAt: string; threadId: string | null; workIds: string[]; followUps: number
+  threads: TaskThread[]; pullRequests: TaskPullRequest[]; shipments: { version: string | null; shippedAt: string | null; commitUrl: string | null }[]
+  remaining: { title: string; gate: string }[]
+}
+/** The task the user picked for their next message. Exact ids travel hidden; only the title is shown. */
+export type TaskReference = { taskId: string; workIds: string[]; projectId: string | null; project: string; title: string; threadIds: string[] }
 export type CoordinatorStatus = {
   nativeClient?: boolean
   resultCardDisplays?: { workId: string; pullRequests: string[]; releases: string[] }[]

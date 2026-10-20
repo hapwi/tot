@@ -1,0 +1,324 @@
+import { open, realpath, readdir, readlink } from 'node:fs/promises';
+import { constants, PathLike } from 'node:fs';
+import { resolve, relative, isAbsolute, sep, extname } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { request } from 'node:http';
+import { createHash } from 'node:crypto';
+import { localWorkerConnection } from './provider/host-source.ts';
+import { Store } from './store.ts';
+import { URL } from 'node:url';
+const exec = promisify(execFile);
+const MAX_TEXT = 1024 * 1024;
+const MAX_IMAGE = 16 * 1024 * 1024;
+const hidden = new Set(['.git', '.t3', 'node_modules', '.next', '.cache', 'dist', 'build', '.ssh', '.gnupg', '.aws', '.local']);
+const denied = (name: string)         => hidden.has(name) || /^\.env(?:\.|$)/i.test(name) || /(?:^|[._-])(?:credentials|secrets?|private[-_]?key)(?:[._-]|$)/i.test(name) || /\.(pem|key|p12|pfx|keystore)$/i.test(name) || /^id_(rsa|ed25519|ecdsa)(\.|$)/.test(name);
+const imageTypes = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif', '.ico': 'image/x-icon', '.svg': 'image/svg+xml' };
+const fail = (message: string|undefined                  , status = 400) => { throw Object.assign(new Error(message), { status }); };
+export const workbenchCapabilities = { files: 'local-read-only', changes: 'local-read-only', terminal: 'unavailable', preview: 'desktop-only', previewAutomation: 'not-exposed-by-external-t3', limits: 'Reads authorized registered project roots on this machine, and verified T3-reported local worktrees, not remote T3 files. Secret/runtime/build paths and symlink escapes are excluded. Text/diffs are bounded to 1 MiB. T3 continues to own agent execution and its own preview automation.' };
+function inside(root: string|undefined                  , target: string|undefined                  ) {
+  const path = relative(root, target);
+  return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
+}
+export function relativePath(value = '') {
+  if (typeof value !== 'string' || value.length > 4096 || value.includes('\0') || value.includes('\\') || isAbsolute(value) || /^[a-z]:/i.test(value)) fail('Use a relative project path.');
+  const parts = value.split('/').filter(part => part && part !== '.');
+  if (parts.some(part => part === '..' || denied(part))) fail('This path is outside the project browser’s allowed files.', 403);
+  return parts.join('/');
+}
+function authorizedProject(store, projectId) {
+  const connection = store.get('connection'), discovery = store.get('discovery');
+  if (!connection || discovery?.environmentId !== connection.environmentId) fail('Refresh the T3 connection before browsing project files.', 403);
+  if (!localWorkerConnection(connection)) fail('Project files and Git views require T3 on the Tot host. Remote T3 filesystem paths are unavailable here.', 403);
+  const project = discovery.projects?.find((project) => project.id === projectId);
+  if (!project?.workspaceRoot || !isAbsolute(project.workspaceRoot)) fail('This project has no authorized local root.', 403);
+  return project;
+}
+async function workspace(store, projectId, options = {}) {
+  const project = authorizedProject(store, projectId);
+  let threadId = options.threadId;
+  if (options.target && options.target !== 'checkout') {
+    if (!options.target.startsWith('thread:')) fail('Choose an available workspace target.');
+    const requested = options.target.slice(7);
+    if (threadId && threadId !== requested) fail('Workspace target and thread disagree.');
+    threadId = requested;
+  }
+  if (options.target === 'checkout' && threadId) fail('Choose either checkout or a thread workspace.');
+  let root;
+  try { root = await realpath(project.workspaceRoot); } catch { fail('This project is not available on the Tot host.', 404); }
+  let scope = 'project-root';
+  if (threadId) {
+    if (!options.t3 || typeof threadId !== 'string' || threadId.length > 1000) fail('This thread workspace cannot be verified.');
+    const { thread } = await options.t3.call('t3_thread_read', { threadId, limit: 1, maxCharsPerItem: 1, runLimit: 1 });
+    if (thread.projectId !== projectId) fail('This thread belongs to a different project.', 403);
+    authorizedProject(store, projectId);
+    if (thread.worktreePath) {
+      let actual;
+      try { actual = await realpath(thread.worktreePath); } catch { fail('This agent workspace is no longer available on the Tot host.', 404); }
+      const { stdout } = await git(root, ['worktree', 'list', '--porcelain', '-z']);
+      const candidates = stdout.split('\0').filter(part => part.startsWith('worktree ')).map(part => part.slice(9));
+      const registered = await Promise.all(candidates.map(path => realpath(path).catch(() => null)));
+      if (!registered.includes(actual)) fail('This thread is not bound to a registered local project worktree.', 403);
+      if (actual !== root) { root = actual; scope = 'thread-worktree'; }
+    }
+  }
+  if (authorizedProject(store, projectId).workspaceRoot !== project.workspaceRoot) fail('The authorized project root changed. Refresh before browsing.', 403);
+  return { scope, projectId, ...(threadId ? { threadId } : {}), root, observedAt: new Date().toISOString() };
+}
+async function projectPath(store, projectId, requestedPath: string|undefined                  , options: {}|undefined              ) {
+  const selected = await workspace(store, projectId, options);
+  const path = relativePath(requestedPath);
+  let target;
+  try { target = await realpath(resolve(selected.root, path)); }
+  catch { fail('This project path is not available on the Tot host.', 404); }
+  if (!inside(selected.root, target) || relative(selected.root, target).split(sep).some(denied)) fail('Symlinks cannot escape the authorized project or expose excluded files.', 403);
+  return { root: selected.root, target, path, projectId, workspace: selected };
+}
+export async function projectFiles(store: Store       , projectId: string|null             , path = '', options = {}) {
+  const location = await projectPath(store, projectId, path, options);
+  let entries;
+  try { entries = await readdir(location.target, { withFileTypes: true }); }
+  catch { fail('Choose an available project directory.', 404); }
+  entries = entries.filter(entry => !denied(entry.name) && (entry.isDirectory() || entry.isFile()));
+  entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+  return { projectId, path: location.path, workspace: location.workspace, entries: entries.slice(0, 500).map(entry => ({ name: entry.name, path: [location.path, entry.name].filter(Boolean).join('/'), kind: entry.isDirectory() ? 'directory' : 'file' })), truncated: entries.length > 500 };
+}
+async function fileBytes(store, projectId, path, options: {}    ) {
+  const location = await projectPath(store, projectId, path, options);
+  const handle = await open(location.target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const actual = await realpath(`/proc/self/fd/${handle.fd}`);
+    if (!inside(location.root, actual) || relative(location.root, actual).split(sep).some(denied)) fail('This file moved outside the project.', 403);
+    const stat = await handle.stat();
+    if (!stat.isFile()) fail('Choose a regular file.');
+    const mimeType = imageTypes[extname(location.path).toLowerCase()];
+    const limit = mimeType ? MAX_IMAGE : MAX_TEXT;
+    if (mimeType && stat.size > limit) fail('This image exceeds the 16 MiB project preview limit.');
+    const bytes = Buffer.alloc(Math.min(stat.size, limit));
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    return { ...location, sizeBytes: stat.size, revision: `${stat.mtimeMs}:${stat.size}`, mimeType, bytes: bytes.subarray(0, bytesRead), truncated: stat.size > bytesRead };
+  } finally { await handle.close(); }
+}
+export async function projectFile(store: Store       , projectId: string|null             , path: string        , options = {}) {
+  const file = await fileBytes(store, projectId, path, options);
+  const base = { projectId, path: file.path, sizeBytes: file.sizeBytes, truncated: file.truncated, revision: file.revision, workspace: file.workspace };
+  if (file.mimeType) return { ...base, kind: 'image', mimeType: file.mimeType, url: `/api/workbench/content?${new URLSearchParams({ projectId, path: file.path, ...(file.workspace.threadId ? { threadId: file.workspace.threadId } : {}) })}` };
+  if (file.bytes.includes(0)) return { ...base, kind: 'unsupported' };
+  try { const text = new TextDecoder('utf-8', { fatal: true }).decode(file.bytes, { stream: file.truncated }); return { ...base, kind: 'text', text, lineCount: text ? text.split('\n').length : 0 }; }
+  catch { return { ...base, kind: 'unsupported' }; }
+}
+export async function projectContent(store: Store       , projectId: string|null             , path: string        , options = {}) {
+  const file = await fileBytes(store, projectId, path, options);
+  if (!file.mimeType) fail('Only project images can be read through this route.');
+  return { bytes: file.bytes, mimeType: file.mimeType };
+}
+const git = (root: string|undefined                  , args) => exec('git', ['-C', root, '-c', 'core.fsmonitor=false', '--literal-pathspecs', ...args], { timeout: 5000, maxBuffer: MAX_TEXT + 65536, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+function statusName(xy: string|string[]                 ) {
+  if (xy === '??') return 'untracked';
+  if (xy.includes('U') || ['AA', 'DD'].includes(xy)) return 'conflicted';
+  if (xy.includes('R')) return 'renamed';
+  if (xy.includes('C')) return 'copied';
+  if (xy.includes('D')) return 'deleted';
+  if (xy.includes('A')) return 'added';
+  return 'modified';
+}
+async function baseRevision(root: string|undefined                  , requested: undefined           ) {
+  let ref = requested;
+  if (!ref) {
+    try { ref = (await git(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])).stdout.trim(); } catch { ref = 'main'; }
+  }
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,300}$/.test(ref) || ref.includes('..') || ref.endsWith('/')) fail('Choose an existing named base branch.');
+  const refs = (await git(root, ['for-each-ref', '--format=%(refname:short)'])).stdout.split('\n');
+  if (!refs.includes(ref)) fail('The selected base branch is unavailable.', 404);
+  const sha = (await git(root, ['rev-parse', '--verify', `${ref}^{commit}`])).stdout.trim();
+  const mergeBase = (await git(root, ['merge-base', sha, 'HEAD'])).stdout.trim();
+  return { ref, mergeBase };
+}
+function numstat(text: string        ) {
+  const result = new Map(), parts = text.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    if (!parts[i]) continue;
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(parts[i]);
+    if (!match) continue;
+    let path = match[3];
+    if (!path) { i++; path = parts[++i]; }
+    result.set(path, { additions: match[1] === '-' ? null : Number(match[1]), deletions: match[2] === '-' ? null : Number(match[2]) });
+  }
+  return result;
+}
+export async function projectChanges(store: Store       , projectId: string|null             , path: string|null|undefined                       , options = {}) {
+  const location = await projectPath(store, projectId, '', options);
+  const scope = options.scope ?? 'working-tree';
+  if (!['working-tree', 'branch'].includes(scope)) fail('Choose branch or working-tree changes.');
+  const requested = path == null ? null : relativePath(path);
+  const base = scope === 'branch' ? await baseRevision(location.root, options.baseRef) : null;
+  const range = base ? [base.mergeBase, 'HEAD'] : ['HEAD'];
+  const [{ stdout: status }, { stdout: branch }, { stdout: counts }] = await Promise.all([
+    git(location.root, base ? ['diff', '--no-ext-diff', '--no-textconv', '--name-status', '-z', '--find-renames', ...range] : ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+    git(location.root, ['branch', '--show-current']),
+    requested == null ? git(location.root, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', ...range]) : Promise.resolve({ stdout: '' }),
+  ]);
+  const parts = status.split('\0').filter(Boolean), files = [], stats = numstat(counts);
+  for (let i = 0; i < parts.length; i++) {
+    let xy, file, previousPath;
+    if (base) { xy = parts[i]; file = parts[++i]; if (/^[RC]/.test(xy)) { previousPath = file; file = parts[++i]; } }
+    else { xy = parts[i].slice(0, 2); file = parts[i].slice(3); if (/[RC]/.test(xy)) previousPath = parts[++i]; }
+    try { relativePath(file); if (previousPath) relativePath(previousPath); } catch { continue; }
+    files.push({ path: file, status: statusName(xy), ...(previousPath ? { previousPath } : {}), ...(stats.get(file) ?? { additions: null, deletions: null }) });
+  }
+  const result = { projectId, workspace: location.workspace, target: location.workspace.threadId ? `thread:${location.workspace.threadId}` : 'checkout', scope,
+    branch: branch.trim() || '(detached)', baseRef: base?.ref ?? null, headRef: 'HEAD', files: files.slice(0, 1000), truncated: files.length > 1000, generatedAt: new Date().toISOString() };
+  if (requested != null) {
+    const selected = files.find(file => file.path === requested);
+    if (!selected) fail('Choose a changed file from this workspace.');
+    if (selected.status === 'untracked') result.diff = 'Untracked file. Open Files to inspect its contents.';
+    else {
+      let diff;
+      try { ({ stdout: diff } = await git(location.root, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=3', ...range, '--', ...new Set([selected.previousPath, requested].filter(Boolean))])); }
+      catch (error) { if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') { diff = error.stdout ?? ''; result.truncated = true; } else throw error; }
+      result.diff = diff.slice(0, MAX_TEXT); result.truncated ||= diff.length > MAX_TEXT;
+      result.binary = /^Binary files |^GIT binary patch/m.test(diff);
+    }
+  }
+  return result;
+}
+export async function projectTargets(store: Store       , t3, projectId: string|null             ) {
+  const selected = await workspace(store, projectId);
+  const { stdout: branch } = await git(selected.root, ['branch', '--show-current']);
+  let baseRef = null; try { baseRef = (await baseRevision(selected.root)).ref; } catch {}
+  const targets = [{ id: 'checkout', kind: 'checkout', title: 'Project checkout', branch: branch.trim() || '(detached)', baseRef, dirty: null, workspace: selected }];
+  let cursor = 0;
+  do {
+    const page = await t3.call('t3_thread_list', { projectId, statuses: ['preparing', 'queued', 'starting', 'running', 'waiting'], includeSubagents: true, limit: 100, cursor });
+    for (const thread of page.threads.filter((thread: { status: string; })                      => ['preparing', 'queued', 'starting', 'running', 'waiting'].includes(thread.status))) {
+      try {
+        const location = await workspace(store, projectId, { t3, threadId: thread.threadId });
+        if (location.scope !== 'thread-worktree' || targets.some(target => target.workspace.root === location.root)) continue;
+        const { stdout } = await git(location.root, ['branch', '--show-current']);
+        targets.push({ id: `thread:${thread.threadId}`, kind: 'thread', threadId: thread.threadId, title: thread.title, branch: stdout.trim() || '(detached)', baseRef, dirty: null, workspace: location });
+      } catch { /* Unreadable/stale targets are never presented as available. */ }
+    }
+    cursor = page.nextCursor;
+  } while (cursor != null && cursor < 300);
+  return { targets, truncated: cursor != null };
+}
+export async function projectServers(store: Store       , projectId: string|null             ) {
+  const location = await projectPath(store, projectId, '');
+  const environmentId = store.get('connection').environmentId;
+  const scopeKey = createHash('sha256').update(JSON.stringify([environmentId, projectId, location.root])).digest('hex');
+  const result = { protocol: 'tot-project-previews-v1', instanceId: store.get('pairing:instanceId'), environmentId, projectId, scopeKey, locality: 'service-host', servers: [], incomplete: false };
+  if ((store.get('discovery').projects?.length ?? 0) > 128) return { ...result, incomplete: true, unavailable: 'Project inventory exceeds the bounded local inspection limit. Enter a preview address manually.' };
+  let stdout;
+  try { ({ stdout } = await exec('ss', ['-H', '-ltnp'], { timeout: 3000, maxBuffer: MAX_TEXT })); } catch { return { ...result, unavailable: 'Local listening-process inspection is unavailable.' }; }
+  const roots = await Promise.all((store.get('discovery').projects ?? []).slice(0, 128).filter((project) => project.id !== projectId && isAbsolute(project.workspaceRoot ?? '')).map((project: { workspaceRoot: PathLike; })                               => realpath(project.workspaceRoot).catch(() => null)));
+  const nested = roots.filter(root => root && root !== location.root && inside(location.root, root));
+  const owned = async (pid: string)         => {
+    try { const cwd = await readlink(`/proc/${pid}/cwd`); return inside(location.root, cwd) && !nested.some(root => inside(root, cwd)); } catch { return false; }
+  };
+  const t3Endpoint = new URL(store.get('connection').endpoint ?? 'http://127.0.0.1:3773');
+  const candidates = new Map(), blocked = new Set([Number(process.env.TOT_PORT ?? 4317), Number(t3Endpoint.port || (t3Endpoint.protocol === 'https:' ? 443 : 80))]);
+  const lines = stdout.trim().split('\n');
+  result.incomplete = lines.length > 1000 || (store.get('discovery').projects?.length ?? 0) > 128;
+  let unsupported = false;
+  for (const line of lines.slice(0, 1000)) {
+    const address = line.trim().split(/\s+/)[3], port = Number(address?.split(':').at(-1));
+    if (!port || blocked.has(port)) continue;
+    for (const match of line.matchAll(/pid=(\d+)/g)) {
+      if (!await owned(match[1])) continue;
+      const bind = address.slice(0, address.lastIndexOf(':')).replace(/^\[|\]$/g, '');
+      const host = ['*', '0.0.0.0'].includes(bind) ? '127.0.0.1' : ['::', '::1'].includes(bind) ? '[::1]' : /^127(?:\.\d{1,3}){3}$/.test(bind) ? bind : null;
+      if (!host) { unsupported = true; result.incomplete = true; continue; }
+      const url = `http://${host}:${port}/`;
+      if (!candidates.has(url)) candidates.set(url, { url, port, pid: match[1] });
+    }
+  }
+  const pending = [...candidates.values()].slice(0, 16);
+  result.incomplete ||= candidates.size > 16;
+  // Four fixed workers bound both concurrent connections and total discovery time.
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
+    while (pending.length) {
+      const candidate = pending.shift();
+      const verified = await previewHtml(candidate.url);
+      if (verified === 'html' && await owned(candidate.pid)) result.servers.push({ url: candidate.url, port: candidate.port, title: `Web preview :${candidate.port}`, source: 'project-process-http', verified: 'html', access: 'service-host-loopback' });
+      else { unsupported = true; if (verified === 'unknown') result.incomplete = true; }
+    }
+  }));
+  const current = await projectPath(store, projectId, '');
+  if (store.get('connection').environmentId !== environmentId || current.root !== location.root) fail('The project connection changed. Refresh previews.', 409);
+  result.servers.sort((a, b) => a.port - b.port || a.url.localeCompare(b.url));
+  result.observedAt = new Date().toISOString();
+  result.expiresAt = Date.now() + 10000;
+  if (unsupported) result.notice = 'Some project listeners could not be verified as local HTTP pages. HTTPS, redirects, API-only listeners and non-loopback bindings may need a manual address.';
+  if (result.incomplete) result.notice = 'Some listeners could not be inspected completely. Choose a verified page or enter an address; automatic opening is disabled.';
+  return result;
+}
+
+function previewHtml(url: string|URL            ) {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (value: unknown)          => { if (settled) return; settled = true; clearTimeout(timer); resolve(value); req.destroy(); };
+    const req = request(url, { method: 'GET', agent: false, maxHeaderSize: 16384, headers: { accept: 'text/html,application/xhtml+xml', 'accept-encoding': 'identity' } }, response => {
+      const html = /^(text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers['content-type'] ?? '');
+      if (response.statusCode >= 300 && response.statusCode < 400) { finish('unknown'); return; }
+      if (!html || response.statusCode < 200 || response.statusCode >= 300) { finish('other'); return; }
+      let bytes = 0;
+      response.on('data', chunk => { bytes += chunk.length; if (bytes > 65536) finish('html'); });
+      response.on('end', () => finish('html'));
+      response.on('error', () => finish('unknown'));
+    });
+    const timer = setTimeout(() => finish('unknown'), 800);
+    req.on('error', () => finish('unknown'));
+    req.end();
+  });
+}
+
+/** Bounded filename discovery. File reads still pass through projectFile's containment and size gates. */
+export async function projectChangelogs(store: Store       , projectId: string|null             , options = {}) {
+  const location = await projectPath(store, projectId, '', options);
+  const conventional = /^(?:change[-_ ]?logs?|history|release[-_ ]?notes)(?:[._-][a-z0-9._-]+)?\.(?:md|markdown|mdown)$/i;
+  const skip = new Set(['vendor', 'out', 'coverage', 'target', 'tmp', 'temp']);
+  const queue = [{ path: '', depth: 0 }], files = [];
+  let visited = 0, examined = 0, truncated = false;
+  while (queue.length && visited < 80 && examined < 4000 && files.length < 40) {
+    const dir = queue.shift(); visited++;
+    const actual = await realpath(resolve(location.root, dir.path));
+    if (!inside(location.root, actual) || relative(location.root, actual).split(sep).some(denied)) continue;
+    const entries = await readdir(actual, { withFileTypes: true });
+    for (const entry of entries) {
+      if (++examined > 4000) { truncated = true; break; }
+      if (denied(entry.name) || entry.name.startsWith('.') || skip.has(entry.name)) continue;
+      const path = [dir.path, entry.name].filter(Boolean).join('/');
+      if (entry.isFile() && conventional.test(entry.name)) files.push(path);
+      else if (entry.isDirectory() && dir.depth < 3) queue.push({ path, depth: dir.depth + 1 });
+      if (files.length >= 40) { truncated = true; break; }
+    }
+    if (dir.depth === 0 && files.length) break;
+  }
+  authorizedProject(store, projectId);
+  files.sort((a, b) => Number(b === 'CHANGELOG.md') - Number(a === 'CHANGELOG.md') || a.split('/').length - b.split('/').length || a.localeCompare(b));
+  return { projectId, files, truncated: truncated || Boolean(queue.length && !files.some(path => !path.includes('/'))), workspace: location.workspace };
+}
+
+/** Bounded, read-only inventory of authorized project checkouts with textual changes. */
+export async function changedProjects(store: Store       ) {
+  const connection = store.get('connection'), discovery = store.get('discovery');
+  if (!connection || discovery?.environmentId !== connection.environmentId) fail('Refresh the T3 connection before browsing project changes.', 403);
+  const projects = discovery.projects.filter((project) => !/[\\/]\.t3[\\/]scratch[\\/]?$/.test(project.workspaceRoot ?? '')).slice(0, 100), items = [], unavailable = [], nonGit = [];
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(4, projects.length) }, async () => {
+    while (index < projects.length) {
+      const project = projects[index++];
+      try {
+        const changes = await projectChanges(store, project.id);
+        const additions = changes.files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+        const deletions = changes.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+        if (additions || deletions) items.push({ projectId: project.id, title: project.title, additions, deletions, truncated: changes.truncated });
+      } catch (error) {
+        if (/not a git repository/i.test(error.stderr ?? error.message)) nonGit.push({ projectId: project.id, title: project.title });
+        else unavailable.push({ projectId: project.id, title: project.title, error: error.status ? error.message : 'Could not read this project’s changes. Check that its folder and Git repository are accessible.' });
+      }
+    }
+  }));
+  if (store.get('connection')?.environmentId !== connection.environmentId) fail('The project environment changed.', 403);
+  return { items: items.sort((a, b) => a.title.localeCompare(b.title)), unavailable, nonGit, truncated: discovery.projects.filter((project) => !/[\\/]\.t3[\\/]scratch[\\/]?$/.test(project.workspaceRoot ?? '')).length > 100, scope: 'working-tree' };
+}

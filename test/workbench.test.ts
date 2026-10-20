@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { projectFiles, projectFile, projectContent, projectChanges } from '../src/workbench.ts';
+import { browserUrl, serviceOrigin, trustedSender, previewBounds } from '../desktop/guards.ts';
+
+test('project browser reads actual files and git changes and rejects escaped/secret/unauthorized paths', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'tot-workbench-'));
+  try {
+    const root = join(parent, 'repo'); await mkdir(root); await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/a.ts'), 'export const x = 1;\n');
+    await writeFile(join(root, '.env.local'), 'TOKEN=hidden'); await writeFile(join(parent, 'outside'), 'outside');
+    await symlink(join(parent, 'outside'), join(root, 'escaped.txt'));
+    await symlink(join(root, '.env.local'), join(root, 'alias.txt'));
+    execFileSync('git', ['init', '-q', root]); execFileSync('git', ['-C', root, 'add', 'src/a.ts']);
+    execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', 'commit', '-qm', 'baseline']);
+    await writeFile(join(root, 'src/a.ts'), 'export const x = 2;\n');
+    const store = { get: (key: string)         => key === 'connection' ? { endpoint: 'http://127.0.0.1:3773', environmentId: 'local' } : { environmentId: 'local', projects: [{ id: 'p', workspaceRoot: root }] } };
+    const listed = await projectFiles(store, 'p'); assert.deepEqual(listed.entries.map(x => x.name), ['src']);
+    assert.equal((await projectFile(store, 'p', 'src/a.ts')).text, 'export const x = 2;\n');
+    for (const path of ['../outside', '/etc/passwd', '.env.local', 'escaped.txt', 'alias.txt', 'C:\\secret']) await assert.rejects(() => projectFile(store, 'p', path));
+    await assert.rejects(() => projectFiles(store, 'unknown'));
+    const changes = await projectChanges(store, 'p', 'src/a.ts'); assert.equal(changes.files.find(x => x.path === 'src/a.ts').status, 'modified'); assert.match(changes.diff, /\+export const x = 2/);
+    assert.ok(changes.files.every(x => !x.path.startsWith('.env')));
+    await assert.rejects(() => projectChanges(store, 'p', '--output=outside'));
+    await writeFile(join(root, 'binary'), Buffer.from([1, 0, 2])); assert.equal((await projectFile(store, 'p', 'binary')).kind, 'unsupported');
+    await writeFile(join(root, 'large.txt'), 'x'.repeat(1024 * 1024 + 5)); const large = await projectFile(store, 'p', 'large.txt'); assert.equal(large.text.length, 1024 * 1024); assert.equal(large.truncated, true);
+    await assert.rejects(() => projectContent(store, 'p', 'src/a.ts'));
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});
+
+test('desktop controls reject guest/subframe IPC and unsafe navigation; clamp guest to app window', () => {
+  const frame = { url: 'http://127.0.0.1:4317/' }, wc = { mainFrame: frame };
+  assert.doesNotThrow(() => trustedSender({ sender: wc, senderFrame: frame }, wc, 'http://127.0.0.1:4317'));
+  assert.throws(() => trustedSender({ sender: {}, senderFrame: frame }, wc, 'http://127.0.0.1:4317'));
+  assert.throws(() => trustedSender({ sender: wc, senderFrame: { url: frame.url } }, wc, 'http://127.0.0.1:4317'));
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'https://u:p@example.com', 'http://127.0.0.1:4317', 'http://localhost:4317']) assert.throws(() => browserUrl(url, 'http://127.0.0.1:4317'));
+  assert.equal(browserUrl('localhost:5173'), 'http://localhost:5173/');
+  assert.throws(() => serviceOrigin('https://example.com')); assert.equal(serviceOrigin('http://127.0.0.1:4317'), 'http://127.0.0.1:4317');
+  assert.deepEqual(previewBounds({ x: -3, y: 50, width: 4000, height: 4000 }, [1000, 700]), { x: 0, y: 50, width: 1000, height: 650 });
+  assert.throws(() => previewBounds({ x: 0, y: 0, width: NaN, height: 10 }, [1000, 700]));
+});

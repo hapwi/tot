@@ -34,7 +34,7 @@ function companionAssets(): Plugin {
       server.middlewares.use('/push-worker.js', (_req, res) => {
         res.setHeader('content-type', 'text/javascript; charset=utf-8')
         res.setHeader('cache-control', 'no-store')
-        res.end(readFileSync(`${root}public/push-worker.js`))
+        res.end(readFileSync(`${root}public/push-worker.ts`))
       })
       server.middlewares.use('/assets', (req, res, next) => {
         const file = normalize(`${root}public/assets/${decodeURIComponent((req.url ?? '').split('?')[0])}`)
@@ -46,12 +46,12 @@ function companionAssets(): Plugin {
     closeBundle() {
       if (!building) return
       cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`)
-      cpSync(`${root}public/push-worker.js`, `${output}/push-worker.js`)
+      cpSync(`${root}public/push-worker.ts`, `${output}/push-worker.js`)
       cpSync(`${root}public/assets/pwa/tot-v2-180.png`, `${output}/apple-touch-icon.png`)
       cpSync(`${root}public/assets/pwa/tot-v2-180.png`, `${output}/apple-touch-icon-precomposed.png`)
       const manifest = JSON.parse(readFileSync(`${root}web/manifest.webmanifest`, 'utf8'))
       writeFileSync(`${output}/manifest-light.webmanifest`, JSON.stringify({ ...manifest, background_color: '#f7f9fc', theme_color: '#f7f9fc' }, null, 2) + '\n')
-      cpSync(`${root}src/theme-init.js`, `${output}/theme-init.js`)
+      cpSync(`${root}src/theme-init.ts`, `${output}/theme-init.js`)
       const source = `${root}public/assets`
       if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true })
     },

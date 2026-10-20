@@ -1,12 +1,13 @@
 // Tot's todo-style view of the user's T3 work, in the same attached strip as the agent bar.
 import { useState, type ReactNode } from 'react'
-import { ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, CircleDashedIcon, CircleDotIcon, CirclePauseIcon, ListChecksIcon, MessageCircleQuestionIcon } from 'lucide-react'
+import { ChevronDownIcon, CircleAlertIcon, CircleCheckIcon, CircleDashedIcon, CircleDotDashedIcon, CircleXIcon, Loader2Icon, PackageCheckIcon, CirclePauseIcon, ListChecksIcon, MessageCircleQuestionIcon } from 'lucide-react'
 
 import type { WorkSummaryItem, WorkSummaryState } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { usePreferences } from '@/components/preferences'
+import { ProjectFavicon } from '@/components/agent-task'
 import { preserveEditorFocus } from '@/lib/confirmed-stop'
-import { useStoreSelector } from '@/state/selectors'
+import { useDiscoveryProjects, useStoreSelector } from '@/state/selectors'
 import { toggleWorkSummary, useUiState } from '@/state/ui-store'
 
 const NO_ITEMS: WorkSummaryItem[] = []
@@ -14,16 +15,24 @@ const finished = (item: WorkSummaryItem) => item.state === 'done' || item.state 
 
 export const useWorkSummary = () => useStoreSelector(state => state.meta?.workSummary?.items ?? NO_ITEMS)
 
-function StateMark({ state }: { state: WorkSummaryState }) {
+export const stateTone: Record<WorkSummaryState, string> = {
+  'needs-input': 'text-(--tot-waiting)', blocked: 'text-(--tot-waiting)', failed: 'text-destructive',
+  'ready-to-test': 'text-(--tot-settled)', done: 'text-(--tot-settled)', shipped: 'text-(--tot-settled)',
+  working: 'text-primary', checking: 'text-muted-foreground', queued: 'text-muted-foreground', partial: 'text-muted-foreground', held: 'text-muted-foreground',
+}
+
+export function StateMark({ state, className = 'size-3.5' }: { state: WorkSummaryState; className?: string }) {
   const { animate } = usePreferences()
-  const icon = 'size-3.5 shrink-0'
-  if (state === 'working') return <span aria-hidden className="flex size-3.5 items-center justify-center"><span data-motion={animate ? 'on' : 'off'} className="tot-agent-dot size-1.5 rounded-full bg-primary" /></span>
-  if (state === 'needs-input') return <MessageCircleQuestionIcon aria-hidden className={cn(icon, 'text-(--tot-waiting)')} />
-  if (state === 'ready-to-test') return <CircleDotIcon aria-hidden className={cn(icon, 'text-(--tot-settled)')} />
-  if (state === 'blocked' || state === 'failed') return <CircleAlertIcon aria-hidden className={cn(icon, 'text-destructive')} />
-  if (state === 'held') return <CirclePauseIcon aria-hidden className={cn(icon, 'text-muted-foreground/70')} />
-  if (state === 'done' || state === 'shipped') return <CircleCheckIcon aria-hidden className={cn(icon, 'text-muted-foreground/70')} />
-  return <CircleDashedIcon aria-hidden className={cn(icon, 'text-muted-foreground/70')} />
+  const icon = cn('shrink-0', className, stateTone[state])
+  if (state === 'working') return <Loader2Icon aria-hidden className={cn(icon, animate && 'animate-spin motion-reduce:animate-none')} />
+  if (state === 'needs-input') return <MessageCircleQuestionIcon aria-hidden className={icon} />
+  if (state === 'blocked') return <CircleAlertIcon aria-hidden className={icon} />
+  if (state === 'failed') return <CircleXIcon aria-hidden className={icon} />
+  if (state === 'ready-to-test' || state === 'done') return <CircleCheckIcon aria-hidden className={icon} />
+  if (state === 'shipped') return <PackageCheckIcon aria-hidden className={icon} />
+  if (state === 'held') return <CirclePauseIcon aria-hidden className={icon} />
+  if (state === 'partial') return <CircleDotDashedIcon aria-hidden className={icon} />
+  return <CircleDashedIcon aria-hidden className={icon} />
 }
 
 function headline(items: WorkSummaryItem[]) {
@@ -39,18 +48,26 @@ function headline(items: WorkSummaryItem[]) {
 }
 
 function Row({ item, onOpen }: { item: WorkSummaryItem; onOpen: (id: string) => void }) {
+  const projects = useDiscoveryProjects()
+  const project = item.projectId ? projects.find(entry => entry.id === item.projectId) : undefined
+  const detail = item.reason ?? item.next ?? null
   const openable = !item.id.startsWith('ordered:')
   const content: ReactNode = (
     <>
-      <span className="flex justify-center"><StateMark state={item.state} /></span>
-      <span className="flex min-w-0 items-baseline gap-2">
-        <span className={cn('truncate text-[0.8125rem]', finished(item) ? 'text-muted-foreground' : 'text-foreground/90')}>{item.title}</span>
-        {item.project && <span className="max-w-[8rem] shrink-0 truncate text-muted-foreground max-sm:hidden">{item.project}</span>}
+      <span className="flex justify-center pt-0.5"><StateMark state={item.state} /></span>
+      <span className="flex min-w-0 flex-col">
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className={cn('truncate text-[0.8125rem]', finished(item) ? 'text-muted-foreground' : 'text-foreground/90')}>{item.title}</span>
+          {item.project && <span className="flex max-w-[9rem] shrink-0 items-center gap-1 self-center text-muted-foreground max-sm:hidden">
+            <ProjectFavicon project={project} className="size-3" /><span className="truncate">{item.project}</span>
+          </span>}
+        </span>
+        {detail && !finished(item) && <span className="truncate text-muted-foreground">{detail}</span>}
       </span>
-      <span className={cn('shrink-0 pr-1 text-right', item.state === 'needs-input' ? 'font-medium text-(--tot-waiting)' : 'text-muted-foreground')}>{item.label}</span>
+      <span className={cn('shrink-0 pr-1 text-right', ['needs-input', 'blocked', 'failed'].includes(item.state) ? cn('font-medium', stateTone[item.state]) : 'text-muted-foreground')}>{item.label}</span>
     </>
   )
-  const layout = 'grid min-h-8 w-full min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-1 rounded-md py-1 text-left'
+  const layout = 'grid min-h-8 w-full min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-start gap-x-1 rounded-md py-1.5 text-left'
   return (
     <li>
       {openable ? (

@@ -1,0 +1,235 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store.ts';
+import { ProjectRouter } from '../src/project-routing.ts';
+import { Engine } from '../src/engine.ts';
+
+function fixture(t: test.TestContext                  ) {
+  const dir = mkdtempSync(join(tmpdir(), 'tot-routing-')), store = new Store(dir), calls = [];
+  const work = { id: 'current', project_id: '__workspace__', coordinator_id: 'coordinator', thread_id: 'coordinator', run_id: 'coordinator-run', status: 'running', request: 'Fix a new client booking bug.', prompt: '', created_at: '2026-10-18', updated_at: '2026-10-18' };
+  const prior = { ...work, id: 'prior', status: 'completed', request: 'Admin CRM, delivered in PR 83.' };
+  const threads = new Map([
+    ['owner', { threadId: 'owner', projectId: 'project', latestRunId: 'owner-run', status: 'completed', settled: true, parentThreadId: null, runtimeMode: 'approval-required' }],
+    ['coordinator', { threadId: 'coordinator', latestRunId: 'coordinator-run', runtimeMode: 'approval-required', interactionMode: 'default' }],
+  ]);
+  store.put('work', work); store.put('work', prior);
+  store.set('discovery', { projects: [{ id: 'project', workspaceRoot: '/projects/client' }] });
+  for (const id of ['current', 'prior']) store.set(`work-environment:${id}`, 'fixture');
+  store.set('workers:prior', [{ threadId: 'owner', runId: 'owner-run', projectId: 'project', environmentId: 'fixture', status: 'completed' }]);
+  let failLaunch = false, prState = 'merged';
+  const t3 = { connection: () => ({ environmentId: 'fixture', credentialId: 'credential' }), async call(name: string|undefined                  , args) {
+    calls.push({ name, args });
+    if (name === 't3_project_read') return { id: 'project', title: 'Client', workspaceRoot: '/projects/client' };
+    if (name === 't3_thread_read') { const thread = threads.get(args.threadId); return { thread, recentRuns: thread.recentRuns ?? [], items: args.itemId && thread.manualMessage ? [thread.manualMessage] : [] }; }
+    if (name === 'list_thread_pull_requests') return { pullRequests: [{ state: prState, number: 83 }] };
+    if (name === 't3_thread_organize') { threads.get(args.threadId).settled = false; return {}; }
+    if (name === 't3_thread_launch') { if (failLaunch) throw new Error('Connection lost after acceptance'); return { threadId: 'fresh', runId: 'fresh-run', projectId: 'project', status: 'running' }; }
+    if (name === 't3_thread_send') return { threadId: args.threadId, runId: 'owner-run', status: 'running' };
+    throw new Error(name);
+  } };
+  const router = new ProjectRouter(store, t3);
+  const input = { workId: 'current', coordinatorRunId: 'coordinator-run', projectId: 'project', workspaceRoot: '/projects/client', routeId: 'routing-fixture-0001', intent: 'new', workspaceStrategy: { type: 'root' }, title: 'Booking fix', message: 'Fix the new booking bug, with focused checks.' };
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { store, calls, router, t3, work, prior, input, threads, failLaunch() { failLaunch = true; }, prState(value: string        ) { prState = value; } };
+}
+const mutations = (f) => f.calls.filter((call: { name: string; })                    => ['t3_thread_send', 't3_thread_launch', 't3_thread_organize'].includes(call.name));
+function unfinished(f) {
+  f.store.put('work', { ...f.prior, status: 'waiting_for_workers' });
+  Object.assign(f.threads.get('owner'), { status: 'running', settled: false, activeRunId: 'owner-run' });
+  f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'running' }]);
+}
+const continuation = (f) => ({ ...f.input, intent: 'continue', threadId: 'owner', assignmentWorkId: 'prior' });
+
+for (const status of ['blocked', 'failed']) {
+  test(`${status} unfinished work retains its exact owner and rejects a duplicate launch`, async t => {
+    const f = fixture(t);
+    f.store.put('work', { ...f.prior, status });
+    Object.assign(f.threads.get('owner'), { status: 'failed', settled: false, activeRunId: null });
+    f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'failed' }]);
+    await assert.rejects(f.router.dispatch({ ...f.input, assignmentWorkId: 'prior' }), /unfinished or stopped/);
+    assert.equal(mutations(f).length, 0);
+    await f.router.dispatch(continuation(f));
+    assert.deepEqual(mutations(f).map((call) => [call.name, call.args.threadId, call.args.mode]), [['t3_thread_send', 'owner', 'auto']]);
+  });
+}
+
+test('blocked work cannot bypass settlement or an explicit user stop', async t => {
+  const f = fixture(t);
+  f.store.put('work', { ...f.prior, status: 'blocked' });
+  await assert.rejects(f.router.dispatch(continuation(f)), /historical/);
+  Object.assign(f.threads.get('owner'), { status: 'failed', settled: false });
+  f.store.set('stop:prior', { requestedAt: '2026-10-18' });
+  await assert.rejects(f.router.dispatch(continuation(f)), /stopped/);
+  assert.equal(mutations(f).length, 0);
+});
+
+test('settled completed CRM owner rejects reuse; new bug launches a correctly bound clean thread once', async t => {
+  const f = fixture(t);
+  await assert.rejects(f.router.dispatch(continuation(f)), /historical/);
+  assert.equal(mutations(f).length, 0);
+  const input = { ...f.input, assignmentWorkId: 'prior' };
+  assert.equal((await f.router.dispatch(input)).threadId, 'fresh');
+  assert.equal((await f.router.dispatch(input)).threadId, 'fresh');
+  const [launch] = mutations(f); assert.equal(mutations(f).length, 1);
+  assert.equal(launch.name, 't3_thread_launch'); assert.equal(launch.args.projectId, 'project');
+  assert.deepEqual(launch.args.workspaceStrategy, { type: 'root' });
+  assert.equal(launch.args.runtimeMode, 'approval-required');
+  assert.doesNotMatch(launch.args.message, /CRM|PR 83/);
+  assert.equal(launch.args.message, f.input.message);
+  assert.equal(f.store.get('workers:current')[0].threadId, 'fresh');
+  assert.equal(f.threads.get('owner').settled, true);
+});
+test('related unfinished corrections use auto on the exact active owner, without restart', async t => {
+  const f = fixture(t); unfinished(f);
+  await f.router.dispatch(continuation(f));
+  assert.deepEqual(mutations(f).map((call) => [call.name, call.args.threadId, call.args.mode]), [['t3_thread_send', 'owner', 'auto']]);
+});
+test('completed parent turn with active child stays unfinished and cannot launch a replacement', async t => {
+  const f = fixture(t); unfinished(f);
+  Object.assign(f.threads.get('owner'), { status: 'completed', activeRunId: null });
+  const child = { threadId: 'child', runId: 'child-run', projectId: 'project', status: 'running', delegatedFrom: { threadId: 'owner', runId: 'owner-run' } };
+  f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'completed' }, child]);
+  await assert.rejects(f.router.dispatch({ ...f.input, assignmentWorkId: 'prior' }), /unfinished/);
+  await f.router.dispatch(continuation(f));
+  assert.equal(mutations(f).length, 1); assert.equal(mutations(f)[0].name, 't3_thread_send');
+  assert.deepEqual(f.store.get('workers:prior')[1], child);
+});
+test('explicit exact-thread reopen is allowed, inference or a model boolean is rejected', async t => {
+  const f = fixture(t);
+  await assert.rejects(f.router.dispatch({ ...continuation(f), intent: 'reopen', explicitReopen: true }), /recorded user request/);
+  f.store.put('work', { ...f.work, request: 'Reopen owner and continue its original assignment.' });
+  await f.router.dispatch({ ...continuation(f), intent: 'reopen' });
+  assert.deepEqual(mutations(f).map((call) => call.name), ['t3_thread_organize', 't3_thread_send']);
+});
+test('busy unrelated runs, stopped owners and stopped original assignments are protected', async t => {
+  const f = fixture(t); unfinished(f);
+  f.threads.get('owner').latestRunId = 'independent-run';
+  await assert.rejects(f.router.dispatch(continuation(f)), /moved to another run/);
+  Object.assign(f.threads.get('owner'), { latestRunId: 'owner-run', status: 'interrupted', activeRunId: null });
+  await assert.rejects(f.router.dispatch(continuation(f)), /stopped/);
+  f.store.put('work', { ...f.prior, status: 'cancelled' });
+  await assert.rejects(f.router.dispatch({ ...f.input, assignmentWorkId: 'prior' }), /unfinished or stopped/);
+  assert.equal(mutations(f).length, 0);
+});
+test('shipping reviewed open work can retain its owner; merged historical PR lineage cannot', async t => {
+  const f = fixture(t); f.threads.get('owner').settled = false;
+  f.store.put('work', { ...f.work, request: 'Ship the reviewed work.' });
+  const input = { ...continuation(f), purpose: 'shipment' };
+  await assert.rejects(f.router.dispatch(input), /historical/);
+  assert.equal(mutations(f).length, 0);
+  f.prState('open'); await f.router.dispatch(input);
+  assert.equal(f.store.get('release-required:current'), true);
+  assert.equal(mutations(f)[0].name, 't3_thread_send');
+});
+test('root mismatch and a stale coordinator cannot dispatch; uncertain launch never retries', async t => {
+  const f = fixture(t);
+  await assert.rejects(f.router.dispatch({ ...f.input, workspaceRoot: '/scratch' }), /root binding changed/);
+  f.threads.get('coordinator').latestRunId = 'other-run';
+  await assert.rejects(f.router.dispatch(f.input), /coordinator has moved/);
+  f.threads.get('coordinator').latestRunId = 'coordinator-run'; f.failLaunch();
+  await assert.rejects(f.router.dispatch(f.input), /Connection lost/);
+  await assert.rejects(f.router.dispatch(f.input), /acceptance is uncertain/);
+  await assert.rejects(f.router.dispatch({ ...f.input, routeId: 'routing-fixture-0002' }), /uncertain acceptance/);
+  assert.equal(mutations(f).length, 1);
+});
+test('the existing guidance dispatch rejects a settled project owner before sending', async t => {
+  const f = fixture(t);
+  f.store.set('workers:current', [{ ...f.store.get('workers:prior')[0], status: 'running' }]);
+  f.store.set('guidance:guidance-fixture-0001', { credential: 'credential', workId: 'current', text: 'Fix this too.' });
+  f.store.put('messages', { id: 'guidance-fixture-0001', role: 'user', text: 'Fix this too.', work_id: 'current', project_id: '__workspace__', created_at: '2026-10-18' });
+  const engine = new Engine(f.store, f.t3); engine.stopped = true;
+  await assert.rejects(engine.deliverGuidance('current'), /historical/);
+  assert.equal(mutations(f).length, 0);
+});
+
+test('guidance to an unfinished tracked child remains supported without relaunching its parent', async t => {
+  const f = fixture(t); unfinished(f);
+  f.store.set('workers:current', f.store.get('workers:prior').map((worker) => ({ ...worker, delegatedFrom: { threadId: 'parent', runId: 'parent-run' } })));
+  f.threads.get('owner').parentThreadId = 'parent';
+  f.store.set('guidance:guidance-child-00001', { credential: 'credential', workId: 'current', text: 'Keep this change scoped.' });
+  f.store.put('messages', { id: 'guidance-child-00001', role: 'user', text: 'Keep this change scoped.', work_id: 'current', project_id: '__workspace__', created_at: '2026-10-18' });
+  const engine = new Engine(f.store, f.t3); engine.stopped = true;
+  await engine.deliverGuidance('current');
+  assert.equal(mutations(f).length, 1); assert.equal(mutations(f)[0].args.mode, 'steer');
+});
+
+test('continuation chooses the exact latest tracked run and preserves the permission ceiling', async t => {
+  const f = fixture(t); unfinished(f);
+  f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], runId: 'older-run' }, ...f.store.get('workers:prior')]);
+  f.threads.get('owner').runtimeMode = 'full-access';
+  await assert.rejects(f.router.dispatch(continuation(f)), /expand.*permissions/);
+  assert.equal(mutations(f).length, 0);
+  f.threads.get('owner').runtimeMode = 'approval-required';
+  await f.router.dispatch(continuation(f));
+  assert.equal(mutations(f)[0].args.threadId, 'owner');
+});
+
+
+test('an active coordinator can route while a later follow-up is queued', async t => {
+  const f = fixture(t);
+  Object.assign(f.threads.get('coordinator'), { activeRunId: 'coordinator-run', latestRunId: 'queued-follow-up' });
+  await f.router.dispatch(f.input);
+  assert.equal(mutations(f).length, 1);
+  assert.equal(mutations(f)[0].name, 't3_thread_launch');
+});
+test('a different active coordinator rejects a stale caller even when latest matches', async t => {
+  const f = fixture(t);
+  Object.assign(f.threads.get('coordinator'), { activeRunId: 'other-active-run', latestRunId: 'coordinator-run' });
+  await assert.rejects(f.router.dispatch(f.input), /coordinator has moved/);
+  assert.equal(mutations(f).length, 0);
+});
+
+function manualContinuation(f) {
+  f.store.put('work', { ...f.work, request: 'I restarted the thread myself with Claude.' });
+  f.store.put('work', { ...f.prior, status: 'blocked' });
+  Object.assign(f.threads.get('owner'), { latestRunId: 'manual-run', activeRunId: 'manual-run', status: 'running', settled: false,
+    recentRuns: [{ runId: 'owner-run', status: 'failed' }, { runId: 'manual-run', status: 'running' }],
+    manualMessage: { itemId: 'user-retry-message', runId: 'manual-run', createdBy: 'user', creationSource: 'web', type: 'user_message' } });
+  f.store.set('workers:prior', [{ ...f.store.get('workers:prior')[0], status: 'failed' }]);
+  return { ...continuation(f), manualContinuation: { runId: 'manual-run', itemId: 'user-retry-message' } };
+}
+
+test('a verified user retry updates the exact unfinished assignment without dispatching again', async t => {
+  const f = fixture(t), input = manualContinuation(f);
+  const accepted = await f.router.dispatch(input);
+  assert.equal(accepted.runId, 'manual-run');
+  assert.equal(accepted.delivery, 'observed-user-continuation');
+  assert.equal(mutations(f).length, 0);
+  assert.equal(f.store.get('workers:prior')[0].runId, 'manual-run');
+  assert.equal(f.store.all('work', 'id=?', 'prior')[0].status, 'waiting_for_workers');
+  assert.deepEqual(await f.router.dispatch(input), accepted);
+  assert.equal(mutations(f).length, 0);
+});
+test('a model flag cannot grant manual retry authority or adopt an agent-created message', async t => {
+  const f = fixture(t), input = manualContinuation(f);
+  f.store.put('work', f.work);
+  await assert.rejects(f.router.dispatch(input), /recorded user restart/);
+  f.store.put('work', { ...f.work, request: 'I restarted the thread myself.' });
+  f.threads.get('owner').manualMessage.createdBy = 'agent';
+  await assert.rejects(f.router.dispatch(input), /could not be verified/);
+  assert.equal(mutations(f).length, 0);
+});
+test('manual retry tracking rejects unrelated runs and preserves user stops and settlement', async t => {
+  const f = fixture(t), input = manualContinuation(f);
+  await assert.rejects(f.router.dispatch({ ...input, manualContinuation: { ...input.manualContinuation, runId: 'unrelated-run' } }), /could not be verified/);
+  f.threads.get('owner').settled = true;
+  await assert.rejects(f.router.dispatch(input), /historical/);
+  f.threads.get('owner').settled = false;
+  f.store.set('stopped-run:owner-run', true);
+  await assert.rejects(f.router.dispatch(input), /could not be verified/);
+  assert.equal(mutations(f).length, 0);
+});
+test('a stop arriving during manual retry verification prevents tracking changes', async t => {
+  const f = fixture(t), input = manualContinuation(f), call = f.t3.call;
+  f.t3.call = async (name, args) => {
+    const result = await call(name, args);
+    if (name === 't3_thread_read' && args.threadId === 'coordinator') f.store.set('stop:prior', true);
+    return result;
+  };
+  await assert.rejects(f.router.dispatch(input), /changed or stopped/);
+  assert.equal(f.store.get('workers:prior')[0].runId, 'owner-run');
+  assert.equal(mutations(f).length, 0);
+});

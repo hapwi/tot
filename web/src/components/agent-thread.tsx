@@ -1,4 +1,4 @@
-import { versionedTitle } from '../../../src/task-target.js'
+import { versionedTitle } from '../../../src/task-target.ts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SurfaceHeader } from '@/components/workbench/surface-header'
 import { useSurfaceActive } from '@/components/workbench/surface-active'

@@ -68,7 +68,7 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 Open Tot from Finder. On first launch, enter your configured Tot host's HTTPS address from its Settings → Connections. Keep access to that host's authorized private network. The Linux service retains the same conversation, history, data, coordinator, and T3 authorization. You do not install Node, T3, or another Tot service on the Mac.
 
-Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts an exact HTTPS origin without credentials, a path, query, or fragment. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.json`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
+Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts an exact HTTPS origin without credentials, a path, query, or fragment. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.tson`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
 
 A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. The client never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
 

@@ -63,6 +63,12 @@ export function TotClientBridge() {
       });
       palette.textContent = `:root { ${declarations.join(' ')} }`;
     };
+    const preventNewConversation = (event: KeyboardEvent) => {
+      if (!event.isComposing && !event.altKey && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    };
+    window.addEventListener('keydown', preventNewConversation, true);
     const shortcut = (event: KeyboardEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey) || target?.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return;
@@ -74,7 +80,7 @@ export function TotClientBridge() {
     window.addEventListener('keydown', shortcut);
     window.addEventListener('message', receive);
     window.parent.postMessage({ type: 'tot-client-ready' }, location.origin);
-    return () => { window.removeEventListener('message', receive); window.removeEventListener('keydown', shortcut); palette.remove(); };
+    return () => { window.removeEventListener('keydown', preventNewConversation, true); window.removeEventListener('message', receive); window.removeEventListener('keydown', shortcut); palette.remove(); };
   }, [setAppearanceMode]);
   return null;
 }

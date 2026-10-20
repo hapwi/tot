@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the Tot browser focused on its persistent conversation, with project and new-conversation creation reserved for the separate T3 work environment.
+
 ## 0.4.0-alpha.7 - 2026-10-20
 
 Delivered through [PR #9](https://github.com/hapwi/tot/pull/9) at `51d1dbf5c9923f9cb6eab19000c788a0f94056cd`. Claude's unfinished task-detail/reference UI, held README work, native iPhone app and isolated development setup are excluded. Managed worktree cleanup remains a separate unfinished obligation. This source shipment publishes no tags or GitHub Release assets.

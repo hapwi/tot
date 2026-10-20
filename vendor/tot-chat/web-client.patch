@@ -1190,3 +1190,126 @@
      expect(close).toHaveBeenCalledOnce();
      expect(await original.text()).toBe("original bytes");
    });
+--- a/packages/client-runtime/src/rpc/client.ts
++++ b/packages/client-runtime/src/rpc/client.ts
+@@ -16,6 +16,9 @@
+ import * as Stream from "effect/Stream";
+ import * as SubscriptionRef from "effect/SubscriptionRef";
+ import { RpcClientError } from "effect/rpc";
++
++import { persistentConversationError } from "./totConversationPolicy.ts";
++declare const __TOT_PERSISTENT_CONVERSATION__: boolean;
+ 
+ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+@@ -190,6 +193,12 @@
+ export const requestGuarded = Effect.fn("EnvironmentRpc.request")(function* <
+   TTag extends EnvironmentUnaryRpcTag,
+ >(tag: TTag, input: EnvironmentRpcInput<TTag>) {
++  const conversationError = typeof __TOT_PERSISTENT_CONVERSATION__ !== "undefined" && __TOT_PERSISTENT_CONVERSATION__
++    ? persistentConversationError(tag, input) : null;
++  if (conversationError) return yield* Effect.fail(new EnvironmentAuthorizationError({
++    requiredScope: "orchestration:operate",
++    message: conversationError,
++  }));
+   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+   yield* Effect.annotateCurrentSpan({
+     "environment.id": supervisor.target.environmentId,
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -198,6 +198,7 @@
+       ],
+     },
+     define: {
++      __TOT_PERSISTENT_CONVERSATION__: JSON.stringify(process.env.VITE_TOT_CHAT === "1"),
+       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
+       // Pinned explicitly rather than left to Vite's automatic VITE_ exposure:
+       // under single-origin dev this must stay empty even when a `.env`
+--- a/apps/web/src/hooks/useHandleNewThread.ts
++++ b/apps/web/src/hooks/useHandleNewThread.ts
+@@ -76,6 +76,7 @@
+       replace?: boolean;
+     },
+   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
++    if (import.meta.env.VITE_TOT_CHAT === "1") return Promise.resolve(null);
+     const projects = readProjects();
+     // Read at call time: every provider status push replaces the config map, and
+     // subscribing would hand every sidebar row a new handler.
+--- a/apps/web/src/commandPaletteBus.ts
++++ b/apps/web/src/commandPaletteBus.ts
+@@ -14,6 +14,7 @@
+ }
+ 
+ export function openCommandPalette(detail?: CommandPaletteOpenDetail): void {
++  if (import.meta.env.VITE_TOT_CHAT === "1" && detail?.open) return;
+   window.dispatchEvent(
+     new CustomEvent(COMMAND_PALETTE_OPEN_EVENT, detail ? { detail } : undefined),
+   );
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -2111,7 +2111,10 @@
+     });
+   }
+ 
+-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems });
++  const visibleActions = import.meta.env.VITE_TOT_CHAT === "1"
++    ? actionItems.filter(item => !/^action:(?:new-thread|add-project|import-session|clone)/.test(item.value))
++    : actionItems;
++  const rootGroups = buildRootGroups({ actionItems: visibleActions, recentThreadItems });
+   const settingsSearchItems: CommandPaletteActionItem[] = searchSettings(
+     deferredQuery,
+     availableSettingsSearchItems,
+--- a/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadHeader.tsx
+@@ -107,12 +107,12 @@
+         {hasProjects ? (
+           <>
+             {projectScope}
+-            <SidebarHeaderIconButton label="Add project" onClick={onNewProject}>
++            {import.meta.env.VITE_TOT_CHAT !== "1" && <SidebarHeaderIconButton label="Add project" onClick={onNewProject}>
+               <FolderPlusIcon />
+-            </SidebarHeaderIconButton>
++            </SidebarHeaderIconButton>}
+           </>
+         ) : null}
+-        <SidebarHeaderIconButton
++        {import.meta.env.VITE_TOT_CHAT !== "1" && <SidebarHeaderIconButton
+           label="New thread"
+           tooltip={
+             showNewThreadInProjectHint ? (
+@@ -131,7 +131,7 @@
+           onClick={onNewThread}
+         >
+           <SquarePenIcon />
+-        </SidebarHeaderIconButton>
++        </SidebarHeaderIconButton>}
+       </div>
+     </div>
+   );
+--- a/apps/web/src/keybindings.ts
++++ b/apps/web/src/keybindings.ts
+@@ -163,6 +163,7 @@
+     if (!binding) continue;
+     if (!matchesWhenClause(binding.whenAst, context)) continue;
+     if (!matchesKeybindingShortcut(event, binding.shortcut, platform)) continue;
++    if (import.meta.env.VITE_TOT_CHAT === "1" && ["chat.new", "chat.newLocal", "chat.newWithoutProject"].includes(binding.command)) return null;
+     return binding.command;
+   }
+   return null;
+--- a/apps/web/src/routes/__root.tsx
++++ b/apps/web/src/routes/__root.tsx
+@@ -88,6 +88,14 @@
+ 
+ export const Route = createRootRoute({
+   beforeLoad: async ({ location }) => {
++    if (import.meta.env.VITE_TOT_CHAT === "1" && /^\/(?:code\/)?draft(?:\/|$)/.test(location.pathname)) {
++      const response = await fetch("/api/chat/browser-session", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-tot-request": "1" }, body: "{}" });
++      if (!response.ok) throw new Error("Open the persistent conversation from Tot.");
++      const current: unknown = await response.json();
++      if (typeof current !== "object" || current === null || !("url" in current)
++        || typeof current.url !== "string" || !current.url.startsWith("/code/")) throw new Error("Tot could not restore its conversation.");
++      throw redirect({ href: current.url, replace: true });
++    }
+     if (location.pathname === "/pair" && hasHostedPairingRequest(new URL(window.location.href))) {
+       return {
+         authGateState: {

@@ -33,7 +33,7 @@ export function MachineControls({ onDone }: { onDone?: () => void }) {
     } catch (error) { setError(error instanceof Error ? error.message : 'Pairing failed.') }
     finally { setBusy(false) }
   }
-  const command = `node scripts/pair-machine.mjs grant --origin ${location.origin} --label "My computer" --access control --out tot-connection.json`
+  const command = `node scripts/pair-machine.ts grant --origin ${location.origin} --label "My computer" --access control --out tot-connection.json`
   return <FieldGroup data-revision={revision}>
     {savedMachines().length > 0 && <Field>
       <FieldTitle>Connected machines</FieldTitle>
