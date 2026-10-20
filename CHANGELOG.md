@@ -10,6 +10,8 @@
 - Keep stashed-draft previews free of raw image context links.
 - Redesign the Tasks bar as a Tot-managed status view: title first, then status, project and provider icons on one quiet line, with a reason only where a task needs attention. It adds no task removal or dismissal.
 - Match the Agents trigger to its neighboring header controls and show the selected task reference as a compact removable chip; removing it detaches only the draft reference.
+- Stop adding colored emoji to Tot's generated task reports: they now lead with a plain **Done**, **Blocked** or similar line and leave the task name and live state to the inline task context. Older saved reports are shown with the same plain lead-in without changing their stored text, and the browser appearance menu marks its selection with a real icon.
+- Load an opened agent thread without waiting for the browser tab to be visible, and end a stalled read with a retryable message instead of an endless spinner.
 
 ## 0.4.0-alpha.8 - 2026-10-20
 

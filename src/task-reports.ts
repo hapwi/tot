@@ -58,14 +58,15 @@ function reportContext(
   };
 }
 
-// Visible wording only. Exact ids and provenance stay in report.context.
+// Visible wording only. The inline task context names the task and its live state, so the lead-in
+// carries just the kind of update. Exact ids and provenance stay in report.context.
 const LABELS = {
-  completed: "🟢 **Done**",
-  "local-review": "🟡 **Ready for your review**",
-  "needs-input": "🟠 **Needs your input**",
-  blocked: "🔴 **Blocked**",
-  failed: "🔴 **Failed**",
-  running: "🔵 **In progress**",
+  completed: "**Done**",
+  "local-review": "**Ready for your review**",
+  "needs-input": "**Needs your input**",
+  blocked: "**Blocked**",
+  failed: "**Failed**",
+  running: "**In progress**",
 };
 const PART_STATES: Record<string, string> = {
   planned: "planned",
@@ -86,9 +87,9 @@ function contextText(context: ReportContext, input: ReportInput) {
     title = withoutProject(plain(context.title), project);
   const label =
     input.kind === "review" && input.status !== "needs-input"
-      ? "🟡 **Review ready**"
+      ? "**Review ready**"
       : LABELS[input.status];
-  const lines = [[label, project, title].filter(Boolean).join(" · ")];
+  const lines = [label];
   const asked = brief(context.request);
   if (asked && !sameText(asked, title)) lines.push(`> You asked: “${asked}”`);
   lines.push("", input.summary.trim());

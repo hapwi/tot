@@ -10,6 +10,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   CameraIcon,
+  CheckIcon,
   ExternalLinkIcon,
   GlobeIcon,
   MoreHorizontalIcon,
@@ -485,8 +486,10 @@ function BrowserMenu({
             {...control("colorScheme")}
             onSelect={() => command({ type: "colorScheme", tabId: tab.id, value })}
           >
-            {value === (tab.colorScheme ?? "system") ? "✓ " : ""}
             {value[0].toUpperCase() + value.slice(1)}
+            {value === (tab.colorScheme ?? "system") && (
+              <CheckIcon aria-label="Selected" className="ml-auto" />
+            )}
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
