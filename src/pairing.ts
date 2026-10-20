@@ -1,0 +1,477 @@
+import type {
+  PairedDevice,
+  PairingGrant,
+  PairingInvitation,
+  PairingCommand,
+  PairingCommandResult,
+} from "./shared/pairing.ts";
+import { isRecord } from "./shared/json.ts";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createServer, createConnection } from "node:net";
+import { chmodSync, type PathOrFileDescriptor, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ServerResponse, IncomingMessage } from "node:http";
+
+import type { Store } from "./store.ts";
+
+export const PAIRING_SCOPES = [
+  "read",
+  "chat:write",
+  "settings:write",
+  "agents:operate",
+  "approvals:answer",
+  "t3:connect",
+  "work:manage",
+];
+const writes: Record<string, string> = {
+  "/api/push/subscribe": "settings:write",
+  "/api/push/unsubscribe": "settings:write",
+  "/api/chat/bootstrap": "work:manage",
+  "/api/chat/browser-session": "work:manage",
+  "/api/chat/input-client": "chat:write",
+  "/api/machines/invite": "settings:write",
+  "/api/machines/revoke": "settings:write",
+  "/api/chat/setup": "settings:write",
+  "/api/chat/catalog": "settings:write",
+  "/api/chat/selection": "settings:write",
+  "/api/chat/prepare": "work:manage",
+  "/api/chat/request-acknowledgement": "work:manage",
+  "/api/chat/activate": "work:manage",
+  "/api/chat/cancel": "work:manage",
+  "/api/chat/pause": "work:manage",
+  "/api/coordinator/configure": "settings:write",
+  "/api/coordinator/discover": "settings:write",
+  "/api/coordinator/selection": "settings:write",
+  "/api/coordinator/login": "t3:connect",
+  "/api/coordinator/worker-stream": "t3:connect",
+  "/api/coordinator/answer": "approvals:answer",
+  "/api/coordinator/reconcile": "work:manage",
+  "/api/coordinator/handoff/prepare": "work:manage",
+  "/api/coordinator/handoff/ack": "work:manage",
+  "/api/coordinator/handoff/activate": "work:manage",
+  "/api/coordinator/handoff/cancel": "work:manage",
+  "/api/coordinator/handoff/rollback": "work:manage",
+  "/api/coordinator/handoff/resume": "work:manage",
+  "/api/workbench/client": "chat:write",
+  "/api/workbench/action/check": "chat:write",
+  "/api/workbench/action/ack": "chat:write",
+  "/api/message": "chat:write",
+  "/api/steer": "chat:write",
+  "/api/photos": "chat:write",
+  "/api/photo/discard": "chat:write",
+  "/api/preferences": "settings:write",
+  "/api/selection": "settings:write",
+  "/api/hapstack/check": "settings:write",
+  "/api/interrupt": "agents:operate",
+  "/api/agent/stop": "agents:operate",
+  "/api/agent/resume": "agents:operate",
+  "/api/pending-input/answer": "approvals:answer",
+  "/api/connect": "t3:connect",
+  "/api/discover": "t3:connect",
+  "/api/reconcile": "work:manage",
+  "/api/work/reference": "work:manage",
+  "/api/releases/receipt": "work:manage",
+};
+const reads = new Set([
+  "/api/machines",
+  "/api/chat/status",
+  "/api/coordinator/status",
+  "/api/workbench/action",
+  "/api/workbench/actions",
+  "/api/workbench/thread",
+  "/api/workbench/changelogs",
+  "/api/workbench/targets",
+  "/api/coordinator/activity",
+  "/api/memory/export",
+  "/api/workbench/capabilities",
+  "/api/workbench/files",
+  "/api/workbench/file",
+  "/api/workbench/content",
+  "/api/workbench/changes",
+  "/api/state",
+  "/api/events",
+  "/api/pending-input",
+  "/api/routines",
+  "/api/media",
+  "/api/artifact",
+  "/api/photo",
+  "/api/project-icon",
+  "/api/agents",
+  "/api/agent",
+  "/api/memory",
+]);
+const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
+  createHash("sha256").update(value).digest("hex");
+const secret = () => randomBytes(32).toString("base64url");
+function reject(status: number, message: string | undefined): never {
+  throw Object.assign(new Error(message), { status });
+}
+const json = (res: ServerResponse<IncomingMessage>, status: number, data: unknown) => {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(data));
+};
+
+export function pairingOrigin(value: string | URL) {
+  const url = new URL(value);
+  if (
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    !(
+      url.protocol === "https:" ||
+      (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+    )
+  )
+    throw new Error("Use an HTTPS origin or loopback HTTP origin without a path.");
+  return url.origin;
+}
+
+export class Pairing {
+  store: Store;
+  endpoint: string;
+  localOrigins: ReadonlySet<string>;
+  onRevoke: (deviceId: string) => void;
+  now: () => number;
+  instanceId: string;
+  pending = new Map<string, PairingGrant>();
+  streams = new Map<string, Set<ServerResponse<IncomingMessage>>>();
+  controlServer?: ReturnType<typeof createServer>;
+
+  constructor(
+    store: Store,
+    {
+      endpoint,
+      localOrigins,
+      onRevoke = () => {},
+      now = Date.now,
+    }: {
+      endpoint: string;
+      localOrigins: ReadonlySet<string>;
+      now?: () => number;
+      onRevoke?: (deviceId: string) => void;
+    },
+  ) {
+    this.store = store;
+    this.endpoint = pairingOrigin(endpoint);
+    this.localOrigins = localOrigins;
+    this.onRevoke = onRevoke;
+    this.now = now;
+    this.instanceId = store.get("pairing:instanceId") ?? randomUUID();
+    store.set("pairing:instanceId", this.instanceId);
+    this.pending = new Map();
+    this.streams = new Map();
+  }
+  devices() {
+    return this.store.get("pairing:devices", []);
+  }
+  active(device: PairedDevice | null | undefined): device is PairedDevice {
+    return (
+      !!device &&
+      !device.revokedAt &&
+      device.expiresAt > this.now() &&
+      device.instanceId === this.instanceId &&
+      device.endpoint === this.endpoint
+    );
+  }
+  approve({
+    origin,
+    label = "My machine",
+    access = "read",
+  }: {
+    origin: unknown;
+    label?: unknown;
+    access?: unknown;
+  }): PairingInvitation {
+    if (typeof origin !== "string") throw new Error("Choose an exact pairing origin.");
+    const approvedOrigin = pairingOrigin(origin);
+    if (
+      typeof access !== "string" ||
+      !["read", "control"].includes(access) ||
+      typeof label !== "string" ||
+      !label.trim() ||
+      label.length > 64
+    )
+      throw new Error("Choose read or control access and a machine name up to 64 characters.");
+    for (const [key, grant] of this.pending)
+      if (grant.expiresAt <= this.now()) this.pending.delete(key);
+    if (this.pending.size >= 20)
+      throw new Error("Too many pending invitations. Wait for their expiry.");
+    const code = secret();
+    const expiresAt = this.now() + 300000;
+    this.pending.set(digest(code), {
+      origin: approvedOrigin,
+      label: label.trim(),
+      scopes: access === "read" ? ["read"] : PAIRING_SCOPES,
+      expiresAt,
+    });
+    return {
+      protocol: "tot-pairing-v1",
+      endpoint: this.endpoint,
+      instanceId: this.instanceId,
+      origin: approvedOrigin,
+      label: label.trim(),
+      code,
+      expiresAt,
+    };
+  }
+  revoke(deviceId: unknown) {
+    const devices = this.devices();
+    const device = devices.find((device) => device.deviceId === deviceId);
+    if (!device) throw new Error("Unknown device.");
+    device.revokedAt = this.now();
+    this.store.set("pairing:devices", devices);
+    for (const response of this.streams.get(device.deviceId) ?? []) response.end();
+    this.streams.delete(device.deviceId);
+    this.onRevoke(device.deviceId);
+    return { ok: true };
+  }
+  list() {
+    return {
+      instanceId: this.instanceId,
+      devices: this.devices().map(({ tokenHash: _tokenHash, ...device }) => device),
+    };
+  }
+  async exchange(req: IncomingMessage, res: ServerResponse<IncomingMessage>) {
+    if (req.headers["content-type"] !== "application/json") reject(415, "JSON required.");
+    let raw = "";
+    for await (const part of req) {
+      raw += part;
+      if (raw.length > 8192) reject(413, "Invitation too large.");
+    }
+    let input: unknown;
+    try {
+      input = JSON.parse(raw);
+    } catch {
+      reject(400, "Invalid invitation.");
+    }
+    if (
+      !isRecord(input) ||
+      typeof input.code !== "string" ||
+      !/^[\w-]{43}$/.test(input.code) ||
+      typeof input.deviceLabel !== "string" ||
+      !input.deviceLabel.trim() ||
+      input.deviceLabel.length > 64
+    )
+      reject(400, "Invalid invitation or device name.");
+    const key = digest(input.code);
+    const grant = this.pending.get(key);
+    if (!grant || grant.expiresAt <= this.now() || grant.origin !== req.headers.origin)
+      reject(401, "Invitation expired or already used.");
+    const accessToken = secret();
+    const device = {
+      deviceId: randomUUID(),
+      instanceId: this.instanceId,
+      endpoint: this.endpoint,
+      origin: grant.origin,
+      label: grant.label,
+      deviceLabel: input.deviceLabel.trim(),
+      scopes: grant.scopes,
+      createdAt: this.now(),
+      expiresAt: this.now() + 30 * 86400000,
+      revokedAt: null,
+      tokenHash: digest(accessToken),
+    };
+    this.store.set("pairing:devices", [...this.devices(), device]);
+    this.pending.delete(key);
+    const { tokenHash: _tokenHash, ...record } = device;
+    json(res, 201, { ...record, accessToken });
+  }
+  async guard(
+    req: IncomingMessage,
+    res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+    url: URL,
+  ) {
+    const origin = req.headers.origin;
+    const pairedRequest = Boolean(
+      req.headers.authorization ||
+      req.headers["x-tot-instance"] ||
+      url.pathname.startsWith("/pairing/"),
+    );
+    if (
+      !pairedRequest &&
+      req.method !== "OPTIONS" &&
+      (!origin || this.localOrigins.has(origin)) &&
+      req.headers["sec-fetch-site"] !== "cross-site"
+    )
+      return { device: null };
+    const approvedOrigin =
+      [...this.pending.values()].some(
+        (grant) => grant.expiresAt > this.now() && grant.origin === origin,
+      ) || this.devices().some((device) => device.origin === origin);
+    if (!origin || !approvedOrigin) reject(403, "This website has no local pairing approval.");
+    res.setHeader("access-control-allow-origin", origin);
+    res.setHeader("vary", "Origin");
+    res.setHeader("access-control-expose-headers", "X-Tot-Instance");
+    res.setHeader("x-tot-instance", this.instanceId);
+    if (req.method === "OPTIONS") {
+      const requestedHeaders = req.headers["access-control-request-headers"];
+      const requestedMethod = req.headers["access-control-request-method"];
+      if (
+        (requestedHeaders != null && typeof requestedHeaders !== "string") ||
+        typeof requestedMethod !== "string"
+      )
+        reject(403, "Preflight rejected.");
+      const headers = (requestedHeaders ?? "")
+        .toLowerCase()
+        .split(",")
+        .map((value: string) => value.trim())
+        .filter(Boolean);
+      if (
+        !["GET", "POST"].includes(requestedMethod) ||
+        headers.some(
+          (header: string) =>
+            ![
+              "authorization",
+              "content-type",
+              "x-tot-instance",
+              "x-tot-request",
+              "x-tot-file-name",
+              "x-tot-client",
+            ].includes(header),
+        )
+      )
+        reject(403, "Preflight rejected.");
+      res.writeHead(204, {
+        "access-control-allow-methods": "GET, POST",
+        "access-control-allow-headers":
+          "Authorization, Content-Type, X-Tot-Instance, X-Tot-Request, X-Tot-File-Name, X-Tot-Client",
+      });
+      res.end();
+      return null;
+    }
+    if (req.headers["x-tot-instance"] !== this.instanceId) reject(401, "Wrong Tot instance.");
+    if ([...url.searchParams.keys()].some((key) => /token|credential|code|secret/i.test(key)))
+      reject(400, "Credentials must not appear in URLs.");
+    if (
+      url.pathname === "/pairing/exchange" &&
+      req.method === "POST" &&
+      !req.headers.authorization
+    ) {
+      await this.exchange(req, res);
+      return null;
+    }
+    const token = req.headers.authorization?.match(/^Bearer ([\w-]{43})$/)?.[1];
+    const device = token
+      ? this.devices().find((device: { tokenHash: string }) => device.tokenHash === digest(token))
+      : null;
+    if (!this.active(device) || device.origin !== origin)
+      reject(401, "Machine access expired or was revoked. Pair again on the host.");
+    if (url.pathname === "/pairing/revoke" && req.method === "POST") {
+      json(res, 200, this.revoke(device.deviceId));
+      return null;
+    }
+    const scope =
+      req.method === "GET" && (reads.has(url.pathname) || url.pathname === "/api/push")
+        ? "read"
+        : writes[url.pathname];
+    if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
+      reject(403, "This device has not been approved for this action.");
+    return { device };
+  }
+  stream(
+    device: PairedDevice | null | undefined,
+    response: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+  ) {
+    if (!device) return;
+    const streams = this.streams.get(device.deviceId) ?? new Set();
+    streams.add(response);
+    this.streams.set(device.deviceId, streams);
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const expire = () => {
+      const remaining = device.expiresAt - this.now();
+      if (remaining <= 0) {
+        response.end();
+        return;
+      }
+      expiry = setTimeout(expire, Math.min(remaining, 2147483647));
+      expiry.unref();
+    };
+    expire();
+    response.once("close", () => {
+      clearTimeout(expiry);
+      streams.delete(response);
+      if (!streams.size) this.streams.delete(device.deviceId);
+    });
+  }
+  async control(directory: string) {
+    this.controlServer = createServer((socket) => {
+      socket.setTimeout(5000, () => socket.destroy());
+      let input = "";
+      let done = false;
+      socket.on("error", () => {});
+      socket.on("data", (chunk) => {
+        if (done) return;
+        input += chunk;
+        if (input.length > 8192) {
+          socket.destroy();
+          return;
+        }
+        if (!input.includes("\n")) return;
+        done = true;
+        try {
+          const command: unknown = JSON.parse(input);
+          if (!isRecord(command)) throw new Error("Invalid pairing command.");
+          const result =
+            command.command === "grant"
+              ? this.approve({
+                  origin: command.origin,
+                  label: command.label,
+                  access: command.access,
+                })
+              : command.command === "list"
+                ? this.list()
+                : command.command === "revoke"
+                  ? this.revoke(command.deviceId)
+                  : null;
+          if (!result) throw new Error();
+          socket.end(`${JSON.stringify(result)}\n`);
+        } catch {
+          socket.end(
+            '{"error":"Local pairing command failed. Check origin, access, and device ID."}\n',
+          );
+        }
+      });
+    });
+    const path = join(directory, "pairing.sock");
+    await new Promise<void>((resolve, reject) => {
+      this.controlServer!.once("error", reject);
+      this.controlServer!.listen(path, resolve);
+    });
+    chmodSync(path, 0o600);
+  }
+  close() {
+    this.controlServer?.close();
+    for (const streams of this.streams.values()) for (const response of streams) response.end();
+  }
+}
+
+export function pairingCommand<C extends PairingCommand>(
+  directory: string,
+  command: C,
+): Promise<PairingCommandResult<C>> {
+  return new Promise<PairingCommandResult<C>>((resolve, reject) => {
+    const socket = createConnection(join(directory, "pairing.sock"));
+    let input = "";
+    socket.setTimeout(5000, () => socket.destroy(new Error("Local pairing control timed out.")));
+    socket.on("connect", () => socket.write(`${JSON.stringify(command)}\n`));
+    socket.on("error", reject);
+    socket.on("data", (chunk) => {
+      input += chunk;
+    });
+    socket.on("end", () => {
+      try {
+        const result: unknown = JSON.parse(input);
+        if (!isRecord(result)) throw new Error("Invalid pairing result.");
+        if (typeof result.error === "string") reject(new Error(result.error));
+        else resolve(result as PairingCommandResult<C>);
+      } catch {
+        reject(new Error("Local pairing control returned an invalid response."));
+      }
+    });
+  });
+}
+export function saveInvitation(file: PathOrFileDescriptor, invitation: unknown) {
+  writeFileSync(file, JSON.stringify(invitation), { flag: "wx", mode: 0o600 });
+}

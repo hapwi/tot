@@ -14,9 +14,9 @@ export const languages = {
   tsx: () => import("shiki/langs/tsx.mjs"),
   typescript: () => import("shiki/langs/typescript.mjs"),
   yaml: () => import("shiki/langs/yaml.mjs"),
-}
+};
 
-export type LanguageName = keyof typeof languages
+export type LanguageName = keyof typeof languages;
 
 export const aliases: Record<string, LanguageName> = {
   js: "javascript",
@@ -28,14 +28,14 @@ export const aliases: Record<string, LanguageName> = {
   ts: "typescript",
   yml: "yaml",
   zsh: "bash",
-}
+};
 
 /** The listed language for a name or alias, "ansi", or null when it is not listed. */
 export function resolveLanguage(language: string): LanguageName | "ansi" | null {
-  const name = language.toLowerCase()
-  if (name === "ansi") return name
-  if (name in languages) return name as LanguageName
-  return aliases[name] ?? null
+  const name = language.toLowerCase();
+  if (name === "ansi") return name;
+  if (name in languages) return name as LanguageName;
+  return aliases[name] ?? null;
 }
 
 /** The light and dark themes, with a quieter comment color in dark mode. */
@@ -43,9 +43,12 @@ export const highlightThemes = () => [
   import("shiki/themes/github-light.mjs"),
   import("shiki/themes/github-dark.mjs").then(({ default: theme }) => ({
     ...theme,
-    tokenColors: [...(theme.tokenColors ?? []), {
-      scope: ["comment", "punctuation.definition.comment", "string.comment"],
-      settings: { foreground: "#9A9CA5" },
-    }],
+    tokenColors: [
+      ...(theme.tokenColors ?? []),
+      {
+        scope: ["comment", "punctuation.definition.comment", "string.comment"],
+        settings: { foreground: "#9A9CA5" },
+      },
+    ],
   })),
-]
+];

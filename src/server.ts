@@ -1,0 +1,1383 @@
+import {
+  strings,
+  toolInput,
+  bindingInput,
+  routeInput,
+  selectionInput,
+  answerInput,
+  messageInput,
+  objectInput,
+  optionalBoolean,
+} from "./http-input.ts";
+import { errorMessage, isRecord, objectJson } from "./shared/json.ts";
+import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
+import type { ThreadFrame } from "./shared/live-thread.ts";
+import { runtimeSource } from "./runtime-source.ts";
+import { ProviderCoordinator } from "./provider/coordinator.ts";
+import { WorkerStream } from "./provider/worker-stream.ts";
+import { OrderedFollowThrough } from "./ordered-work.ts";
+import { ProviderHandoff } from "./provider/handoff.ts";
+import { T3ChatCoordinator } from "./chat/coordinator.ts";
+import { Coordinators } from "./chat/coordinators.ts";
+import { TotChatRuntime } from "./chat/runtime.ts";
+import { TotChatHandoff } from "./chat/handoff.ts";
+import { validBotName, botName } from "./bot-name.ts";
+import { PushNotifications } from "./push.ts";
+import { Connections } from "./connections.ts";
+import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
+import { sourceIdentity } from "./source-identity.ts";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { readFileSync, existsSync } from "node:fs";
+import { join, extname, resolve, sep } from "node:path";
+import { homedir, hostname } from "node:os";
+import { fileURLToPath } from "node:url";
+import {
+  workbenchCapabilities,
+  changedProjects,
+  projectFiles,
+  projectFile,
+  projectContent,
+  projectChanges,
+  projectTargets,
+  projectServers,
+  projectChangelogs,
+} from "./workbench.ts";
+import { readResultPreview } from "./chat/result-previews.ts";
+import { StateProjector, StateFeed, pageLimit, nativeStateView } from "./state-feed.ts";
+import { sendResponse } from "./http-response.ts";
+import { PreviewRequests } from "./preview-requests.ts";
+import { WorkArea } from "./work-area.ts";
+import { coordinatorSource } from "./coordinator-source.ts";
+import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
+import { Store } from "./store.ts";
+import { Pairing } from "./pairing.ts";
+import { registerWorkerReference } from "./work-references.ts";
+import { ProjectRouter, projectOwner } from "./project-routing.ts";
+import { recordRelease } from "./releases.ts";
+import { ShipmentSettlement } from "./shipment-settlement.ts";
+import { ShipmentCleanup } from "./shipment-cleanup.ts";
+import { TaskLifecycle } from "./task-lifecycle.ts";
+import { recordReleaseCoverage } from "./release-coverage.ts";
+import { localExecutables } from "./t3.ts";
+import { Engine, terminal } from "./engine.ts";
+import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
+import { agents } from "./agents.ts";
+import { PendingInputConnections } from "./pending-input.ts";
+import { routines } from "./routines.ts";
+import { readThreadWindow } from "./thread-window.ts";
+import { projectIcon } from "./project-icons.ts";
+import { readMemory, exportPersonalMemory } from "./memory.ts";
+import { syncPullRequests } from "./pull-requests.ts";
+import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
+import { nativeAssetPath } from "./native-assets.ts";
+import { stopAgent, resumeAgent } from "./job-control.ts";
+import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
+import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
+import {
+  readMedia,
+  rememberMedia,
+  artifactDocument,
+  readPublishedArtifacts,
+  persistArtifactMessages,
+} from "./artifacts.ts";
+
+process.umask(0o077);
+const port = Number(process.env.TOT_PORT ?? 4317);
+const origin = `http://127.0.0.1:${port}`;
+const publicOrigin = process.env.TOT_PUBLIC_ORIGIN ?? origin;
+const allowedOrigins = new Set([
+  origin,
+  `http://localhost:${port}`,
+  publicOrigin,
+  ...(process.env.TOT_ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),
+]);
+const allowedHosts = new Set([...allowedOrigins].map((value) => new URL(value).host));
+const dataDir =
+  process.env.TOT_DATA_DIR ??
+  join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "tot");
+const store = new Store(dataDir);
+const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
+await pairing.control(dataDir);
+const connections = new Connections(store);
+const t3 = connections.worker;
+const projectRouter = new ProjectRouter(store, t3);
+const workArea = new WorkArea(store, t3, origin);
+const previewRequests = new PreviewRequests(workArea);
+const coordinatorSourceForAction = (record: CoordinatorBinding) =>
+  coordinatorSource(store, t3, record).verify();
+const clients = new Set<ServerResponse>();
+const nativeClients = new Set<ServerResponse>();
+let stateFeed: StateFeed;
+const notify = (topics?: string[]) => {
+  if (topics) stateFeed?.invalidate(topics);
+  else if (!stateFeed?.dirty.size)
+    stateFeed?.invalidate(["messages", "work", "pendingInputs", "agents", "hapstack"]);
+};
+const hapstackUpdates = new HapstackUpdates(store, dataDir, notify);
+const engine = new Engine(store, t3, notify, {
+  memoryOrigin: origin,
+  hapstackManager: hapstackUpdates,
+  workArea,
+});
+const pendingInputs = new PendingInputConnections(store, connections, notify);
+const push = new PushNotifications(store, t3, pendingInputs, pairing);
+const shipmentSettlement = new ShipmentSettlement(store, t3, notify);
+const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
+const taskLifecycle = new TaskLifecycle(store, t3);
+const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
+const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
+const provider = new Coordinators(store, nativeProvider, chatProvider);
+connections.provider = provider;
+engine.provider = provider;
+provider.engine = engine;
+provider.router = projectRouter;
+const workerStream = new WorkerStream(store, t3, provider, notify);
+shipmentSettlement.readControls = (threadId) => workerStream.threadControls(threadId);
+taskLifecycle.readControls = (threadId) => workerStream.threadControls(threadId);
+taskLifecycle.start();
+shipmentSettlement.start();
+workerStream.followthrough = new OrderedFollowThrough(store, t3, provider);
+workerStream.pendingInputs = pendingInputs;
+nativeProvider.pendingInputs = pendingInputs;
+chatProvider.pendingInputs = pendingInputs;
+nativeProvider.shipmentSettlement = shipmentSettlement;
+chatProvider.shipmentSettlement = shipmentSettlement;
+nativeProvider.shipmentCleanup = shipmentCleanup;
+chatProvider.shipmentCleanup = shipmentCleanup;
+nativeProvider.taskLifecycle = taskLifecycle;
+chatProvider.taskLifecycle = taskLifecycle;
+const providerHandoff = new ProviderHandoff(
+  store,
+  connections,
+  nativeProvider,
+  workerStream,
+  notify,
+);
+const chatRuntime = new TotChatRuntime(
+  store,
+  dataDir,
+  fileURLToPath(new URL("../", import.meta.url)),
+);
+const chatHandoff = new TotChatHandoff(
+  store,
+  connections,
+  nativeProvider,
+  chatProvider,
+  chatRuntime,
+  notify,
+);
+nativeProvider.chatHandoff = chatHandoff;
+provider.stream = workerStream;
+nativeProvider.autonomy = workerStream.autonomy;
+chatProvider.autonomy = workerStream.autonomy;
+taskLifecycle.autonomy = workerStream.autonomy;
+// Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
+const servicePackage = objectJson(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+);
+if (typeof servicePackage.version !== "string")
+  throw new Error("The installed Tot package has no version.");
+const serviceVersion = servicePackage.version;
+const serviceIdentity = sourceIdentity();
+const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
+const nativeWebDir = fileURLToPath(new URL("../out/tot-native-web/", import.meta.url));
+const nativePackagesDir = fileURLToPath(new URL("../out/tot-web-package/", import.meta.url));
+const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
+const appleIconPaths = new Set([
+  "/apple-touch-icon.png",
+  "/apple-touch-icon-precomposed.png",
+  "/tot-icon.png",
+  "/code/apple-touch-icon.png",
+  "/code/apple-touch-icon-precomposed.png",
+  "/code/tot-icon.png",
+]);
+const pwaMetadataPaths = new Set([
+  "/",
+  "/code",
+  "/code/",
+  "/manifest.webmanifest",
+  "/manifest-light.webmanifest",
+  "/code/manifest.webmanifest",
+]);
+let agentsCache: Awaited<ReturnType<typeof agents>> | null = null;
+let agentsRequest: ReturnType<typeof agents> | null = null;
+let routinesCache: Awaited<ReturnType<typeof routines>> | null = null;
+let routinesRequest: ReturnType<typeof routines> | null = null;
+
+for (const work of store.all("work"))
+  persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`) ?? undefined);
+const projector = new StateProjector({
+  store,
+  t3,
+  engine,
+  pendingInputs,
+  pairing,
+  hapstack: hapstackUpdates,
+  serviceVersion,
+  serviceIdentity,
+  dataDir,
+  provider,
+  workerStream,
+  local: localExecutables,
+  t3PublicEndpoint: process.env.TOT_T3_PUBLIC_ENDPOINT ?? null,
+  agents: () =>
+    agentsCache ?? {
+      agents: [],
+      paused: [],
+      errors: [],
+      checkedAt: "",
+      projectActivity: { environmentId: null, latestByProject: {} },
+    },
+});
+stateFeed = new StateFeed(projector, (frame) => {
+  for (const response of clients)
+    response.write(`event: change\ndata: ${JSON.stringify(frame)}\n\n`);
+});
+const state = (limit?: number) => stateFeed.snapshot(limit);
+async function refreshAgents() {
+  agentsRequest ??= agents(t3, store, pendingInputs.view())
+    .then((data) => {
+      agentsCache = data;
+      notify(["agents"]);
+      return data;
+    })
+    .finally(() => {
+      agentsRequest = null;
+    });
+  return agentsRequest;
+}
+function json(
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+  status: number,
+  value: unknown,
+) {
+  return sendResponse(res.req, res, status, JSON.stringify(value), "application/json");
+}
+function cacheClientAsset(
+  res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+  path: string,
+) {
+  if (/[\\/](?:assets|static)[\\/][^\\/]+-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(path))
+    res.setHeader("cache-control", "private, max-age=31536000, immutable");
+}
+async function body(req: IncomingMessage) {
+  if (req.headers["content-type"] !== "application/json") throw new Error("Expected JSON.");
+  let raw = "";
+  for await (const part of req) {
+    raw += part;
+    if (raw.length > 100000) throw new Error("Request too large.");
+  }
+  const value: unknown = JSON.parse(raw || "{}");
+  if (!isRecord(value)) throw new Error("Expected a JSON object.");
+  return value;
+}
+const server = createServer(async (req, res) => {
+  res.setHeader("cache-control", "no-store");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("referrer-policy", "no-referrer");
+  res.setHeader(
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  );
+  if (!req.headers.host || !allowedHosts.has(req.headers.host))
+    return json(res, 403, { error: "Unrecognized Tot host." });
+  const requestOrigin = [...allowedOrigins].find(
+    (value) => new URL(value).host === req.headers.host,
+  );
+  if (
+    publicOrigin.startsWith("https:") &&
+    requestOrigin?.startsWith("http:") &&
+    ![origin, `http://localhost:${port}`].includes(requestOrigin)
+  ) {
+    res.writeHead(307, { location: `${publicOrigin}${req.url}` });
+    res.end();
+    return;
+  }
+  const url = new URL(req.url ?? "/", origin);
+  const nativeView =
+    url.searchParams.get("native") === "1" &&
+    chatProvider.active() &&
+    store.get("chat-native-client-ready");
+  try {
+    if (isNativeRequest(url.pathname)) {
+      nativeWeb.http(req, res);
+      return;
+    }
+    if (url.pathname === "/provider/mcp") {
+      if (req.method !== "POST")
+        return json(res, 405, { error: "Use the scoped provider tool transport." });
+      return await nativeProvider.handleMcp(req, res, await body(req));
+    }
+    if (url.pathname === "/chat/mcp") {
+      if (req.method !== "POST")
+        return json(res, 405, { error: "Use the scoped Tot Chat tool transport." });
+      return await chatProvider.handleMcp(req, res, await body(req));
+    }
+    const access =
+      url.pathname.startsWith("/api/") || url.pathname.startsWith("/pairing/")
+        ? await pairing.guard(req, res, url)
+        : { device: null };
+    if (!access) return;
+    const hostControls =
+      !access.device &&
+      [new URL(origin).host, `localhost:${port}`].includes(req.headers.host ?? "") &&
+      (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    if (req.method === "GET" && url.pathname === "/api/push") {
+      const clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
+      return json(
+        res,
+        200,
+        push.status(push.owner(req, res, access, requestOrigin ?? origin), clientOrigin),
+      );
+    }
+    if (req.method === "GET" && url.pathname === "/api/machines")
+      return json(res, 200, {
+        ...pairing.list(),
+        host: {
+          name: hostname(),
+          platform: process.platform,
+          endpoint: publicOrigin,
+          execution: "host",
+          canManageDevices: hostControls,
+        },
+        chatEnvironmentId: store.get("chat-t3-runtime")?.environmentId ?? null,
+        workerEnvironmentId: t3.connection()?.environmentId ?? null,
+      });
+    if (req.method === "POST") {
+      if (
+        (!access.device && !allowedOrigins.has(req.headers.origin ?? "")) ||
+        req.headers["x-tot-request"] !== "1"
+      )
+        return json(res, 403, {
+          error: "Open Tot at its configured address to perform this action.",
+        });
+      if (url.pathname === "/api/photos") {
+        const buffers = [];
+        let size = 0;
+        const limit = req.headers["content-type"]?.startsWith("image/")
+          ? MAX_PHOTO_BYTES
+          : 50 * 1024 * 1024;
+        for await (const part of req) {
+          size += part.length;
+          if (size > limit)
+            throw new Error(
+              "This attachment exceeds T3’s limit (10 MiB per prepared image, 50 MiB per file). Your draft is kept.",
+            );
+          buffers.push(part);
+        }
+        return json(
+          res,
+          201,
+          await uploadPhoto(
+            connections.current(),
+            store,
+            dataDir,
+            req.headers["content-type"],
+            decodeURIComponent(String(req.headers["x-tot-file-name"] ?? "photo")),
+            Buffer.concat(buffers),
+            provider.active() ? provider.session()?.id : null,
+          ),
+        );
+      }
+      const input = await body(req);
+      if (["/api/push/subscribe", "/api/push/unsubscribe"].includes(url.pathname)) {
+        const owner = push.owner(req, res, access, requestOrigin ?? origin),
+          clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
+        return json(
+          res,
+          200,
+          url.pathname.endsWith("/unsubscribe")
+            ? push.unsubscribe(owner, clientOrigin, { endpoint: input.endpoint })
+            : push.subscribe(owner, clientOrigin, access, { subscription: input.subscription }),
+        );
+      }
+      if (url.pathname === "/api/chat/bootstrap") {
+        if (
+          !chatProvider.active() ||
+          !chatProvider.session() ||
+          !store.get("chat-native-client-ready")
+        )
+          return json(res, 200, { native: false });
+        const browser = await nativeWeb.bootstrap(req, res, access),
+          session = chatProvider.session();
+        if (
+          browser.environmentId !== session?.environmentId ||
+          browser.threadId !== session?.threadId
+        )
+          throw new Error("Tot’s conversation changed while opening. Reload to reconnect.");
+        let client = null,
+          workAreaError = null;
+        try {
+          client = workArea.register(
+            { visible: input.visible === true, nativePreview: input.nativePreview === true },
+            access,
+          );
+        } catch (error) {
+          workAreaError = errorMessage(error);
+        }
+        return json(res, 200, {
+          native: true,
+          ...browser,
+          shell: stateFeed.projector.nativeBootstrap(session),
+          client,
+          workAreaError,
+        });
+      }
+      if (url.pathname === "/api/chat/browser-session")
+        return json(res, 200, await nativeWeb.bootstrap(req, res, access));
+      if (url.pathname === "/api/chat/input-client")
+        return json(res, 200, nativeWeb.associateInput(req, input, access, workArea));
+      if (url.pathname === "/api/machines/invite" || url.pathname === "/api/machines/revoke") {
+        if (!hostControls)
+          return json(res, 403, {
+            error:
+              "Approve or revoke other devices from Tot on the Linux host at its loopback address.",
+          });
+        return json(
+          res,
+          200,
+          url.pathname.endsWith("/invite")
+            ? pairing.approve({ ...input, origin: input.origin })
+            : pairing.revoke(input.deviceId),
+        );
+      }
+      if (url.pathname === "/api/pending-input/answer")
+        return json(
+          res,
+          200,
+          await pendingInputs.respond({
+            ...strings(input, ["key", "schemaHash"]),
+            answers: input.answers,
+          }),
+        );
+      if (url.pathname === "/api/photo/discard") {
+        await discardPhoto(
+          t3,
+          store,
+          strings(input, ["id"]).id,
+          provider.active() ? provider.session()?.id : null,
+        );
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/connect")
+        return json(
+          res,
+          200,
+          await t3.beginAuth(
+            strings(input, ["endpoint"]).endpoint,
+            `${access.device ? publicOrigin : req.headers.origin}/auth/callback`,
+          ),
+        );
+      if (url.pathname === "/api/discover") {
+        await t3.discover();
+        if (connections.current() !== t3) await connections.current().discover();
+        const data = connections.discovery();
+        store.set("connectionError", null);
+        engine.recover();
+        notify();
+        return json(res, 200, data);
+      }
+      if (url.pathname === "/api/hapstack/check") {
+        void hapstackUpdates.check();
+        return json(res, 202, hapstackUpdates.view());
+      }
+      if (url.pathname === "/api/preferences") {
+        const p = {
+          nickname: botName(store),
+          ...store.get("preferences", {
+            hapstack: true,
+            appearance: "orbit",
+            color: "blue",
+            nickname: "Tot",
+            motion: true,
+          }),
+          ...input,
+        };
+        if (
+          typeof p.hapstack !== "boolean" ||
+          typeof p.motion !== "boolean" ||
+          typeof p.appearance !== "string" ||
+          !["orbit", "pebble", "bloom"].includes(p.appearance) ||
+          typeof p.color !== "string" ||
+          !["blue", "violet", "green", "rose"].includes(p.color) ||
+          !validBotName(p.nickname)
+        )
+          throw new Error("Choose a Tot appearance and a name of up to 32 characters.");
+        const theme = p.theme ?? store.get("preferences")?.theme ?? "system";
+        if (!["system", "light", "dark"].includes(theme))
+          throw new Error("Choose System, Light or Dark appearance.");
+        const customInstructions =
+          p.customInstructions ?? store.get("preferences")?.customInstructions ?? "";
+        if (typeof customInstructions !== "string" || customInstructions.length > 6000)
+          throw new Error("Custom instructions must be at most 6,000 characters.");
+        const detailedReplies = p.detailedReplies ?? false;
+        const progressUpdates = p.progressUpdates ?? true;
+        if (typeof detailedReplies !== "boolean" || typeof progressUpdates !== "boolean")
+          throw new Error("Choose whether to enable detailed replies and progress updates.");
+        const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
+        if (
+          !Array.isArray(favoriteModels) ||
+          favoriteModels.length > 100 ||
+          favoriteModels.some(
+            (m) =>
+              !m ||
+              typeof m.providerId !== "string" ||
+              typeof m.modelId !== "string" ||
+              !m.providerId ||
+              !m.modelId ||
+              m.providerId.length > 300 ||
+              m.modelId.length > 300,
+          )
+        )
+          throw new Error("Choose up to 100 model favorites.");
+        const uniqueFavorites = [
+          ...new Map(
+            favoriteModels.map((m) => [
+              `${m.providerId}\0${m.modelId}`,
+              { providerId: m.providerId, modelId: m.modelId },
+            ]),
+          ).values(),
+        ];
+        store.set("preferences", {
+          hapstack: p.hapstack,
+          appearance: p.appearance,
+          color: p.color,
+          nickname: p.nickname,
+          motion: p.motion,
+          theme,
+          customInstructions,
+          detailedReplies,
+          progressUpdates,
+          favoriteModels: uniqueFavorites,
+        });
+        if (chatProvider.active() && chatProvider.session()?.state === "idle")
+          await chatProvider.refreshInstructions();
+        notify();
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/selection") {
+        if (provider.active())
+          throw new Error(
+            "Use the exact Tot-provider catalog and safe session handoff to change this coordinator.",
+          );
+        if (holdsDispatch(store.get("runtime-migration")))
+          throw new Error(
+            "Finish or cancel the pending runtime handoff before changing its selection.",
+          );
+        if (
+          store
+            .all("work")
+            .some(
+              (w) => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`),
+            )
+        )
+          throw new Error("Finish or reconcile the current work before changing the main model.");
+        const source = connections.current();
+        await source.discover();
+        const selected = validateSelection(
+          source,
+          selectionInput({ ...store.get(source.selectionKey), ...input }),
+        );
+        if (
+          store
+            .all("work")
+            .some(
+              (w) => !terminal.has(w.status) && !store.get(`runtime-retired:${w.coordinator_id}`),
+            )
+        )
+          throw new Error("The current work changed during model selection.");
+        store.set(source.selectionKey, selected);
+        notify(["connection", "discovery"]);
+        return json(res, 200, { ok: true });
+      }
+      if (
+        [
+          "/api/runtime/install",
+          "/api/runtime/authorize",
+          "/api/runtime/discover",
+          "/api/runtime/selection",
+          "/api/runtime/prepare",
+          "/api/runtime/continue",
+          "/api/runtime/cancel",
+        ].includes(url.pathname)
+      )
+        throw new Error(
+          "The ordinary T3 coordinator-thread setup is superseded. Configure the Tot-owned coordinator in settings.",
+        );
+      if (url.pathname === "/api/coordinator/configure") {
+        const result = await provider.configure(input);
+        notify(["connection"]);
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/coordinator/discover")
+        return json(res, 200, await provider.discover());
+      if (url.pathname === "/api/coordinator/login")
+        return json(res, 200, await provider.beginLogin());
+      if (url.pathname === "/api/coordinator/selection")
+        return json(
+          res,
+          200,
+          await provider.select(
+            "providerId" in input
+              ? selectionInput(input)
+              : strings(input, ["profileId", "modelId", "runtimeMode", "serviceTier"], ["effort"]),
+          ),
+        );
+      if (url.pathname === "/api/coordinator/answer")
+        return json(res, 200, await provider.answer(answerInput(input)));
+      if (url.pathname === "/api/chat/setup") return json(res, 200, await chatHandoff.setup());
+      if (url.pathname === "/api/chat/catalog")
+        return json(res, 200, await chatProvider.discover());
+      if (url.pathname === "/api/chat/selection")
+        return json(res, 200, await chatProvider.select(selectionInput(input)));
+      if (url.pathname === "/api/chat/prepare") return json(res, 202, await chatHandoff.prepare());
+      if (url.pathname === "/api/chat/request-acknowledgement")
+        return json(res, 200, chatHandoff.requestAcknowledgement(strings(input, ["epoch"])));
+      if (url.pathname === "/api/chat/activate")
+        return json(
+          res,
+          200,
+          await chatHandoff.activate({
+            ...strings(input, ["epoch"]),
+            resume: optionalBoolean(input, "resume"),
+          }),
+        );
+      if (url.pathname === "/api/chat/cancel")
+        return json(res, 200, chatHandoff.cancel(strings(input, ["epoch"])));
+      if (url.pathname === "/api/chat/pause")
+        return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
+      if (url.pathname === "/api/coordinator/reconcile") {
+        await provider.reconcile(strings(input, ["sessionId"]).sessionId);
+        return json(res, 200, provider.view());
+      }
+      if (url.pathname === "/api/coordinator/worker-stream")
+        return json(res, 200, await workerStream.authorize(strings(input, ["credential"])));
+      if (url.pathname === "/api/coordinator/handoff/prepare")
+        return json(res, 202, await providerHandoff.prepare());
+      if (url.pathname === "/api/coordinator/handoff/ack")
+        return json(
+          res,
+          200,
+          await providerHandoff.acknowledge(
+            strings(input, ["epoch", "workId", "coordinatorRunId"]),
+          ),
+        );
+      if (url.pathname === "/api/coordinator/handoff/activate")
+        return json(res, 200, await providerHandoff.activate(strings(input, ["epoch"])));
+      if (url.pathname === "/api/coordinator/handoff/cancel")
+        return json(res, 200, providerHandoff.cancel(strings(input, ["epoch"])));
+      if (url.pathname === "/api/coordinator/handoff/resume")
+        return json(
+          res,
+          200,
+          await providerHandoff.resume(strings(input, ["rollbackEpoch", "targetAck"])),
+        );
+      if (url.pathname === "/api/coordinator/handoff/rollback")
+        return json(
+          res,
+          200,
+          await providerHandoff.rollback(strings(input, ["epoch", "targetAck"])),
+        );
+      if (url.pathname === "/api/message") {
+        const message = messageInput(input);
+        goalCorrection(store, t3, message.id, message.goalWorkId);
+        workArea.bind(message.id, message.clientToken, access);
+        const work = await engine.submit(
+          message.text,
+          message.id,
+          message.photos ?? [],
+          message.replyTo ?? message.replyToMessageId ?? null,
+        );
+        if (message.goalWorkId) {
+          const goal = goalView(store, store.all("work", "id=?", message.goalWorkId)[0]);
+          if (!goal) throw new Error("The original goal is unavailable.");
+          ensureGoal(store, work.id, goal.projectId, message.goalWorkId);
+        }
+        return json(res, 202, work);
+      }
+      if (url.pathname === "/api/work/progress") {
+        const receipt = await updateGoal(store, t3, {
+          ...toolInput("tot_progress", input),
+          ...bindingInput(input),
+        });
+        notify(["work"]);
+        return json(res, 200, receipt);
+      }
+      if (url.pathname === "/api/workbench/client")
+        return json(res, 200, workArea.register(input, access));
+      if (url.pathname === "/api/workbench/action")
+        return json(
+          res,
+          202,
+          await workArea.open({ ...toolInput("tot_open", input), ...bindingInput(input) }),
+        );
+      if (url.pathname === "/api/workbench/action/check") {
+        const record = workArea.check(input, access);
+        await coordinatorSourceForAction(record);
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/workbench/action/ack") {
+        const record = workArea.check(input, access);
+        await coordinatorSourceForAction(record);
+        return json(
+          res,
+          200,
+          workArea.acknowledge(strings(input, ["status"], ["surfaceId", "tabId"]), access),
+        );
+      }
+      if (url.pathname === "/api/steer") {
+        await engine.steer(
+          strings(input, ["workId"]).workId,
+          strings(input, ["text"]).text,
+          strings(input, ["id"]).id,
+        );
+        return json(res, 202, { ok: true });
+      }
+      if (url.pathname === "/api/workbench/preview")
+        return json(
+          res,
+          202,
+          await previewRequests.open({
+            ...strings(input, ["requestId", "projectId", "url"]),
+            ...bindingInput(input),
+          }),
+        );
+      if (url.pathname === "/api/workbench/preview/ack")
+        return json(
+          res,
+          200,
+          previewRequests.acknowledge(strings(input, ["status"], ["surfaceId", "tabId"]), access),
+        );
+      if (url.pathname === "/api/work/reference") {
+        const worker = await registerWorkerReference(
+          store,
+          t3,
+          strings(
+            input,
+            ["workId", "coordinatorRunId", "threadId", "runId", "itemId"],
+            ["sourceThreadId", "taskId", "stage"],
+          ),
+        );
+        engine.recover();
+        notify();
+        return json(res, 200, worker);
+      }
+      if (url.pathname === "/api/work/owner/reconcile") {
+        const { owner, thread } = await projectOwner(
+          store,
+          t3,
+          strings(input, ["workId", "threadId"]).workId,
+          strings(input, ["threadId"]).threadId,
+        );
+        notify(["work"]);
+        return json(res, 200, {
+          workId: input.workId,
+          owner,
+          threadId: thread.threadId,
+          runId: owner.runId,
+          status: thread.status,
+        });
+      }
+      if (url.pathname === "/api/work/route/reconcile")
+        return json(
+          res,
+          200,
+          await projectRouter.reconcileRejection({
+            input: routeInput(objectInput(input.input)),
+            ...strings(input, ["rejectionItemId"]),
+          }),
+        );
+      if (url.pathname === "/api/work/route") {
+        const accepted = await projectRouter.dispatch(routeInput(input));
+        engine.recover();
+        notify();
+        return json(res, 200, accepted);
+      }
+      if (url.pathname === "/api/tasks/lifecycle") {
+        if (!hostControls)
+          return json(res, 403, {
+            error: "Task lifecycle reconciliation requires the Tot host owner.",
+          });
+        return json(res, 200, await taskLifecycle.command(toolInput("tot_lifecycle", input)));
+      }
+      if (url.pathname === "/api/releases/coverage") {
+        if (!hostControls)
+          return json(res, 403, {
+            error: "Release coverage reconciliation requires the Tot host owner.",
+          });
+        return json(
+          res,
+          200,
+          await recordReleaseCoverage(store, t3, toolInput("tot_release_coverage", input)),
+        );
+      }
+      if (url.pathname === "/api/releases/receipt") {
+        const release = await recordRelease(store, t3, toolInput("tot_record_shipment", input));
+        const settlement = await shipmentSettlement.reconcile(release.id);
+        const cleanup = await shipmentCleanup.reconcile(release.id);
+        notify();
+        return json(res, 200, { ...release, settlement, cleanup });
+      }
+      if (url.pathname === "/api/reconcile") {
+        const session = chatProvider.session();
+        if (chatProvider.active() && session) await chatProvider.reconcile(session.id);
+        engine.recover();
+        return json(res, 202, { ok: true });
+      }
+      if (url.pathname === "/api/interrupt") {
+        const status = await engine.stop(
+          strings(input, ["workId"]).workId,
+          strings(input, [], ["runId"]).runId,
+        );
+        return json(res, 200, { status: status === "waiting" ? "pending" : "confirmed" });
+      }
+      if (url.pathname === "/api/agent/stop") {
+        const result = await stopAgent(
+          store,
+          t3,
+          strings(input, ["threadId", "runId"], ["environmentId"]),
+        );
+        agentsCache = null;
+        engine.recover();
+        notify();
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/agent/resume") {
+        const accepted = await resumeAgent(store, t3, strings(input, ["threadId", "runId"]));
+        agentsCache = null;
+        engine.recover();
+        notify();
+        return json(res, 202, accepted);
+      }
+      throw new Error("Unknown action.");
+    }
+    const pwaHead =
+      req.method === "HEAD" &&
+      (appleIconPaths.has(url.pathname) ||
+        pwaMetadataPaths.has(url.pathname) ||
+        /^\/assets\/pwa\/[\w.-]+\.png$/.test(url.pathname) ||
+        /^\/static\/manifest-[\w-]+\.webmanifest$/.test(url.pathname));
+    if (req.method !== "GET" && !pwaHead) return json(res, 405, { error: "Method not allowed." });
+    if (url.pathname === "/api/work/route")
+      return json(
+        res,
+        200,
+        store.get(
+          `project-route:${url.searchParams.get("workId")}:${url.searchParams.get("routeId")}`,
+        ),
+      );
+    if (url.pathname === "/api/workbench/action")
+      return json(res, 200, workArea.read(url.searchParams.get("requestId")));
+    if (url.pathname === "/api/workbench/actions")
+      return json(res, 200, workArea.pending(req.headers["x-tot-client"], access));
+    if (url.pathname === "/api/workbench/thread")
+      return json(
+        res,
+        200,
+        await workArea.target({ kind: "worker", threadId: url.searchParams.get("threadId") }),
+      );
+    if (url.pathname === "/api/coordinator/activity") {
+      const position = (key: string) => {
+        const n = Number(url.searchParams.get(key));
+        if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid activity position.");
+        return n;
+      };
+      return json(
+        res,
+        200,
+        await workArea.activity(
+          url.searchParams.get("workId"),
+          url.searchParams.has("beforePosition")
+            ? { beforePosition: position("beforePosition") }
+            : url.searchParams.has("afterPosition")
+              ? { afterPosition: position("afterPosition") }
+              : { recent: true },
+        ),
+      );
+    }
+    if (url.pathname === "/api/coordinator/status")
+      return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
+    if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
+    if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
+    if (url.pathname === "/api/runtime/workers") {
+      const catalog = await t3.discover();
+      return json(res, 200, { role: "worker", ...catalog });
+    }
+    if (url.pathname === "/api/runtime/migration") {
+      const migration = store.get("runtime-migration");
+      const handoff = migration?.handoff;
+      return json(
+        res,
+        200,
+        migration
+          ? {
+              ...migration,
+              handoff: handoff
+                ? {
+                    phase: handoff.phase,
+                    threadId: handoff.threadId,
+                    runId: handoff.runId,
+                    messageId: handoff.messageId,
+                    clientRequestId: handoff.clientRequestId,
+                  }
+                : null,
+            }
+          : null,
+      );
+    }
+    if (url.pathname === "/api/runtime/instructions") return json(res, 200, engine.instructions());
+    if (url.pathname === "/api/state") {
+      const snapshot = state(pageLimit(url.searchParams.get("messages")));
+      return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot);
+    }
+    if (url.pathname === "/api/state/delta") {
+      const delta = stateFeed.delta(
+        Number(url.searchParams.get("since")),
+        url.searchParams.get("patches") === "1",
+      );
+      return json(
+        res,
+        200,
+        nativeView && ("work" in delta || "coordinator" in delta) ? nativeStateView(delta) : delta,
+      );
+    }
+    if (url.pathname === "/api/messages")
+      return json(
+        res,
+        200,
+        projector.messages(
+          pageLimit(url.searchParams.get("limit"), 50),
+          url.searchParams.get("before"),
+        ),
+      );
+    if (url.pathname.startsWith("/api/work/")) {
+      const work = engine.work(decodeURIComponent(url.pathname.slice("/api/work/".length)));
+      if (!work) return json(res, 404, { error: "This assignment is unavailable." });
+      return json(res, 200, projector.work(work, undefined, true));
+    }
+    if (url.pathname === "/api/workbench/capabilities") {
+      const discovery = store.get("discovery"),
+        environmentId = t3.connection()?.environmentId ?? null;
+      return json(res, 200, {
+        ...workbenchCapabilities,
+        instanceId: pairing.instanceId,
+        environmentId,
+        authorizedProjectIds:
+          environmentId && discovery?.environmentId === environmentId
+            ? discovery.projects.map((project) => project.id)
+            : [],
+      });
+    }
+    if (url.pathname === "/api/workbench/changed-projects")
+      return json(res, 200, await changedProjects(store));
+    if (url.pathname.startsWith("/api/workbench/")) {
+      const projectId = url.searchParams.get("projectId"),
+        path = url.searchParams.get("path") ?? "";
+      if (url.pathname === "/api/workbench/preview")
+        return json(res, 200, previewRequests.pending(req.headers["x-tot-client"], access));
+      const options = {
+        t3,
+        threadId: url.searchParams.get("threadId"),
+        target: url.searchParams.get("target"),
+        scope: url.searchParams.get("scope") ?? "working-tree",
+        baseRef: url.searchParams.get("baseRef"),
+      };
+      if (url.pathname === "/api/workbench/changelogs")
+        return json(res, 200, await projectChangelogs(store, projectId, options));
+      if (url.pathname === "/api/workbench/targets")
+        return json(res, 200, await projectTargets(store, t3, projectId));
+      if (url.pathname === "/api/workbench/servers")
+        return json(res, 200, await projectServers(store, projectId));
+      if (url.pathname === "/api/workbench/files")
+        return json(res, 200, await projectFiles(store, projectId, path, options));
+      if (url.pathname === "/api/workbench/file")
+        return json(res, 200, await projectFile(store, projectId, path, options));
+      if (url.pathname === "/api/workbench/changes" || url.pathname === "/api/workbench/diff")
+        return json(
+          res,
+          200,
+          await projectChanges(store, projectId, url.searchParams.get("path"), options),
+        );
+      if (url.pathname === "/api/workbench/content") {
+        const file = await projectContent(store, projectId, path, options);
+        res.setHeader("content-type", file.mimeType);
+        res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+        return res.end(file.bytes);
+      }
+    }
+    if (url.pathname === "/api/interrupt") {
+      const id = url.searchParams.get("workId"),
+        work = engine.work(id);
+      if (!work || !store.get(`stop:${id}`))
+        throw new Error("This request has no recorded stop intent.");
+      if (url.searchParams.get("runId") && work.run_id !== url.searchParams.get("runId"))
+        throw new Error("This request has moved to another run. Refresh its status.");
+      const status = terminal.has(work.status) ? work.status : await engine.finishStop(work);
+      return json(res, 200, { status: status === "waiting" ? "pending" : "confirmed" });
+    }
+    if (url.pathname === "/api/agent/stop") {
+      const result = await stopAgent(
+        store,
+        t3,
+        { threadId: url.searchParams.get("threadId"), runId: url.searchParams.get("runId") },
+        false,
+      );
+      agentsCache = null;
+      notify();
+      return json(res, 200, result);
+    }
+    if (url.pathname === "/api/pending-input") {
+      await pendingInputs.refresh();
+      return json(res, 200, { requests: pendingInputs.view() });
+    }
+    if (url.pathname === "/api/workbench/result-preview")
+      return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
+    if (url.pathname === "/api/routines") {
+      if (
+        !routinesCache ||
+        Date.now() - Date.parse(routinesCache.checkedAt) > 60000 ||
+        url.searchParams.has("refresh")
+      ) {
+        routinesRequest ??= routines(t3, store)
+          .then((data) => {
+            routinesCache = data;
+            return data;
+          })
+          .finally(() => {
+            routinesRequest = null;
+          });
+        await routinesRequest;
+      }
+      return json(res, 200, routinesCache);
+    }
+    if (url.pathname === "/api/media") {
+      const media = readMedia(
+        store,
+        url.searchParams.get("messageId"),
+        url.searchParams.get("src"),
+      );
+      res.setHeader("content-type", media.mimeType);
+      res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+      return res.end(media.bytes);
+    }
+    if (url.pathname === "/api/artifact") {
+      const html = artifactDocument(store, url.searchParams.get("id"));
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.setHeader(
+        "content-security-policy",
+        "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; connect-src 'none'; frame-ancestors 'self'; sandbox allow-scripts; form-action 'none'; base-uri 'none'",
+      );
+      return res.end(html);
+    }
+    if (url.pathname === "/api/photo") {
+      const photo = photoBytes(store, url.searchParams.get("id"));
+      if (photo.type === "file") {
+        res.setHeader(
+          "content-disposition",
+          `attachment; filename*=UTF-8''${encodeURIComponent(photo.name)}`,
+        );
+        res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+      }
+      res.setHeader("content-type", photo.mimeType);
+      return res.end(photo.bytes);
+    }
+    if (url.pathname === "/api/memory/export") {
+      const text = await exportPersonalMemory(store, {
+        projectId: url.searchParams.get("projectId") ?? "__workspace__",
+      });
+      if (typeof text !== "string") throw new Error("The memory export is unavailable.");
+      res.setHeader("content-type", "text/plain; charset=utf-8");
+      res.setHeader("content-disposition", 'attachment; filename="tot-memory.txt"');
+      res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+      return res.end(text);
+    }
+    if (url.pathname === "/api/memory")
+      return json(
+        res,
+        200,
+        readMemory(store, {
+          projectId: url.searchParams.get("projectId") ?? undefined,
+          query: url.searchParams.get("q") ?? "",
+          before: url.searchParams.get("before") ?? undefined,
+          limit: Number(url.searchParams.get("limit") ?? 20),
+        }),
+      );
+    if (url.pathname === "/theme-init.js") {
+      res.setHeader("content-type", "text/javascript; charset=utf-8");
+      return res.end(
+        runtimeSource(readFileSync(new URL("./theme-init.ts", import.meta.url), "utf8")),
+      );
+    }
+    if (url.pathname === "/push-worker.js") {
+      res.setHeader("content-type", "text/javascript; charset=utf-8");
+      res.setHeader("service-worker-allowed", "/");
+      return res.end(
+        runtimeSource(readFileSync(new URL("../public/push-worker.ts", import.meta.url), "utf8")),
+      );
+    }
+    if (url.pathname === "/api/project-icon") {
+      const icon = projectIcon(store, url.searchParams.get("projectId"));
+      if (!icon) return json(res, 404, { error: "No project icon available." });
+      res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+      res.setHeader("content-type", icon.type);
+      return res.end(icon.bytes);
+    }
+    if (url.pathname === "/api/agents") {
+      if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 4000) {
+        await refreshAgents();
+      }
+      return json(res, 200, agentsCache);
+    }
+    if (url.pathname === "/api/agent") {
+      const threadId = url.searchParams.get("threadId");
+      if (
+        !threadId ||
+        threadId.length > 1000 ||
+        store.all("coordinators").some((c) => c.thread_id === threadId)
+      )
+        throw new Error("Choose a worker thread from the agents list.");
+      const nonnegative = (key: string) => {
+        const value = Number(url.searchParams.get(key) ?? 0);
+        if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid thread position.");
+        return value;
+      };
+      const data = await readThreadWindow(
+        t3,
+        threadId,
+        url.searchParams.has("itemId")
+          ? {
+              itemId: url.searchParams.get("itemId") ?? undefined,
+              textOffset: nonnegative("textOffset"),
+            }
+          : url.searchParams.get("window") === "recent"
+            ? { recent: true }
+            : url.searchParams.has("beforePosition")
+              ? { beforePosition: nonnegative("beforePosition") }
+              : url.searchParams.has("afterPosition")
+                ? { afterPosition: nonnegative("afterPosition") }
+                : {},
+      );
+      if (!store.get("discovery")?.projects.some((p) => p.id === data.thread.projectId))
+        throw new Error(
+          "This thread is outside your connected project inventory. Refresh the T3 connection.",
+        );
+      for (const item of data.items)
+        if (item.type === "assistant_message")
+          rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
+      await readPublishedArtifacts(store, t3, `thread:${threadId}`, threadId, data.items);
+      data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+      return json(res, 200, data);
+    }
+    if (url.pathname === "/api/events") {
+      const revision = stateFeed.snapshot().rev;
+      res.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
+      res.write(`data: ${JSON.stringify({ revision, rev: revision, topics: [], scopes: [] })}\n\n`);
+      if (chatProvider.active() && !nativeView)
+        res.write(threadFrame(chatProvider.live.snapshot()));
+      clients.add(res);
+      if (nativeView) nativeClients.add(res);
+      pairing.stream(access.device, res);
+      req.on("close", () => {
+        clients.delete(res);
+        nativeClients.delete(res);
+      });
+      return;
+    }
+    if (["/auth/callback", "/auth/managed/callback"].includes(url.pathname)) {
+      const client = url.pathname === "/auth/managed/callback" ? connections.managed : t3;
+      await client.finishAuth(url.searchParams);
+      await client.discover();
+      store.set("connectionError", null);
+      engine.recover();
+      notify();
+      res.writeHead(303, { location: "/?connected=1" });
+      res.end();
+      return;
+    }
+    if (appleIconPaths.has(url.pathname)) {
+      res.setHeader("content-type", "image/png");
+      return sendResponse(
+        req,
+        res,
+        200,
+        readFileSync(new URL("../public/assets/pwa/tot-v2-180.png", import.meta.url)),
+      );
+    }
+    if (url.pathname === "/code/manifest.webmanifest") {
+      res.writeHead(307, { location: "/manifest.webmanifest" });
+      res.end();
+      return;
+    }
+    if (url.pathname === "/code" || url.pathname.startsWith("/code/")) {
+      const directory = resolve(nativeWebDir);
+      const name = url.pathname.slice("/code/".length);
+      const file = nativeAssetPath(directory, nativePackagesDir, name);
+      if (!file) return json(res, 404, { error: "Not found." });
+      res.setHeader(
+        "content-security-policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+      );
+      res.setHeader(
+        "content-type",
+        {
+          ".html": "text/html; charset=utf-8",
+          ".js": "text/javascript; charset=utf-8",
+          ".css": "text/css; charset=utf-8",
+          ".svg": "image/svg+xml",
+          ".png": "image/png",
+          ".woff2": "font/woff2",
+          ".wasm": "application/wasm",
+        }[extname(file)] ?? "application/octet-stream",
+      );
+      cacheClientAsset(res, file);
+      return sendResponse(req, res, 200, readFileSync(file));
+    }
+    const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).slice(1);
+    const publicDir = existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;
+    const path = resolve(publicDir, name);
+    if (
+      !path.startsWith(publicDir.endsWith(sep) ? publicDir : publicDir + sep) ||
+      !existsSync(path)
+    )
+      return json(res, 404, { error: "Not found." });
+    if (name.startsWith("assets/")) res.setHeader("cache-control", "private, max-age=86400");
+    else res.setHeader("cache-control", "no-cache");
+    res.setHeader(
+      "content-type",
+      {
+        ".html": "text/html; charset=utf-8",
+        ".webmanifest": "application/manifest+json",
+        ".js": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".woff2": "font/woff2",
+        ".ico": "image/x-icon",
+      }[extname(name)] ?? "application/octet-stream",
+    );
+    cacheClientAsset(res, path);
+    return sendResponse(req, res, 200, readFileSync(path));
+  } catch (error) {
+    if (["/auth/callback", "/auth/managed/callback"].includes(url.pathname)) {
+      store.set(
+        url.pathname === "/auth/managed/callback" ? "connectionError:managed" : "connectionError",
+        errorMessage(error),
+      );
+      notify();
+      // Never return codes, state, or tokens in a page or logs.
+      res.writeHead(303, {
+        location: `/?connectionError=${encodeURIComponent(errorMessage(error))}`,
+      });
+      res.end();
+    } else
+      json(res, isRecord(error) && typeof error.status === "number" ? error.status : 400, {
+        error: errorMessage(error),
+      });
+  }
+});
+server.on("upgrade", (req, socket, head) => {
+  if (
+    !req.headers.host ||
+    !allowedHosts.has(req.headers.host) ||
+    !isNativeRequest(new URL(req.url ?? "/", origin).pathname)
+  ) {
+    socket.destroy();
+    return;
+  }
+  nativeWeb.upgrade(req, socket, head);
+});
+try {
+  await chatRuntime.start();
+  if (store.get("chat-t3-runtime")?.phase === "ready")
+    await chatProvider.rpc.provisionAuthorization();
+  if (chatProvider.active()) await chatProvider.discover();
+} catch (error) {
+  store.set("chat-connection-error", errorMessage(error));
+}
+server.listen(port, "127.0.0.1", () => {
+  console.log(`Tot is ready at ${origin}`);
+  engine.recover();
+  if (chatProvider.active() && chatProvider.session()?.state === "idle")
+    void chatProvider
+      .refreshInstructions()
+      .catch((error: unknown) => store.set("chat-instruction-error", errorMessage(error)));
+  void pendingInputs.refresh();
+  void hapstackUpdates.check();
+  void engine.restoreReferences().catch((error) => {
+    store.set("tracking-recovery-error", errorMessage(error));
+    notify();
+  });
+});
+// Tot's own thread events go to every open client as they arrive, separate from state changes.
+const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
+const stopThread = chatProvider.live.subscribe((frame) => {
+  if (!chatProvider.active()) return;
+  const text = threadFrame(frame);
+  for (const response of clients) if (!nativeClients.has(response)) response.write(text);
+});
+const heartbeat = setInterval(() => {
+  for (const response of clients) response.write(": heartbeat\n\n");
+}, 25000);
+const recovery = setInterval(() => {
+  engine.recover();
+  chatHandoff.recover();
+  void workerStream.recover();
+  void workerStream.wake();
+  void pendingInputs.refresh();
+  void push.poll().catch(() => {});
+  void shipmentCleanup.reconcile();
+  if (clients.size && t3.connection()) void refreshAgents().catch(() => {});
+}, 5000);
+const hapstackRefresh = setInterval(() => {
+  void hapstackUpdates.check();
+}, HAPSTACK_CHECK_MS);
+hapstackRefresh.unref();
+let refreshingPullRequests = false;
+const pullRequestRefresh = setInterval(async () => {
+  if (refreshingPullRequests || engine.stopped) return;
+  refreshingPullRequests = true;
+  try {
+    const ids = new Set(
+      store
+        .get("pull-request-cards", [])
+        .filter((card) => card.state !== "merged" && card.state !== "closed")
+        .map((card) => card.workId),
+    );
+    for (const id of ids) {
+      const work = engine.work(id);
+      if (!work) continue;
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request refresh shares one card store across works
+      await syncPullRequests(store, t3, work);
+    }
+    if (ids.size) notify();
+  } finally {
+    refreshingPullRequests = false;
+  }
+}, 60000);
+function close() {
+  taskLifecycle.close();
+  shipmentSettlement.close();
+  push.close();
+  nativeWeb.close();
+  stopThread();
+  stateFeed.close();
+  engine.stopped = true;
+  workerStream.close();
+  provider.close();
+  pairing.close();
+  clearInterval(heartbeat);
+  clearInterval(recovery);
+  clearInterval(hapstackRefresh);
+  clearInterval(pullRequestRefresh);
+  for (const response of clients) response.end();
+  server.close();
+  server.closeAllConnections();
+  // Durable writes are synchronous, so nothing is pending once the listener closes. Other clients' and
+  // upstream sockets would otherwise hold the process until systemd kills it 90s later, leaving the
+  // desktop app facing a refused port for longer than its readiness window.
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+process.on("SIGINT", close);
+process.on("SIGTERM", close);

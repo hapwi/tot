@@ -1,0 +1,6 @@
+ts	phase	decision	why	evidence	result
+2026-10-20T08:19:04Z	frame	Keep work in the accepted backend worktree and preserve the root integration owner	The user reserved UI and final shipment for peers	docs/migrations/parallel-ownership.md	No nested agents or runtime changes
+2026-10-20T08:19:04Z	design	Extend SQLite settings and the existing worker notification path	Model the Domain keeps one durable task owner and Make Operations Idempotent keeps one accepted input	src/autonomous-coordination.ts	Typed scope and wake records
+2026-10-20T08:19:04Z	wake	Retain one-off instants and IANA zones in Tot and use supported T3 continuation	The live scheduler advertises no one-off timezone trigger	docs/migrations/autonomous-coordination.md	No invented scheduler arguments or active test schedules
+2026-10-20T08:19:04Z	lifecycle	Bind assessments to exact worker runs and canonical revisions	A newer accepted owner must supersede stale Checking result state	test/work-summary.test.ts	Focused handoff and blocker checks pass
+2026-10-20T08:19:04Z	verification	Run only focused acceptance checks with isolated stores	Prove It Works requires observable behavior while the repository forbids routine broad validation	test/autonomous-coordination.test.ts	122 focused tests pass with no skips

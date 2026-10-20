@@ -1,0 +1,230 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/store.ts";
+import { workSummary } from "../src/work-summary.ts";
+import { taskVisible } from "../web/src/lib/task-presentation.ts";
+
+const now = Date.parse("2026-10-20T05:00:00Z");
+function fixture(t: test.TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "tot-work-summary-")),
+    store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const work = (id: string, request: string, at: string, project = "tot") =>
+    store.put("work", {
+      id,
+      project_id: project,
+      coordinator_id: "tot-t3:chat",
+      request,
+      prompt: "",
+      status: "completed",
+      thread_id: "main",
+      run_id: `run-${id}`,
+      activity: "[]",
+      created_at: at,
+      updated_at: at,
+    });
+  store.set("discovery", {
+    projects: [
+      { id: "tot", title: "Tot" },
+      { id: "app", title: "Other app" },
+    ],
+  });
+  work("chat", "What do you think about SwiftUI?", "2026-10-20T04:00:00Z");
+  work("fix", "The send button is too big on desktop, please fix it", "2026-10-20T04:10:00Z");
+  store.set("workers:fix", [
+    {
+      environmentId: "regular",
+      threadId: "fix-thread",
+      runId: "r1",
+      projectId: "tot",
+      status: "running",
+      title: "Tot: Compact desktop send button [tot:abc-r1]",
+    },
+  ]);
+  work("fix-steer", "Also keep it big on phones", "2026-10-20T04:12:00Z");
+  store.set("work-goal:fix-steer", "fix");
+  work("login", "Fix login", "2026-10-20T04:20:00Z", "app");
+  store.set("workers:login", [
+    {
+      environmentId: "regular",
+      threadId: "login-thread",
+      runId: "r2",
+      projectId: "app",
+      status: "completed",
+      title: "Fix login",
+    },
+  ]);
+  store.set("ordered-work", {
+    version: 1,
+    items: [
+      { id: "fix", workId: "fix", title: "Fix", gate: "continue", completion: "outcome" },
+      { id: "iphone", title: "Install Tot on iPhone", gate: "deferred", completion: "outcome" },
+    ],
+  });
+  return { store, directory };
+}
+const lines = (summary: ReturnType<typeof workSummary>) =>
+  summary.items.map((item) => [item.title, item.project, item.label]);
+const task = (store: Store, id: string) => {
+  const item = workSummary(store, [], now).items.find((item) => item.id === id);
+  assert.ok(item, `Expected task ${id}`);
+  return item;
+};
+
+test("a stale delivery retry cannot keep assessed finished work in the task list", (t) => {
+  const { store } = fixture(t);
+  store.set("worker-wake:late-login", {
+    key: "late-login",
+    workId: "login",
+    phase: "retry-blocked",
+    environmentId: "regular",
+    threadId: "login-thread",
+    runId: "r2",
+    error: "The worker notification no longer matches its accepted source.",
+  });
+  assert.equal(task(store, "login").state, "blocked");
+  store.set("workers:login", [{ ...store.get("workers:login", [])[0], runId: "r3" }]);
+  assert.equal(task(store, "login").state, "checking");
+  assert.equal(task(store, "login").blocked, false);
+  store.set("workers:login", [{ ...store.get("workers:login", [])[0], runId: "r2" }]);
+  const finishedAt = "2026-10-20T04:59:00Z";
+  store.set("provider-outcome:login", { status: "completed", assessedAt: finishedAt });
+  const finished = task(store, "login");
+  assert.deepEqual(
+    [finished.state, finished.blocked, finished.reason, finished.finishedAt],
+    ["done", false, null, finishedAt],
+  );
+  assert.equal(taskVisible(finished, Date.parse(finishedAt) + 119_999), true);
+  assert.equal(taskVisible(finished, Date.parse(finishedAt) + 120_001), false);
+});
+
+test("the summary lists requested T3 work once per request with readable states", (t) => {
+  const { store } = fixture(t);
+  assert.deepEqual(lines(workSummary(store, [], now)), [
+    ["Compact desktop send button", "Tot", "Working"],
+    ["Fix login", "Other app", "Checking result"],
+    ["Install Tot on iPhone", "", "On hold"],
+  ]);
+});
+
+test("a worker question, an assessed outcome, a completed report and a shipment move the state", (t) => {
+  const { store } = fixture(t);
+  assert.equal(
+    workSummary(
+      store,
+      [
+        {
+          status: "pending",
+          threadId: "fix-thread",
+          environmentId: "regular",
+          requestId: "question",
+          key: "regular:fix-thread:question",
+          title: "Question",
+          questions: [],
+          firstSeenAt: "2026-10-20T04:59:00Z",
+        },
+      ],
+      now,
+    ).items[0].label,
+    "Needs your input",
+  );
+  store.set("provider-outcome:login", { status: "completed" });
+  assert.equal(task(store, "login").label, "Done");
+  store.set("worker-report:a", {
+    event: { workId: "login" },
+    phase: "delivered",
+    status: "completed",
+    deliveredAt: "2026-10-20T04:30:00Z",
+  });
+  assert.equal(task(store, "login").label, "Done");
+  store.set("release-events", [
+    { id: "release", workId: "login", projectId: "app", status: "shipped", version: "1.2.0" },
+  ]);
+  store.set("release-source:release", {
+    environmentId: "regular",
+    threadId: "login-thread",
+    runId: "r2",
+    verification: "github_default_branch_and_package_version",
+  });
+  assert.equal(task(store, "login").label, "Shipped in 1.2.0");
+});
+
+test("the summary is rebuilt from durable records after a restart and drops stale settled work", (t) => {
+  const { store, directory } = fixture(t);
+  const reopened = new Store(directory);
+  t.after(() => reopened.close());
+  assert.deepEqual(lines(workSummary(reopened, [], now)), lines(workSummary(store, [], now)));
+  assert.deepEqual(lines(workSummary(store, [], now + 13 * 60 * 60 * 1000)), [
+    ["Compact desktop send button", "Tot", "Working"],
+    ["Install Tot on iPhone", "", "On hold"],
+  ]);
+});
+
+test("a concrete blocker stays yellow independently from active worker activity and exposes stable friendly wake data", (t) => {
+  const { store } = fixture(t);
+  store.set("goal:fix", {
+    version: 1,
+    parts: [
+      {
+        id: "device",
+        label: "Mobile keyboard",
+        state: "blocked",
+        blocker: "Physical phone check is pending.",
+        next: "Check the keyboard on the phone.",
+      },
+    ],
+  });
+  const item = task(store, "fix");
+  assert.deepEqual(
+    [item.isWorking, item.blocked, item.state, item.reason, item.next],
+    [true, true, "working", "Physical phone check is pending.", "Check the keyboard on the phone."],
+  );
+  assert.equal(item.threads[0].link, "t3-thread://v1/fix-thread");
+});
+
+test("related owner handoff removes stale checking rows and routine completion has an authoritative finish time", (t) => {
+  const { store } = fixture(t);
+  store.set("workers:fix", [
+    {
+      environmentId: "regular",
+      threadId: "fix-thread",
+      runId: "old-run",
+      projectId: "tot",
+      status: "completed",
+    },
+  ]);
+  store.set("workers:fix-steer", [
+    {
+      environmentId: "regular",
+      threadId: "fix-thread",
+      runId: "new-run",
+      projectId: "tot",
+      status: "completed",
+    },
+  ]);
+  store.set("provider-outcome:fix-steer", {
+    status: "completed",
+    runtimeAssessment: 2,
+    evidence: "Delivered the requested button changes.",
+    assessedAt: "2026-10-20T04:59:00Z",
+  });
+  const item = task(store, "fix");
+  assert.deepEqual(
+    [item.id, item.state, item.isWorking, item.finishedAt, item.result, item.versionState],
+    [
+      "fix",
+      "done",
+      false,
+      "2026-10-20T04:59:00Z",
+      "Delivered the requested button changes.",
+      "Unreleased",
+    ],
+  );
+  assert.equal(item.threads.length, 1);
+});

@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  taskBlocked,
+  taskFinished,
+  taskReference,
+  taskVisible,
+  taskWorking,
+  taskStatus,
+} from "../web/src/lib/task-presentation.ts";
+import type { WorkSummaryItem } from "../web/src/lib/api.ts";
+
+const now = Date.parse("2026-10-20T09:00:00Z");
+const task: WorkSummaryItem = {
+  id: "task",
+  title: "Restore task UI",
+  project: "Tot",
+  projectId: "tot",
+  state: "blocked",
+  label: "Blocked",
+  reason: "Waiting for integration",
+  next: null,
+  progress: null,
+  asked: "Fix task UI",
+  updatedAt: new Date(now).toISOString(),
+  threadId: null,
+  workIds: ["work"],
+  followUps: 0,
+  threads: [],
+  pullRequests: [],
+  shipments: [],
+  remaining: [],
+};
+
+test("blocked work keeps its independent working indicator and exact reference", () => {
+  const item = { ...task, isWorking: true, blocked: true };
+  assert.equal(taskWorking(item), true);
+  assert.equal(taskBlocked(item), true);
+  assert.equal(taskFinished(item), false);
+  assert.equal(taskVisible(item, now + 600_000), true);
+  assert.deepEqual(taskReference(item), {
+    taskId: "task",
+    workIds: ["work"],
+    projectId: "tot",
+    project: "Tot",
+    title: "Restore task UI",
+    threadIds: [],
+  });
+});
+
+test("only actual finished tasks disappear after two minutes", () => {
+  const done = { ...task, state: "done" as const };
+  assert.equal(taskVisible(done, now + 119_999), true);
+  assert.equal(taskVisible(done, now + 120_000), false);
+  assert.equal(taskVisible({ ...done, isWorking: true }, now + 600_000), true);
+  assert.equal(taskVisible({ ...done, blocked: true }, now + 600_000), true);
+  assert.equal(taskVisible({ ...task, state: "held" }, now + 600_000), true);
+  assert.equal(taskBlocked({ ...task, state: "budget-wait", blocked: false }), true);
+});
+
+test("failure stays red while blocked work continues", () => {
+  assert.equal(taskStatus({ ...task, state: "failed", blocked: true, isWorking: true }), "failed");
+  assert.equal(taskStatus({ ...task, state: "working", blocked: true }), "blocked");
+});

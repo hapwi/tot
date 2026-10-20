@@ -1,0 +1,6 @@
+{
+  "scope": "full",
+  "ignore": {
+    "files": ["out/**", "dist/**", "src/provider/generated/**"]
+  }
+}

@@ -1,0 +1,464 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { Store } from "./store.ts";
+import type { WorkRow, KnowledgeRow } from "./shared/records.ts";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { KnowledgeDetails } from "./knowledge.ts";
+import { isRecord } from "./shared/json.ts";
+type MemorySource = { kind: string; reference: string; quote?: string };
+interface MemoryFactRow extends Record<string, SQLOutputValue> {
+  scope: string;
+  key: string;
+  category: string;
+  value: string;
+  status: string;
+  source: string;
+  corrected: number;
+  created_at: string;
+  updated_at: string;
+}
+
+const workspace = "__workspace__";
+const categories = new Set(["profile", "preference", "decision", "commitment", "project"]);
+const coordinatorCategories = new Set(["decision", "commitment"]);
+const hash = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
+  createHash("sha256").update(value).digest("hex");
+export function safeMemoryText(text: unknown): text is string {
+  return (
+    typeof text === "string" &&
+    !/(?:\b(?:sk-|github_pat_|gh[pousr]_|xox[baprs]-)[\w-]{8,}|\bBearer\s+[\w./-]{12,}|-----BEGIN .*PRIVATE KEY-----|\b(?:password|secret|token|api[_ -]?key|access[_ -]?token|credential)["']?\s*[:=]\s*["']?\S+|https?:\/\/[^\s/]+:[^\s/]+@)/i.test(
+      text,
+    )
+  );
+}
+export function memoryScopes(store: Store, projectId = workspace) {
+  const projects = store.get("discovery")?.projects?.map((project) => project.id) ?? [];
+  if (projectId !== workspace && !projects.includes(projectId))
+    throw new Error("This project is not in the authorized T3 inventory.");
+  return projectId === workspace ? [workspace, ...projects] : [projectId];
+}
+export function migratePersonalMemory(db: DatabaseSync) {
+  db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS memory_facts (
+      scope TEXT NOT NULL, key TEXT NOT NULL, category TEXT NOT NULL, value TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'current', source TEXT NOT NULL, corrected INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(scope,key));
+    CREATE TABLE IF NOT EXISTS memory_revisions (
+      id INTEGER PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, category TEXT NOT NULL,
+      value TEXT NOT NULL, status TEXT NOT NULL, source TEXT NOT NULL, corrected INTEGER NOT NULL,
+      recorded_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS memory_journal (
+      id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+      source TEXT NOT NULL, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS knowledge_history (
+      id TEXT PRIMARY KEY, scope TEXT NOT NULL, text TEXT NOT NULL, details TEXT NOT NULL, recorded_at TEXT NOT NULL);
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(scope UNINDEXED, kind UNINDEXED, entity UNINDEXED, text);
+    CREATE TRIGGER IF NOT EXISTS memory_facts_insert AFTER INSERT ON memory_facts BEGIN
+      INSERT INTO memory_search VALUES(new.scope,'fact',new.key,new.key || ' ' || new.value); END;
+    CREATE TRIGGER IF NOT EXISTS memory_facts_update AFTER UPDATE ON memory_facts BEGIN
+      DELETE FROM memory_search WHERE scope=old.scope AND kind='fact' AND entity=old.key;
+      INSERT INTO memory_search VALUES(new.scope,'fact',new.key,new.key || ' ' || new.value); END;
+    CREATE TRIGGER IF NOT EXISTS memory_journal_insert AFTER INSERT ON memory_journal BEGIN
+      INSERT INTO memory_search VALUES(new.scope,'journal',new.id,new.text); END;
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_message_search USING fts5(text, content='messages', content_rowid='rowid');
+    CREATE TRIGGER IF NOT EXISTS memory_messages_insert AFTER INSERT ON messages BEGIN
+      INSERT INTO memory_message_search(rowid,text) VALUES(new.rowid,new.text); END;
+    CREATE TRIGGER IF NOT EXISTS memory_messages_delete AFTER DELETE ON messages BEGIN
+      INSERT INTO memory_message_search(memory_message_search,rowid,text) VALUES('delete',old.rowid,old.text); END;
+    CREATE TRIGGER IF NOT EXISTS memory_messages_update AFTER UPDATE ON messages BEGIN
+      INSERT INTO memory_message_search(memory_message_search,rowid,text) VALUES('delete',old.rowid,old.text);
+      INSERT INTO memory_message_search(rowid,text) VALUES(new.rowid,new.text); END;`);
+  try {
+    if (!db.prepare("SELECT 1 FROM settings WHERE key='personal-memory-v1'").get()) {
+      const rows = db.prepare("SELECT * FROM knowledge").all() as unknown as KnowledgeRow[];
+      for (const row of rows) {
+        db.prepare("INSERT OR IGNORE INTO knowledge_history VALUES (?,?,?,?,?)").run(
+          "legacy:" + hash(row.project_id + row.text + row.details),
+          row.project_id,
+          row.text,
+          row.details ?? "{}",
+          row.updated_at,
+        );
+        if (row.text.trim() && safeMemoryText(row.text))
+          db.prepare("INSERT OR IGNORE INTO memory_journal VALUES (?,?,?,?,?,?)").run(
+            "legacy:" + hash(row.project_id + row.text),
+            row.project_id,
+            "legacy",
+            row.text,
+            JSON.stringify({ kind: "legacy", reference: "knowledge:" + row.project_id }),
+            row.updated_at,
+          );
+        let details: KnowledgeDetails;
+        try {
+          const parsed: unknown = JSON.parse(row.details ?? "{}");
+          details = isRecord(parsed) ? (parsed as KnowledgeDetails) : {};
+        } catch {
+          details = {};
+        }
+        for (const [key, correction] of Object.entries(details.corrections ?? {})) {
+          if (!isRecord(correction) || typeof correction.fact !== "string") continue;
+          const source = JSON.stringify({
+            kind: "correction",
+            reference: correction.source || "Legacy explicit correction",
+          });
+          if (
+            /^[a-z0-9][a-z0-9.-]{0,99}$/.test(key) &&
+            correction.fact?.trim() &&
+            correction.fact.length <= 3000 &&
+            safeMemoryText(correction.fact + source)
+          ) {
+            db.prepare("INSERT OR IGNORE INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?)").run(
+              row.project_id,
+              key,
+              row.project_id === workspace ? "profile" : "project",
+              correction.fact,
+              "current",
+              source,
+              1,
+              row.updated_at,
+              correction.updatedAt ?? row.updated_at,
+            );
+          }
+        }
+      }
+      db.exec("INSERT INTO memory_message_search(memory_message_search) VALUES('rebuild')");
+      db.prepare("INSERT INTO settings VALUES (?,?)").run(
+        "personal-memory-v1",
+        JSON.stringify({ version: 1, migratedAt: new Date().toISOString() }),
+      );
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+export function rememberFact(store: Store, input: unknown) {
+  if (
+    !isRecord(input) ||
+    typeof input.key !== "string" ||
+    typeof input.category !== "string" ||
+    typeof input.value !== "string"
+  )
+    throw new Error("Use a stable key and a relevant, non-secret durable fact.");
+  const scope = input.projectId ?? workspace;
+  if (typeof scope !== "string") throw new Error("Choose an authorized memory scope.");
+  memoryScopes(store, scope);
+  if (
+    !/^[a-z0-9][a-z0-9.-]{0,99}$/.test(input.key ?? "") ||
+    !categories.has(input.category) ||
+    !input.value?.trim() ||
+    input.value.length > 3000 ||
+    !safeMemoryText(input.value) ||
+    /^(?:hi|hey|hello|thanks|i (?:am|feel|'m feeling) (?:sad|angry|tired|happy|frustrated))\b/i.test(
+      input.value,
+    )
+  )
+    throw new Error("Use a stable key and a relevant, non-secret durable fact.");
+  const source = input.source;
+  if (
+    !isRecord(source) ||
+    typeof source.kind !== "string" ||
+    typeof source.reference !== "string" ||
+    !source.reference ||
+    !["user", "correction", "coordinator", "legacy"].includes(source.kind) ||
+    !safeMemoryText(JSON.stringify(source))
+  )
+    throw new Error("Memory needs a non-secret source reference.");
+  const previous = store.db
+    .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
+    .get(scope, input.key) as MemoryFactRow | undefined;
+  const corrected = source.kind === "correction" ? 1 : 0;
+  if (previous?.corrected && !corrected)
+    return { saved: false, reason: "An explicit correction takes precedence." };
+  const status = input.category === "commitment" ? (input.status ?? "open") : "current";
+  if (typeof status !== "string" || !["current", "open", "completed", "cancelled"].includes(status))
+    throw new Error("Unknown memory status.");
+  const value = input.value.trim();
+  if (
+    previous?.value === value &&
+    previous.category === input.category &&
+    previous.status === status &&
+    previous.corrected >= corrected
+  )
+    return { saved: false, reason: "Already remembered." };
+  const now = new Date().toISOString();
+  if (previous)
+    store.db
+      .prepare(
+        "INSERT INTO memory_revisions(scope,key,category,value,status,source,corrected,recorded_at) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        scope,
+        previous.key,
+        previous.category,
+        previous.value,
+        previous.status,
+        previous.source,
+        previous.corrected,
+        now,
+      );
+  store.db
+    .prepare(
+      `INSERT INTO memory_facts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,key) DO UPDATE SET category=excluded.category,value=excluded.value,status=excluded.status,source=excluded.source,corrected=excluded.corrected,updated_at=excluded.updated_at`,
+    )
+    .run(
+      scope,
+      input.key,
+      input.category,
+      value,
+      status,
+      JSON.stringify(source),
+      corrected,
+      previous?.created_at ?? now,
+      now,
+    );
+  return { saved: true, key: input.key };
+}
+export function journalEntry(
+  store: Store,
+  {
+    id = randomUUID(),
+    projectId = workspace,
+    kind = "decision",
+    text,
+    source,
+  }: { id?: string; projectId?: string; kind?: string; text: string; source: MemorySource },
+) {
+  memoryScopes(store, projectId);
+  if (
+    !text?.trim() ||
+    text.length > 4000 ||
+    !safeMemoryText(text) ||
+    !safeMemoryText(JSON.stringify(source))
+  )
+    return false;
+  return (
+    store.db
+      .prepare("INSERT OR IGNORE INTO memory_journal VALUES(?,?,?,?,?,?)")
+      .run(id, projectId, kind, text.trim(), JSON.stringify(source), new Date().toISOString())
+      .changes > 0
+  );
+}
+export function preserveKnowledge(store: Store, row: KnowledgeRow | null | undefined) {
+  if (row)
+    store.db
+      .prepare("INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)")
+      .run(
+        hash(row.project_id + row.text + row.details),
+        row.project_id,
+        row.text,
+        row.details ?? "{}",
+        new Date().toISOString(),
+      );
+}
+export function mergeLegacyKnowledge(
+  store: Store,
+  projectId: string,
+  text: string,
+  source: MemorySource,
+) {
+  if (!safeMemoryText(text)) return;
+  const previous = store.all("knowledge", "project_id=?", projectId)[0];
+  preserveKnowledge(store, previous);
+  const additions = text
+    .trim()
+    .split("\n")
+    .filter((line: string) => line.trim() && !previous?.text.includes(line));
+  if (!additions.length) return;
+  store.put("knowledge", {
+    project_id: projectId,
+    text: [previous?.text, ...additions].filter(Boolean).join("\n"),
+    details: previous?.details ?? "{}",
+    updated_at: new Date().toISOString(),
+  });
+  journalEntry(store, {
+    id: "legacy-update:" + hash(projectId + text),
+    projectId,
+    kind: "legacy",
+    text: text.slice(0, 4000),
+    source,
+  });
+}
+export function searchPersonalMemory(
+  store: Store,
+  { projectId = workspace, query = "", limit = 8 } = {},
+) {
+  const scopes = memoryScopes(store, projectId),
+    marks = scopes.map(() => "?").join(",");
+  const terms = query.match(/[\p{L}\p{N}_-]+/gu)?.slice(0, 12) ?? [];
+  if (!terms.length) return [];
+  const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
+  return store.db
+    .prepare(
+      `SELECT scope,kind,entity,text FROM memory_search WHERE memory_search MATCH ? AND scope IN (${marks}) ORDER BY rank LIMIT ?`,
+    )
+    .all(match, ...scopes, Math.min(20, Math.max(1, limit)))
+    .filter((row) => safeMemoryText(row.text));
+}
+export function memoryProfile(
+  store: Store,
+  { projectId = workspace, query = "", budget = 7000 } = {},
+) {
+  const scopes = memoryScopes(store, projectId),
+    marks = scopes.map(() => "?").join(",");
+  const factRows = store.db
+    .prepare(
+      `SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY (category='profile') DESC,(category='preference') DESC,(scope='__workspace__') DESC,corrected DESC,updated_at DESC LIMIT 40`,
+    )
+    .all(...scopes) as MemoryFactRow[];
+  const facts = factRows
+    .filter((row) => safeMemoryText(row.value))
+    .map((row) => ({
+      projectId: row.scope,
+      key: row.key,
+      category: row.category,
+      value: row.value,
+      status: row.status,
+      source: JSON.parse(row.source) as MemorySource,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      corrected: Boolean(row.corrected),
+    }));
+  const journal = store.db
+    .prepare(
+      `SELECT scope,kind,text,source,created_at FROM memory_journal WHERE scope IN (${marks}) ORDER BY created_at DESC LIMIT 6`,
+    )
+    .all(...scopes)
+    .filter((row) => safeMemoryText(row.text));
+  const retrieved = searchPersonalMemory(store, { projectId, query, limit: 6 });
+  const result = {
+    facts,
+    journal,
+    retrieved,
+    retrieval: {
+      keyword: "SQLite FTS5",
+      semantic: "not configured; no embedding model/service is installed by Tot",
+    },
+  };
+  while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
+  while (JSON.stringify(result).length > budget && result.retrieved.length) result.retrieved.pop();
+  while (JSON.stringify(result).length > budget && result.facts.length) result.facts.pop();
+  return result;
+}
+export function exportPersonalMemory(store: Store, { projectId = workspace } = {}) {
+  const scopes = memoryScopes(store, projectId),
+    marks = scopes.map(() => "?").join(",");
+  const sections = [
+    ["Facts", "memory_facts"],
+    ["Prior fact values", "memory_revisions"],
+    ["Journal", "memory_journal"],
+    ["Legacy knowledge snapshots", "knowledge_history"],
+  ];
+  return (
+    "Secret-bearing records are omitted from this export; original legacy snapshots remain in the private database.\n\n" +
+    sections
+      .map(
+        ([title, table]) =>
+          "# " +
+          title +
+          "\n" +
+          store.db
+            .prepare(`SELECT * FROM ${table} WHERE scope IN (${marks})`)
+            .all(...scopes)
+            .filter((row) => safeMemoryText(JSON.stringify(row)))
+            .map((row) => JSON.stringify(row))
+            .join("\n"),
+      )
+      .join("\n\n")
+  );
+}
+
+export function factEnvelope(response: string) {
+  const match = /<tot-facts>([\s\S]*?)<\/tot-facts>\s*$/.exec(response);
+  const start =
+    match?.index ?? (response.includes("</tot-facts>") ? -1 : response.lastIndexOf("<tot-facts>"));
+  if (start < 0) return { text: response, blocks: [] };
+  const prefix = response.slice(0, start);
+  if ((prefix.match(/```/g)?.length ?? 0) % 2 || /^\s*>/.test(prefix.split("\n").at(-1) ?? ""))
+    return { text: response, blocks: [] };
+  return { text: prefix.trimEnd(), blocks: match ? [match[1]] : [] };
+}
+export function applyMemoryCandidates(
+  store: Store,
+  work: Pick<WorkRow, "id" | "project_id" | "request" | "run_id">,
+  response: string,
+  itemId?: string,
+) {
+  const result = { saved: 0, rejected: 0 };
+  const { text: visible, blocks } = factEnvelope(response);
+  for (const block of blocks) {
+    let candidates: unknown;
+    try {
+      candidates = JSON.parse(block.slice(0, 16000));
+    } catch {
+      result.rejected++;
+      continue;
+    }
+    if (!Array.isArray(candidates)) {
+      result.rejected++;
+      continue;
+    }
+    const entries: unknown[] = candidates.slice(0, 20);
+    for (const candidate of entries) {
+      try {
+        if (
+          !isRecord(candidate) ||
+          typeof candidate.key !== "string" ||
+          typeof candidate.category !== "string" ||
+          typeof candidate.value !== "string"
+        )
+          throw Error("Invalid memory candidate.");
+        const quote = candidate.evidence;
+        if (typeof quote !== "string" || quote.length < 4 || quote.length > 2000)
+          throw Error("Missing source quote.");
+        const paragraphs = work.request
+          .replace(/```[\s\S]*?```/g, "")
+          .replace(/^>.*$/gm, "")
+          .split(/\n\s*\n/);
+        const userSource = paragraphs.find(
+          (paragraph) =>
+            paragraph.includes(quote) &&
+            !/\b(?:example|illustrative|suppose|fictional|sample)\b/i.test(paragraph),
+        );
+        const kind = userSource
+          ? candidate.correction &&
+            /\b(?:actually|correction|instead|from now on|no longer|rather than)\b/i.test(
+              userSource,
+            )
+            ? "correction"
+            : "user"
+          : "coordinator";
+        if (
+          !userSource &&
+          // eslint-disable-next-line react-doctor/js-set-map-lookups -- visible is the reply text, so this is a substring check
+          (!coordinatorCategories.has(candidate.category) || !visible.includes(quote))
+        )
+          throw Error("Ungrounded candidate.");
+        const projectId = candidate.projectId ?? work.project_id;
+        if (typeof projectId !== "string") throw Error("Invalid memory scope.");
+        if (work.project_id !== workspace && projectId !== work.project_id)
+          throw Error("Memory scope changed.");
+        const source = { kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote };
+        const saved = rememberFact(store, {
+          ...candidate,
+          projectId,
+          status: candidate.category === "commitment" ? "open" : "current",
+          source,
+        });
+        if (saved.saved) {
+          result.saved++;
+          journalEntry(store, {
+            id: hash(work.id + candidate.key + candidate.value),
+            projectId,
+            kind: candidate.category,
+            text: candidate.value,
+            source,
+          });
+        }
+      } catch {
+        result.rejected++;
+      }
+    }
+  }
+  return result;
+}

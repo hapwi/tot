@@ -63,7 +63,7 @@ esac
 for required in unzip file; do command -v "$required" >/dev/null || fail "Required command missing: $required"; done
 if [ "$target" = linux-x64 ]; then
   command -v node >/dev/null || fail 'The existing Linux Tot service installation requires Node 24+.'
-  [ -f scripts/desktop-install.mjs ] && [ -f src/server.js ] && [ -f dist/index.html ] && [ -d node_modules ] || fail 'Run this command from the complete matching Tot checkout with its frontend already built and dependencies installed. Nothing was installed.'
+  [ -f scripts/desktop-install.ts ] && [ -f src/server.ts ] && [ -f dist/index.html ] && [ -d node_modules ] || fail 'Run this command from the complete matching Tot checkout with its frontend already built and dependencies installed. Nothing was installed.'
   node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(Number(process.versions.node.split(".")[0])<24 || p.name!=="tot-companion" || p.version!==process.argv[1]) process.exit(1)' "$version" || fail 'The Linux checkout version or Node runtime does not match this installation.'
 fi
 checkout=$(pwd)
@@ -173,5 +173,5 @@ else
   [ -x "$workspace/unpacked/Tot-linux-x64/tot" ] || fail 'The Linux executable permissions are missing.'
   cd "$checkout"
   node --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync(process.argv[1],JSON.stringify({path:process.argv[2],platform:"linux",arch:"x64"}))' "$workspace/linux-artifact.json" "$workspace/unpacked/Tot-linux-x64"
-  TOT_DESKTOP_ARTIFACT="$workspace/linux-artifact.json" node scripts/desktop-install.mjs
+  TOT_DESKTOP_ARTIFACT="$workspace/linux-artifact.json" node scripts/desktop-install.ts
 fi

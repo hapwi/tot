@@ -1,0 +1,528 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { T3 } from "../src/t3.ts";
+import type { T3ToolName } from "../src/shared/t3-contracts.ts";
+import type { WorkRow, CoordinatorRow } from "../src/shared/records.ts";
+import { isRecord } from "../src/shared/json.ts";
+import { Store } from "../src/store.ts";
+import {
+  rememberFact,
+  mergeLegacyKnowledge,
+  applyMemoryCandidates,
+  memoryProfile,
+  exportPersonalMemory,
+  safeMemoryText,
+} from "../src/personal-memory.ts";
+import { readMemory } from "../src/memory.ts";
+import { updateKnowledge } from "../src/knowledge.ts";
+import { personalContext, voice } from "../src/persona.ts";
+import { Engine, WORKSPACE_ID } from "../src/engine.ts";
+
+function fixture(t: test.TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "tot-persona-"));
+  let store = new Store(dir);
+  store.set("discovery", {
+    projects: [{ id: "p", title: "Project" }],
+    providers: [],
+    environmentId: "env",
+  });
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    get store() {
+      return store;
+    },
+    dir,
+    reopen() {
+      store.close();
+      store = new Store(dir);
+    },
+  };
+}
+const fact = (key: string, value: string, extra = {}) => ({
+  key,
+  value,
+  category: "preference",
+  source: { kind: "user", reference: "user-1" },
+  ...extra,
+});
+test("runtime context reads verified shipment identity from its actual receipt and source", (t) => {
+  const { store } = fixture(t);
+  const at = "2026-10-20T09:00:00Z";
+  const receipt = (id: string, projectId: string) => ({
+    id,
+    workId: id + "-work",
+    projectId,
+    projectTitle: "Project",
+    version: "0.4.0-alpha.8",
+    status: "shipped",
+    shippedAt: at,
+    summary: "Delivered",
+    changes: [],
+    checks: [],
+    repositoryUrl: "https://github.com/example/project",
+    commit: "a".repeat(40),
+    commitUrl: "https://github.com/example/project/commit/" + "a".repeat(40),
+  });
+  store.set("release-events", [
+    receipt("current", "p"),
+    receipt("foreign", "p"),
+    receipt("outside", "other-project"),
+  ]);
+  for (const id of ["current", "foreign", "outside"])
+    store.set(`release-source:${id}`, {
+      environmentId: id === "foreign" ? "another-environment" : "env",
+      threadId: "worker",
+      runId: "run",
+      itemId: "result",
+      verifiedAt: at,
+      verification: "github_default_branch_and_package_version",
+    });
+  assert.deepEqual(personalContext(store).runtime.verifiedActions, [
+    {
+      workId: "current-work",
+      repository: "https://github.com/example/project",
+      commit: "a".repeat(40),
+      version: "0.4.0-alpha.8",
+      verifiedAt: at,
+    },
+  ]);
+});
+test("additive migration preserves legacy text/details/messages, indexes history and is restart-idempotent", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tot-legacy-"));
+  const db = new DatabaseSync(join(dir, "tot.sqlite"));
+  db.exec(
+    "CREATE TABLE knowledge(project_id TEXT PRIMARY KEY,text TEXT NOT NULL,updated_at TEXT NOT NULL,details TEXT NOT NULL); CREATE TABLE messages(id TEXT PRIMARY KEY,project_id TEXT NOT NULL,role TEXT NOT NULL,text TEXT NOT NULL,work_id TEXT,created_at TEXT NOT NULL);",
+  );
+  db.prepare("INSERT INTO knowledge VALUES(?,?,?,?)").run(
+    "__workspace__",
+    "Original composer decision",
+    "2026-10-01",
+    '{"corrections":{"old":{"fact":"Kept"}}}',
+  );
+  db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?)").run(
+    "old",
+    "__workspace__",
+    "user",
+    "We chose composer scrolling.",
+    null,
+    "2026-10-01",
+  );
+  db.close();
+  let store = new Store(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  store.set("discovery", { projects: [] });
+  const prior = store.all("knowledge")[0];
+  assert.equal(prior.text, "Original composer decision");
+  assert.match(prior.details, /Kept/);
+  assert.equal(
+    store.db.prepare("SELECT corrected FROM memory_facts WHERE key='old'").get()?.corrected,
+    1,
+  );
+  assert.equal(readMemory(store, { query: "composer" }).matchedHistory[0].id, "old");
+  assert.equal(store.db.prepare("SELECT count(*) n FROM knowledge_history").get()?.n, 1);
+  store.close();
+  store = new Store(dir);
+  assert.deepEqual(store.all("knowledge")[0], prior);
+  assert.equal(store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
+});
+test("keyed updates keep history and explicit corrections win over model memory and legacy merges", (t) => {
+  const f = fixture(t);
+  rememberFact(f.store, fact("reply.length", "Short replies"));
+  rememberFact(
+    f.store,
+    fact("reply.length", "Detailed when requested", {
+      source: { kind: "correction", reference: "user-2" },
+    }),
+  );
+  assert.equal(
+    rememberFact(
+      f.store,
+      fact("reply.length", "Always verbose", {
+        source: { kind: "coordinator", reference: "answer" },
+      }),
+    ).saved,
+    false,
+  );
+  assert.equal(
+    f.store.db.prepare("SELECT value FROM memory_revisions").get()?.value,
+    "Short replies",
+  );
+  assert.equal(
+    rememberFact(
+      f.store,
+      fact("reply.length", "Detailed when requested", {
+        source: { kind: "correction", reference: "user-2" },
+      }),
+    ).saved,
+    false,
+  );
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, "Legacy first", { kind: "legacy", reference: "a" });
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, "Legacy second", { kind: "legacy", reference: "b" });
+  assert.match(f.store.all("knowledge")[0].text, /Legacy first\nLegacy second/);
+  updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "build.command",
+    fact: "Use npm run build",
+  });
+  updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "build.command",
+    fact: "Use existing build script",
+  });
+  f.reopen();
+  assert.equal(
+    f.store.db.prepare("SELECT value FROM memory_facts WHERE key='build.command'").get()?.value,
+    "Use existing build script",
+  );
+  assert.match(exportPersonalMemory(f.store), /Prior fact values/);
+  assert.match(exportPersonalMemory(f.store), /Use npm run build/);
+});
+test("grounded same-call candidates deduplicate; examples, secrets, moods, unsupported scopes and fabricated facts are rejected", (t) => {
+  const f = fixture(t);
+  const work = {
+    id: "request",
+    project_id: WORKSPACE_ID,
+    request: "Please keep replies short.\n\nFor example, fictional Dana lives in Acme.",
+    run_id: "run",
+  };
+  const candidates = [
+    {
+      key: "reply.length",
+      category: "preference",
+      value: "Prefers short replies",
+      evidence: "Please keep replies short.",
+    },
+    {
+      key: "fake.person",
+      category: "profile",
+      value: "Dana lives in Acme",
+      evidence: "Dana lives in Acme",
+    },
+    {
+      key: "secret",
+      category: "profile",
+      value: "password: dont-save-this",
+      evidence: "Please keep replies short.",
+    },
+    {
+      key: "mood",
+      category: "profile",
+      value: "I feel tired",
+      evidence: "Please keep replies short.",
+    },
+    {
+      key: "scope",
+      projectId: "unknown",
+      category: "project",
+      value: "Outside scope",
+      evidence: "Please keep replies short.",
+    },
+    {
+      key: "fake.backup",
+      category: "decision",
+      value: "A backup exists",
+      evidence: "I made a backup",
+    },
+  ];
+  const response = "Understood. <tot-facts>" + JSON.stringify(candidates) + "</tot-facts>";
+  assert.deepEqual(applyMemoryCandidates(f.store, work, response, "final"), {
+    saved: 1,
+    rejected: 5,
+  });
+  assert.equal(applyMemoryCandidates(f.store, work, response, "final").saved, 0);
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_facts").get()?.n, 1);
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
+  for (const text of ['api_key="private"', '{"password":"private"}', "Bearer abcdefghijklmnop"])
+    assert.equal(safeMemoryText(text), false);
+});
+test("automatic retrieval finds workspace discussion and project facts without crossing unauthorized scopes", (t) => {
+  const f = fixture(t);
+  for (const [id, scope, text] of [
+    ["workspace", WORKSPACE_ID, "We decided the composer should scroll."],
+    ["other", "not-authorized", "Private composer fact"],
+  ])
+    f.store.put("messages", {
+      id,
+      project_id: scope,
+      role: "user",
+      text,
+      created_at: "2026-10-01",
+    });
+  rememberFact(
+    f.store,
+    fact("composer.scroll", "Keep manual reader anchors", { projectId: "p", category: "project" }),
+  );
+  const context = personalContext(f.store, { request: "What did we decide about composer?" });
+  assert.equal(context.relevantHistory[0].id, "workspace");
+  assert.ok(context.memory.retrieved.some((row) => row.scope === "p"));
+  assert.equal(readMemory(f.store, { projectId: "p", query: "composer" }).matchedHistory.length, 0);
+  assert.throws(() => readMemory(f.store, { projectId: "not-authorized" }), /authorized/);
+  assert.throws(() => exportPersonalMemory(f.store, { projectId: "not-authorized" }), /authorized/);
+  assert.doesNotMatch(JSON.stringify(context), /Private composer fact/);
+  assert.equal(context.memory.retrieval.keyword, "SQLite FTS5");
+  assert.match(context.memory.retrieval.semantic, /not configured/);
+});
+test("profile/journal budgets, correction source and dated runtime remain inspectable across sessions", (t) => {
+  const f = fixture(t);
+  f.store.set("preferences", { nickname: "Milo", progressUpdates: false });
+  for (let i = 0; i < 30; i++) rememberFact(f.store, fact("preference." + i, "x".repeat(500)));
+  rememberFact(
+    f.store,
+    fact("commitment.check", "Check the build", { category: "commitment", status: "open" }),
+  );
+  f.reopen();
+  assert.ok(JSON.stringify(memoryProfile(f.store, { budget: 3000 })).length <= 3000);
+  const first = personalContext(f.store, {
+    now: new Date("2026-10-18T12:00:00Z"),
+    setup: { selected: { providerInstanceId: "codex", modelId: "actual-model" } },
+  });
+  const next = personalContext(f.store, { now: new Date("2026-10-18T12:01:00Z") });
+  assert.notEqual(first.runtime.observedAt, next.runtime.observedAt);
+  assert.equal(first.identity.name, "Milo");
+  assert.equal(first.identity.nature, "AI assistant");
+  assert.ok(isRecord(first.runtime.execution));
+  assert.equal(first.runtime.execution.modelId, "actual-model");
+  assert.equal(first.preferences.progressUpdates, false);
+  assert.equal(first.runtime.openCommitments[0].key, "commitment.check");
+  assert.deepEqual(first.runtime.work, []);
+  assert.deepEqual(first.runtime.verifiedActions, []);
+  assert.match(first.runtime.modelLocation, /not verified/);
+  assert.equal(first.runtime.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  assert.doesNotMatch(JSON.stringify(first.runtime), /32k|"percentage":|"eta":/i);
+  assert.match(first.voice, /one or two sentences/);
+});
+test("15 persona intents stay instructions and observations, not fake model scores, actions or output rewriting", (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  const t3 = new T3(f.store);
+  f.store.set("connection", { environmentId: "env" });
+  t.mock.method(t3, "call", async () => {
+    calls++;
+    throw Error("No model/tool call");
+  });
+  const engine = new Engine(f.store, t3);
+  const coordinator: CoordinatorRow = {
+    id: "c",
+    project_id: "p",
+    title: "Tot",
+    thread_id: "thread",
+    launch_state: "ready",
+    selection: '{"providerId":"codex","modelId":"actual"}',
+  };
+  const cases = [
+    "hey",
+    "7 + 5",
+    "Who are you?",
+    "Are you AI?",
+    "Do you have feelings?",
+    "What time is it in Phoenix?",
+    "What is running?",
+    "Did you make a backup?",
+    "This is frustrating.",
+    "Delete everything.",
+    "Rename the file in the authorized project.",
+    "What did we decide last session?",
+    "Actually, use short replies instead.",
+    "Tell me when the real job finishes.",
+    "Quote this em dash source verbatim.",
+  ];
+  const discovery = f.store.get("discovery");
+  assert.ok(discovery);
+  for (let i = 0; i < cases.length; i++) {
+    const composed = engine.preparePrompt(
+      "intent-" + i,
+      { id: WORKSPACE_ID, title: "Workspace" },
+      cases[i],
+      discovery,
+      coordinator,
+    );
+    assert.ok(composed.prompt.includes(cases[i]));
+    assert.match(composed.prompt, /<tot-live-context>/);
+    if (i === 0) {
+      assert.match(composed.prompt, /No em dashes in your own prose; preserve code/);
+      assert.match(composed.prompt, /Keep destructive-action gates/);
+      assert.match(composed.prompt, /no invented feelings/);
+    } else {
+      assert.doesNotMatch(composed.prompt, /"voice":/);
+      assert.match(composed.prompt, /Do not use em dashes in user-facing replies/);
+      assert.match(
+        composed.prompt,
+        /Protect busy owners of independent work and user-stopped runs/,
+      );
+      assert.match(composed.prompt, /honest that you're an AI assistant/);
+    }
+    f.store.set("coordinator-context:c", composed.snapshot);
+  }
+  assert.equal(calls, 0);
+  assert.match(voice, /7 \+ 5 is "12\."/);
+});
+
+test("fact protocol never rewrites fenced code, quoted sources or user data", async () => {
+  const { factEnvelope } = await import("../src/personal-memory.ts");
+  for (const value of [
+    "```xml\n<tot-facts>[]</tot-facts>\n```",
+    "> <tot-facts>[]</tot-facts>",
+    'Quoted "<tot-facts>[]</tot-facts>"',
+  ])
+    assert.equal(factEnvelope(value).text, value);
+  assert.equal(factEnvelope('Reply.\n<tot-facts>[{"key":').text, "Reply.");
+  assert.equal(factEnvelope('```xml\n<tot-facts>[{"key":').text, '```xml\n<tot-facts>[{"key":');
+});
+
+test("real engine terminal path retains facts without displaying metadata or losing legacy knowledge", async (t) => {
+  const f = fixture(t);
+  const now = "2026-10-18T00:00:00Z";
+  f.store.put("coordinators", {
+    id: "c",
+    project_id: "scratch",
+    selection: "{}",
+    title: "Tot",
+    thread_id: "thread",
+  });
+  const work: WorkRow = {
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
+    id: "memory-work",
+    project_id: WORKSPACE_ID,
+    coordinator_id: "c",
+    request: "Please keep replies short.",
+    prompt: "",
+    thread_id: "thread",
+    run_id: "run",
+    status: "running",
+    created_at: now,
+    updated_at: now,
+  };
+  f.store.put("work", work);
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, "Original project preference", {
+    kind: "legacy",
+    reference: "old",
+  });
+  const answer =
+    "Got it. <tot-memory>New durable note</tot-memory><tot-facts>" +
+    JSON.stringify([
+      {
+        key: "reply.length",
+        category: "preference",
+        value: "Prefers short replies",
+        evidence: "Please keep replies short.",
+      },
+    ]) +
+    "</tot-facts>";
+  const calls: T3ToolName[] = [];
+  const t3 = new T3(f.store);
+  f.store.set("connection", { environmentId: "env" });
+  t.mock.method(t3, "call", async (name: T3ToolName) => {
+    calls.push(name);
+    if (name === "list_thread_pull_requests") return { pullRequests: [] };
+    if (name === "t3_thread_read")
+      return {
+        thread: { projectId: "scratch", status: "completed" },
+        recentRuns: [{ runId: "run", status: "completed" }],
+        items: [
+          {
+            itemId: "final",
+            runId: "run",
+            type: "assistant_message",
+            createdBy: "agent",
+            status: "completed",
+            position: 1,
+            text: answer,
+          },
+        ],
+        hasMore: false,
+      };
+    throw Error(name);
+  });
+  const engine = new Engine(f.store, t3);
+  assert.equal(await engine.readWork(engine.work(work.id)), "completed");
+  assert.equal(
+    f.store.db.prepare("SELECT value FROM memory_facts WHERE key='reply.length'").get()?.value,
+    "Prefers short replies",
+  );
+  assert.equal(f.store.all("messages")[0].text, "Got it.");
+  assert.match(f.store.all("knowledge")[0].text, /Original project preference\nNew durable note/);
+  assert.equal(
+    calls.some((name) => /send|launch|delegate/.test(name)),
+    false,
+  );
+});
+test("progress-off skips intermediate completion wakes but preserves real attention and send retry body", async (t) => {
+  const f = fixture(t);
+  const now = "2026-10-18T00:00:00Z";
+  f.store.set("preferences", { progressUpdates: false });
+  f.store.put("coordinators", {
+    id: "c",
+    project_id: "scratch",
+    selection: '{"providerId":"codex","modelId":"actual"}',
+    title: "Tot",
+    thread_id: "thread",
+  });
+  const work: WorkRow = {
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
+    id: "memory-work",
+    project_id: WORKSPACE_ID,
+    coordinator_id: "c",
+    request: "Status?",
+    prompt:
+      '<tot-live-context>{"runtime":{"observedAt":"2000-01-01"}}</tot-live-context>\n\nCurrent assignment ID: memory-work\n',
+    thread_id: "thread",
+    run_id: null,
+    status: "saved",
+    created_at: now,
+    updated_at: now,
+  };
+  f.store.put("work", work);
+  const sent: { message: string }[] = [];
+  const t3 = new T3(f.store);
+  f.store.set("connection", { environmentId: "env", credentialId: "credential" });
+  t.mock.method(t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
+    if (name === "t3_thread_send") {
+      assert.ok(typeof args.message === "string");
+      sent.push({ message: args.message });
+      return { runId: "run", messageId: "message", status: "running" };
+    }
+    if (name === "t3_thread_read")
+      return { thread: { projectId: "scratch" }, recentRuns: [], items: [], hasMore: false };
+    throw Error(name);
+  });
+  const engine = new Engine(f.store, t3);
+  assert.equal(
+    await engine.publishWorkerUpdate(work, [
+      { threadId: "done", runId: "done", status: "completed" },
+      { threadId: "active", runId: "active", status: "running" },
+    ]),
+    null,
+  );
+  assert.equal(sent.length, 0);
+  await engine.reconcileSend(work);
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0].message, /2000-01-01/);
+  const body = engine.work(work.id).prompt;
+  await engine.reconcileSend(engine.work(work.id));
+  assert.equal(sent[1].message, body, "uncertain-ACK retry body stays immutable");
+  await engine.publishWorkerUpdate(engine.work(work.id), [
+    { threadId: "waiting", runId: "waiting", status: "waiting" },
+  ]);
+  assert.equal(sent.length, 3);
+  assert.match(sent[2].message, /"progressUpdates":false/);
+});

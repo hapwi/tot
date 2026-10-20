@@ -1,0 +1,759 @@
+import { createHash } from "node:crypto";
+import { workById } from "./coordinator-source.ts";
+import type { Store, ReadStore } from "./store.ts";
+import type { T3 } from "./t3.ts";
+import type { WorkRow, Tables } from "./shared/records.ts";
+import type { Settings } from "./shared/settings.ts";
+import type {
+  WorkerReport,
+  TerminalProof,
+  LifecycleAuthority,
+  ResumeAuthorization,
+  TaskReviewReceipt,
+  LifecycleCommandReceipt,
+  LifecycleReceipt,
+  LifecycleResult,
+} from "./shared/task-records.ts";
+import { isRecord } from "./shared/json.ts";
+import type { SQLInputValue } from "node:sqlite";
+import type { TotToolArguments } from "./shared/tool-contracts.ts";
+import type { ChatProjection } from "./chat/contracts.ts";
+import type { AutonomousCoordination } from "./autonomous-coordination.ts";
+type LifecycleRead = ReadStore & { lifecycleReports?: WorkerReport[] };
+type TaskOutcome = Partial<Settings[`provider-outcome:${string}`]> & { status: string };
+
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const stamp = () => new Date().toISOString();
+const terminal = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
+const root = (store: LifecycleRead, id: string) => store.get(`work-goal:${id}`) ?? id;
+export const taskRows = (store: LifecycleRead, id: string) =>
+  store.all("work").filter((work) => root(store, work.id) === root(store, id));
+const workersOf = (store: LifecycleRead, rows: WorkRow[]) => [
+  ...new Map(
+    rows
+      .flatMap((row) => store.get(`workers:${row.id}`, []))
+      .map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
+  ).values(),
+];
+const bindings = (store: LifecycleRead, rows: WorkRow[]) =>
+  (store.get("ordered-work")?.items ?? []).filter(
+    (item) => rows.some((row) => row.id === item.workId) && item.gate !== "cancelled",
+  );
+const held = (store: LifecycleRead, rows: WorkRow[]) =>
+  rows.some((row) => store.get(`stop:${row.id}`)) ||
+  bindings(store, rows).some((item: { gate: string }) =>
+    ["deferred", "stopped", "check"].includes(item.gate),
+  );
+export function taskOutcome(store: LifecycleRead, row: WorkRow) {
+  const saved: TaskOutcome | null | undefined =
+    store.get(`provider-outcome:${row.id}`) ??
+    store
+      .get("queue", [])
+      .find((entry) => entry.workId === row.id && entry.completion === "assessed_outcome");
+  const identity = hash(
+    store
+      .get(`workers:${row.id}`, [])
+      .map((worker) => [worker.environmentId, worker.threadId, worker.runId]),
+  );
+  return saved?.workersBasis && saved.workersBasis !== identity ? null : saved;
+}
+const outcome = taskOutcome;
+const readReports = (store: LifecycleRead) =>
+  store.db
+    .prepare(
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.status') IS NOT NULL",
+    )
+    .all()
+    .map((row) => {
+      const report = JSON.parse(String(row.value)) as WorkerReport;
+      return { ...report, key: report.key ?? String(row.key) };
+    });
+const reportsOf = (store: LifecycleRead, rows: WorkRow[]) =>
+  (store.lifecycleReports ?? readReports(store))
+    .filter(
+      (report) =>
+        rows.some((row) => row.id === report.event?.workId) && report.phase !== "dismissed",
+    )
+    .sort((a, b) =>
+      String(b.deliveredAt ?? b.preparedAt ?? "").localeCompare(
+        String(a.deliveredAt ?? a.preparedAt ?? ""),
+      ),
+    );
+
+// One immutable read pass avoids repeatedly decoding the same large execution history.
+export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
+  const values = new Map<string, unknown>(),
+    rows = store.all("work", "1 ORDER BY created_at ASC");
+  const get = ((key: string, fallback: unknown = null) => {
+    if (!values.has(key)) values.set(key, store.get<unknown>(key));
+    return values.get(key) ?? fallback;
+  }) as Store["get"];
+  return {
+    db: store.db,
+    lifecycleReports: readReports(store),
+    get,
+    all<K extends keyof Tables>(table: K, where = "1", ...args: SQLInputValue[]): Tables[K][] {
+      return table === "work" &&
+        ["1", "1=1 ORDER BY created_at ASC"].includes(where) &&
+        !args.length
+        ? (rows as Tables[K][])
+        : store.all(table, where, ...args);
+    },
+  };
+}
+
+// Receipts supplement execution history. A new run, assessment, part or gate reopens its scope.
+function basis(store: LifecycleRead, id: string) {
+  const rows = taskRows(store, id),
+    report = reportsOf(store, rows)[0];
+  return hash([
+    rows.map((row) => [
+      row.id,
+      store.get(`stop:${row.id}`),
+      store.get(`workers:${row.id}`, []),
+      outcome(store, row),
+    ]),
+    store.get(`goal:${root(store, id)}`),
+    bindings(store, rows).map((item) => [item.id, item.gate, item.completion]),
+    report && [report.key, report.status],
+    taskCleanups(store, id),
+    store.get(`task-review:${root(store, id)}`),
+    store
+      .get("release-coverages", [])
+      .filter((entry) => rows.some((row) => root(store, row.id) === entry.workId)),
+  ]);
+}
+export function taskLifecycle(store: LifecycleRead, id: string) {
+  const receipt = store.get(`task-lifecycle:${root(store, id)}`);
+  return receipt && receipt.basis === basis(store, id) ? receipt : null;
+}
+export function taskResumeAuthorization(store: LifecycleRead, id: string) {
+  const authorization =
+    store.get(`task-resume-authorization:${root(store, id)}`) ??
+    store.get(`task-budget-wait:${root(store, id)}`);
+  return authorization &&
+    workersOf(store, taskRows(store, id)).some(
+      (worker) =>
+        worker.threadId === authorization.threadId &&
+        worker.runId === authorization.runId &&
+        worker.status === "failed",
+    )
+    ? authorization
+    : null;
+}
+export function taskReview(store: LifecycleRead, id: string) {
+  const rows = taskRows(store, id),
+    recorded = store.get(`task-review:${root(store, id)}`);
+  if (recorded?.workersBasis === hash(workersOf(store, rows)))
+    return recorded.status === "required" ? recorded : null;
+  return (
+    rows
+      .map((row) => outcome(store, row))
+      .filter((value): value is TaskOutcome => value != null)
+      .sort((a, b) => String(b.assessedAt ?? "").localeCompare(String(a.assessedAt ?? "")))[0]
+      ?.review ?? null
+  );
+}
+export function verifiedShipments(store: LifecycleRead, rows: WorkRow[]) {
+  return store.get("release-events", []).flatMap((release) => {
+    const source = store.get(`release-source:${release.id}`);
+    const workers = [
+      ...new Map(
+        workersOf(store, rows).map((worker) => [
+          `${worker.environmentId}:${worker.threadId}`,
+          worker,
+        ]),
+      ).values(),
+    ];
+    const coverage = store
+      .get("release-coverages", [])
+      .filter(
+        (entry) =>
+          entry.releaseId === release.id &&
+          rows.some((row) => root(store, row.id) === entry.workId) &&
+          entry.verification === "accepted_result_and_shipped_commit_ancestry",
+      );
+    const direct = rows.some((row) => row.id === release.workId);
+    const accepted =
+      release.status === "shipped" &&
+      (direct || coverage.length) &&
+      source?.verification === "github_default_branch_and_package_version" &&
+      store
+        .all("work")
+        .some((work) =>
+          store
+            .get(`workers:${work.id}`, [])
+            .some(
+              (worker) =>
+                worker.environmentId === source.environmentId &&
+                worker.threadId === source.threadId &&
+                worker.runId === source.runId &&
+                worker.projectId === release.projectId,
+            ),
+        );
+    const full = workers.every(
+      (worker) =>
+        source &&
+        worker.projectId === release.projectId &&
+        worker.environmentId === source.environmentId &&
+        ((direct && worker.threadId === source.threadId && worker.runId === source.runId) ||
+          coverage.some(
+            (entry) =>
+              entry.threadId === worker.threadId &&
+              entry.runId === worker.runId &&
+              entry.environmentId === worker.environmentId,
+          )),
+    );
+    return accepted ? [{ ...release, partial: !full }] : [];
+  });
+}
+export function taskCleanups(store: LifecycleRead, id: string) {
+  return store
+    .get("release-events", [])
+    .filter(
+      (release) =>
+        root(store, store.get(`task-cleanup-owner:${release.id}`)?.workId ?? release.workId) ===
+        root(store, id),
+    )
+    .map((release) => ({ releaseId: release.id, ...store.get(`shipment-cleanup:${release.id}`) }))
+    .filter((receipt) => receipt.required && receipt.status !== "completed");
+}
+function openParts(store: LifecycleRead, id: string) {
+  return store
+    .get(`goal:${root(store, id)}`)
+    ?.parts?.some((part: { state: string }) => part.state !== "done");
+}
+function canComplete(store: LifecycleRead, id: string) {
+  const rows = taskRows(store, id),
+    workers = workersOf(store, rows);
+  return (
+    workers.length &&
+    !held(store, rows) &&
+    !taskReview(store, id) &&
+    !openParts(store, id) &&
+    !taskCleanups(store, id).length &&
+    workers.every((worker: { status: string }) => worker.status === "completed") &&
+    workers.every((worker) =>
+      rows.some(
+        (row) =>
+          outcome(store, row)?.status === "completed" &&
+          store
+            .get(`workers:${row.id}`, [])
+            .some(
+              (saved) =>
+                saved.environmentId === worker.environmentId &&
+                saved.threadId === worker.threadId &&
+                saved.runId === worker.runId,
+            ),
+      ),
+    ) &&
+    !store
+      .get("pending-input-records", [])
+      .some(
+        (input) =>
+          ["pending", "unverified"].includes(input.status) &&
+          workers.some(
+            (worker) =>
+              worker.environmentId === input.environmentId && worker.threadId === input.threadId,
+          ),
+      )
+  );
+}
+
+export class TaskLifecycle {
+  store: Store;
+  t3: T3;
+  unsubscribe?: () => void;
+  timer: ReturnType<typeof setTimeout> | null = null;
+  readControls?: (threadId: string) => Promise<{
+    thread: Pick<
+      ChatProjection["thread"],
+      "id" | "projectId" | "providerInstanceId" | "limitRecovery"
+    >;
+    runs: Pick<ChatProjection["runs"][number], "id" | "status" | "ordinal">[];
+    turnItems: { runId?: string | null; type: string; failure?: unknown }[];
+  }>;
+  autonomy?: AutonomousCoordination;
+
+  constructor(store: Store, t3: T3) {
+    this.store = store;
+    this.t3 = t3;
+  }
+  start() {
+    this.unsubscribe = this.store.subscribe((table, key) => {
+      if (
+        table === "work" ||
+        /^(workers:|provider-outcome:|worker-report:|goal:|work-goal:|stop:|ordered-work$|release-events$|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
+          key ?? "",
+        )
+      )
+        this.schedule();
+    });
+    this.refresh();
+  }
+  schedule() {
+    if (!this.timer)
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        this.refresh();
+      }, 20);
+  }
+  close() {
+    this.unsubscribe?.();
+    if (this.timer) clearTimeout(this.timer);
+  }
+  refresh() {
+    const store = lifecycleSnapshot(this.store);
+    for (const id of new Set(
+      store
+        .all("work")
+        .filter((work) => store.get(`workers:${work.id}`, []).length)
+        .map((work) => root(store, work.id)),
+    )) {
+      if (taskLifecycle(store, id) || !canComplete(store, id)) continue;
+      const rows = taskRows(store, id),
+        releases = verifiedShipments(store, rows).filter((release) => !release.partial),
+        report = reportsOf(store, rows)[0];
+      const assessed = workersOf(store, rows).every((worker) =>
+        rows.some(
+          (row) =>
+            outcome(store, row)?.runtimeAssessment === 2 &&
+            store
+              .get(`workers:${row.id}`, [])
+              .some(
+                (saved) =>
+                  saved.environmentId === worker.environmentId &&
+                  saved.threadId === worker.threadId &&
+                  saved.runId === worker.runId,
+              ),
+        ),
+      );
+      const required =
+        rows.some((row) => store.get(`release-required:${row.id}`)) ||
+        bindings(store, rows).some(
+          (item: { completion: string }) => item.completion === "shipment",
+        );
+      if (
+        (required && !releases.length) ||
+        (!releases.length &&
+          !assessed &&
+          !(report?.phase === "delivered" && report.status === "completed"))
+      )
+        continue;
+      this.store.set(`task-lifecycle:${id}`, {
+        workId: id,
+        status: releases.length ? "shipped" : "done",
+        completion: "delivery",
+        basis: basis(store, id),
+        releaseIds: releases.map((release) => release.id),
+        reportKey: report?.key ?? null,
+        reason: releases.length
+          ? "Verified shipment of the assessed scope."
+          : assessed
+            ? "Routine delivery assessed with no unresolved user or device check. Report delivery is tracked separately."
+            : "Assessed scope has a visibly delivered completion report.",
+        recordedAt: stamp(),
+        source: "default-reconciliation",
+      });
+    }
+  }
+  async verify(id: string, results: TerminalProof[] = [], successful = false, receiving = false) {
+    const rows = taskRows(this.store, id),
+      workers = workersOf(this.store, rows),
+      environmentId = this.t3.connection()?.environmentId;
+    if (!workers.length) throw new Error("Select an accepted task owner.");
+    const current = [
+      ...new Map(
+        workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
+      ).values(),
+    ];
+    const checked = [];
+    for (const worker of current) {
+      if (worker.environmentId !== environmentId)
+        throw new Error("The accepted worker environment changed.");
+      const page = await this.t3.call("t3_thread_read", {
+        threadId: worker.threadId,
+        limit: 1,
+        runLimit: 50,
+        maxCharsPerItem: 1,
+      });
+      const run = page.recentRuns?.find((run) => run.runId === worker.runId);
+      if (
+        page.thread?.threadId !== worker.threadId ||
+        page.thread.projectId !== worker.projectId ||
+        (!receiving && page.thread.activeRunId) ||
+        page.thread.latestRunId !== worker.runId ||
+        page.thread.pendingRequestCount !== 0 ||
+        !run ||
+        !(
+          terminal.has(run.status) ||
+          (receiving &&
+            ["preparing", "queued", "starting", "running", "waiting"].includes(run.status))
+        ) ||
+        (successful && run.status !== "completed")
+      )
+        throw new Error(
+          "The exact accepted owner is active, changed, pending input or lacks the required terminal result.",
+        );
+      const [pending, queued] = await Promise.all([
+        this.t3.call("t3_pending_request_list", { threadId: worker.threadId }),
+        this.t3.call("t3_queue_list", { threadId: worker.threadId, limit: 1 }),
+      ]);
+      if (
+        !Array.isArray(pending.requestIds) ||
+        pending.requestIds.length ||
+        !Array.isArray(queued.items) ||
+        queued.items.length ||
+        queued.nextCursor != null
+      )
+        throw new Error("Pending input or queued work must remain with its existing owner.");
+      const proof = results.find(
+        (result) => result.threadId === worker.threadId && result.runId === worker.runId,
+      );
+      if (results.length && !proof) throw new Error("Supply each accepted terminal result.");
+      if (proof) {
+        if (!proof.itemId && !successful && run.status !== "completed") {
+          checked.push({ ...proof, status: run.status, terminalRunVerified: true });
+          continue;
+        }
+        const result = await this.t3.call("t3_thread_read", {
+          threadId: worker.threadId,
+          itemId: proof.itemId,
+          limit: 1,
+          runLimit: 50,
+          maxCharsPerItem: 24000,
+        });
+        const item = result.items?.find(
+          (item) =>
+            item.itemId === proof.itemId &&
+            item.runId === worker.runId &&
+            item.sourceThreadId === worker.threadId &&
+            item.visibility === "local" &&
+            item.createdBy === "agent" &&
+            ["message", "assistant_message"].includes(item.type),
+        );
+        if (
+          result.thread?.threadId !== worker.threadId ||
+          result.thread.projectId !== worker.projectId ||
+          result.thread.activeRunId ||
+          result.thread.latestRunId !== worker.runId ||
+          !item?.text?.trim() ||
+          item.textTruncated ||
+          item.nextTextOffset != null
+        )
+          throw new Error("Read a complete exact accepted terminal result first.");
+        checked.push({ ...proof, textHash: hash(item.text), status: run.status });
+      }
+    }
+    if (
+      environmentId !== this.t3.connection()?.environmentId ||
+      this.store
+        .get("pending-input-records", [])
+        .some(
+          (input) =>
+            ["pending", "unverified"].includes(input.status) &&
+            workers.some(
+              (worker) =>
+                worker.environmentId === input.environmentId && worker.threadId === input.threadId,
+            ),
+        )
+    )
+      throw new Error("The connection or pending decisions changed.");
+    return checked;
+  }
+  async command(
+    input: TotToolArguments["tot_lifecycle"],
+    authority: LifecycleAuthority = { kind: "host-user" },
+  ): Promise<LifecycleCommandReceipt> {
+    const { store } = this;
+    if (
+      !/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestId ?? "") ||
+      typeof input.reason !== "string" ||
+      !input.reason.trim() ||
+      input.reason.length > 3000
+    )
+      throw new Error(
+        "Provide a stable request id and bounded evidence explaining this lifecycle change.",
+      );
+    const fingerprint = hash([input, authority]),
+      key = `task-lifecycle-command:${input.requestId}` as const,
+      prior = store.get(key);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint)
+        throw new Error("This lifecycle request id has different content.");
+      return prior.receipt;
+    }
+    const id = root(store, input.workId),
+      rows = taskRows(store, id);
+    if (!workById(store, id) || !workersOf(store, rows).length)
+      throw new Error("Choose a verified original task owner.");
+    const before = basis(store, id);
+    if (input.action === "require-review") {
+      if (
+        !Array.isArray(input.results) ||
+        !input.results.length ||
+        !input.review ||
+        !["device", "decision", "user-test"].includes(input.review.kind) ||
+        typeof input.review.needs !== "string" ||
+        !input.review.needs.trim() ||
+        input.review.needs.length > 1000
+      )
+        throw new Error(
+          "An unresolved review needs an exact result and specific device check, decision or user test.",
+        );
+      const results = await this.verify(id, input.results, true);
+      if (basis(store, id) !== before)
+        throw new Error("The task changed during review verification.");
+      const receipt: TaskReviewReceipt = {
+        ...input.review,
+        status: "required",
+        workId: id,
+        workersBasis: hash(workersOf(store, rows)),
+        reason: input.reason,
+        results,
+        authority,
+        recordedAt: stamp(),
+      };
+      store.transaction(() => {
+        store.set(`task-review:${id}`, receipt);
+        store.set(key, { fingerprint, receipt });
+      });
+      return receipt;
+    }
+    if (input.action === "authorize-resume") {
+      await this.verify(id);
+      const worker = workersOf(store, rows).find(
+        (worker) => worker.threadId === input.threadId && worker.runId === input.runId,
+      );
+      if (
+        !worker ||
+        rows.some((row) => store.get(`stop:${row.id}`)) ||
+        !bindings(store, rows).some((item: { gate: string }) =>
+          ["deferred", "continue"].includes(item.gate),
+        ) ||
+        !this.readControls
+      )
+        throw new Error(
+          "Retain the exact authorized owner and read its native usage-limit state first.",
+        );
+      const projection = await this.readControls(worker.threadId),
+        { thread } = projection;
+      const latest = projection.runs
+        ?.slice()
+        .sort((a: { ordinal: number }, b: { ordinal: number }) => b.ordinal - a.ordinal)[0];
+      const failure = projection.turnItems
+        ?.filter((item) => item.runId === worker.runId && item.type === "error")
+        .at(-1)?.failure;
+      if (
+        thread?.id !== worker.threadId ||
+        thread.projectId !== worker.projectId ||
+        latest?.id !== worker.runId ||
+        latest.status !== "failed" ||
+        !isRecord(failure) ||
+        failure.class !== "usage_limit" ||
+        typeof failure.resetAt !== "string" ||
+        !Number.isFinite(Date.parse(failure.resetAt)) ||
+        typeof input.providerInstanceId !== "string" ||
+        thread.providerInstanceId !== input.providerInstanceId ||
+        basis(store, id) !== before ||
+        !worker.runId
+      )
+        throw new Error("The exact provider, failed run and native reset time were not verified.");
+      let receipt: ResumeAuthorization = {
+        workId: id,
+        threadId: worker.threadId,
+        runId: worker.runId,
+        providerInstanceId: input.providerInstanceId,
+        resetAt: failure.resetAt,
+        status: "awaiting-native-control",
+        armed: false,
+        nativeRecovery: thread.limitRecovery ?? null,
+        reason: input.reason,
+        blocker:
+          "The native per-thread Resume at reset control is not exposed by the connected MCP catalog. The paired worker stream has orchestration:read only. No timer or dispatch was armed.",
+        constraints:
+          "Same accepted provider only. Verify the owner, pending questions and exclusive root-writer availability before continuation. Preserve unrelated holds.",
+        authority,
+        recordedAt: stamp(),
+      };
+      const manualHold = held(store, rows);
+      if (this.autonomy && !manualHold) {
+        const owner = rows.find((row) =>
+          store
+            .get(`workers:${row.id}`, [])
+            .some((saved) => saved.threadId === worker.threadId && saved.runId === worker.runId),
+        );
+        if (!owner) throw new Error("The accepted reset owner changed.");
+        const wake = this.autonomy.schedule({
+          workId: owner.id,
+          threadId: worker.threadId,
+          runId: worker.runId,
+          kind: "usage-reset",
+          at: failure.resetAt,
+          timeZone: "UTC",
+          identity: `usage-reset:${failure.resetAt}`,
+          reason: input.reason,
+        });
+        receipt = {
+          ...receipt,
+          status: "waiting-for-reset",
+          armed: true,
+          wakeKey: wake.key,
+          blocker: null,
+        };
+      }
+      store.transaction(() => {
+        store.set(`task-resume-authorization:${id}`, receipt);
+        store.set(key, { fingerprint, receipt });
+      });
+      return receipt;
+    }
+    if (input.action === "assign-cleanup") {
+      if (
+        !Array.isArray(input.releaseIds) ||
+        !input.releaseIds.length ||
+        input.releaseIds.length > 10 ||
+        input.releaseIds.some(
+          (releaseId) =>
+            !verifiedShipments(store, store.all("work")).some(
+              (release) => release.id === releaseId,
+            ),
+        )
+      )
+        throw new Error("Assign only exact verified shipment cleanup obligations.");
+      await this.verify(id);
+      if (basis(store, id) !== before)
+        throw new Error("The cleanup owner changed during verification.");
+      const releaseIds = input.releaseIds;
+      const receipt = {
+        status: "cleanup-required",
+        workId: id,
+        releaseIds,
+        reason: input.reason,
+        authority,
+        recordedAt: stamp(),
+      } satisfies LifecycleCommandReceipt;
+      store.transaction(() => {
+        for (const releaseId of releaseIds) store.set(`task-cleanup-owner:${releaseId}`, receipt);
+        store.set(key, { fingerprint, receipt });
+      });
+      return receipt;
+    }
+    if (input.action === "bind-hold") {
+      const plan = store.get("ordered-work"),
+        item = plan?.items.find((item) => item.id === input.planItemId);
+      if (
+        !plan ||
+        !item ||
+        plan.version !== input.planVersion ||
+        item.gate !== "deferred" ||
+        (item.workId && root(store, item.workId) !== id)
+      )
+        throw new Error(
+          "Bind only the exact existing deferred plan scope without changing its authority.",
+        );
+      await this.verify(id);
+      if (store.get("ordered-work")?.version !== input.planVersion || basis(store, id) !== before)
+        throw new Error("The plan or owner changed during hold verification.");
+      const projects = [...new Set(workersOf(store, rows).map((worker) => worker.projectId))];
+      if (
+        !projects.every(
+          (projectId): projectId is string =>
+            typeof projectId === "string" &&
+            !!store.get("discovery")?.projects.some((project) => project.id === projectId),
+        )
+      )
+        throw new Error("The original project is not authorized.");
+      item.workId = id;
+      item.projectIds = projects;
+      item.revision++;
+      item.delivery = null;
+      plan.version++;
+      plan.updatedAt = stamp();
+      const receipt = {
+        workId: id,
+        status: "held",
+        planItemId: item.id,
+        projectIds: projects,
+        reason: input.reason,
+        authority,
+        recordedAt: stamp(),
+      } satisfies LifecycleCommandReceipt;
+      store.transaction(() => {
+        store.set("ordered-work", plan);
+        store.set(key, { fingerprint, receipt });
+      });
+      return receipt;
+    }
+    if (held(store, rows))
+      throw new Error("Explicit holds, stops and user checks must remain unfinished.");
+    if (!Array.isArray(input.results) || !input.results.length)
+      throw new Error("Supply exact accepted terminal item identities.");
+    const results = await this.verify(id, input.results, input.action === "complete");
+    let result: LifecycleResult;
+    if (input.action === "complete") {
+      if (!canComplete(store, id))
+        throw new Error("The assessment or remaining scope does not support completion.");
+      const releases = verifiedShipments(store, rows).filter((release) => !release.partial);
+      if (
+        (rows.some((row) => store.get(`release-required:${row.id}`)) ||
+          bindings(store, rows).some(
+            (item: { completion: string }) => item.completion === "shipment",
+          )) &&
+        !releases.length
+      )
+        throw new Error("Required shipment has no verified release receipt.");
+      result = {
+        status: releases.length ? "shipped" : "done",
+        completion: "delivery",
+        releaseIds: releases.map((release) => release.id),
+      };
+    } else if (input.action === "supersede") {
+      if (!input.successorWorkId) throw new Error("Choose a distinct canonical remaining owner.");
+      const successor = root(store, input.successorWorkId);
+      if (
+        successor === id ||
+        !workById(store, successor) ||
+        taskLifecycle(store, successor)?.status === "superseded"
+      )
+        throw new Error("Choose a distinct canonical remaining owner.");
+      if (!Array.isArray(input.transfers) || !input.transfers.length || input.transfers.length > 8)
+        throw new Error("Account for delivered and remaining scope with exact owners.");
+      const targets = new Set([successor]);
+      for (const transfer of input.transfers) {
+        if (
+          typeof transfer.scope !== "string" ||
+          !transfer.scope.trim() ||
+          transfer.scope.length > 1500 ||
+          !workById(store, transfer.workId) ||
+          root(store, transfer.workId) === id
+        )
+          throw new Error("Each scope transfer needs a distinct existing owner and bounded scope.");
+        targets.add(root(store, transfer.workId));
+      }
+      for (const target of targets) {
+        if (taskLifecycle(store, target)?.status === "superseded")
+          throw new Error("Transfer scope directly to its canonical owner.");
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each transfer target is verified before the supersession is recorded
+        await this.verify(target, [], false, true);
+      }
+      result = { status: "superseded", successorWorkId: successor, transfers: input.transfers };
+    } else throw new Error("Unknown lifecycle action.");
+    if (basis(store, id) !== before || held(store, taskRows(store, id)))
+      throw new Error("The task changed during lifecycle verification.");
+    const receipt: LifecycleReceipt = {
+      ...result,
+      workId: id,
+      basis: before,
+      reason: input.reason.trim(),
+      results,
+      authority,
+      recordedAt: stamp(),
+    };
+    store.transaction(() => {
+      store.set(`task-lifecycle:${id}`, receipt);
+      store.set(key, { fingerprint, receipt });
+    });
+    return receipt;
+  }
+}

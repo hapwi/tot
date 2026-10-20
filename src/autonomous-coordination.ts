@@ -1,0 +1,676 @@
+import { isRecord, objectJson } from "./shared/json.ts";
+import { createHash } from "node:crypto";
+import type { Store } from "./store.ts";
+import { taskLifecycle } from "./task-lifecycle.ts";
+
+const lifecycleStatus = (store: Store, id: string): string | null => {
+  const receipt = taskLifecycle(store, id);
+  return receipt &&
+    typeof receipt === "object" &&
+    "status" in receipt &&
+    typeof receipt.status === "string"
+    ? receipt.status
+    : null;
+};
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export const canonicalTaskId = (store: Store, id: string): string =>
+  store.get<string>(`work-goal:${id}`) ?? id;
+export interface AcceptedOwner {
+  threadId: string;
+  runId: string;
+  projectId: string;
+  environmentId: string;
+  status: string;
+  assignmentWorkId?: string;
+  providerInstanceId?: string;
+  delegatedFrom?: unknown;
+}
+interface Plan {
+  items: { workId?: string; gate: string; title?: string }[];
+}
+export function continuationGate(store: Store, workId: string): string | null {
+  const id = canonicalTaskId(store, workId);
+  const rows = store.all("work").filter((work) => canonicalTaskId(store, work.id) === id);
+  if (
+    rows.some(
+      (work) =>
+        store.get(`stop:${work.id}`) ||
+        ["interrupted", "cancelled", "rolled_back"].includes(work.status) ||
+        (store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []).some(
+          (worker) =>
+            store.get(`stopped-run:${worker.runId}`) ||
+            ["interrupted", "cancelled", "rolled_back"].includes(worker.status),
+        ),
+    )
+  )
+    return "Explicitly stopped. Await the user’s exact resume instruction.";
+  const hold = store
+    .get<Plan>("ordered-work")
+    ?.items.find(
+      (item) =>
+        item.workId &&
+        canonicalTaskId(store, item.workId) === id &&
+        ["deferred", "stopped", "check"].includes(item.gate),
+    );
+  return hold
+    ? `${hold.title ?? "This scope"} is ${hold.gate === "check" ? "waiting for a user decision" : "on manual hold"}.`
+    : null;
+}
+
+export interface FocusedScope {
+  key: string;
+  files: string[];
+  integrationOwnerWorkId: string;
+  dependsOn: string[];
+}
+export type WorkspaceBinding =
+  | { type: "root" }
+  | { type: "worktree"; branch: string; baseRef: string; startFromOrigin?: boolean }
+  | { type: "existing_worktree"; worktreePath: string; branch: string };
+interface Reservation {
+  workId: string;
+  projectId: string;
+  environmentId: string;
+  scope: FocusedScope;
+  workspace: WorkspaceBinding;
+  receiptKey: string;
+  recordedAt: string;
+}
+interface Receipt {
+  phase?: string;
+  accepted?: { threadId: string };
+  assignmentWorkId?: string;
+}
+export function focusedScope(value: FocusedScope, workId: string): FocusedScope {
+  if (
+    !value ||
+    !/^[a-zA-Z0-9_-]{1,80}$/.test(value.key) ||
+    !Array.isArray(value.files) ||
+    !value.files.length ||
+    value.files.length > 64 ||
+    value.files.some(
+      (path) =>
+        typeof path !== "string" ||
+        !path ||
+        path.length > 240 ||
+        path.startsWith("/") ||
+        path.split("/").includes(".."),
+    ) ||
+    !Array.isArray(value.dependsOn) ||
+    value.dependsOn.length > 32 ||
+    value.dependsOn.includes(workId) ||
+    !value.integrationOwnerWorkId
+  )
+    throw new Error(
+      "A focused scope needs a stable key, relative file boundaries, dependencies and one integration owner.",
+    );
+  return { ...value, files: [...new Set(value.files)], dependsOn: [...new Set(value.dependsOn)] };
+}
+const sameCheckout = (a: WorkspaceBinding, b: WorkspaceBinding) =>
+  a.type === "root"
+    ? b.type === "root"
+    : b.type !== "root" &&
+      (a.branch === b.branch ||
+        (a.type === "existing_worktree" &&
+          b.type === "existing_worktree" &&
+          a.worktreePath === b.worktreePath));
+export function reserveFocusedScope(store: Store, input: Omit<Reservation, "recordedAt">): void {
+  const scope = focusedScope(input.scope, input.workId),
+    id = canonicalTaskId(store, input.workId);
+  const gate = continuationGate(store, input.workId);
+  if (gate) throw new Error(gate);
+  if (!store.all("work", "id=?", scope.integrationOwnerWorkId).length)
+    throw new Error("Choose an existing integration owner.");
+  if (
+    (input.workspace.type === "worktree" &&
+      (!input.workspace.branch || !input.workspace.baseRef)) ||
+    (input.workspace.type === "existing_worktree" &&
+      (!input.workspace.worktreePath.startsWith("/") || !input.workspace.branch))
+  )
+    throw new Error("Provide an explicit native workspace binding.");
+  for (const dependency of scope.dependsOn)
+    if (!["done", "shipped"].includes(lifecycleStatus(store, dependency) ?? ""))
+      throw new Error("A focused prerequisite has not reached assessed delivery.");
+  const records = store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+    .all()
+    .map((row) => {
+      const value = objectJson(String(row.value));
+      if (
+        typeof value.receiptKey !== "string" ||
+        typeof value.workId !== "string" ||
+        typeof value.projectId !== "string" ||
+        typeof value.environmentId !== "string" ||
+        typeof value.recordedAt !== "string" ||
+        !isRecord(value.scope) ||
+        typeof value.scope.key !== "string" ||
+        typeof value.scope.integrationOwnerWorkId !== "string" ||
+        !Array.isArray(value.scope.files) ||
+        !value.scope.files.every((path) => typeof path === "string") ||
+        !Array.isArray(value.scope.dependsOn) ||
+        !value.scope.dependsOn.every((id) => typeof id === "string") ||
+        !isRecord(value.workspace)
+      )
+        throw new Error(
+          "The saved focused scope is invalid. Reconcile its owner before reserving another writer.",
+        );
+      const workspace = value.workspace;
+      const binding: WorkspaceBinding =
+        workspace.type === "root"
+          ? { type: "root" }
+          : workspace.type === "worktree" &&
+              typeof workspace.branch === "string" &&
+              typeof workspace.baseRef === "string"
+            ? {
+                type: "worktree",
+                branch: workspace.branch,
+                baseRef: workspace.baseRef,
+                ...(typeof workspace.startFromOrigin === "boolean"
+                  ? { startFromOrigin: workspace.startFromOrigin }
+                  : {}),
+              }
+            : workspace.type === "existing_worktree" &&
+                typeof workspace.branch === "string" &&
+                typeof workspace.worktreePath === "string"
+              ? {
+                  type: "existing_worktree",
+                  branch: workspace.branch,
+                  worktreePath: workspace.worktreePath,
+                }
+              : (() => {
+                  throw new Error("The saved focused workspace is invalid.");
+                })();
+      return {
+        receiptKey: value.receiptKey,
+        workId: value.workId,
+        projectId: value.projectId,
+        environmentId: value.environmentId,
+        recordedAt: value.recordedAt,
+        scope: {
+          key: value.scope.key,
+          integrationOwnerWorkId: value.scope.integrationOwnerWorkId,
+          files: value.scope.files,
+          dependsOn: value.scope.dependsOn,
+        },
+        workspace: binding,
+      } satisfies Reservation;
+    });
+  for (const previous of records) {
+    if (previous.environmentId !== input.environmentId || previous.receiptKey === input.receiptKey)
+      continue;
+    const receipt = store.get<Receipt>(previous.receiptKey);
+    if (receipt?.phase === "rejected") continue;
+    const finished = lifecycleStatus(store, previous.workId);
+    if (["done", "shipped", "superseded"].includes(finished ?? "")) continue;
+    if (
+      canonicalTaskId(store, previous.workId) === id &&
+      previous.scope.integrationOwnerWorkId !== scope.integrationOwnerWorkId
+    )
+      throw new Error("All focused tracks must retain one integration owner.");
+    if (canonicalTaskId(store, previous.workId) === id && previous.scope.key === scope.key)
+      throw new Error(
+        "This unfinished focused scope already has an owner. Continue its accepted thread.",
+      );
+    if (previous.projectId === input.projectId && sameCheckout(previous.workspace, input.workspace))
+      throw new Error(
+        "Another unfinished writer owns this checkout. Use authorized native isolation or sequence the work.",
+      );
+  }
+  if (input.workspace.type === "root")
+    for (const work of store.all("work"))
+      for (const worker of store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []) {
+        if (
+          worker.environmentId === input.environmentId &&
+          worker.projectId === input.projectId &&
+          !worker.delegatedFrom &&
+          ["preparing", "queued", "starting", "running", "waiting"].includes(worker.status) &&
+          !records.some(
+            (reservation) =>
+              store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === worker.threadId,
+          )
+        )
+          throw new Error(
+            "An existing writer has no verified isolated scope. Sequence its checkout before launching another writer.",
+          );
+      }
+  store.set(`focused-scope:${digest(input.receiptKey)}`, {
+    ...input,
+    scope,
+    recordedAt: new Date().toISOString(),
+  });
+}
+
+export function assertWriterAvailable(store: Store, workId: string, threadId: string): void {
+  const owners = store.get<AcceptedOwner[]>(`workers:${workId}`, []) ?? [];
+  const target = owners.find((owner) => owner.threadId === threadId);
+  if (!target) throw new Error("No exact accepted writer belongs to this task.");
+  const reservations = store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)) as Reservation);
+  const binding = reservations.find(
+    (reservation) => store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === threadId,
+  );
+  for (const work of store.all("work"))
+    for (const worker of store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []) {
+      if (
+        worker.threadId === threadId ||
+        worker.delegatedFrom ||
+        worker.environmentId !== target.environmentId ||
+        worker.projectId !== target.projectId ||
+        !["preparing", "queued", "starting", "running", "waiting"].includes(worker.status)
+      )
+        continue;
+      const other = reservations.find(
+        (reservation) =>
+          store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === worker.threadId,
+      );
+      if (
+        sameCheckout(binding?.workspace ?? { type: "root" }, other?.workspace ?? { type: "root" })
+      )
+        throw new Error(
+          "Another accepted worker is writing in this checkout. Wait for its result or use authorized native isolation.",
+        );
+    }
+}
+
+export type WakeKind = "timer" | "usage-reset" | "pr-checks" | "prerequisite" | "result";
+export interface WakeRequest {
+  workId: string;
+  threadId: string;
+  runId: string;
+  kind: WakeKind;
+  reason: string;
+  at: string;
+  timeZone: string;
+  identity: string;
+  dependsOn?: string[];
+}
+export interface DurableWake extends WakeRequest {
+  key: string;
+  environmentId: string;
+  projectId: string;
+  phase: "waiting" | "queued" | "accepted" | "held" | "obsolete";
+  blockedReason?: string;
+  recordedAt: string;
+  inboxKey?: string;
+}
+interface InboxReceipt {
+  phase: string;
+  inputId?: string;
+  error?: string;
+  nextAttemptAt?: string;
+}
+export function taskWakes(store: Pick<Store, "db">, workIds: string[]): DurableWake[] {
+  const selectedIds = new Set(workIds);
+  return store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'task-wake:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)) as DurableWake)
+    .filter(
+      (wake) => selectedIds.has(wake.workId) && !["obsolete", "accepted"].includes(wake.phase),
+    )
+    .sort((a, b) => a.at.localeCompare(b.at));
+}
+export class AutonomousCoordination {
+  readonly store: Store;
+  readonly environment: () => string | undefined;
+  readonly clock: () => number;
+  constructor(store: Store, environment: () => string | undefined, clock = Date.now) {
+    this.store = store;
+    this.environment = environment;
+    this.clock = clock;
+  }
+  schedule(value: unknown): DurableWake {
+    if (
+      !isRecord(value) ||
+      !["workId", "threadId", "runId", "kind", "identity", "reason", "at", "timeZone"].every(
+        (key) => typeof value[key] === "string" && value[key],
+      ) ||
+      (value.dependsOn !== undefined &&
+        (!Array.isArray(value.dependsOn) || !value.dependsOn.every((id) => typeof id === "string")))
+    )
+      throw new Error(
+        "A wake needs its exact owner, event identity, reason, absolute time and timezone.",
+      );
+    const input = value as unknown as WakeRequest;
+    if (
+      !["timer", "usage-reset", "pr-checks", "prerequisite", "result"].includes(input.kind) ||
+      !input.identity ||
+      input.identity.length > 200 ||
+      !input.reason?.trim() ||
+      input.reason.length > 500 ||
+      !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(input.at) ||
+      !Number.isFinite(Date.parse(input.at))
+    )
+      throw new Error(
+        "A wake needs an event identity, reason and an absolute time with timezone offset.",
+      );
+    // eslint-disable-next-line react-doctor/js-hoist-intl -- constructing the formatter validates this request's time zone
+    new Intl.DateTimeFormat("en", { timeZone: input.timeZone }).format();
+    const owner = (this.store.get<AcceptedOwner[]>(`workers:${input.workId}`, []) ?? []).find(
+      (worker) =>
+        worker.threadId === input.threadId &&
+        worker.runId === input.runId &&
+        worker.environmentId === this.environment(),
+    );
+    if (!owner)
+      throw new Error("A wake must retain an exact accepted owner in the connected environment.");
+    const key =
+      `task-wake:${digest([canonicalTaskId(this.store, input.workId), owner.environmentId, input.threadId, input.runId, input.kind, input.identity])}` as const;
+    const prior = this.store.get<DurableWake>(key);
+    if (prior) {
+      if (
+        ["timer", "prerequisite"].includes(input.kind) &&
+        (prior.at !== new Date(input.at).toISOString() ||
+          prior.reason !== input.reason ||
+          prior.timeZone !== input.timeZone)
+      )
+        throw new Error("This wake identity already has different content.");
+      return prior;
+    }
+    const gate = continuationGate(this.store, input.workId);
+    const wake: DurableWake = {
+      ...input,
+      key,
+      at: new Date(input.at).toISOString(),
+      environmentId: owner.environmentId,
+      projectId: owner.projectId,
+      phase: gate ? "held" : "waiting",
+      ...(gate ? { blockedReason: gate } : {}),
+      recordedAt: new Date(this.clock()).toISOString(),
+    };
+    this.store.set(key, wake);
+    return wake;
+  }
+  private pullRequestEvents(): void {
+    const cards =
+      this.store.get<
+        {
+          id: string;
+          title?: string;
+          state?: string;
+          checks?: unknown;
+          workId?: string;
+          linkedThreadId?: string;
+          associations?: { workId: string; threadId: string }[];
+        }[]
+      >("pull-request-cards", []) ?? [];
+    for (const card of cards) {
+      const identity = digest([card.id, card.state, card.checks]);
+      for (const link of [
+        { workId: card.workId, threadId: card.linkedThreadId },
+        ...(card.associations ?? []),
+      ]) {
+        if (
+          !link.workId ||
+          !link.threadId ||
+          ["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, link.workId) ?? "")
+        )
+          continue;
+        const owner = (this.store.get<AcceptedOwner[]>(`workers:${link.workId}`, []) ?? []).find(
+          (worker) =>
+            worker.threadId === link.threadId && worker.environmentId === this.environment(),
+        );
+        if (!owner || !["completed", "failed"].includes(owner.status)) continue;
+        const key =
+          `task-pr-event:${digest([canonicalTaskId(this.store, link.workId), card.id])}` as const;
+        const prior = this.store.get<{ identity: string; revision: number } | string>(key);
+        if ((typeof prior === "string" ? prior : prior?.identity) === identity) continue;
+        const revision = (prior && typeof prior === "object" ? prior.revision : 0) + 1;
+        this.schedule({
+          workId: link.workId,
+          threadId: owner.threadId,
+          runId: owner.runId,
+          kind: "pr-checks",
+          identity: digest([identity, revision]),
+          reason: `Pull request ${card.title?.slice(0, 180) || "checks"} changed. Inspect the current result and continue authorized scope.`,
+          at: new Date(this.clock()).toISOString(),
+          timeZone: "UTC",
+        });
+        this.store.set(key, { identity, revision });
+      }
+    }
+  }
+  pump(): void {
+    this.pullRequestEvents();
+    for (const row of this.store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key GLOB 'task-wake:*' AND json_extract(value,'$.phase') NOT IN ('accepted','obsolete')",
+      )
+      .all()) {
+      const wake = JSON.parse(String(row.value)) as DurableWake;
+      if (wake.environmentId !== this.environment()) continue;
+      const owner = (this.store.get<AcceptedOwner[]>(`workers:${wake.workId}`, []) ?? []).find(
+        (worker) =>
+          worker.threadId === wake.threadId &&
+          worker.runId === wake.runId &&
+          worker.environmentId === wake.environmentId,
+      );
+      if (
+        !owner ||
+        ["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, wake.workId) ?? "")
+      ) {
+        this.store.set(wake.key, { ...wake, phase: "obsolete" });
+        continue;
+      }
+      const gate = continuationGate(this.store, wake.workId);
+      if (gate) {
+        if (wake.phase !== "held" || wake.blockedReason !== gate)
+          this.store.set(wake.key, { ...wake, phase: "held", blockedReason: gate });
+        continue;
+      }
+      if (wake.phase === "held") {
+        wake.phase = "waiting";
+        delete wake.blockedReason;
+        this.store.set(wake.key, wake);
+      }
+      if (
+        Date.parse(wake.at) > this.clock() ||
+        wake.dependsOn?.some(
+          (id) => !["done", "shipped"].includes(lifecycleStatus(this.store, id) ?? ""),
+        )
+      )
+        continue;
+      const inboxKey = wake.inboxKey ?? `worker-wake:scheduled-${digest(wake.key)}`;
+      const inbox = this.store.get<InboxReceipt>(inboxKey);
+      if (inbox) {
+        const phase = ["accepted", "delivered", "observed", "coalesced"].includes(inbox.phase)
+          ? "accepted"
+          : "queued";
+        if (
+          wake.phase !== phase ||
+          (inbox.phase === "retry-blocked" && wake.blockedReason !== inbox.error)
+        )
+          this.store.set(wake.key, {
+            ...wake,
+            inboxKey,
+            phase,
+            ...(inbox.phase === "retry-blocked"
+              ? { blockedReason: inbox.error ?? "Wake delivery needs reconciliation." }
+              : {}),
+          });
+        continue;
+      }
+      const event = {
+        key: inboxKey,
+        workId: wake.workId,
+        environmentId: wake.environmentId,
+        projectId: wake.projectId,
+        threadId: wake.threadId,
+        runId: wake.runId,
+        status: "activity",
+        observedAt: new Date(this.clock()).toISOString(),
+        wakeKey: wake.key,
+        update: {
+          kind: "wake",
+          state: wake.identity,
+          reason: wake.reason,
+          wakeKind: wake.kind,
+          guidance:
+            "Inspect this exact accepted owner and prerequisite evidence. Continue only its already-authorized unfinished scope using supported T3 controls. Preserve manual holds, stops, pending decisions, writer isolation and separate shipment/external authority. Do not launch a replacement.",
+        },
+      };
+      this.store.transaction(() => {
+        this.store.set(inboxKey, { ...event, event, phase: "pending" });
+        this.store.set(wake.key, { ...wake, inboxKey, phase: "queued" });
+      });
+    }
+  }
+}
+
+export function retryWake(store: Store, key: string, error: unknown, now = Date.now()): void {
+  const saved = store.get<Record<string, unknown>>(key) ?? {};
+  const attempts = typeof saved.attempts === "number" ? saved.attempts + 1 : 1;
+  store.set(key, {
+    ...saved,
+    attempts,
+    phase: attempts >= 5 ? "retry-blocked" : "pending",
+    nextAttemptAt: new Date(now + Math.min(300000, 5000 * 2 ** (attempts - 1))).toISOString(),
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+export function taskReference(store: Store, text: string): { text: string; taskId: string | null } {
+  const suffix = text.match(/\s*<tot-task-reference>([^\n]{1,4000})<\/tot-task-reference>\s*$/);
+  let selected: unknown;
+  if (suffix) {
+    try {
+      selected = (JSON.parse(suffix[1]) as { taskId?: unknown }).taskId;
+    } catch {
+      selected = null;
+    }
+  } else
+    selected = text.match(/\]\(t3-context:\/\/v1\/tot-task\/tot-task_([A-Za-z0-9-]{1,100})\)/)?.[1];
+  const taskId =
+    typeof selected === "string" && store.all("work", "id=?", selected).length
+      ? canonicalTaskId(store, selected)
+      : null;
+  return { text: suffix ? text.slice(0, suffix.index).trimEnd() : text, taskId };
+}
+
+export function focusedTracks(store: Pick<Store, "db" | "get" | "all">, workIds: string[]) {
+  const selectedIds = new Set(workIds);
+  return store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)) as Reservation)
+    .filter((track) => selectedIds.has(track.workId))
+    .map((track) => {
+      const receipt = store.get<Receipt>(track.receiptKey);
+      const workers = store.get<AcceptedOwner[]>(`workers:${track.workId}`, []) ?? [];
+      const owner = workers.find((worker) => worker.threadId === receipt?.accepted?.threadId);
+      const releases = store.get<{ id: string; workId: string }[]>("release-events", []) ?? [];
+      const release = releases.find((release) => release.workId === track.workId);
+      const cleanup = release
+        ? store.get<{ status: string; reason?: string; nextAction?: string }>(
+            `shipment-cleanup:${release.id}`,
+          )
+        : null;
+      const settlement = release
+        ? store.get<{ status: string; reason?: string }>(`shipment-settlement:${release.id}`)
+        : null;
+      return {
+        cleanupRequired: track.workspace.type !== "root",
+        cleanup:
+          track.workspace.type === "root"
+            ? null
+            : (cleanup ?? {
+                status: "retained",
+                reason: "Native worktree removal has not been acknowledged.",
+                nextAction:
+                  "Retain this checkout until exact native settlement and guarded removal are verified.",
+              }),
+        settlement: settlement ?? { status: "unconfirmed" },
+        key: track.scope.key,
+        files: track.scope.files,
+        integrationOwnerWorkId: track.scope.integrationOwnerWorkId,
+        dependsOn: track.scope.dependsOn,
+        workspace: track.workspace,
+        threadId: owner?.threadId ?? null,
+        runId: owner?.runId ?? null,
+        accepted: receipt?.phase === "accepted",
+        status: owner?.status ?? receipt?.phase ?? "unverified",
+      };
+    });
+}
+
+interface ReadinessClient {
+  connection(): { environmentId: string } | null;
+  call(
+    name: string,
+    input: { threadId: string; limit?: number; runLimit?: number; maxCharsPerItem?: number },
+  ): Promise<{
+    thread?: {
+      threadId: string;
+      projectId: string;
+      latestRunId?: string;
+      activeRunId?: string | null;
+      pendingRequestCount?: number;
+    };
+    recentRuns?: { runId: string; status: string }[];
+    requestIds?: string[];
+    items?: unknown[];
+    nextCursor?: unknown;
+  }>;
+}
+export async function verifyFocusedReadiness(
+  store: Store,
+  t3: ReadinessClient,
+  workId: string,
+): Promise<string> {
+  const integrationOwner = canonicalTaskId(store, workId);
+  const tracks = store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)) as Reservation)
+    .filter(
+      (track) =>
+        canonicalTaskId(store, track.scope.integrationOwnerWorkId) === integrationOwner &&
+        store.get<Receipt>(track.receiptKey)?.phase !== "rejected",
+    );
+  const evidence: string[][] = [];
+  for (const track of tracks) {
+    const receipt = store.get<Receipt>(track.receiptKey);
+    const owner = (store.get<AcceptedOwner[]>(`workers:${track.workId}`, []) ?? []).find(
+      (worker) => worker.threadId === receipt?.accepted?.threadId,
+    );
+    if (
+      receipt?.phase !== "accepted" ||
+      !owner?.runId ||
+      owner.environmentId !== t3.connection()?.environmentId ||
+      continuationGate(store, track.workId)
+    )
+      throw new Error(
+        "A focused track has uncertain acceptance, a manual hold or no current owner. Preserve combined release readiness.",
+      );
+    const page = await t3.call("t3_thread_read", {
+      threadId: owner.threadId,
+      limit: 1,
+      runLimit: 50,
+      maxCharsPerItem: 1,
+    });
+    const [pending, queue] = await Promise.all([
+      t3.call("t3_pending_request_list", { threadId: owner.threadId }),
+      t3.call("t3_queue_list", { threadId: owner.threadId, limit: 1 }),
+    ]);
+    if (
+      page.thread?.threadId !== owner.threadId ||
+      page.thread.projectId !== owner.projectId ||
+      page.thread.latestRunId !== owner.runId ||
+      page.thread.activeRunId ||
+      page.thread.pendingRequestCount !== 0 ||
+      page.recentRuns?.find((run) => run.runId === owner.runId)?.status !== "completed" ||
+      !Array.isArray(pending.requestIds) ||
+      pending.requestIds.length ||
+      !Array.isArray(queue.items) ||
+      queue.items.length ||
+      queue.nextCursor != null
+    )
+      throw new Error(
+        "Every focused track must have its exact completed result and no pending input before combined shipment.",
+      );
+    evidence.push([track.receiptKey, owner.environmentId, owner.threadId, owner.runId]);
+  }
+  return digest(evidence);
+}

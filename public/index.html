@@ -1,11 +1,49 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f7f9fc"><title>Tot — Your head developer</title><link rel="icon" href="/assets/tot-knot.png"><link rel="stylesheet" href="/style.css"></head>
-<body>
-  <header class="topbar"><a class="brand" href="/" aria-label="Tot home"><span class="mark" aria-hidden="true">t<span></span></span>tot</a><span class="tagline">Your head developer</span><nav aria-label="Workspace"><button id="project-button" class="icon-button" title="Project knowledge" aria-label="Open project knowledge"></button><button id="settings-button" class="icon-button" title="Settings" aria-label="Open settings"></button></nav></header>
-  <main id="main"></main>
-  <div id="notice" role="alert" hidden></div>
-  <dialog id="settings"><div class="dialog-head"><h2>Make Tot yours</h2><button class="icon-button close-dialog" aria-label="Close settings">×</button></div><div id="settings-content"></div></dialog>
-  <dialog id="project"><div class="dialog-head"><h2>Project knowledge</h2><button class="icon-button close-dialog" aria-label="Close project knowledge">×</button></div><div id="project-content"></div></dialog>
-  <script type="module" src="/app.js"></script>
-</body></html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f9fc" />
+    <title>Tot — Your head developer</title>
+    <link rel="icon" href="/assets/tot-knot.png" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Tot home"
+        ><span class="mark" aria-hidden="true">t<span></span></span>tot</a
+      ><span class="tagline">Your head developer</span>
+      <nav aria-label="Workspace">
+        <button
+          id="project-button"
+          class="icon-button"
+          title="Project knowledge"
+          aria-label="Open project knowledge"
+        ></button
+        ><button
+          id="settings-button"
+          class="icon-button"
+          title="Settings"
+          aria-label="Open settings"
+        ></button>
+      </nav>
+    </header>
+    <main id="main"></main>
+    <div id="notice" role="alert" hidden></div>
+    <dialog id="settings">
+      <div class="dialog-head">
+        <h2>Make Tot yours</h2>
+        <button class="icon-button close-dialog" aria-label="Close settings">×</button>
+      </div>
+      <div id="settings-content"></div>
+    </dialog>
+    <dialog id="project">
+      <div class="dialog-head">
+        <h2>Project knowledge</h2>
+        <button class="icon-button close-dialog" aria-label="Close project knowledge">×</button>
+      </div>
+      <div id="project-content"></div>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

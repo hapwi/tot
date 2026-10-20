@@ -6,205 +6,244 @@
 // LegendList keeps the view pinned to the end only while live follow is on. Any gesture that can
 // actually move the viewport away from the end turns follow off, so new messages never steal the
 // reader's place. Scrolling back within the re-arm band, or sending a message, turns it on again.
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { LegendListRef, LegendListState, MaintainScrollAtEndOptions } from '@legendapp/list/react'
-import { isTimelineScrollTarget } from '@/lib/timeline-scroll-target'
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  LegendListRef,
+  LegendListState,
+  MaintainScrollAtEndOptions,
+} from "@legendapp/list/react";
+import { isTimelineScrollTarget } from "@/lib/timeline-scroll-target";
 
-const FOLLOW_REARM_THRESHOLD_PX = 40
-const JUMP_BUTTON_DELAY_MS = 150
+const FOLLOW_REARM_THRESHOLD_PX = 40;
+const JUMP_BUTTON_DELAY_MS = 150;
 
 export const MAINTAIN_SCROLL_AT_END = {
   animated: false,
   on: { dataChange: true, footerLayout: false, itemLayout: true, layout: true },
-} as const satisfies MaintainScrollAtEndOptions
+} as const satisfies MaintainScrollAtEndOptions;
 
-export const MAINTAIN_VISIBLE_CONTENT_POSITION = { data: true, size: true } as const
+export const MAINTAIN_VISIBLE_CONTENT_POSITION = { data: true, size: true } as const;
 
 export function isTimelineAtEnd(state: LegendListState | undefined): boolean | undefined {
-  if (!state) return undefined
-  const { contentLength, scroll, scrollLength } = state
-  if (contentLength === undefined || scroll === undefined || scrollLength === undefined) return state.isAtEnd
-  return contentLength - scroll - scrollLength <= FOLLOW_REARM_THRESHOLD_PX
+  if (!state) return undefined;
+  const { contentLength, scroll, scrollLength } = state;
+  if (contentLength === undefined || scroll === undefined || scrollLength === undefined)
+    return state.isAtEnd;
+  return contentLength - scroll - scrollLength <= FOLLOW_REARM_THRESHOLD_PX;
 }
 
 // Content shorter than the viewport cannot scroll, so nothing there should break follow.
 function contentScrolls(state: LegendListState | undefined) {
-  return Boolean(state && state.contentLength - state.scrollLength > 1)
+  return Boolean(state && state.contentLength - state.scrollLength > 1);
 }
 
-const rememberedPositions = new Map<string, { offset: number; following: boolean }>()
+const rememberedPositions = new Map<string, { offset: number; following: boolean }>();
 
 export function useTimelineFollow(viewKey?: string, ready = true) {
-  const saved = useRef(viewKey ? rememberedPositions.get(viewKey) : undefined).current
-  const listRef = useRef<LegendListRef | null>(null)
-  const followRef = useRef(saved?.following ?? true)
-  const navigating = useRef(false)
-  const gesture = useRef<'older' | 'latest' | 'scrollbar' | null>(null)
-  const previousScroll = useRef(saved?.offset ?? 0)
-  const followFrame = useRef(0)
-  const navigationGeneration = useRef(0)
-  const [following, setFollowingState] = useState(saved?.following ?? true)
-  const [showJump, setShowJump] = useState(false)
-  const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null)
-  const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const saved = useRef(viewKey ? rememberedPositions.get(viewKey) : undefined).current;
+  const listRef = useRef<LegendListRef | null>(null);
+  const followRef = useRef(saved?.following ?? true);
+  const navigating = useRef(false);
+  const gesture = useRef<"older" | "latest" | "scrollbar" | null>(null);
+  const previousScroll = useRef(saved?.offset ?? 0);
+  const followFrame = useRef(0);
+  const navigationGeneration = useRef(0);
+  const [following, setFollowingState] = useState(saved?.following ?? true);
+  const [showJump, setShowJump] = useState(false);
+  const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const setFollowing = useCallback((value: boolean) => {
-    followRef.current = value
-    setFollowingState(value)
-  }, [])
+    followRef.current = value;
+    setFollowingState(value);
+  }, []);
 
   const hideJump = useCallback(() => {
-    clearTimeout(jumpTimer.current)
-    setShowJump(false)
-  }, [])
+    clearTimeout(jumpTimer.current);
+    setShowJump(false);
+  }, []);
 
   const cancelFollow = useCallback(() => {
-    navigationGeneration.current++
-    cancelAnimationFrame(followFrame.current)
-    if (!followRef.current) return
-    setFollowing(false)
+    navigationGeneration.current++;
+    cancelAnimationFrame(followFrame.current);
+    if (!followRef.current) return;
+    setFollowing(false);
     // Halts any smooth scroll still in flight where it is, as T3 does.
-    const node = listRef.current?.getScrollableNode()
-    if (node) node.scrollTop = node.scrollTop
-  }, [setFollowing])
+    const node = listRef.current?.getScrollableNode();
+    if (node) node.scrollTo({ top: node.scrollTop, left: node.scrollLeft, behavior: "instant" });
+  }, [setFollowing]);
 
   const pauseFollow = useCallback(() => {
     // A request jump starts at the end. Ignore incidental layout scroll events
     // there until the reader scrolls again or explicitly chooses latest.
-    navigating.current = true
-    cancelFollow()
-  }, [cancelFollow])
+    navigating.current = true;
+    cancelFollow();
+  }, [cancelFollow]);
 
   const onScroll = useCallback(() => {
-    const node = listRef.current?.getScrollableNode()
-    const towardEnd = Boolean(node && node.scrollTop > previousScroll.current)
-    if (node) previousScroll.current = node.scrollTop
+    const node = listRef.current?.getScrollableNode();
+    const towardEnd = Boolean(node && node.scrollTop > previousScroll.current);
+    if (node) previousScroll.current = node.scrollTop;
     if (viewKey) {
-      const node = listRef.current?.getScrollableNode()
-      if (node) rememberedPositions.set(viewKey, { offset: node.scrollTop, following: followRef.current })
-      if (rememberedPositions.size > 50) rememberedPositions.delete(rememberedPositions.keys().next().value!)
+      const node = listRef.current?.getScrollableNode();
+      if (node)
+        rememberedPositions.set(viewKey, { offset: node.scrollTop, following: followRef.current });
+      if (rememberedPositions.size > 50)
+        rememberedPositions.delete(rememberedPositions.keys().next().value!);
     }
-    const atEnd = isTimelineAtEnd(listRef.current?.getState())
-    if (atEnd === undefined) return
+    const atEnd = isTimelineAtEnd(listRef.current?.getState());
+    if (atEnd === undefined) return;
     if (atEnd) {
-      hideJump()
-      if (!followRef.current && !navigating.current && (gesture.current === 'latest' || (gesture.current === 'scrollbar' && towardEnd))) setFollowing(true)
+      hideJump();
+      if (
+        !followRef.current &&
+        !navigating.current &&
+        (gesture.current === "latest" || (gesture.current === "scrollbar" && towardEnd))
+      )
+        setFollowing(true);
     } else if (!followRef.current) {
-      clearTimeout(jumpTimer.current)
-      jumpTimer.current = setTimeout(() => setShowJump(true), JUMP_BUTTON_DELAY_MS)
+      clearTimeout(jumpTimer.current);
+      jumpTimer.current = setTimeout(() => setShowJump(true), JUMP_BUTTON_DELAY_MS);
     }
-  }, [hideJump, setFollowing, viewKey])
+  }, [hideJump, setFollowing, viewKey]);
 
   const scrollToEnd = useCallback(
     (animated = false) => {
-      navigating.current = false
-      gesture.current = 'latest'
-      setFollowing(true)
-      hideJump()
-      cancelAnimationFrame(followFrame.current)
-      const generation = navigationGeneration.current
+      navigating.current = false;
+      gesture.current = "latest";
+      setFollowing(true);
+      hideJump();
+      cancelAnimationFrame(followFrame.current);
+      const generation = navigationGeneration.current;
       followFrame.current = requestAnimationFrame(() => {
-        if (followRef.current && generation === navigationGeneration.current) void listRef.current?.scrollToEnd({ animated })
-      })
+        if (followRef.current && generation === navigationGeneration.current)
+          void listRef.current?.scrollToEnd({ animated });
+      });
     },
     [hideJump, setFollowing],
-  )
+  );
 
   useEffect(() => {
     if (!ready) {
-      setScrollNode(null)
-      return
+      setScrollNode(null);
+      return;
     }
-    let frame = 0
-    let attempts = 12
+    let frame = 0;
+    let attempts = 12;
     const lookup = () => {
-      const node = listRef.current?.getScrollableNode() ?? null
+      const node = listRef.current?.getScrollableNode() ?? null;
       if (node) {
-        setScrollNode(current => (current === node ? current : node))
-        return
+        setScrollNode((current) => (current === node ? current : node));
+        return;
       }
-      setScrollNode(null)
+      setScrollNode(null);
       if (attempts > 0) {
-        attempts -= 1
-        frame = requestAnimationFrame(lookup)
+        attempts -= 1;
+        frame = requestAnimationFrame(lookup);
       }
-    }
-    lookup()
+    };
+    lookup();
     return () => {
-      cancelAnimationFrame(frame)
-      cancelAnimationFrame(followFrame.current)
-      clearTimeout(jumpTimer.current)
-    }
-  }, [ready, viewKey])
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(followFrame.current);
+      clearTimeout(jumpTimer.current);
+    };
+  }, [ready, viewKey]);
 
   useEffect(() => {
-    const node = scrollNode
-    if (!node) return
-    const state = () => listRef.current?.getState()
-    const awayFromEnd = () => isTimelineAtEnd(state()) === false
+    const node = scrollNode;
+    if (!node) return;
+    const state = () => listRef.current?.getState();
+    const awayFromEnd = () => isTimelineAtEnd(state()) === false;
     const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || !isTimelineScrollTarget(event.target, node, event.deltaY)) return
+      if (event.ctrlKey || !isTimelineScrollTarget(event.target, node, event.deltaY)) return;
       if (!event.ctrlKey) {
-        navigating.current = false
-        gesture.current = event.deltaY < 0 ? 'older' : event.deltaY > 0 ? 'latest' : gesture.current
+        navigating.current = false;
+        gesture.current =
+          event.deltaY < 0 ? "older" : event.deltaY > 0 ? "latest" : gesture.current;
       }
-      if (!event.ctrlKey && event.deltaY < 0 && contentScrolls(state())) cancelFollow()
-    }
-    let touchY: number | undefined
-    const onTouchStart = (event: TouchEvent) => { touchY = event.touches.length === 1 ? event.touches[0].clientY : undefined }
-    const onTouchEnd = () => { touchY = undefined }
+      if (!event.ctrlKey && event.deltaY < 0 && contentScrolls(state())) cancelFollow();
+    };
+    let touchY: number | undefined;
+    const onTouchStart = (event: TouchEvent) => {
+      touchY = event.touches.length === 1 ? event.touches[0].clientY : undefined;
+    };
+    const onTouchEnd = () => {
+      touchY = undefined;
+    };
     const onTouchMove = (event: TouchEvent) => {
-      if (event.touches.length !== 1 || touchY === undefined) return
-      const nextY = event.touches[0].clientY
-      const delta = nextY - touchY
-      touchY = nextY
-      if (!isTimelineScrollTarget(event.target, node, -delta)) return
-      navigating.current = false
-      if (delta > 0) gesture.current = 'older'
-      else if (delta < 0) gesture.current = 'latest'
+      if (event.touches.length !== 1 || touchY === undefined) return;
+      const nextY = event.touches[0].clientY;
+      const delta = nextY - touchY;
+      touchY = nextY;
+      if (!isTimelineScrollTarget(event.target, node, -delta)) return;
+      navigating.current = false;
+      if (delta > 0) gesture.current = "older";
+      else if (delta < 0) gesture.current = "latest";
       // Observe intent before the browser scrolls, including the first drag inside the end band.
-      if ((delta > 0 && contentScrolls(state())) || awayFromEnd()) cancelFollow()
-    }
+      if ((delta > 0 && contentScrolls(state())) || awayFromEnd()) cancelFollow();
+    };
     // Scrollbar drags are the only pointerdowns that target the scroll node itself.
     const onPointerDown = (event: PointerEvent) => {
-      gesture.current = event.target === node ? 'scrollbar' : null
-      if (event.target === node) navigating.current = false
-      if (event.target === node ? contentScrolls(state()) : awayFromEnd()) cancelFollow()
-    }
+      gesture.current = event.target === node ? "scrollbar" : null;
+      if (event.target === node) navigating.current = false;
+      if (event.target === node ? contentScrolls(state()) : awayFromEnd()) cancelFollow();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target
-      if (!(target instanceof Node) || (!node.contains(target) && target !== document.body)) return
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return
-      const direction = ['PageUp', 'Home', 'ArrowUp'].includes(event.key) ? -1 : 1
-      if (node.contains(target) && !isTimelineScrollTarget(target, node, direction)) return
-      if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) navigating.current = false
-      if (['PageUp', 'Home', 'ArrowUp'].includes(event.key)) {
-        gesture.current = 'older'
-        if (contentScrolls(state())) cancelFollow()
-      } else if (['PageDown', 'End', 'ArrowDown'].includes(event.key)) {
-        gesture.current = 'latest'
-        if (awayFromEnd()) cancelFollow()
+      const target = event.target;
+      if (!(target instanceof Node) || (!node.contains(target) && target !== document.body)) return;
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      )
+        return;
+      if (
+        target instanceof Element &&
+        target.closest('input, textarea, select, [contenteditable="true"]')
+      )
+        return;
+      const direction = ["PageUp", "Home", "ArrowUp"].includes(event.key) ? -1 : 1;
+      if (node.contains(target) && !isTimelineScrollTarget(target, node, direction)) return;
+      if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(event.key))
+        navigating.current = false;
+      if (["PageUp", "Home", "ArrowUp"].includes(event.key)) {
+        gesture.current = "older";
+        if (contentScrolls(state())) cancelFollow();
+      } else if (["PageDown", "End", "ArrowDown"].includes(event.key)) {
+        gesture.current = "latest";
+        if (awayFromEnd()) cancelFollow();
       }
-    }
-    node.addEventListener('wheel', onWheel, { passive: true })
-    node.addEventListener('touchstart', onTouchStart, { passive: true })
-    node.addEventListener('touchmove', onTouchMove, { passive: true })
-    node.addEventListener('touchend', onTouchEnd, { passive: true })
-    node.addEventListener('touchcancel', onTouchEnd, { passive: true })
-    node.addEventListener('pointerdown', onPointerDown, { passive: true })
-    document.addEventListener('keydown', onKeyDown)
+    };
+    node.addEventListener("wheel", onWheel, { passive: true });
+    node.addEventListener("touchstart", onTouchStart, { passive: true });
+    node.addEventListener("touchmove", onTouchMove, { passive: true });
+    node.addEventListener("touchend", onTouchEnd, { passive: true });
+    node.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    node.addEventListener("pointerdown", onPointerDown, { passive: true });
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      node.removeEventListener('wheel', onWheel)
-      node.removeEventListener('touchstart', onTouchStart)
-      node.removeEventListener('touchmove', onTouchMove)
-      node.removeEventListener('touchend', onTouchEnd)
-      node.removeEventListener('touchcancel', onTouchEnd)
-      node.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-      clearTimeout(jumpTimer.current)
-    }
-  }, [cancelFollow, scrollNode])
+      node.removeEventListener("wheel", onWheel);
+      node.removeEventListener("touchstart", onTouchStart);
+      node.removeEventListener("touchmove", onTouchMove);
+      node.removeEventListener("touchend", onTouchEnd);
+      node.removeEventListener("touchcancel", onTouchEnd);
+      node.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      clearTimeout(jumpTimer.current);
+    };
+  }, [cancelFollow, scrollNode]);
 
-  return { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset: saved?.following === false ? saved.offset : undefined }
+  return {
+    listRef,
+    following,
+    showJump,
+    onScroll,
+    scrollToEnd,
+    pauseFollow,
+    initialScrollOffset: saved?.following === false ? saved.offset : undefined,
+  };
 }

@@ -1,0 +1,439 @@
+import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
+import { HapstackUpdates } from "../hapstack-updates.ts";
+import { writeSessionInstructions } from "./session-instructions.ts";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile, writeFile, mkdir, cp, rename, readlink } from "node:fs/promises";
+import { join, resolve, dirname } from "node:path";
+import { homedir } from "node:os";
+import { createServer } from "node:net";
+import { T3ChatClient } from "./t3-client.ts";
+import { providerInstructions } from "../provider/instructions.ts";
+import type { Store } from "../store.ts";
+import { errorMessage, isRecord, parseJson } from "../shared/json.ts";
+import {
+  chatRuntimeArtifact,
+  runtimeManifest,
+  type RuntimeManifest,
+} from "../shared/runtime-artifact.ts";
+import type { ChatRuntimeRecord, InputReceipt } from "../shared/settings.ts";
+
+const exec = promisify(execFile);
+const unit = "tot-chat.service";
+const marker = "# Tot Chat owned backend v1";
+export function chatGatewayUrl(port = process.env.TOT_PORT ?? 4317) {
+  const value = Number(port);
+  if (!Number.isInteger(value) || value < 1 || value > 65535)
+    throw new Error("TOT_PORT must select a fixed local service port.");
+  return `http://127.0.0.1:${value}/chat/mcp`;
+}
+const sha = (bytes: string | NodeJS.ArrayBufferView<ArrayBufferLike> | NonSharedBuffer) =>
+  createHash("sha256").update(bytes).digest("hex");
+async function verifyDistribution(
+  artifact: { distribution: string; distributionSha256: string } & (
+    | { files: RuntimeManifest["files"]; links: RuntimeManifest["links"] }
+    | { manifestPath: string }
+  ),
+) {
+  const manifest =
+    "files" in artifact
+      ? runtimeManifest(artifact)
+      : runtimeManifest(parseJson(await readFile(artifact.manifestPath, "utf8")));
+  if (!manifest.files || sha(Buffer.from(JSON.stringify(manifest))) !== artifact.distributionSha256)
+    throw new Error("The Tot Chat bundle manifest is incomplete.");
+  const files = Object.entries(manifest.files);
+  if (files.some(([name]) => name.startsWith("/") || name.split("/").includes("..")))
+    throw new Error("A pinned Tot Chat runtime file changed.");
+  // Sixteen readers bound open files while hashing the package's thousands of pinned files.
+  // The first mismatch or read failure stops the remaining readers.
+  let stopped = false;
+  await Promise.all(
+    Array.from({ length: Math.min(16, files.length) }, async () => {
+      try {
+        while (!stopped && files.length) {
+          const entry = files.shift();
+          if (!entry) break;
+          if (sha(await readFile(join(artifact.distribution, entry[0]))) !== entry[1])
+            throw new Error("A pinned Tot Chat runtime file changed.");
+        }
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }),
+  );
+  const links = Object.entries(manifest.links ?? {}).map(([name, target]) => ({
+    path: join(artifact.distribution, name),
+    target,
+  }));
+  if (
+    links.some(
+      ({ path, target }) => !resolve(dirname(path), target).startsWith(artifact.distribution + "/"),
+    ) ||
+    (await Promise.all(links.map(({ path }) => readlink(path)))).some(
+      (actual, index) => actual !== links[index]?.target,
+    )
+  )
+    throw new Error("A Tot Chat runtime dependency link left its immutable package.");
+}
+const quote = (value: string) => {
+  if (
+    [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+  )
+    throw new Error("Unsupported Tot Chat service path.");
+  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("$", "$$")}"`;
+};
+
+export class TotChatRuntime {
+  store;
+  directory;
+  root;
+
+  constructor(store: Store, directory: string, root: string) {
+    this.store = store;
+    this.directory = directory;
+    this.root = root;
+  }
+  async install({
+    update = false,
+    heldSourceSha256,
+  }: { update?: boolean; heldSourceSha256?: string } = {}) {
+    if (process.platform !== "linux" || process.arch !== "x64")
+      throw new Error(
+        "Tot Chat is hosted on the existing Linux service. Other devices connect to it remotely.",
+      );
+    const artifact = chatRuntimeArtifact(
+      await readFile(join(this.root, "out/tot-chat-artifact.json"), "utf8"),
+    );
+    if (
+      artifact.product !== "Tot Chat" ||
+      (artifact.sourceDirty && !heldSourceSha256) ||
+      sha(await readFile(artifact.entry)) !== artifact.entrySha256
+    )
+      throw new Error("Build the exact clean Tot Chat fork before installing its service.");
+    await verifyDistribution(artifact);
+    const [head, status] = await Promise.all([
+      exec("git", ["rev-parse", "HEAD"], { cwd: this.root }),
+      exec("git", ["status", "--porcelain"], { cwd: this.root }),
+    ]);
+    const current = head.stdout.trim();
+    const changes = status.stdout.trimEnd();
+    const held = await verifyHeldBuildSource(
+      this.root,
+      artifact.heldSource,
+      heldSourceSha256,
+      changes,
+    );
+    if ((artifact.sourceDirty || changes) && !held)
+      throw new Error(
+        "Build the exact clean Tot Chat fork or verify the explicitly fingerprinted held source before installing.",
+      );
+    if (current !== artifact.sourceCommit)
+      throw new Error("The Tot Chat artifact is from another source commit.");
+    const saved = this.store.get("chat-t3-runtime");
+    const updateReceipt = update ? await this.updateBoundary(saved) : null;
+    const endpoint = "http://127.0.0.1:4319";
+    if (!saved)
+      await new Promise((resolve, reject) => {
+        const probe = createServer();
+        probe.once("error", () =>
+          reject(new Error("The Tot Chat port is occupied. No listener was changed.")),
+        );
+        probe.listen(4319, "127.0.0.1", () => probe.close(resolve));
+      });
+    const owned = join(this.directory, "chat");
+    const baseDir = join(owned, "backend-data"),
+      workspace = join(owned, "workspace");
+    await mkdir(workspace, { recursive: true, mode: 0o700 });
+    const instructionsFile = join(owned, "instructions.txt"),
+      secretFile = join(owned, "gateway.key");
+    let key;
+    try {
+      key = (await readFile(secretFile, "utf8")).trim();
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") throw error;
+    }
+    if (!key) {
+      key = randomBytes(32).toString("base64url");
+      await writeFile(secretFile, key + "\n", { flag: "wx", mode: 0o600 });
+    }
+    if (!/^[A-Za-z0-9_-]{43}$/.test(key))
+      throw new Error("The existing Tot Chat gateway key was preserved but is invalid.");
+    new HapstackUpdates(this.store, this.directory);
+    const policy = providerInstructions(this.store);
+    await writeSessionInstructions({ instructionsFile, workspace }, policy);
+    const installedDistribution = join(owned, "runtimes", artifact.distributionSha256);
+    const manifestPath = join(installedDistribution, "runtime-files.json");
+    let installed = false;
+    try {
+      await readFile(manifestPath);
+      installed = true;
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") throw error;
+    }
+    if (!installed) {
+      await mkdir(join(owned, "runtimes"), { recursive: true, mode: 0o700 });
+      const staging = `${installedDistribution}.staging-${Date.now()}`;
+      await cp(artifact.distribution, staging, {
+        recursive: true,
+        dereference: false,
+        verbatimSymlinks: true,
+        force: false,
+        errorOnExist: true,
+      });
+      await writeFile(
+        join(staging, "runtime-files.json"),
+        JSON.stringify({ files: artifact.files, links: artifact.links }),
+        { mode: 0o600, flag: "wx" },
+      );
+      await rename(staging, installedDistribution);
+    }
+    const entry = join(installedDistribution, artifact.entryRelative);
+    await verifyDistribution({ ...artifact, distribution: installedDistribution });
+    const executable = join(
+      owned,
+      `tot-chat-${artifact.sourceCommit.slice(0, 12)}-${artifact.entrySha256.slice(0, 12)}`,
+    );
+    const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(entry)} "$@"\n`;
+    await writeFile(executable, launcher, { mode: 0o700 });
+    const directory = join(
+      process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"),
+      "systemd/user",
+    );
+    await mkdir(directory, { recursive: true });
+    const unitPath = join(directory, unit);
+    let previous;
+    try {
+      previous = await readFile(unitPath, "utf8");
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") throw error;
+    }
+    const providerSource = this.store.get("chat-provider-source");
+    const providerCredentials =
+      providerSource?.local === true &&
+      providerSource.environmentId === this.store.get("connection")?.environmentId &&
+      providerSource.credentialsDirectory
+        ? `Environment=${quote(`TOT_CHAT_PROVIDER_CREDENTIALS_DIR=${providerSource.credentialsDirectory}`)}\n`
+        : "";
+    const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll("%", "%%")}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_URL=${chatGatewayUrl()}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\n${providerCredentials}ExecStart=${[executable, "serve", "--base-dir", baseDir, "--host", "127.0.0.1", "--port", "4319"].map(quote).join(" ")}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
+    if (previous && previous !== text) {
+      if (
+        !saved ||
+        sha(Buffer.from(previous)) !== saved.unitSha256 ||
+        (this.store.get("coordinator-backend") === "tot-t3" && !updateReceipt)
+      )
+        throw new Error(
+          "The existing Tot Chat service differs. Preserve it and update only at an acknowledged idle boundary.",
+        );
+      const handoff = this.store.get("chat-handoff");
+      if (handoff && !updateReceipt) {
+        if (
+          ![
+            "creating",
+            "creation-uncertain",
+            "prepared",
+            "acknowledged",
+            "activation-blocked",
+            "cancelled",
+          ].includes(handoff.phase)
+        )
+          throw new Error("The installed Tot Chat backend has an active ownership epoch.");
+        const client = new T3ChatClient(this.store);
+        try {
+          const projection = await client.request("orchestration.getThreadProjection", {
+            threadId: handoff.to.threadId,
+          });
+          if (
+            projection.thread.id !== handoff.to.threadId ||
+            projection.runs.some(
+              (run: { status: string }) =>
+                !["completed", "failed", "interrupted", "cancelled"].includes(run.status),
+            ) ||
+            projection.runtimeRequests.some(
+              (request: { status: string }) => request.status === "pending",
+            )
+          )
+            throw new Error("The prepared target has live work or pending decisions.");
+        } finally {
+          client.close();
+        }
+      }
+      await exec("systemctl", ["--user", "stop", unit]);
+      await writeFile(`${unitPath}.backup-${Date.now()}`, previous, { mode: 0o600, flag: "wx" });
+      await writeFile(unitPath, text, { mode: 0o600 });
+      await exec("systemctl", ["--user", "daemon-reload"]);
+    }
+    if (!previous) {
+      await writeFile(unitPath, text, { mode: 0o600, flag: "wx" });
+      await exec("systemctl", ["--user", "daemon-reload"]);
+    }
+    const { files: _files, links: _links, ...metadata } = artifact;
+    this.store.set("chat-t3-runtime", {
+      ...saved,
+      ...metadata,
+      files: undefined,
+      links: undefined,
+      entry,
+      distribution: installedDistribution,
+      manifestPath,
+      endpoint,
+      unit,
+      unitPath,
+      unitSha256: sha(Buffer.from(text)),
+      executable,
+      executableSha256: sha(Buffer.from(launcher)),
+      baseDir,
+      workspace,
+      instructionsFile,
+      secretFile,
+      instructionHash: policy.hash,
+      instructionVersion: policy.version,
+      phase: "installed",
+    });
+    if (updateReceipt)
+      this.store.set(`chat-runtime-update:${artifact.sourceCommit}`, {
+        ...updateReceipt,
+        toCommit: artifact.sourceCommit,
+        installedAt: new Date().toISOString(),
+      });
+    await exec("systemctl", ["--user", "start", unit]);
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try {
+        const response = await fetch(endpoint + "/.well-known/t3/environment", {
+          redirect: "error",
+          signal: AbortSignal.timeout(1000),
+        });
+        const descriptor: unknown = response.ok && (await response.json());
+        if (
+          isRecord(descriptor) &&
+          typeof descriptor.environmentId === "string" &&
+          descriptor.environmentId &&
+          descriptor.orchestrationProtocolVersion === 2
+        ) {
+          if (
+            (saved?.environmentId && saved.environmentId !== descriptor.environmentId) ||
+            descriptor.environmentId === this.store.get("connection")?.environmentId
+          )
+            throw new Error(
+              "The Tot Chat environment identity changed or matches the project backend.",
+            );
+          const runtime = {
+            ...this.store.get("chat-t3-runtime"),
+            environmentId: descriptor.environmentId,
+            phase: "ready",
+          };
+          this.store.set("chat-t3-runtime", runtime);
+          return {
+            product: "Tot Chat",
+            sourceCommit: artifact.sourceCommit,
+            upstreamCommit: artifact.upstreamCommit,
+            environmentId: runtime.environmentId,
+            endpoint,
+            unit,
+          };
+        }
+      } catch (error) {
+        if (errorMessage(error).includes("environment identity")) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error(
+      "Tot Chat was installed but its environment descriptor is not ready. No coordinator cutover occurred.",
+    );
+  }
+  async updateBoundary(saved: ChatRuntimeRecord | null) {
+    const service = await exec("systemctl", [
+      "--user",
+      "show",
+      "tot-local.service",
+      "-p",
+      "ActiveState",
+      "--value",
+    ]);
+    if (
+      service.stdout.trim() !== "inactive" ||
+      !saved ||
+      this.store.get("coordinator-backend") !== "tot-t3"
+    )
+      throw new Error(
+        "An owned Tot Chat update requires Tot intake to be stopped at an idle boundary.",
+      );
+    const session = this.store.get(`chat-session:${this.store.get("chat-current-session")}`);
+    if (
+      !session ||
+      session.environmentId !== saved.environmentId ||
+      session.activeInputId ||
+      session.activeRunId
+    )
+      throw new Error("The exact Tot Chat source still has an active input or run.");
+    const inputs = this.store.db
+      .prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'")
+      .all()
+      .map((row) => JSON.parse(String(row.value)) as InputReceipt);
+    if (
+      inputs.some(
+        (input) =>
+          input.sessionId === session.id &&
+          ["preparing", "dispatching", "uncertain"].includes(input.phase),
+      )
+    )
+      throw new Error("Resolve uncertain Tot Chat delivery before updating its runtime.");
+    const client = new T3ChatClient(this.store);
+    try {
+      const projection = await client.request("orchestration.getThreadProjection", {
+        threadId: session.threadId,
+      });
+      const terminal = (value: string) =>
+        ["completed", "failed", "interrupted", "cancelled"].includes(value);
+      const blocking = projection.runtimeRequests.filter(
+        (request: { status: string; kind: string; responseCapability: { type: string } }) =>
+          request.status === "pending" &&
+          !(request.kind === "user_input" && request.responseCapability.type === "message"),
+      );
+      if (
+        projection.thread.id !== session.threadId ||
+        projection.runs.some((run) => !terminal(run.status)) ||
+        projection.subagents.some((child) => !terminal(child.status)) ||
+        blocking.length
+      )
+        throw new Error("Tot Chat still has active work or a blocking provider decision.");
+      for (const work of this.store.all("work")) {
+        if (
+          this.store.get(`work-source:${work.id}`)?.sessionId === session.id &&
+          this.store.get(`stop:${work.id}`)?.completed === false
+        )
+          throw new Error("A Tot Chat stop is still awaiting confirmation.");
+      }
+      return {
+        fromCommit: saved.sourceCommit,
+        sessionId: session.id,
+        environmentId: session.environmentId,
+        threadId: session.threadId,
+        epoch: session.epoch,
+        cursor: this.store.get(`chat-cursor:${session.id}`, 0),
+        retainedMessageQuestions: projection.runtimeRequests
+          .filter((request: { status: string }) => request.status === "pending")
+          .map((request) => request.id),
+        observedAt: new Date().toISOString(),
+      };
+    } finally {
+      client.close();
+    }
+  }
+  async start() {
+    const runtime = this.store.get("chat-t3-runtime");
+    if (!runtime) return;
+    await verifyDistribution(runtime);
+    if (
+      sha(await readFile(runtime.unitPath)) !== runtime.unitSha256 ||
+      sha(await readFile(runtime.entry)) !== runtime.entrySha256 ||
+      sha(await readFile(runtime.executable)) !== runtime.executableSha256
+    )
+      throw new Error(
+        "Tot Chat’s installed service identity changed. It was preserved without starting another runtime.",
+      );
+    await exec("systemctl", ["--user", "start", unit]);
+  }
+}

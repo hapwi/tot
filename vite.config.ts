@@ -1,76 +1,118 @@
-import { cpSync, createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { extname, normalize, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
-import { defineConfig, type Plugin } from 'vite'
+import { runtimeSource } from "./scripts/source-build.ts";
+import {
+  cpSync,
+  createReadStream,
+  existsSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { extname, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { defineConfig, type Plugin } from "vite";
 
-const root = fileURLToPath(new URL('.', import.meta.url))
-const output = process.env.TOT_BUILD_DIR ? resolve(process.env.TOT_BUILD_DIR) : `${root}dist`
-const backend = `http://127.0.0.1:${process.env.TOT_PORT ?? 4317}`
+const root = fileURLToPath(new URL(".", import.meta.url));
+const output = process.env.TOT_BUILD_DIR ? resolve(process.env.TOT_BUILD_DIR) : `${root}dist`;
+const backend = `http://127.0.0.1:${process.env.TOT_PORT ?? 4317}`;
 
 // Dev only: present proxied requests as same-origin to the local Tot service,
 // which accepts only its own host and origin.
 const toBackend = {
   target: backend,
   changeOrigin: true,
-  configure: (proxy: { on: (event: 'proxyReq', handler: (req: { setHeader: (name: string, value: string) => void; getHeader: (name: string) => unknown }) => void) => void }) => {
-    proxy.on('proxyReq', (req) => {
-      if (req.getHeader('origin')) req.setHeader('origin', backend)
-    })
+  configure: (proxy: {
+    on: (
+      event: "proxyReq",
+      handler: (req: {
+        setHeader: (name: string, value: string) => void;
+        getHeader: (name: string) => unknown;
+      }) => void,
+    ) => void;
+  }) => {
+    proxy.on("proxyReq", (req) => {
+      if (req.getHeader("origin")) req.setHeader("origin", backend);
+    });
   },
-}
+};
 
 // Companion artwork stays in public/assets (shared with the backend) and is
 // copied verbatim into dist/assets so /assets/... URLs work in both setups.
 function companionAssets(): Plugin {
-  let building = false
+  let building = false;
   return {
-    name: 'tot-companion-assets',
+    name: "tot-companion-assets",
     config(_, { command }) {
-      building = command === 'build'
+      building = command === "build";
     },
     configureServer(server) {
-      server.middlewares.use('/push-worker.js', (_req, res) => {
-        res.setHeader('content-type', 'text/javascript; charset=utf-8')
-        res.setHeader('cache-control', 'no-store')
-        res.end(readFileSync(`${root}public/push-worker.js`))
-      })
-      server.middlewares.use('/assets', (req, res, next) => {
-        const file = normalize(`${root}public/assets/${decodeURIComponent((req.url ?? '').split('?')[0])}`)
-        if (!file.startsWith(`${root}public/assets/`) || !existsSync(file) || !statSync(file).isFile()) return next()
-        res.setHeader('content-type', extname(file) === '.png' ? 'image/png' : 'application/octet-stream')
-        createReadStream(file).pipe(res)
-      })
+      server.middlewares.use("/push-worker.js", (_req, res) => {
+        res.setHeader("content-type", "text/javascript; charset=utf-8");
+        res.setHeader("cache-control", "no-store");
+        res.end(runtimeSource(readFileSync(`${root}public/push-worker.ts`, "utf8")));
+      });
+      server.middlewares.use("/assets", (req, res, next) => {
+        const file = normalize(
+          `${root}public/assets/${decodeURIComponent((req.url ?? "").split("?")[0])}`,
+        );
+        if (
+          !file.startsWith(`${root}public/assets/`) ||
+          !existsSync(file) ||
+          !statSync(file).isFile()
+        )
+          return next();
+        res.setHeader(
+          "content-type",
+          extname(file) === ".png" ? "image/png" : "application/octet-stream",
+        );
+        createReadStream(file).pipe(res);
+      });
     },
     closeBundle() {
-      if (!building) return
-      cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`)
-      cpSync(`${root}public/push-worker.js`, `${output}/push-worker.js`)
-      cpSync(`${root}public/assets/pwa/tot-v2-180.png`, `${output}/apple-touch-icon.png`)
-      cpSync(`${root}public/assets/pwa/tot-v2-180.png`, `${output}/apple-touch-icon-precomposed.png`)
-      const manifest = JSON.parse(readFileSync(`${root}web/manifest.webmanifest`, 'utf8'))
-      writeFileSync(`${output}/manifest-light.webmanifest`, JSON.stringify({ ...manifest, background_color: '#f7f9fc', theme_color: '#f7f9fc' }, null, 2) + '\n')
-      cpSync(`${root}src/theme-init.js`, `${output}/theme-init.js`)
-      const source = `${root}public/assets`
-      if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true })
+      if (!building) return;
+      cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`);
+      writeFileSync(
+        `${output}/push-worker.js`,
+        runtimeSource(readFileSync(`${root}public/push-worker.ts`, "utf8")),
+      );
+      cpSync(`${root}public/assets/pwa/tot-v2-180.png`, `${output}/apple-touch-icon.png`);
+      cpSync(
+        `${root}public/assets/pwa/tot-v2-180.png`,
+        `${output}/apple-touch-icon-precomposed.png`,
+      );
+      const manifest = JSON.parse(readFileSync(`${root}web/manifest.webmanifest`, "utf8"));
+      writeFileSync(
+        `${output}/manifest-light.webmanifest`,
+        JSON.stringify(
+          { ...manifest, background_color: "#f7f9fc", theme_color: "#f7f9fc" },
+          null,
+          2,
+        ) + "\n",
+      );
+      writeFileSync(
+        `${output}/theme-init.js`,
+        runtimeSource(readFileSync(`${root}src/theme-init.ts`, "utf8")),
+      );
+      const source = `${root}public/assets`;
+      if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true });
     },
-  }
+  };
 }
 
 export default defineConfig({
-  define: { __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === '1' },
-  root: 'web',
+  define: { __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === "1" },
+  root: "web",
   publicDir: false,
   plugins: [react(), tailwindcss(), companionAssets()],
-  resolve: { alias: { '@': `${root}web/src` } },
-  build: { outDir: output, emptyOutDir: true, assetsDir: 'static', chunkSizeWarningLimit: 1000 },
+  resolve: { alias: { "@": `${root}web/src` } },
+  build: { outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
     proxy: {
-      '/api': toBackend,
-      '/auth': toBackend,
-      '/theme-init.js': toBackend,
+      "/api": toBackend,
+      "/auth": toBackend,
+      "/theme-init.js": toBackend,
     },
   },
-})
+});

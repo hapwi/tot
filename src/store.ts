@@ -1,0 +1,130 @@
+import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlite";
+import { mkdirSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+import type { Tables } from "./shared/records.ts";
+import type { Settings } from "./shared/settings.ts";
+import type { JsonValue } from "./shared/json.ts";
+import { migratePersonalMemory } from "./personal-memory.ts";
+
+type Change = [table: string, key: string | undefined];
+type ChangeListener = (...change: Change) => void;
+type WritableRows = {
+  [K in keyof Tables]: Partial<Tables[K]> &
+    (K extends "knowledge" ? { project_id: string } : { id: string });
+};
+export type ReadStore = Pick<Store, "db" | "get" | "all">;
+export class Store {
+  readonly db: DatabaseSync;
+  private statements: Map<string, StatementSync>;
+  private listeners: Set<ChangeListener>;
+  private pendingChanges: Change[] | null;
+  constructor(directory: string) {
+    this.statements = new Map();
+    this.listeners = new Set();
+    this.pendingChanges = null;
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(join(directory, "tot.sqlite"));
+    chmodSync(join(directory, "tot.sqlite"), 0o600);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, role TEXT NOT NULL,
+        text TEXT NOT NULL, work_id TEXT, created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS coordinators (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, selection TEXT NOT NULL,
+        title TEXT NOT NULL, thread_id TEXT, launch_state TEXT NOT NULL DEFAULT 'new');
+      CREATE TABLE IF NOT EXISTS work (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, coordinator_id TEXT NOT NULL,
+        request TEXT NOT NULL, prompt TEXT NOT NULL, status TEXT NOT NULL,
+        thread_id TEXT, run_id TEXT, message_id TEXT, credential_id TEXT,
+        result TEXT, error TEXT, activity TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS knowledge (
+        project_id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS messages_project ON messages(project_id, created_at);`);
+    this.db.exec("CREATE INDEX IF NOT EXISTS messages_timeline ON messages(created_at)");
+    if (
+      !this.db
+        .prepare("PRAGMA table_info(knowledge)")
+        .all()
+        .some((column) => column.name === "details")
+    )
+      this.db.exec("ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
+    migratePersonalMemory(this.db);
+  }
+  statement(sql: string) {
+    if (!this.statements.has(sql)) {
+      if (this.statements.size >= 128) this.statements.delete(this.statements.keys().next().value!);
+      this.statements.set(sql, this.db.prepare(sql));
+    }
+    return this.statements.get(sql)!;
+  }
+  subscribe(listener: ChangeListener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  changed(table: string, key?: string) {
+    if (this.pendingChanges) {
+      this.pendingChanges.push([table, key]);
+      return;
+    }
+    for (const listener of this.listeners) listener(table, key);
+  }
+  get<K extends keyof Settings>(key: K, fallback: Settings[K]): Settings[K];
+  get<K extends keyof Settings>(key: K): Settings[K] | null;
+  get<T>(key: string, fallback: T): T;
+  get<T = JsonValue>(key: string): T | null;
+  get<T = JsonValue>(key: string, fallback: T | null = null): T | null {
+    const row = this.statement("SELECT value FROM settings WHERE key=?").get(key);
+    return row ? (JSON.parse(String(row.value)) as T) : fallback;
+  }
+  set(key: string, value: unknown) {
+    const result = this.statement(
+      "INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
+    ).run(key, JSON.stringify(value));
+    if (result.changes) this.changed("settings", key);
+  }
+  all<K extends keyof Tables>(table: K, where = "1", ...values: SQLInputValue[]): Tables[K][] {
+    if (!["messages", "coordinators", "work", "knowledge"].includes(table))
+      throw new Error("Unknown table");
+    return this.statement(`SELECT * FROM ${table} WHERE ${where}`).all(
+      ...values,
+    ) as unknown as Tables[K][];
+  }
+  put<K extends keyof Tables>(table: K, row: WritableRows[K]) {
+    if (!["messages", "coordinators", "work", "knowledge"].includes(table))
+      throw new Error("Unknown table");
+    const keys = Object.keys(row) as (keyof Tables[K] & string)[];
+    const primary = table === "knowledge" ? "project_id" : "id";
+    const updated = keys.filter((key) => key !== primary);
+    const result =
+      this.statement(`INSERT INTO ${table} (${keys.join(",")}) VALUES (${keys.map(() => "?").join(",")})
+      ON CONFLICT(${primary}) ${
+        updated.length
+          ? `DO UPDATE SET ${updated.map((k) => `${k}=excluded.${k}`).join(",")} WHERE ${updated
+              .map((k) => `${k} IS NOT excluded.${k}`)
+              .join(" OR ")}`
+          : "DO NOTHING"
+      }`).run(...keys.map((k) => (row[k] as SQLInputValue) ?? null));
+    if (result.changes) this.changed(table, String(row[primary as keyof typeof row]));
+  }
+  transaction<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    this.pendingChanges = [];
+    try {
+      const value = fn();
+      this.db.exec("COMMIT");
+      const changes = this.pendingChanges;
+      this.pendingChanges = null;
+      for (const [table, key] of changes) this.changed(table, key);
+      return value;
+    } catch (error) {
+      this.pendingChanges = null;
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  close() {
+    this.db.close();
+  }
+}

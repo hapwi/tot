@@ -1,59 +1,96 @@
 // Inset, attached utility surface adapted from T3 Code ComposerBanner/ComposerTasksBadge
 // (MIT, see vendor/t3/LICENSE): one-line header with count and chevron above the composer.
-import { useRef, useState } from 'react'
-import { probe } from '@/lib/profile-probe'
-import { ChevronDownIcon, LayersIcon, MessageCircleQuestionIcon, PlayIcon, SquareIcon, TelescopeIcon } from 'lucide-react'
+import { useContext, useRef, useState } from "react";
+import { probe } from "@/lib/profile-probe";
+import {
+  ChevronDownIcon,
+  LayersIcon,
+  MessageCircleQuestionIcon,
+  PlayIcon,
+  SquareIcon,
+  TelescopeIcon,
+} from "lucide-react";
 
-import { post, type Agent, type Project } from '@/lib/api'
-import { cn } from '@/lib/utils'
-import { orderAgents } from '../../../src/agent-order'
-import { isAgentExecuting } from '../../../src/work-execution'
-import { AgentElapsed, ProjectFavicon } from '@/components/agent-task'
-import { usePreferences } from '@/components/preferences'
-import { ProviderIcon } from '@/components/provider-icon'
-import { providerLabel } from '@/lib/provider-label'
-import { isScratch } from '@/lib/scratch-project'
-import { Spinner } from '@/components/ui/spinner'
-import { confirmedStop, preserveEditorFocus } from '@/lib/confirmed-stop'
-import { useAgentList, useAgentsError, useAgentsSummary, type AgentsSummary } from '@/state/selectors'
-import { requestQuestionFocus, toggleAgentBar, useUiState } from '@/state/ui-store'
+import { PendingInputPanel } from "@/components/pending-input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import { useTotStore } from "@/state/tot-store";
+import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
+import { Button } from "@/components/ui/button";
+import { post, type Agent, type Project } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { orderAgents } from "../../../src/agent-order";
+import { isAgentExecuting } from "../../../src/work-execution";
+import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
+import { usePreferences } from "@/components/preferences";
+import { ProviderIcon } from "@/components/provider-icon";
+import { providerLabel } from "@/lib/provider-label";
+import { isScratch } from "@/lib/scratch-project";
+import { Spinner } from "@/components/ui/spinner";
+import { confirmedStop, preserveEditorFocus } from "@/lib/confirmed-stop";
+import {
+  useAgentList,
+  useAgentsError,
+  useAgentsSummary,
+  type AgentsSummary,
+} from "@/state/selectors";
+import { requestQuestionFocus, toggleAgentBar, useUiState } from "@/state/ui-store";
 
-const MAX_ICONS = 3
-const runKey = (agent: Agent) => `${agent.threadId}:${agent.runId ?? ''}`
+const MAX_ICONS = 3;
+const runKey = (agent: Agent) => `${agent.threadId}:${agent.runId ?? ""}`;
 
 /** The start T3 reported for each exact run is kept when a later partial read omits it. */
 function useStableStarts(agents: Agent[]) {
-  const starts = useRef(new Map<string, string>())
-  const live = new Set(agents.map(runKey))
-  for (const key of starts.current.keys()) if (!live.has(key)) starts.current.delete(key)
-  return orderAgents(agents.map(agent => {
-    const key = runKey(agent)
-    const known = starts.current.get(key)
-    if (agent.startedAt && !known) starts.current.set(key, agent.startedAt)
-    return known && known !== agent.startedAt ? { ...agent, startedAt: known } : agent
-  }))
+  const starts = useRef(new Map<string, string>());
+  const live = new Set(agents.map(runKey));
+  for (const key of starts.current.keys()) if (!live.has(key)) starts.current.delete(key);
+  return orderAgents(
+    agents.map((agent) => {
+      const key = runKey(agent);
+      const known = starts.current.get(key);
+      if (agent.startedAt && !known) starts.current.set(key, agent.startedAt);
+      return known && known !== agent.startedAt ? { ...agent, startedAt: known } : agent;
+    }),
+  );
 }
 
 function barLabel(summary: AgentsSummary, open: boolean) {
-  const needs = summary.questions ? `${summary.questions} ${summary.questions === 1 ? 'needs' : 'need'} your answer` : ''
+  const needs = summary.questions
+    ? `${summary.questions} ${summary.questions === 1 ? "needs" : "need"} your answer`
+    : "";
 
-  return `Running agents: ${summary.count} ${summary.count === 1 ? 'agent' : 'agents'}${needs ? `, ${needs}` : ''}. ${open ? 'Hide' : 'Show'} list`
+  return `Running agents: ${summary.count} ${summary.count === 1 ? "agent" : "agents"}${needs ? `, ${needs}` : ""}. ${open ? "Hide" : "Show"} list`;
 }
 
 function LiveDot({ live }: { live: boolean }) {
-  const { animate } = usePreferences()
-  return <span aria-hidden data-motion={live && animate ? 'on' : 'off'} className={cn('tot-agent-dot size-1.5 shrink-0 rounded-full', live ? 'bg-primary' : 'bg-muted-foreground/60')} />
+  const { animate } = usePreferences();
+  return (
+    <span
+      aria-hidden
+      data-motion={live && animate ? "on" : "off"}
+      className={cn(
+        "tot-agent-dot size-1.5 shrink-0 rounded-full",
+        live ? "bg-primary" : "bg-muted-foreground/60",
+      )}
+    />
+  );
 }
 
 function ProviderMarks({ providers }: { providers: string[] }) {
-  const shown = providers.slice(0, MAX_ICONS)
-  const extra = providers.length - shown.length
+  const shown = providers.slice(0, MAX_ICONS);
+  const extra = providers.length - shown.length;
   return (
     <span className="flex items-center gap-1.5" aria-hidden>
-      {shown.map(driver => <ProviderIcon key={driver} driverKind={driver === 'unknown' ? null : driver} className="size-3.5" />)}
+      {shown.map((driver) => (
+        <ProviderIcon
+          key={driver}
+          driverKind={driver === "unknown" ? null : driver}
+          className="size-3.5"
+        />
+      ))}
       {extra > 0 && <span className="tabular-nums">+{extra}</span>}
     </span>
-  )
+  );
 }
 
 /**
@@ -61,36 +98,80 @@ function ProviderMarks({ providers }: { providers: string[] }) {
  * never touches the bar's open state. Approvals stay in T3, so only questions get a chip.
  */
 function AttentionChip({ summary }: { summary: AgentsSummary }) {
-  if (!summary.questions) return null
-  const label = summary.questions === 1 ? 'Answer' : `${summary.questions} to answer`
-  const name = summary.questions === 1 ? `Answer the question from ${summary.questionTitle ?? 'an agent'}` : `Go to ${summary.questions} questions that need your answer`
+  if (!summary.questions) return null;
+  const label = summary.questions === 1 ? "Answer" : `${summary.questions} to answer`;
+  const name =
+    summary.questions === 1
+      ? `Answer the question from ${summary.questionTitle ?? "an agent"}`
+      : `Go to ${summary.questions} questions that need your answer`;
   return (
-    <button type="button" aria-label={name} title={name} onPointerDown={preserveEditorFocus}
-      onClick={() => { if (summary.questionKey) requestQuestionFocus(summary.questionKey) }}
-      className="relative z-10 flex h-6 shrink-0 items-center gap-1 rounded-full bg-(--tot-waiting)/15 px-2 text-xs font-medium text-(--tot-waiting) outline-none hover:bg-(--tot-waiting)/25 focus-visible:ring-2 focus-visible:ring-ring/60">
-      <MessageCircleQuestionIcon aria-hidden className="size-3" />{label}
+    <button
+      type="button"
+      aria-label={name}
+      title={name}
+      onPointerDown={preserveEditorFocus}
+      onClick={() => {
+        if (summary.questionKey) requestQuestionFocus(summary.questionKey);
+      }}
+      className="relative z-10 flex h-6 shrink-0 items-center gap-1 rounded-full bg-(--tot-waiting)/15 px-2 text-xs font-medium text-(--tot-waiting) outline-none hover:bg-(--tot-waiting)/25 focus-visible:ring-2 focus-visible:ring-ring/60"
+    >
+      <MessageCircleQuestionIcon aria-hidden className="size-3" />
+      {label}
     </button>
-  )
+  );
 }
 
-export function RunningAgents({ projects, onOpen, onChanged, native = false }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown>; native?: boolean }) {
-  probe('RunningAgents', 'agents-bar')
-  const summary = useAgentsSummary()
-  const open = useUiState(state => state.agentBarOpen)
-  const error = useAgentsError()
-  if (!summary.count) return null
+export function RunningAgents({
+  projects,
+  onOpen,
+  onChanged,
+  native = false,
+}: {
+  projects: Project[];
+  onOpen: (agent: Agent) => void;
+  onChanged: () => Promise<unknown>;
+  native?: boolean;
+}) {
+  probe("RunningAgents", "agents-bar");
+  const summary = useAgentsSummary();
+  const open = useUiState((state) => state.agentBarOpen);
+  const error = useAgentsError();
+  if (!summary.count) return null;
 
-  const providers = summary.providers.split(',').filter(Boolean)
-  const countText = `${summary.count} ${summary.count === 1 ? 'agent' : 'agents'}`
+  const providers = summary.providers.split(",").filter(Boolean);
+  const countText = `${summary.count} ${summary.count === 1 ? "agent" : "agents"}`;
   return (
-    <section aria-label="Running agents" data-slot="agents-dock" data-open={open || undefined} className={cn('pointer-events-auto text-xs', native ? 'px-1' : 'mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 pt-0.5 pb-0.5 sm:mx-7')}>
+    <section
+      aria-label="Running agents"
+      data-slot="agents-dock"
+      data-open={open || undefined}
+      className={cn(
+        "pointer-events-auto text-xs",
+        native
+          ? "px-1"
+          : "mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 pt-0.5 pb-0.5 sm:mx-7",
+      )}
+    >
       <div className="relative flex h-8 items-center">
-        <button type="button" aria-expanded={open} aria-controls="agents-dock-rows" aria-label={barLabel(summary, open)} onClick={toggleAgentBar} onPointerDown={preserveEditorFocus}
-          className="flex h-full w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="agents-dock-rows"
+          aria-label={barLabel(summary, open)}
+          onClick={toggleAgentBar}
+          onPointerDown={preserveEditorFocus}
+          className="flex h-full w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        >
           <LiveDot live={summary.live > 0} />
           <span className="font-medium tabular-nums">{countText}</span>
           <ProviderMarks providers={providers} />
-          <ChevronDownIcon aria-hidden className={cn('ml-auto size-3.5 transition-transform motion-reduce:transition-none', !open && 'rotate-180')} />
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "ml-auto size-3.5 transition-transform motion-reduce:transition-none",
+              !open && "rotate-180",
+            )}
+          />
         </button>
         {/* Sits over the empty part of the toggle, before the chevron; it is not inside the toggle button. */}
         <div className="absolute inset-y-0 right-7 flex items-center">
@@ -100,31 +181,47 @@ export function RunningAgents({ projects, onOpen, onChanged, native = false }: {
       <div id="agents-dock-rows" hidden={!open}>
         {open && <AgentRows projects={projects} onOpen={onOpen} onChanged={onChanged} />}
       </div>
-      {error && <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={error}>{error}</p>}
+      {error && (
+        <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={error}>
+          {error}
+        </p>
+      )}
     </section>
-  )
+  );
 }
 
 /** Mounted only while the bar is open, so a closed bar owns no rows and no timers. */
-function AgentRows({ projects, onOpen, onChanged }: { projects: Project[]; onOpen: (agent: Agent) => void; onChanged: () => Promise<unknown> }) {
-  const agents = useStableStarts(useAgentList().filter(isAgentExecuting))
-  const [pending, setPending] = useState(new Set<string>())
-  const pendingRef = useRef(new Set<string>())
-  const [actionError, setActionError] = useState('')
+function AgentRows({
+  projects,
+  onOpen,
+  onChanged,
+}: {
+  projects: Project[];
+  onOpen: (agent: Agent) => void;
+  onChanged: () => Promise<unknown>;
+}) {
+  const agents = useStableStarts(useAgentList().filter(isAgentExecuting));
+  const [pending, setPending] = useState(new Set<string>());
+  const pendingRef = useRef(new Set<string>());
+  const [actionError, setActionError] = useState("");
 
   async function act(agent: Agent) {
-    const key = runKey(agent)
-    if (!agent.runId || pendingRef.current.has(key)) return
-    pendingRef.current.add(key)
-    setPending(new Set(pendingRef.current))
-    setActionError('')
+    const key = runKey(agent);
+    if (!agent.runId || pendingRef.current.has(key)) return;
+    pendingRef.current.add(key);
+    setPending(new Set(pendingRef.current));
+    setActionError("");
     try {
-      if (agent.resumable) await post('/api/agent/resume', { threadId: agent.threadId, runId: agent.runId })
-      else await confirmedStop('/api/agent/stop', { threadId: agent.threadId, runId: agent.runId })
-      await onChanged()
+      if (agent.resumable)
+        await post("/api/agent/resume", { threadId: agent.threadId, runId: agent.runId });
+      else await confirmedStop("/api/agent/stop", { threadId: agent.threadId, runId: agent.runId });
+      await onChanged();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "The run could not be updated.");
+    } finally {
+      pendingRef.current.delete(key);
+      setPending(new Set(pendingRef.current));
     }
-    catch (e) { setActionError(e instanceof Error ? e.message : 'The run could not be updated.') }
-    finally { pendingRef.current.delete(key); setPending(new Set(pendingRef.current)) }
   }
 
   return (
@@ -132,67 +229,164 @@ function AgentRows({ projects, onOpen, onChanged }: { projects: Project[]; onOpe
       {/* Two rows always fit; more scroll inside this box so the dock never grows past the composer's room. */}
       <div className="max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.26),15rem)] overflow-y-auto overscroll-contain">
         <ul className="flex flex-col">
-          {agents.map(agent => <DockRow key={runKey(agent)} agent={agent} projects={projects} busy={pending.has(runKey(agent))} onOpen={onOpen} onAct={act} />)}
+          {agents.map((agent) => (
+            <DockRow
+              key={runKey(agent)}
+              agent={agent}
+              projects={projects}
+              busy={pending.has(runKey(agent))}
+              onOpen={onOpen}
+              onAct={act}
+            />
+          ))}
         </ul>
       </div>
-      {actionError && <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={actionError}>{actionError}</p>}
+      {actionError && (
+        <p role="alert" className="truncate px-2 pb-0.5 text-destructive" title={actionError}>
+          {actionError}
+        </p>
+      )}
     </>
-  )
+  );
 }
 
 function dockScope(agent: Agent, projects: Project[]) {
-  const project = projects.find(project => project.id === agent.projectId)
+  const project = projects.find((project) => project.id === agent.projectId);
   // T3's scratch "project" is not a repository: lead with the task and label it Workspace.
-  const general = !agent.projectId || (project ? isScratch(project) : false)
-  const scope = general ? 'Workspace' : project?.title ?? agent.projectTitle ?? 'Project'
-  return { project, general, research: agent.role === 'research', scope }
+  const general = !agent.projectId || (project ? isScratch(project) : false);
+  const scope = general ? "Workspace" : (project?.title ?? agent.projectTitle ?? "Project");
+  return { project, general, research: agent.role === "research", scope };
 }
 
 function dockScopeIcon(general: boolean, research: boolean, project: Project | undefined) {
-  if (!general) return <ProjectFavicon project={project} className="size-4" />
-  if (research) return <TelescopeIcon className="size-4 text-muted-foreground" />
-  return <LayersIcon className="size-4 text-muted-foreground" />
+  if (!general) return <ProjectFavicon project={project} className="size-4" />;
+  if (research) return <TelescopeIcon className="size-4 text-muted-foreground" />;
+  return <LayersIcon className="size-4 text-muted-foreground" />;
 }
 
 function dockActionIcon(busy: boolean, resumable?: boolean) {
-  if (busy) return <Spinner className="size-3" />
-  if (resumable) return <PlayIcon className="size-3" />
-  return <SquareIcon className="size-2.5 fill-current" />
+  if (busy) return <Spinner className="size-3" />;
+  if (resumable) return <PlayIcon className="size-3" />;
+  return <SquareIcon className="size-2.5 fill-current" />;
 }
 
 function dockActionLabel(busy: boolean, resumable: boolean | undefined, title: string) {
-  const verb = busy ? (resumable ? 'Continuing' : 'Stopping') : resumable ? 'Continue' : 'Stop'
-  return `${verb} ${title}`
+  const verb = busy ? (resumable ? "Continuing" : "Stopping") : resumable ? "Continue" : "Stop";
+  return `${verb} ${title}`;
 }
 
 function dockActionTitle(resumable: boolean | undefined, title: string) {
-  return resumable ? 'Continue this interrupted run in the same thread' : `Stop ${title}`
+  return resumable ? "Continue this interrupted run in the same thread" : `Stop ${title}`;
 }
 
-function DockRow({ agent, projects, busy, onOpen, onAct }: { agent: Agent; projects: Project[]; busy: boolean; onOpen: (agent: Agent) => void; onAct: (agent: Agent) => void }) {
-  const { project, general, research, scope } = dockScope(agent, projects)
+function DockRow({
+  agent,
+  projects,
+  busy,
+  onOpen,
+  onAct,
+}: {
+  agent: Agent;
+  projects: Project[];
+  busy: boolean;
+  onOpen: (agent: Agent) => void;
+  onAct: (agent: Agent) => void;
+}) {
+  const { project, general, research, scope } = dockScope(agent, projects);
   return (
     <li className="group/row grid min-h-8 grid-cols-[minmax(0,1fr)_1.75rem] [@media(pointer:coarse)]:grid-cols-[minmax(0,1fr)_2.75rem] items-center rounded-md hover:bg-accent/50">
-      <button type="button" onClick={() => onOpen(agent)} aria-label={`Open ${agent.title}, ${scope}`}
-        className="grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-1 rounded-md py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset">
+      <button
+        type="button"
+        onClick={() => onOpen(agent)}
+        aria-label={`Open ${agent.title}, ${scope}`}
+        className="grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-1 rounded-md py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+      >
         <span className="flex justify-center" aria-hidden>
           {dockScopeIcon(general, research, project)}
         </span>
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="truncate text-[0.8125rem] text-foreground/90">{agent.title}</span>
-          <span className="max-w-[9rem] shrink-0 truncate text-muted-foreground max-sm:hidden">{scope}</span>
+          <span className="max-w-[9rem] shrink-0 truncate text-muted-foreground max-sm:hidden">
+            {scope}
+          </span>
         </span>
         <span className="flex items-center gap-2 pr-1 pl-1">
-          <ProviderIcon driverKind={agent.driverKind} label={providerLabel(agent.driverKind)} className="size-3.5" />
-          <span className="min-w-[3.25rem] text-right"><AgentElapsed status={agent.status} startedAt={agent.startedAt} /></span>
+          <ProviderIcon
+            driverKind={agent.driverKind}
+            label={providerLabel(agent.driverKind)}
+            className="size-3.5"
+          />
+          <span className="min-w-[3.25rem] text-right">
+            <AgentElapsed status={agent.status} startedAt={agent.startedAt} />
+          </span>
         </span>
       </button>
-      <button type="button" disabled={!agent.runId || busy} onClick={() => onAct(agent)}
+      <button
+        type="button"
+        disabled={!agent.runId || busy}
+        onClick={() => onAct(agent)}
         onPointerDown={preserveEditorFocus}
-        aria-label={dockActionLabel(busy, agent.resumable, agent.title)} aria-busy={busy} title={dockActionTitle(agent.resumable, agent.title)}
-        className="flex size-7 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50">
+        aria-label={dockActionLabel(busy, agent.resumable, agent.title)}
+        aria-busy={busy}
+        title={dockActionTitle(agent.resumable, agent.title)}
+        className="flex size-7 [@media(pointer:coarse)]:size-11 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50"
+      >
         {dockActionIcon(busy, agent.resumable)}
       </button>
     </li>
-  )
+  );
+}
+
+export function AgentsPopover() {
+  const summary = useAgentsSummary();
+  const projects = useDiscoveryProjects();
+  const requests = useStoreSelector((state) => state.pendingInputs);
+  const store = useTotStore();
+  const navigation = useContext(LocalNavigationContext);
+  const error = useAgentsError();
+  const [open, setOpen] = useState(false);
+  if (!summary.count && !requests.length && !error) return null;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="floating"
+          size="sm"
+          className="pointer-events-auto min-h-8 gap-1.5 px-2 [@media(pointer:coarse)]:min-h-11"
+          aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
+        >
+          <LiveDot live={summary.live > 0} />
+          <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} />
+          <span className="tabular-nums">{summary.live}</span>
+          {requests.length > 0 && (
+            <MessageCircleQuestionIcon className="size-3.5 text-(--tot-waiting)" />
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={8}
+        className="max-h-[min(32rem,70dvh)] w-[min(27rem,calc(100vw-2rem))] overflow-y-auto text-xs"
+        onOpenAutoFocus={(event) => event.preventDefault()}
+      >
+        <h2 className="px-2 py-1 font-medium">Agents</h2>
+        <PendingInputPanel requests={requests} onChanged={store.refresh} />
+        <AgentRows
+          projects={projects}
+          onOpen={(agent) => {
+            navigation?.thread(agent.threadId);
+            setOpen(false);
+          }}
+          onChanged={async () => {
+            await Promise.all([store.loadAgents(), store.refresh()]);
+          }}
+        />
+        {error && (
+          <p role="alert" className="px-2 text-destructive">
+            {error}
+          </p>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
 }

@@ -1,0 +1,149 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
+import { serviceOrigin } from "./guards.ts";
+
+const exec = promisify(execFile);
+const unit = "tot-local.service";
+const help = `Inspect the existing user service with systemctl --user status ${unit} and journalctl --user -u ${unit}. Run npm run desktop:install from the complete built Tot checkout to provision its durable user service. Keep that checkout, frontend build and Node 24+ runtime available. Dependencies are not installed automatically; no replacement server was launched.`;
+
+/** A recovered service reconnects the existing page; only a failed document needs another load. */
+export function servicePage({
+  connect,
+  load,
+  closed,
+}: {
+  connect: () => Promise<void>;
+  load: () => Promise<void>;
+  closed: () => boolean;
+}) {
+  let loaded = false;
+  return {
+    async ready() {
+      await connect();
+      if (!closed() && !loaded) {
+        await load();
+        loaded = true;
+      }
+    },
+    failed() {
+      loaded = false;
+    },
+  };
+}
+
+type ServiceOptions = {
+  origin?: string;
+  fetchService?: typeof fetch;
+  run?: (
+    command: string,
+    args: string[],
+    options: { timeout: number; signal: AbortSignal; maxBuffer: number },
+  ) => Promise<unknown>;
+  platform?: string;
+  timeoutMs?: number;
+  probeMs?: number;
+  retryMs?: number;
+};
+export function serviceConnection({
+  origin,
+  fetchService = fetch,
+  run = exec,
+  platform = process.platform,
+  timeoutMs = 20000,
+  probeMs = 1000,
+  retryMs = 300,
+}: ServiceOptions = {}) {
+  origin = serviceOrigin(origin ?? "");
+  const local = platform === "linux" && origin.startsWith("http:");
+  const guidance = local
+    ? help
+    : "Connect this device to the existing private Tailscale network and check that the Linux Tot service is running. Confirm the exact HTTPS address using Connection settings. This client never starts a remote service or creates another conversation database.";
+  const lifetime = new AbortController();
+  let pending: Promise<void> | null = null;
+
+  async function probe(timeout = probeMs) {
+    lifetime.signal.throwIfAborted();
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(Math.max(1, timeout))]);
+    let response;
+    try {
+      response = await fetchService(`${origin}/api/workbench/capabilities`, {
+        signal,
+        redirect: "error",
+      });
+    } catch (error) {
+      lifetime.signal.throwIfAborted();
+      return error instanceof Error &&
+        typeof error.cause === "object" &&
+        error.cause !== null &&
+        "code" in error.cause &&
+        error.cause.code === "ECONNREFUSED"
+        ? "absent"
+        : "waiting";
+    }
+    if (response.status >= 500) {
+      await response.body?.cancel();
+      return "waiting";
+    }
+    let capability;
+    try {
+      capability = await response.json();
+    } catch {
+      lifetime.signal.throwIfAborted();
+      if (signal.aborted) return "waiting";
+    }
+    if (
+      !response.ok ||
+      capability?.preview !== "desktop-only" ||
+      !Array.isArray(capability.authorizedProjectIds)
+    ) {
+      throw new Error(`The response at ${origin} is not a ready Tot workbench. ${guidance}`);
+    }
+    return "ready";
+  }
+
+  async function connect() {
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => Math.max(1, Math.min(probeMs, deadline - Date.now()));
+    let requested = false;
+    while (Date.now() < deadline) {
+      const state = await probe(remaining());
+      if (state === "ready") return;
+      if (state === "absent" && !requested && local) {
+        requested = true;
+        try {
+          await run("systemctl", ["--user", "start", "--no-block", unit], {
+            timeout: Math.max(1, deadline - Date.now()),
+            signal: lifetime.signal,
+            maxBuffer: 16384,
+          });
+        } catch {
+          lifetime.signal.throwIfAborted();
+          if ((await probe(remaining())) === "ready") return;
+          throw new Error(
+            `Could not start ${unit} for ${origin}. Check that the unit exists, is not masked, and the user service manager is available. ${help}`,
+          );
+        }
+      }
+      await delay(Math.min(retryMs, Math.max(1, deadline - Date.now())), undefined, {
+        signal: lifetime.signal,
+      });
+    }
+    throw new Error(
+      `Tot did not become ready at ${origin} within ${Math.ceil(timeoutMs / 1000)} seconds. ${guidance}`,
+    );
+  }
+
+  return {
+    probe,
+    connect() {
+      pending ??= connect().finally(() => {
+        pending = null;
+      });
+      return pending;
+    },
+    close() {
+      lifetime.abort();
+    },
+  };
+}

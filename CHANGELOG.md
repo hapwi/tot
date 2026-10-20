@@ -1,6 +1,45 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.4.0-alpha.8)
+
+- Maintain the companion backend, desktop, browser, tooling and tests in strict TypeScript, with integrated lint, type and formatting checks for the native chat extensions.
+
+- Recover the same accepted worker through a verified server restart followed by a native user continuation, without sending another turn or bypassing explicit stops.
+
+- Let assessed finished tasks leave the list after two minutes even when an older worker notification still needs delivery reconciliation.
+
+- Reconnect the Linux desktop after a service restart without reloading a healthy conversation page or disturbing its draft and scroll.
+
+- Keep older fingerprinted shell assets available through updates so open windows can load their existing code without a forced reload.
+
+- Upgrade the exact Tot-managed Linux service entry to the TypeScript runtime with a private backup, preserving custom units and the running service.
+
+- Keep native follow-up actions available and reopen closed Tot work panels with their original resource and title.
+
+- Retain accepted worker ownership through temporary status-read failures so task verification can recover.
+
+- Save work and project notes by their stable IDs regardless of record-field order, preserving stored fields omitted from an update.
+
+- Keep task and preview navigation consistent during UI updates, retain streaming code colors, and stop native layout listeners when their frame closes.
+
+- Keep exact worker destinations in Agents with their authorized project, provider/model and run metadata, while retaining the persistent coordinator destination and client-window binding.
+
+- Verify an undelivered worker report retry through its original coordinator backend, including after a backend switch.
+
+- Allow a verified fresh-source chat handoff to activate without a prior native session ID, while preserving the exact target conversation, saved history and uncertainty gates.
+
+- Bind the ordered task owner after confirmed project routing, preserving the native acceptance result and uncertain-send gates.
+
+- Keep a newly accepted task owner when prerequisite checks overlap its binding. Follow-through rechecks the complete saved plan before recording another continuation.
+- Persist focused task ownership and one-off follow-through across restarts, reuse related owners, isolate concurrent writers, distinguish budget waits from manual holds, and show blockers alongside live activity. Keep routine delivery separate from combined test builds and verified releases.
+- Keep routine worker reports focused on status and results. Open workers from Agents in the existing in-app work area instead of an external-looking chat footer.
+- Deliver generated assistant images as owned inline attachments in the public conversation, with persisted metadata and native signed image previews. Keep ordinary download links as links.
+- Keep stash inside the composer without a reserved empty banner, and attach Tasks even while a background window is not painting.
+
+- Keep Tasks above the composer and move running agents, input requests and worker controls into the top-right popover. Show canonical task details, project/provider identity, independent blockers and active spinners, with brief finished-task retention.
+- Add removable task references inside the native composer and compact task context beside sent messages and replies. Preserve drafts through panel navigation, clock updates and stale-client notices, and keep public progress outside collapsed work.
+
+- Keep the Tot browser focused on its persistent conversation, with project and new-conversation creation reserved for the separate T3 work environment.
 
 ## 0.4.0-alpha.7 - 2026-10-20
 

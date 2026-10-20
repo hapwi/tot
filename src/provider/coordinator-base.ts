@@ -1,0 +1,712 @@
+import type { PendingInputConnections } from "../pending-input.ts";
+import type { PendingInput } from "../../web/src/lib/api.ts";
+import type { T3ToolInput } from "../shared/t3-contracts.ts";
+import { isRecord } from "../shared/json.ts";
+import type { TotToolCall } from "../shared/tool-contracts.ts";
+import type { TaskLifecycle } from "../task-lifecycle.ts";
+import type { AutonomousCoordination } from "../autonomous-coordination.ts";
+import type { TotChatHandoff } from "../chat/handoff.ts";
+import type { ShipmentCleanup } from "../shipment-cleanup.ts";
+import type { ShipmentSettlement } from "../shipment-settlement.ts";
+import type { ProviderSession, InputReceipt } from "../shared/settings.ts";
+import type { WorkRow } from "../shared/records.ts";
+import type { T3 } from "../t3.ts";
+import type { Engine } from "../engine.ts";
+import type { ProjectRouter } from "../project-routing.ts";
+import type { WorkerStream } from "./worker-stream.ts";
+import { taskWakes } from "../autonomous-coordination.ts";
+import { taskRows } from "../task-lifecycle.ts";
+import { requestWorkflow } from "../hapstack-context.ts";
+
+import { prepareDeveloperBrief } from "../chat/developer-brief.ts";
+import { recordRelease } from "../releases.ts";
+import { recordReleaseCoverage } from "../release-coverage.ts";
+import { selectShipmentTarget } from "../task-target.ts";
+
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { providerInstructions } from "./instructions.ts";
+import { readMemory } from "../memory.ts";
+import { applyMemoryCandidates, factEnvelope, memoryProfile } from "../personal-memory.ts";
+import { replyReference } from "../replies.ts";
+import { updateGoal } from "../goal-progress.ts";
+import {
+  readOrderedWork,
+  updateOrderedWork,
+  assertOrderedContinuation,
+  bindOrderedContinuation,
+} from "../ordered-work.ts";
+
+import { finishQueuedWork } from "../queue.ts";
+
+import { prepareTaskReport } from "../task-reports.ts";
+import type { Store } from "../store.ts";
+const hash = (value: unknown) =>
+  createHash("sha256")
+    .update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value))
+    .digest("hex");
+const now = () => new Date().toISOString();
+export type CoordinatorBinding = {
+  workId: string;
+  coordinatorRunId: string;
+  sourceWorkId?: string;
+  completedOutcome?: boolean;
+};
+export type SourceAuthority = { assertCurrent: () => void; verify: () => Promise<unknown> };
+export abstract class CoordinatorBase<S extends ProviderSession> {
+  store: Store;
+  worker: T3;
+  dataDir: string;
+  origin: string;
+  notify: (topics?: string[]) => void;
+  workspace: string;
+  engine!: Engine;
+  router!: Pick<ProjectRouter, "dispatch">;
+  stream!: WorkerStream;
+  pendingInputs?: PendingInputConnections;
+  taskLifecycle?: TaskLifecycle;
+  autonomy?: AutonomousCoordination;
+  chatHandoff?: TotChatHandoff;
+  shipmentCleanup?: ShipmentCleanup;
+  shipmentSettlement?: ShipmentSettlement;
+  closed = false;
+  dispatches = new Map<string, { fingerprint: string; promise: Promise<void> }>();
+  constructor(
+    store: Store,
+    worker: T3,
+    dataDir: string,
+    origin: string,
+    notify: (topics?: string[]) => void,
+  ) {
+    this.store = store;
+    this.worker = worker;
+    this.dataDir = dataDir;
+    this.origin = origin;
+    this.notify = notify;
+    this.workspace = join(dataDir, "provider", "workspace");
+    mkdirSync(this.workspace, { recursive: true, mode: 0o700 });
+    this.initializeStorage();
+    const saved = this.session();
+    if (saved && !["idle", "prepared", "retired"].includes(saved.state))
+      this.saveSession({ ...saved, state: "unverified" });
+  }
+  abstract session(id?: string | null): S | null;
+  abstract saveSession(session: S): void;
+  abstract source(binding: CoordinatorBinding): SourceAuthority;
+  abstract owns(work: WorkRow | null | undefined): boolean;
+  abstract send(session: S, work: WorkRow, events: unknown[] | null): Promise<void>;
+  initializeStorage() {
+    this.store.db.exec(`CREATE TABLE IF NOT EXISTS coordinator_events (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT UNIQUE NOT NULL,
+      session_id TEXT NOT NULL, epoch TEXT NOT NULL, work_id TEXT, type TEXT NOT NULL,
+      payload TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS coordinator_events_session ON coordinator_events(session_id,sequence)`);
+  }
+  controlFor(workId: string) {
+    return this.work(this.store.get(`provider-current-control:${workId}`));
+  }
+  work(id: string | null | undefined) {
+    return this.store.all("work", "id=?", id ?? null)[0];
+  }
+  update(id: string, fields: Partial<WorkRow>) {
+    const work = this.work(id);
+    if (work) this.store.put("work", { ...work, ...fields, updated_at: now() });
+  }
+  dispatch(work: WorkRow, eventBatch: unknown[] | null = null) {
+    const session = this.session(this.store.get(`work-source:${work.id}`)?.sessionId);
+    if (!session) throw new Error("This provider session is unavailable.");
+    const fingerprint = hash([work.id, eventBatch]),
+      existing = this.dispatches.get(session.id);
+    if (existing)
+      return existing.fingerprint === fingerprint
+        ? existing.promise
+        : Promise.reject(
+            Object.assign(new Error("Another input is being dispatched to this session."), {
+              nonAccepted: true,
+            }),
+          );
+    const promise = this.send(session, work, eventBatch).finally(() =>
+      this.dispatches.delete(session.id),
+    );
+    this.dispatches.set(session.id, { fingerprint, promise });
+    return promise;
+  }
+  event(
+    session: S,
+    input: InputReceipt | null | undefined,
+    type: string,
+    payload: unknown,
+    eventKey: string,
+  ) {
+    this.store.db
+      .prepare(
+        "INSERT OR IGNORE INTO coordinator_events(event_key,session_id,epoch,work_id,type,payload,created_at) VALUES(?,?,?,?,?,?,?)",
+      )
+      .run(
+        eventKey,
+        session.id,
+        session.epoch,
+        input?.assignmentWorkId ?? input?.workId ?? null,
+        type,
+        JSON.stringify(payload),
+        now(),
+      );
+    this.store.changed("work", input?.workId);
+    this.notify();
+  }
+  activity(workId: string, options: { beforePosition?: number; afterPosition?: number } = {}) {
+    const work = this.work(workId),
+      binding = this.store.get(`work-source:${workId}`) ?? {
+        sessionId: this.store.get(`work-activity-provider-session:${workId}`),
+      };
+    if (!work || !binding.sessionId)
+      throw new Error("This activity has no saved Tot provider session.");
+    const before = options.beforePosition ?? Number.MAX_SAFE_INTEGER,
+      after = options.afterPosition ?? 0;
+    const rows = this.store.db
+      .prepare(
+        "SELECT sequence,type,payload,created_at FROM coordinator_events WHERE work_id=? AND session_id=? AND sequence>? AND sequence<? AND type IN ('tool','plan','terminal','request') ORDER BY sequence DESC LIMIT 50",
+      )
+      .all(workId, binding.sessionId, after, before)
+      .reverse();
+    return {
+      title: `${providerInstructions(this.store).name} activity`,
+      status: work.status,
+      historyBefore: rows[0]?.sequence ?? null,
+      nextPosition: rows.at(-1)?.sequence ?? after,
+      hasMore: rows.length === 50,
+      items: rows.map((row) => {
+        const value = JSON.parse(String(row.payload));
+        return {
+          itemId: `provider-event:${row.sequence}`,
+          position: row.sequence,
+          type: row.type === "tool" ? "dynamic_tool" : "notification",
+          title: row.type === "tool" ? value.kind : row.type,
+          status: value.status ?? null,
+          createdAt: row.created_at,
+        };
+      }),
+    };
+  }
+  async tool(sessionId: string, rawName: string, rawArgs: unknown) {
+    if (!isRecord(rawArgs)) throw new Error("Tot tool arguments must be a JSON object.");
+    const [name, args] = [rawName, rawArgs] as TotToolCall;
+    const session = this.session(sessionId);
+    const input = session?.activeInputId
+      ? this.store.get(`provider-input:${session.activeInputId}`)
+      : null;
+    const work = input ? this.work(input.workId) : null;
+    if (!session || !input || !work?.run_id)
+      throw new Error("There is no accepted live input for this tool.");
+    const binding: CoordinatorBinding = {
+      workId: input.assignmentWorkId ?? work.id,
+      sourceWorkId: work.id,
+      coordinatorRunId: work.run_id,
+    };
+    if (name === "tot_task_update") binding.workId = work.id;
+    if (
+      (name === "tot_task_update" ||
+        name === "tot_record_shipment" ||
+        name === "tot_cleanup" ||
+        (name === "tot_context" && args.kind === "work")) &&
+      (("workId" in args ? args.workId : undefined) ?? binding.workId) === binding.workId
+    )
+      binding.completedOutcome = true;
+    this.source(binding).assertCurrent();
+    if (this.store.get(`report-only:${work.id}`) && name !== "tot_task_update")
+      throw new Error(
+        "This pending report permits visible delivery only, not historical reads or mutations.",
+      );
+    if (name === "tot_task_update") return prepareTaskReport(this.store, work, args);
+    if (name === "tot_lifecycle") {
+      if (
+        !this.taskLifecycle ||
+        typeof args.evidence !== "string" ||
+        !args.evidence.trim() ||
+        !work.request.includes(args.evidence) ||
+        this.store.get(`work-kind:${work.id}`)?.endsWith("control")
+      )
+        throw new Error(
+          "Lifecycle scope changes need exact current user authority, never a worker notification.",
+        );
+      const authority = this.source(binding);
+      await authority.verify();
+      authority.assertCurrent();
+      return this.taskLifecycle.command(args, {
+        workId: work.id,
+        source: this.store.get(`work-source:${work.id}`),
+        evidence: args.evidence,
+      });
+    }
+    if (name === "tot_wake") {
+      if (!this.autonomy) throw new Error("Durable wakes are unavailable.");
+      if (!args.at)
+        return taskWakes(
+          this.store,
+          taskRows(this.store, args.workId).map((row: WorkRow) => row.id),
+        );
+      this.source({ ...binding, workId: args.workId }).assertCurrent();
+      return this.autonomy.schedule(args);
+    }
+    if (name === "tot_followthrough") {
+      if (args.items == null) return readOrderedWork(this.store, args.offset);
+      const authority = this.source(binding);
+      await authority.verify();
+      authority.assertCurrent();
+      return updateOrderedWork(this.store, work, args);
+    }
+    if (name === "tot_chat_handoff_ack") {
+      if (
+        !this.chatHandoff ||
+        this.store.get(`work-source:${binding.sourceWorkId}`)?.backend !== "tot-provider"
+      )
+        throw new Error(
+          "Only the exact original Tot provider source can acknowledge its pending migration.",
+        );
+      return this.chatHandoff.acknowledge({ ...args, ...binding });
+    }
+    if (name === "tot_release_coverage")
+      return recordReleaseCoverage(this.store, this.worker, args);
+    if (name === "tot_select_shipment_target") {
+      if (
+        args.workId !== binding.workId ||
+        this.store.get(`work-kind:${work.id}`)?.endsWith("control")
+      )
+        throw new Error(
+          "Select a version only for this exact authorized shipment assignment, never a worker notification or unrelated task.",
+        );
+      const authority = this.source(binding);
+      await authority.verify();
+      authority.assertCurrent();
+      return selectShipmentTarget(
+        this.store,
+        args.workId,
+        args.projectId,
+        args.version,
+        work,
+        args.policyEvidence,
+      );
+    }
+    if (name === "tot_record_shipment") {
+      if (args.workId !== binding.workId)
+        throw new Error("Record shipment only for this exact accepted assignment.");
+      const release = await recordRelease(this.store, this.worker, args);
+      if (!release) throw new Error("The verified release receipt is unavailable.");
+      this.source(binding).assertCurrent();
+      const settlement = this.shipmentSettlement
+        ? await this.shipmentSettlement.reconcile(release.id)
+        : [];
+      const cleanup = this.shipmentCleanup ? await this.shipmentCleanup.reconcile(release.id) : [];
+      return { ...release, settlement, cleanup };
+    }
+    if (name === "tot_cleanup") {
+      const release = this.store
+        .get("release-events", [])
+        .find((release) => release.id === args.releaseId && release.workId === binding.workId);
+      if (!release || !this.shipmentCleanup)
+        throw new Error(
+          "Select an exact verified release belonging to the current accepted assignment.",
+        );
+      if (args.workers) this.shipmentCleanup.register(release.id, args.workers);
+      return this.shipmentCleanup.reconcile(release.id);
+    }
+    if (name === "tot_route") {
+      assertOrderedContinuation(this.store, binding.sourceWorkId ?? binding.workId);
+      const result = await this.router.dispatch({ ...args, ...binding });
+      // dispatch returns only a confirmed native acceptance; uncertain sends throw.
+      bindOrderedContinuation(
+        this.store,
+        binding.sourceWorkId ?? binding.workId,
+        args.assignmentWorkId ?? binding.workId,
+      );
+      return result;
+    }
+    if (name === "tot_route_receipt")
+      return this.store.get(`project-route:${binding.workId}:${args.routeId}`);
+    if (name === "tot_prepare_brief") return prepareDeveloperBrief(this.store, work, args);
+    if (name === "tot_worker_questions" || name === "tot_answer_worker_question") {
+      if (!this.pendingInputs)
+        throw new Error("The native worker question connection is unavailable.");
+      const workers = this.store.get(`workers:${binding.workId}`, []);
+      const allowed = (record: Pick<PendingInput, "environmentId" | "threadId">) =>
+        record.environmentId === this.worker.connection()?.environmentId &&
+        workers.some(
+          (worker) =>
+            worker.threadId === record.threadId && worker.environmentId === record.environmentId,
+        );
+      if (name === "tot_worker_questions") {
+        await this.pendingInputs.refresh();
+        return { questions: this.pendingInputs.view().filter(allowed) };
+      }
+      const record = this.store
+        .get("pending-input-records", [])
+        .find((record) => record.key === args.key);
+      if (!record || !allowed(record))
+        throw new Error("This question is outside the current accepted assignment.");
+      this.source(binding).assertCurrent();
+      return this.pendingInputs.respond(args);
+    }
+    if (name === "tot_open") return this.engine.workArea!.open({ ...args, ...binding });
+    if (name === "tot_open_receipt") return this.engine.workArea!.read(args.requestId);
+    if (name === "tot_progress")
+      return updateGoal(this.store, this.worker, { ...args, ...binding });
+    if (name === "tot_outcome") {
+      const assessed = this.work(args.workId ?? binding.workId);
+      this.source({
+        workId: assessed?.id,
+        sourceWorkId: work.id,
+        coordinatorRunId: work.run_id,
+      }).assertCurrent();
+      if (
+        !["completed", "blocked", "failed"].includes(args.status) ||
+        typeof args.evidence !== "string" ||
+        !args.evidence.trim() ||
+        args.evidence.length > 6000 ||
+        /<\/?tot-/.test(args.evidence)
+      )
+        throw new Error("Give a bounded plain-text assessment of this exact outcome.");
+      // An ordinary conversation turn has no accepted worker to verify, so it
+      // cannot be completed as an assignment.
+      if (args.status === "completed" && !this.store.get(`workers:${assessed.id}`, []).length)
+        throw new Error("No accepted project work exists for this outcome.");
+      if (args.status === "completed")
+        for (const worker of this.store.get(`workers:${assessed.id}`, [])) {
+          if (
+            worker.environmentId !== this.worker.connection()?.environmentId ||
+            this.store.get(`stopped-run:${worker.runId}`)
+          )
+            throw new Error("A worker environment or stop must be reconciled.");
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- completion confirms workers in order and stops at the first unsettled run
+          const data = await this.worker.call("t3_thread_read", {
+            threadId: worker.threadId,
+            limit: 1,
+            runLimit: 50,
+            maxCharsPerItem: 1,
+          });
+          const run = data.recentRuns?.find((r) => r.runId === worker.runId);
+          if (
+            data.thread.threadId !== worker.threadId ||
+            data.thread.latestRunId !== worker.runId ||
+            data.thread.projectId !== worker.projectId ||
+            data.thread.activeRunId ||
+            data.thread.pendingRequestCount ||
+            run?.status !== "completed"
+          )
+            throw new Error("Accepted worker activity is not terminal or fully verified.");
+          this.store.set(
+            `workers:${assessed.id}`,
+            this.store.get(`workers:${assessed.id}`, []).map((saved) =>
+              saved.environmentId === worker.environmentId &&
+              saved.threadId === worker.threadId &&
+              saved.runId === worker.runId
+                ? {
+                    ...saved,
+                    status: run.status,
+                    completedAt: run.completedAt ?? saved.completedAt,
+                  }
+                : saved,
+            ),
+          );
+        }
+      this.source(binding).assertCurrent();
+      if (
+        args.status === "completed" &&
+        this.store.get(`release-required:${assessed.id}`) &&
+        !this.store.get("release-events", []).some((r) => r.workId === assessed.id)
+      )
+        throw new Error("The required verified release receipt has not been delivered.");
+      if (
+        args.review != null &&
+        (args.status !== "completed" ||
+          !["device", "decision", "user-test"].includes(args.review.kind) ||
+          typeof args.review.needs !== "string" ||
+          !args.review.needs.trim() ||
+          args.review.needs.length > 1000)
+      )
+        throw new Error(
+          "Name the actual unresolved check or decision, or omit review for routine completed delivery.",
+        );
+      this.store.set(`provider-outcome:${assessed.id}`, {
+        status: args.status,
+        evidence: args.evidence,
+        runtimeAssessment: 2,
+        workersBasis: hash(
+          this.store
+            .get(`workers:${assessed.id}`, [])
+            .map((worker) => [worker.environmentId, worker.threadId, worker.runId]),
+        ),
+        completion: "delivery",
+        review: args.review ?? null,
+        source: this.store.get(`work-source:${work.id}`),
+        assessedAt: now(),
+      });
+      if (assessed.id !== work.id) {
+        finishQueuedWork(
+          this.store,
+          assessed.id,
+          "completed",
+          `<tot-outcome work-id="${assessed.id}" status="${args.status}">${args.evidence}</tot-outcome>`,
+        );
+        this.update(assessed.id, { status: args.status, result: args.evidence });
+        this.store.set(`assessment-source:${assessed.id}`, {
+          backend: this.store.get(`work-source:${work.id}`)?.backend,
+          source: this.store.get(`work-source:${work.id}`),
+          workId: work.id,
+          at: now(),
+        });
+      }
+      const settlement =
+        args.status === "completed" && this.shipmentSettlement
+          ? await this.shipmentSettlement.reconcile()
+          : [];
+      return { recorded: true, status: args.status, settlement };
+    }
+    if (name === "tot_worker_activity") {
+      const worker = this.store
+        .get(`workers:${args.workId}`, [])
+        .find(
+          (w) =>
+            w.threadId === args.threadId &&
+            w.runId === args.runId &&
+            w.environmentId === this.worker.connection()?.environmentId,
+        );
+      if (
+        !worker ||
+        this.store.get(`work-worker-environment:${args.workId}`) !== worker.environmentId
+      )
+        throw new Error("Choose an exact accepted worker reference.");
+      const wholeThread = args.scope === "thread";
+      const read: T3ToolInput<"t3_thread_read"> & { limit: number } = {
+        threadId: worker.threadId,
+        view: "activity",
+        limit: wholeThread ? 20 : 5,
+        runLimit: wholeThread ? 20 : 1,
+        maxCharsPerItem: wholeThread ? 4000 : 1200,
+      };
+      if (args.itemId)
+        Object.assign(read, { itemId: args.itemId, textOffset: args.textOffset ?? 0 });
+      else if (
+        typeof args.afterPosition === "number" &&
+        Number.isSafeInteger(args.afterPosition) &&
+        args.afterPosition >= 0
+      )
+        read.afterPosition = args.afterPosition;
+      else if (wholeThread && args.recent) {
+        const metadata = await this.worker.call("t3_thread_read", {
+          ...read,
+          limit: 1,
+          maxCharsPerItem: 1,
+        });
+        const count = metadata.thread?.itemCount;
+        if (!Number.isSafeInteger(count) || count < 0)
+          throw new Error("T3 did not return a valid worker thread item count.");
+        if (count > read.limit) read.afterPosition = count - read.limit - 1;
+      }
+      const page = await this.worker.call("t3_thread_read", read);
+      if (page.thread.projectId !== worker.projectId)
+        throw new Error("The worker project changed.");
+      return {
+        environmentId: worker.environmentId,
+        threadId: worker.threadId,
+        runId: worker.runId,
+        scope: wholeThread ? "thread" : "run",
+        latestRunId: page.thread.latestRunId,
+        activeRunId: page.thread.activeRunId,
+        recentRuns: wholeThread ? page.recentRuns : undefined,
+        items: page.items
+          .filter(
+            (i) =>
+              (wholeThread || i.runId === worker.runId) &&
+              ["assistant_message", "user_message", "plan", "proposed_plan"].includes(i.type),
+          )
+          .map((i) => ({
+            itemId: i.itemId,
+            position: i.position,
+            runId: i.runId,
+            type: i.type,
+            status: i.status,
+            text: i.text,
+            textTruncated: i.textTruncated,
+            nextTextOffset: i.nextTextOffset,
+          })),
+        nextPosition: page.nextPosition,
+        hasMore: page.hasMore,
+      };
+    }
+    if (name === "tot_remember") {
+      // Steering messages join the active run; each fact must quote one exact user message from it.
+      const sources = [
+        this.work(binding.workId),
+        ...(work.run_id ? this.store.all("work", "run_id=?", work.run_id) : []),
+      ].filter(
+        (item, index, all) =>
+          item && this.owns(item) && all.findIndex((other) => other?.id === item.id) === index,
+      );
+      const saved = sources.reduce(
+        (total, source) =>
+          total +
+          applyMemoryCandidates(this.store, source, args.envelope, `tool:${hash(args.envelope)}`)
+            .saved,
+        0,
+      );
+      let proposed = 0;
+      try {
+        proposed = Math.min(
+          JSON.parse(factEnvelope(args.envelope).blocks[0] ?? "[]").length ?? 0,
+          20,
+        );
+      } catch {
+        proposed = 1;
+      }
+      return { saved, rejected: Math.max(proposed - saved, 0) };
+    }
+    if (name !== "tot_context") throw new Error("Unknown Tot tool.");
+    const projectId = args.projectId ?? "__workspace__";
+    if (
+      projectId !== "__workspace__" &&
+      !this.worker.catalog()?.projects.some((p) => p.id === projectId)
+    )
+      throw new Error("This context is outside the authorized worker project catalog.");
+    if (args.kind === "memory") {
+      const page = readMemory(this.store, {
+        projectId,
+        query: args.query ?? "",
+        before: args.before,
+        limit: Math.min(args.limit ?? 3, 4),
+      });
+      return {
+        scope: page.scope,
+        totalMessages: page.totalMessages,
+        results: page.results.map((m) => ({
+          ...m,
+          text: Buffer.from(String(m.text)).subarray(0, 600).toString("utf8"),
+          truncated: Buffer.byteLength(String(m.text)) > 600,
+        })),
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
+        matchedHistory: [],
+        profile: memoryProfile(this.store, { projectId, query: args.query ?? "", budget: 1000 }),
+        storedNotes: page.storedNotes.slice(0, 1).map((n) => ({
+          projectId: n.projectId,
+          text: Buffer.from(n.text).subarray(0, 600).toString("utf8"),
+          updatedAt: n.updatedAt,
+        })),
+      };
+    }
+    if (args.kind === "reply")
+      return replyReference(
+        this.store,
+        this.worker,
+        this.worker.catalog(),
+        this.store.get(`message-reply-target:${work.id}`),
+      );
+    if (args.kind === "preferences")
+      return {
+        ...this.store.get("preferences"),
+        identity: { name: providerInstructions(this.store).name, kind: "Tot Bot" },
+      };
+    if (args.kind === "workflow") {
+      const workflow = requestWorkflow(this.store, work.id, () => this.engine.bundleFor(work.id));
+      return workflow.enabled
+        ? { enabled: true, ...workflow.bundle }
+        : {
+            enabled: false,
+            message: "Hapstack is disabled. Do not invoke optional Hapstack workflows.",
+          };
+    }
+    if (args.kind === "workers")
+      return {
+        environmentId: this.worker.connection()?.environmentId,
+        catalog: this.worker
+          .catalog()
+          ?.providers.filter(
+            (p) =>
+              !args.query || JSON.stringify(p).toLowerCase().includes(args.query.toLowerCase()),
+          )
+          .slice(0, 8)
+          .map((p) => ({
+            ...p,
+            models: p.models
+              .filter(
+                (m) =>
+                  !args.query || JSON.stringify(m).toLowerCase().includes(args.query.toLowerCase()),
+              )
+              .slice(0, 8),
+          })),
+        accepted: this.store.get(`workers:${args.workId ?? binding.workId}`, []),
+      };
+    if (args.kind === "projects") {
+      const candidates = (this.worker.catalog()?.projects ?? [])
+        .filter(
+          (p) =>
+            (!args.query ||
+              `${p.title} ${p.workspaceRoot}`.toLowerCase().includes(args.query.toLowerCase())) &&
+            (!args.before || p.id > args.before),
+        )
+        .sort((a: { id: string }, b) => a.id.localeCompare(b.id));
+      const page = candidates
+        .slice(0, Math.min(args.limit ?? 5, 20))
+        .map(({ id, title, workspaceRoot }) => ({ id, title, workspaceRoot }));
+      while (Buffer.byteLength(JSON.stringify(page)) > 7000 && page.length > 1) page.pop();
+      return {
+        environmentId: this.worker.connection()?.environmentId,
+        projects: page,
+        hasMore: candidates.length > page.length,
+        nextCursor: candidates.length > page.length ? page.at(-1)?.id : null,
+        catalogObservedAt: this.worker.catalog()?.checkedAt,
+      };
+    }
+    if (args.kind === "work") {
+      const selected = this.work(args.workId ?? binding.workId);
+      return (
+        selected && {
+          id: selected.id,
+          request: selected.request.slice(0, 1500),
+          status: selected.status,
+          source: this.store.get(`work-source:${selected.id}`),
+          environmentId: this.store.get(`work-environment:${selected.id}`),
+          threadId: selected.thread_id,
+          runId: selected.run_id,
+          stopped: Boolean(this.store.get(`stop:${selected.id}`)),
+          workers: this.store.get(`workers:${selected.id}`, []),
+        }
+      );
+    }
+    const selection = session.selection;
+    const handoff = this.store.get("chat-handoff");
+    return {
+      workId: input.assignmentWorkId ?? work.id,
+      sourceWorkId: work.id,
+      runId: work.run_id,
+      model: selection
+        ? {
+            providerId: ("providerId" in selection ? selection.providerId : null) ?? null,
+            modelId: selection.modelId,
+            modelTitle: ("modelTitle" in selection ? selection.modelTitle : null) ?? null,
+            options: ("options" in selection ? selection.options : null) ?? null,
+            effort: ("effort" in selection ? selection.effort : null) ?? null,
+            runtimeMode: selection.runtimeMode,
+          }
+        : null,
+      source: this.store.get(`work-source:${work.id}`),
+      workerEnvironmentId: this.worker.connection()?.environmentId,
+      instructionHash: session.instructionHash,
+      replyTo: this.store.get(`message-reply-target:${work.id}`),
+      goalWorkId: this.store.get(`work-goal:${binding.workId}`),
+      pendingChatMigration:
+        handoff?.phase === "prepared" && handoff?.userRequestedAt
+          ? {
+              epoch: handoff.epoch,
+              target: handoff.to,
+              action:
+                "Acknowledge through tot_chat_handoff_ack only when the actual user requested this migration.",
+            }
+          : null,
+      preferencesRevision: hash(this.store.get("preferences", {})),
+      guidanceAvailable: Boolean(this.store.get("preferences")?.customInstructions),
+      observedAt: now(),
+    };
+  }
+}
