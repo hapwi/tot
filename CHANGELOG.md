@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep a newly accepted task owner when prerequisite checks overlap its binding. Follow-through rechecks the complete saved plan before recording another continuation.
 - Persist focused task ownership and one-off follow-through across restarts, reuse related owners, isolate concurrent writers, distinguish budget waits from manual holds, and show blockers alongside live activity. Keep routine delivery separate from combined test builds and verified releases.
 - Keep routine worker reports focused on status and results. Open workers from Agents in the existing in-app work area instead of an external-looking chat footer.
 - Deliver generated assistant images as owned inline attachments in the public conversation, with persisted metadata and native signed image previews. Keep ordinary download links as links.

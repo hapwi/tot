@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.ts';
-import { OrderedFollowThrough, orderedWork, orderedWorkSummary, readOrderedWork, updateOrderedWork, assertOrderedContinuation, stopOrderedWork } from '../src/ordered-work.ts';
+import { OrderedFollowThrough, orderedWork, orderedWorkSummary, readOrderedWork, updateOrderedWork, assertOrderedContinuation, bindOrderedContinuation, stopOrderedWork } from '../src/ordered-work.ts';
 import { T3ChatCoordinator } from '../src/chat/coordinator.ts';
 import { WorkerMcp } from '../src/chat/worker-mcp.ts';
 import { WorkerStream } from '../src/provider/worker-stream.ts';
@@ -106,6 +106,23 @@ test('an isolated stop stays quiet; a prerequisite can make it ready to discuss,
   assert.equal(f.store.get('stop:dev').completed, true);
 });
 
+test('an accepted owner bound during prerequisite verification is never overwritten or launched again', async t => {
+  const f = fixture(t);
+  f.update([task('alpha3', 'continue', 'alpha3'), task('next'), task('README', 'deferred')]);
+  f.accepted('accepted-next', 'accepted-next-thread', 'running');
+  const version = orderedWork(f.store).version;
+  f.afterRead(() => {
+    f.afterRead(null);
+    bindOrderedContinuation(f.store, 'user', 'accepted-next');
+    assert.equal(orderedWork(f.store).version, version);
+  });
+  await f.service().pump();
+  const plan = orderedWork(f.store);
+  assert.equal(plan.items[1].workId, 'accepted-next');
+  assert.equal(plan.items[2].gate, 'deferred');
+  assert.equal(f.deliveries.length, 0);
+});
+
 test('terminal turns, unverified shipments, newer runs, questions and queued follow-ups cannot satisfy prerequisites', async t => {
   for (const condition of ['no-assessment', 'coordinator-response', 'shipment', 'new-run', 'active-run', 'question', 'saved-question', 'queue', 'failed-run', 'unfinished-part', 'stopped-run']) await t.test(condition, async t => {
     const f = fixture(t);
@@ -189,6 +206,7 @@ test('the live tool saves exact user ordering idempotently; notification authori
   await assert.rejects(f.chat.tool('chat', 'tot_followthrough', { ...input, version: 1, evidence: 'Invented authorization' }), /exact words/);
   await f.service().pump();
   const control = f.deliveries[0].control;
+  f.store.put('work', { ...control, run_id: 'notice-run', status: 'running' });
   f.session.activeInputId = 'notice'; f.store.set('provider-input:notice', { workId: control.id });
   await assert.rejects(f.chat.tool('chat', 'tot_followthrough', { version: 1, evidence: request, items: [task('next')] }), /current user/);
   assert.equal((await f.chat.tool('chat', 'tot_followthrough', {})).items[0].gate, 'check');

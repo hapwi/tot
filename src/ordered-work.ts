@@ -158,6 +158,7 @@ export class OrderedFollowThrough {
       if (!rejected && (input || item.delivery.phase !== 'dispatching')) return;
       // No input was prepared before the crash. Reuse the same event and control.
     }
+    const verifiedPlan = hash(plan);
     const prior = plan.items.slice(0, plan.items.indexOf(item)).filter((task: { gate: string; })                    => task.gate !== 'cancelled');
     if (item.gate === 'stopped' && !prior.length) return;
     for (const prerequisite of prior) if (!await verifyFinished(store, worker, prerequisite)) return;
@@ -165,7 +166,9 @@ export class OrderedFollowThrough {
       const work = workById(store, item.workId), workers = store.get(`workers:${item.workId}`, []);
       if (!['blocked', 'failed'].includes(work.status) || workers.some((w: { status: string; })                      => !['completed', 'failed', 'interrupted', 'cancelled'].includes(w.status))) return;
     }
-    if (orderedWork(store).version !== plan.version || userCursor(store) !== cursor || coordinator.session()?.state !== 'idle') return;
+    // Accepted-owner binding changes the plan without changing its version.
+    const currentPlan = orderedWork(store);
+    if (currentPlan.version !== plan.version || hash(currentPlan) !== verifiedPlan || userCursor(store) !== cursor || coordinator.session()?.state !== 'idle') return;
     const action = item.gate === 'continue' && !(item.workId && stopped(store, item.workId)) ? 'continue' : 'ask';
     const token = hash([session.id, session.epoch, item.id, item.revision]);
     const id = `ordered-${token.slice(0, 48)}`;
