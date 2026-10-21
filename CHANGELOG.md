@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: `0.4.0-alpha.9`. Release delivery is recorded only after the version reaches the repository default branch.
+
 - Keep ordered follow-through from decoding historical prompts to find the latest user input, share task assessment reads, and skip report reconciliation until persisted state changes.
 
 - Read the native conversation once per report-recovery pass instead of once for every historical accepted report, and skip reads for retries whose backoff has not elapsed.
