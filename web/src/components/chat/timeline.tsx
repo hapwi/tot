@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { LegendList } from "@legendapp/list/react";
-import { ArrowDownIcon, CopyIcon, ChevronRightIcon, WrenchIcon } from "lucide-react";
+import { ArrowDownIcon, CopyIcon } from "lucide-react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
+import { taskMessage } from "@/lib/task-context";
+import { MessageResults, MessageTask } from "./message-extras";
+import { Activity } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -26,8 +29,12 @@ export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[]
   const rows: Row[] = [];
   for (const row of items) {
     const item = row.item;
-    if (item.type === "dynamic_tool" && /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") && item.status === "completed") {
-      rows.push({key:`visual:${row.sourceThreadId}:${row.sourceItemId}`,kind:"visual",row});
+    if (
+      item.type === "dynamic_tool" &&
+      /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
+      item.status === "completed"
+    ) {
+      rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
     } else if (
       item.type === "user_message" ||
       item.type === "assistant_message" ||
@@ -48,71 +55,15 @@ export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[]
   return rows;
 }
 
-function Activity({ rows }: { rows: ProjectedItem[] }) {
+function MessageItem({ item, showResults }: { item: TurnItem; showResults: boolean }) {
   const session = useDirectChat()!;
-  const [open, setOpen] = useState(false);
-  const [details, setDetails] = useState<Record<string, unknown>>({});
-  const [error, setError] = useState<string | null>(null);
-  const running = rows.some(({ item }) => ["running", "pending", "waiting"].includes(item.status));
-  async function expand() {
-    setOpen(!open);
-    if (open) return;
-    try {
-      const result = await Promise.all(
-        rows.slice(-20).map(async (row) => {
-          const result = await session.thread.rpc.request("orchestration.getTurnItem", {
-            threadId: row.sourceThreadId,
-            itemId: row.sourceItemId,
-          });
-          return [row.sourceItemId, result.item] as const;
-        }),
-      );
-      setDetails(Object.fromEntries(result));
-    } catch {
-      setError("Some activity details are unavailable.");
-    }
-  }
-  return (
-    <div className="py-1 text-xs text-muted-foreground">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => void expand()}
-        className="flex max-w-full items-center gap-2 rounded-md py-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {running ? <Spinner /> : <WrenchIcon className="size-3.5" />}
-        <span>
-          {running ? "Working" : `${rows.length} ${rows.length === 1 ? "activity" : "activities"}`}
-        </span>
-        <ChevronRightIcon className={cn("size-3.5", open && "rotate-90")} />
-      </button>
-      {open && (
-        <div className="mt-1 space-y-2 border-l pl-3">
-          {rows.map(({ item, sourceItemId }) => (
-            <details key={sourceItemId}>
-              <summary className="cursor-pointer py-1">
-                {item.title || item.type.replaceAll("_", " ")}{" "}
-                <span className="text-muted-foreground/70">{item.status}</span>
-              </summary>
-              <pre className="max-h-80 overflow-auto py-2 font-mono text-xs whitespace-pre-wrap break-words">
-                {JSON.stringify(details[sourceItemId] ?? item, null, 2)}
-              </pre>
-            </details>
-          ))}
-          {error && <p role="status">{error}</p>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function MessageItem({ item }: { item: TurnItem }) {
   const text =
     "text" in item && typeof item.text === "string"
       ? item.text
       : item.type === "proposed_plan"
         ? item.markdown
         : "";
+  const visibleText = taskMessage(text).text;
   const attachments =
     "attachments" in item && Array.isArray(item.attachments) ? item.attachments : [];
   const user = item.type === "user_message";
@@ -121,9 +72,13 @@ function MessageItem({ item }: { item: TurnItem }) {
     <>
       {text && (
         <Markdown
-          text={text}
+          text={visibleText}
           streaming={streaming}
-          messageId={"messageId" in item ? String(item.messageId) : undefined}
+          messageId={
+            "messageId" in item
+              ? `tot-chat-message:${session.environmentId}:${String(item.messageId)}`
+              : undefined
+          }
         />
       )}
       <div className="flex flex-wrap gap-2">
@@ -135,21 +90,23 @@ function MessageItem({ item }: { item: TurnItem }) {
   );
   return (
     <div className={cn("py-3", user && "flex flex-col items-end")} data-chat-message={item.id}>
+      <MessageTask text={text} />
       {user ? (
-        <Bubble align="end" className="max-w-[min(85%,40rem)]">
+        <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
           <BubbleContent className="rounded-3xl bg-muted px-4 py-3">{body}</BubbleContent>
         </Bubble>
       ) : (
         <div className="min-w-0">{body}</div>
       )}
-      {!streaming && text && (
+      {showResults && !user && !streaming && <MessageResults item={item} />}
+      {!streaming && visibleText && (
         <Button
           type="button"
           variant="ghost"
           size="icon-xs"
           aria-label="Copy message"
           className="mt-2 text-muted-foreground"
-          onClick={() => void navigator.clipboard.writeText(text)}
+          onClick={() => void navigator.clipboard.writeText(visibleText)}
         >
           <CopyIcon />
         </Button>
@@ -175,6 +132,17 @@ export function DirectTimeline({
   const rows = useMemo(
     () => directTimelineRows(state.projection?.visibleTurnItems ?? []),
     [state.projection?.visibleTurnItems],
+  );
+  const lastAssistant = useMemo(
+    () =>
+      new Map(
+        rows.flatMap((row) =>
+          row.kind === "message" && row.row.item.type === "assistant_message"
+            ? [[row.row.item.runId, row.key] as const]
+            : [],
+        ),
+      ),
+    [rows],
   );
   useEffect(() => {
     scrollToEndRef.current = scrollToEnd;
@@ -240,9 +208,12 @@ export function DirectTimeline({
           renderItem={({ item }) => (
             <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
               {item.kind === "message" ? (
-                <MessageItem item={item.row.item} />
+                <MessageItem
+                  item={item.row.item}
+                  showResults={lastAssistant.get(item.row.item.runId) === item.key}
+                />
               ) : item.kind === "visual" ? (
-                <PublishedVisual item={item.row.item} sourceThreadId={item.row.sourceThreadId}/>
+                <PublishedVisual item={item.row.item} sourceThreadId={item.row.sourceThreadId} />
               ) : (
                 <Activity rows={item.rows} />
               )}
@@ -252,9 +223,9 @@ export function DirectTimeline({
             <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
               {pending && (
                 <div className="flex justify-end py-3">
-                  <Bubble align="end" className="max-w-[85%]">
+                  <Bubble variant="muted" align="end" className="max-w-[85%]">
                     <BubbleContent className="rounded-3xl bg-muted px-4 py-3">
-                      <Markdown text={pending.command.text} />
+                      <Markdown text={taskMessage(pending.command.text).text} />
                       <span className="mt-1 block text-xs text-muted-foreground">
                         {pending.phase === "sending"
                           ? "Sending…"

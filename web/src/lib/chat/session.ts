@@ -6,10 +6,12 @@ export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
   command: MessageCommand;
   phase: "sending" | "unconfirmed" | "accepted";
+  draft?: { text: string; photoIds: string[]; taskId?: string };
 };
 export type ChatSessionState = ChatThreadState & {
   pending: PendingMessage | null;
   accepted: MessageCommand | null;
+  acceptedDraft?: PendingMessage["draft"];
 };
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -48,6 +50,7 @@ export function chatMessageCommand(input: {
 
 /** A durable browser receipt; reconnect only observes acceptance and never resubmits a command. */
 export class ChatSession {
+  draftImportWarning?: string;
   readonly environmentId: string;
   readonly thread: ChatThreadStore;
   private storage: Storage;
@@ -74,6 +77,7 @@ export class ChatSession {
       )
         pending = {
           command: saved.command,
+          draft: saved.draft,
           phase: saved.phase === "accepted" ? "accepted" : "unconfirmed",
         };
     } catch {
@@ -94,6 +98,7 @@ export class ChatSession {
         ...this.thread.getState(),
         pending: found ? null : this.state.pending,
         accepted: found ? command : this.state.accepted,
+        acceptedDraft: found ? this.state.pending?.draft : this.state.acceptedDraft,
       });
     });
   }
@@ -115,20 +120,21 @@ export class ChatSession {
     this.set({ ...this.state, pending });
   }
 
-  async send(command: MessageCommand) {
-    if (this.state.pending && this.state.pending.phase !== "accepted")
+  async send(command: MessageCommand, draft?: PendingMessage["draft"]) {
+    if (this.state.pending)
       throw new Error("Check the previous message's acceptance before sending again.");
     if (this.thread.getState().status !== "live")
       throw new Error("Wait for Tot to reconnect before sending.");
-    this.save({ command, phase: "sending" });
+    this.save({ command, phase: "sending", draft });
     try {
       await this.thread.dispatch(command);
-      if (this.state.pending?.command.commandId === command.commandId)
-        this.save({ command, phase: "accepted" });
-      this.set({ ...this.state, accepted: command });
+      if (this.getState().pending?.command.commandId === command.commandId)
+        this.save({ command, phase: "accepted", draft });
+      this.set({ ...this.state, accepted: command, acceptedDraft: draft });
     } catch (error) {
       if (this.state.accepted?.messageId === command.messageId) return;
-      if (error instanceof ChatAcceptanceUnknown) this.save({ command, phase: "unconfirmed" });
+      if (error instanceof ChatAcceptanceUnknown)
+        this.save({ command, phase: "unconfirmed", draft });
       else {
         this.storage.removeItem(this.key);
         this.set({ ...this.state, pending: null });
@@ -150,7 +156,12 @@ export class ChatSession {
         "Acceptance is still unconfirmed. Your message and its original identifier are saved; nothing was sent again.",
       );
     this.storage.removeItem(this.key);
-    this.set({ ...this.state, pending: null, accepted: pending.command });
+    this.set({
+      ...this.state,
+      pending: null,
+      accepted: pending.command,
+      acceptedDraft: pending.draft,
+    });
   }
 
   close() {

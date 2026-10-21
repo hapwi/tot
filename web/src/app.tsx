@@ -611,11 +611,14 @@ function useWorkbenchFrame(nativeChat: boolean, narrow: boolean) {
 }
 
 function Shell() {
-  const ownsChat = useStoreSelector((state) => state.meta?.coordinator?.backend === "tot-t3");
-  const directChat =
-    directChatDevelopment() &&
-    canUseNativeClient() &&
-    ownsChat;
+  const ownsChat = useStoreSelector(
+    (state) =>
+      state.meta?.coordinator?.backend === "tot-t3" &&
+      Boolean(
+        state.meta.coordinator.session?.environmentId && state.meta.coordinator.session.threadId,
+      ),
+  );
+  const directChat = directChatDevelopment() && canUseNativeClient() && ownsChat;
   return (
     <DirectChatProvider enabled={directChat}>
       <ShellContent directChat={directChat} />
@@ -679,6 +682,12 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     benchRef.current = bench;
   }, [bench]);
   useShellShortcuts(nativeChat, benchRef, dispatch, composerRef, open);
+  useEffect(() => {
+    if (!directChat) return;
+    const close = () => dispatch({ type: "hide" });
+    window.addEventListener("tot-close-native-panel", close);
+    return () => window.removeEventListener("tot-close-native-panel", close);
+  }, [directChat, dispatch]);
 
   const suggest = useCallback(
     (text: string) => insertIntoComposer(composerRef.current, text, true),
@@ -1138,7 +1147,7 @@ function ShellComposerDock({
         className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
-        {directChat && <ChatApprovals onError={showNotice}/>}
+        {directChat && <ChatApprovals onError={showNotice} />}
         {notice && (
           <Alert
             variant="destructive"
@@ -1155,7 +1164,9 @@ function ShellComposerDock({
         )}
         {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
             Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
-        <div className={cn("flex shrink-0 flex-col", stage === "connect" && "hidden")}>
+        <div
+          className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
+        >
           <RunningAgents projects={projects} onOpen={onOpenAgent} onChanged={onAgentsChanged} />
           {directChat && <WorkSummary />}
           {directChat ? (

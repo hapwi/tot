@@ -9,12 +9,15 @@ import {
 } from "react";
 import { useStoreSelector } from "@/state/selectors";
 import { ChatRpc } from "@/lib/chat/rpc";
+import { machineStorageKey } from "@/lib/machines";
+import { importFramedDraft } from "@/lib/chat/draft";
 import { ChatSession } from "@/lib/chat/session";
 
 const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
-export const directChatDevelopment = () =>
+const directChatPreview =
   import.meta.env.DEV && new URLSearchParams(location.search).get("chat-client") === "tot";
+export const directChatDevelopment = () => directChatPreview;
 
 function ConnectedChat({
   environmentId,
@@ -25,16 +28,15 @@ function ConnectedChat({
   threadId: string;
   children: ReactNode;
 }) {
-  const session = useMemo(
-    () =>
-      new ChatSession(
-        environmentId,
-        threadId,
-        new ChatRpc({ origin: location.origin }),
-        localStorage,
-      ),
-    [environmentId, threadId],
-  );
+  const session = useMemo(() => {
+    importFramedDraft(localStorage, environmentId, threadId);
+    return new ChatSession(
+      environmentId,
+      threadId,
+      new ChatRpc({ origin: location.origin }),
+      localStorage,
+    );
+  }, [environmentId, threadId]);
   const lifecycle = useRef(0);
   useEffect(() => {
     const generation = ++lifecycle.current;

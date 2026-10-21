@@ -254,3 +254,62 @@ test("stopping while authorization is pending creates no abandoned subscription"
   assert.equal(sockets[0].sent.length, 0);
   rpc.close();
 });
+
+test("earlier history merges without overwriting newer streamed entries and ignores obsolete cursors", () => {
+  const { rpc } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  const item = (id: string, text: string, ordinal: number) => ({
+    type: "assistant_message",
+    id,
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    ordinal,
+    status: "completed",
+    messageId: id,
+    text,
+    createdAt: "2026-10-21T00:00:00Z",
+    updatedAt: "2026-10-21T00:00:00Z",
+  });
+  const row = (id: string, text: string, ordinal: number, position: number) => ({
+    position,
+    visibility: "local",
+    sourceThreadId: "thread",
+    sourceItemId: id,
+    item: item(id, text, ordinal),
+  });
+  store.receive({
+    kind: "snapshot",
+    snapshotSequence: 20,
+    historyCursor: "older",
+    hasMoreHistory: true,
+    projection: nativeProjection({
+      turnItems: [item("current", "New streamed text", 2)],
+      visibleTurnItems: [row("current", "New streamed text", 2, 0)],
+    }),
+  });
+  store.prependHistory("older", {
+    items: [
+      row("first", "First", 1, 0),
+      row("first", "Duplicate", 1, 1),
+      row("current", "Stale", 2, 2),
+    ],
+    nextCursor: "earliest",
+    hasMoreHistory: true,
+  });
+  assert.deepEqual(
+    store
+      .getState()
+      .projection?.visibleTurnItems.map((row) => ("text" in row.item ? row.item.text : "")),
+    ["First", "New streamed text"],
+  );
+  const before = store.getState();
+  store.prependHistory("older", {
+    items: [row("obsolete", "Stale response", 0, 0)],
+    nextCursor: null,
+    hasMoreHistory: false,
+  });
+  assert.equal(store.getState(), before);
+  assert.equal(store.getState().sequence, 20);
+  rpc.close();
+});

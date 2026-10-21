@@ -1,5 +1,6 @@
 import type { ChatCommand, ChatThreadEvent } from "../../../../src/chat/contracts.ts";
 import { applyOrchestrationV2ProjectionEvent, type Projection } from "./projection.ts";
+import { mergeOlderHistoryIntoProjection } from "./history.ts";
 import { ChatRpc } from "./rpc.ts";
 
 export type ChatThreadState = {
@@ -91,6 +92,17 @@ export class ChatThreadStore {
     if (sequence <= state.sequence) return;
     if (!state.projection) throw new Error("Tot sent conversation updates before its snapshot.");
     const event = item.event;
+    if (event.type === "thread.deleted") {
+      this.stop();
+      this.set({
+        ...state,
+        sequence,
+        projection: null,
+        status: "closed",
+        error: "This conversation was deleted.",
+      });
+      return;
+    }
     if (typeof event.threadId === "string" && event.threadId !== this.threadId)
       throw new Error("Tot returned another conversation's event.");
     const partial = state.history.hasMore || state.history.cursor !== null;
@@ -184,28 +196,9 @@ export class ChatThreadStore {
   ) {
     const state = this.state;
     if (!state.projection || state.history.cursor !== cursor) return;
-    const current = new Set(
-      state.projection.visibleTurnItems.map((row) => `${row.sourceThreadId}:${row.sourceItemId}`),
-    );
-    const older = page.items.filter(
-      (row) => !current.has(`${row.sourceThreadId}:${row.sourceItemId}`),
-    );
-    const known = new Set(state.projection.turnItems.map((item) => item.id));
     this.set({
       ...state,
-      projection: {
-        ...state.projection,
-        visibleTurnItems: [...older, ...state.projection.visibleTurnItems].map((row, position) => ({
-          ...row,
-          position,
-        })),
-        turnItems: [
-          ...older
-            .filter((row) => row.sourceThreadId === this.threadId && !known.has(row.item.id))
-            .map((row) => row.item),
-          ...state.projection.turnItems,
-        ],
-      },
+      projection: mergeOlderHistoryIntoProjection(state.projection, page.items),
       history: { ...state.history, cursor: page.nextCursor, hasMore: page.hasMoreHistory },
     });
   }

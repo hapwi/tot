@@ -5,7 +5,13 @@ export const HTML_RENDER_TOOL_NAME = "html_render";
 /** Read only the published html_render envelope, never arbitrary assistant text. */
 export function publishedHtmlReference(value: unknown, depth = 0): HtmlRenderReference | undefined {
   if (depth > 6) return;
-  if (typeof value === "string") { try { return publishedHtmlReference(JSON.parse(value), depth + 1); } catch { return; } }
+  if (typeof value === "string") {
+    try {
+      return publishedHtmlReference(JSON.parse(value), depth + 1);
+    } catch {
+      return;
+    }
+  }
   if (!value || typeof value !== "object") return;
   const data = value as Record<string, unknown>;
   const direct = readHtmlRenderReference(data.htmlRender);
@@ -34,6 +40,8 @@ export const HTML_RENDER_MEASURE_WIDTHS = [320, 375, 430, 520, 640, 728, 860, 10
 export const HTML_RENDER_COLUMN_WIDTH = 728;
 
 const MAX_MEASURED_HEIGHTS = 24;
+const OUTLINE_BOX = "[tmg]\\d{1,4},\\d{1,4},[1-9]\\d{0,3},[1-9]\\d{0,3},[1-9]\\d{0,2}";
+const OUTLINE_PATTERN = new RegExp(`^${OUTLINE_BOX}(?:;${OUTLINE_BOX}){0,47}$`);
 
 function readMeasuredHeights(value: unknown) {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MEASURED_HEIGHTS) {
@@ -127,3 +135,111 @@ export function clampHtmlRenderHeight(height: number): number {
   return Math.min(HTML_RENDER_MAX_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.round(height)));
 }
 
+const OPEN_LINK_METHOD = "ui/open-link";
+const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
+// Not part of MCP Apps: a focused frame keeps its keys from the app, so the
+// client tells the page which chords are app shortcuts and the page passes
+// those on.
+const SHORTCUTS_METHOD = "t3/notifications/shortcuts";
+const KEY_DOWN_METHOD = "t3/notifications/keydown";
+// Not part of MCP Apps: a click on a page image opens it in the app's image viewer.
+const OPEN_IMAGE_METHOD = "t3/notifications/open-image";
+
+export function readHtmlRenderContentHeight(data: unknown): number | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== SIZE_CHANGED_METHOD) return undefined;
+  const height =
+    typeof params === "object" && params !== null
+      ? (params as { height?: unknown }).height
+      : undefined;
+  return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
+}
+
+export function readHtmlRenderLinkRequest(data: unknown):
+  | {
+      readonly id: string | number;
+      readonly url: string;
+      readonly metaKey: boolean;
+      readonly ctrlKey: boolean;
+    }
+  | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== OPEN_LINK_METHOD) return undefined;
+  if (typeof id !== "string" && typeof id !== "number") return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { url, metaKey, ctrlKey } = params as Record<string, unknown>;
+  return typeof url === "string" && /^https?:\/\//i.test(url)
+    ? { id, url, metaKey: metaKey === true, ctrlKey: ctrlKey === true }
+    : undefined;
+}
+
+/**
+ * The image a framed render's reader clicked, if `data` is an open-image
+ * notification for an http(s) or inline image URL. Server-side publishing
+ * inlines local images, so most arrive as `data:image/` URLs.
+ */
+export function readHtmlRenderImageRequest(
+  data: unknown,
+): { readonly src: string; readonly name: string } | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== OPEN_IMAGE_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { src, name } = params as Record<string, unknown>;
+  if (typeof src !== "string" || !/^(?:https?:\/\/|data:image\/)/i.test(src)) return undefined;
+  const label = typeof name === "string" ? name.trim().slice(0, HTML_RENDER_MAX_TITLE_LENGTH) : "";
+  return { src, name: label || "Image" };
+}
+
+/** The key a framed render passed on in a `t3/notifications/keydown` notification. */
+export function readHtmlRenderKeyDown(data: unknown):
+  | {
+      readonly key: string;
+      readonly code: string;
+      readonly metaKey: boolean;
+      readonly ctrlKey: boolean;
+      readonly shiftKey: boolean;
+      readonly altKey: boolean;
+      readonly repeat: boolean;
+    }
+  | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== KEY_DOWN_METHOD) return undefined;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { key, code, metaKey, ctrlKey, shiftKey, altKey, repeat } = params as Record<
+    string,
+    unknown
+  >;
+  if (typeof key !== "string" || typeof code !== "string") return undefined;
+  return {
+    key,
+    code,
+    metaKey: metaKey === true,
+    ctrlKey: ctrlKey === true,
+    shiftKey: shiftKey === true,
+    altKey: altKey === true,
+    repeat: repeat === true,
+  };
+}
+
+export interface HtmlRenderShortcut {
+  readonly key: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+}
+
+export function htmlRenderShortcutsMessage(
+  shortcuts: ReadonlyArray<HtmlRenderShortcut>,
+  blocked: ReadonlyArray<HtmlRenderShortcut>,
+) {
+  return { jsonrpc: "2.0", method: SHORTCUTS_METHOD, params: { shortcuts, blocked } } as const;
+}
+
+export function htmlRenderResult(id: string | number) {
+  return { jsonrpc: "2.0", id, result: {} } as const;
+}
