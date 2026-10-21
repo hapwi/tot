@@ -4,5 +4,8 @@
   "private": true,
   "type": "module",
   "main": "main.js",
-  "productName": "Tot"
+  "productName": "Tot",
+  "dependencies": {
+    "electron-updater": "6.8.9"
+  }
 }

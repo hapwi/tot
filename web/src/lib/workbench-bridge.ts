@@ -79,6 +79,12 @@ export type PreviewBounds = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 export type DesktopBridge = {
+  updates?(
+    action: "state" | "check" | "download" | "install" | "release",
+  ): Promise<import("../../../../desktop/updates.ts").UpdateState>;
+  subscribeUpdates?(
+    listener: (state: import("../../../../desktop/updates.ts").UpdateState) => void,
+  ): () => void;
   getState(): Promise<DesktopSnapshot>;
   createPreview(input: {
     url?: string;

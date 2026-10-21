@@ -28,6 +28,7 @@ jobs:
           npm install --global pnpm@11.10.0 --ignore-scripts --no-audit --no-fund
           npm run build
           npm run chat:web:build
+          npm run chat:build
       - name: Package development Mac arm64 client
         id: package
         env:

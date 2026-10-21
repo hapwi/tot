@@ -17,8 +17,9 @@ It never selects a latest build or falls back to a release or another run.
 --from-url downloads those same files from an explicitly selected private HTTPS
 directory. TLS verification stays enabled; no redirects or tokens are accepted.
 Mac: Apple Silicon only; installs in ~/Applications. Does not launch the app.
-Linux: x64 only; run from the matching complete built Tot checkout with Node 24+
-and its dependencies. Uses the existing managed Linux installer and service.
+Linux: x64 only; current releases install an AppImage client. Choose Host on this
+computer or connect to an existing host during onboarding. Legacy ZIP-only
+versions still require their matching complete built checkout and Node 24+.
 --replace backs up an existing Mac Tot.app only after checking its bundle ID.
 EOF
 }
@@ -61,11 +62,6 @@ case "$(uname -s)/$(uname -m)" in
 esac
 [ -z "$development_run" ] || [ "$target" = darwin-arm64 ] || fail 'GitHub development artifacts currently support Mac arm64 only. The Linux installer is unchanged.'
 for required in unzip file; do command -v "$required" >/dev/null || fail "Required command missing: $required"; done
-if [ "$target" = linux-x64 ]; then
-  command -v node >/dev/null || fail 'The existing Linux Tot service installation requires Node 24+.'
-  [ -f scripts/desktop-install.ts ] && [ -f src/server.ts ] && [ -f dist/index.html ] && [ -d node_modules ] || fail 'Run this command from the complete matching Tot checkout with its frontend already built and dependencies installed. Nothing was installed.'
-  node --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(Number(process.versions.node.split(".")[0])<24 || p.name!=="tot-companion" || p.version!==process.argv[1]) process.exit(1)' "$version" || fail 'The Linux checkout version or Node runtime does not match this installation.'
-fi
 checkout=$(pwd)
 workspace=$(mktemp -d "${TMPDIR:-/tmp}/tot-install.XXXXXX")
 stage=
@@ -116,11 +112,21 @@ LC_ALL=C awk -v archive="$asset.zip" -v manifest="$asset.manifest.json" '
   END { if (NR != 2 || a != 1 || m != 1) exit 1 }
 ' "$asset.sha256" || fail 'The checksum file does not describe exactly the expected archive and manifest.'
 if command -v shasum >/dev/null; then shasum -a 256 -c "$asset.sha256"; else sha256sum -c "$asset.sha256"; fi
+unzip -tq "$asset.zip" >/dev/null || fail 'Archive integrity check failed.'
+if [ "$target" = darwin-arm64 ]; then top=Tot.app; else top=Tot-linux-x64; fi
+unzip -Z1 "$asset.zip" | LC_ALL=C awk -v top="$top" 'index($0,top "/")!=1 || $0 ~ /(^|\/)\.\.(\/|$)|\\/ { exit 1 }' || fail 'Unexpected archive paths.'
+mkdir unpacked
+unzip -q "$asset.zip" -d unpacked
+node_command=node
+if [ "$target" = linux-x64 ] && [ -x "$workspace/unpacked/Tot-linux-x64/resources/app/host/bin/node" ]; then
+  node_command="$workspace/unpacked/Tot-linux-x64/resources/app/host/bin/node"
+  file -b "$node_command" | LC_ALL=C grep -Eq '^ELF 64-bit LSB .*x86-64' || fail 'The bundled installer runtime is not Linux x64.'
+fi
 manifest_value() {
   if [ "$target" = darwin-arm64 ]; then
     plutil -extract "$1" raw -o - "$asset.manifest.json"
   else
-    node -e 'const fs=require("node:fs");process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1]))[process.argv[2]]))' "$asset.manifest.json" "$1"
+    "$node_command" -e 'const fs=require("node:fs");process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1]))[process.argv[2]]))' "$asset.manifest.json" "$1"
   fi
 }
 [ "$(manifest_value schemaVersion)" = 1 ] && [ "$(manifest_value product)" = Tot ] && [ "$(manifest_value version)" = "$version" ] && [ "$(manifest_value archive)" = "$asset.zip" ] || fail 'Asset manifest identity does not match the requested version.'
@@ -132,11 +138,6 @@ if [ -n "$development_run" ]; then
 fi
 expected_hash=$(LC_ALL=C awk -v name="$asset.zip" '$2 == name { print $1 }' "$asset.sha256")
 [ "$(manifest_value sha256)" = "$expected_hash" ] || fail 'Manifest archive hash disagrees with checksums.'
-unzip -tq "$asset.zip" >/dev/null || fail 'Archive integrity check failed.'
-if [ "$target" = darwin-arm64 ]; then top=Tot.app; else top=Tot-linux-x64; fi
-unzip -Z1 "$asset.zip" | LC_ALL=C awk -v top="$top" 'index($0,top "/")!=1 || $0 ~ /(^|\/)\.\.(\/|$)|\\/ { exit 1 }' || fail 'Unexpected archive paths.'
-mkdir unpacked
-unzip -q "$asset.zip" -d unpacked
 if [ "$target" = darwin-arm64 ]; then
   [ "$(manifest_value bundleId)" = com.hapwi.tot ] || fail 'Unexpected Mac bundle identity.'
   app="$workspace/unpacked/Tot.app"
@@ -166,12 +167,30 @@ if [ "$target" = darwin-arm64 ]; then
     mv "$destination" "$backup"
   fi
   mv "$stage/Tot.app" "$destination"
-  printf 'Installed %s. Open it in Finder and select your existing private Tot HTTPS service.\n' "$destination"
+  printf 'Installed %s. Open it in Finder and choose Host on this computer or Connect to existing Tot.\n' "$destination"
   printf 'Signing: %s. Notarization: %s. Mac launch and Gatekeeper acceptance are unverified. No macOS security settings were changed.\n' "$(manifest_value signing)" "$(manifest_value notarization)"
 else
   file -b "$workspace/unpacked/Tot-linux-x64/tot" | LC_ALL=C grep -Eq '^ELF 64-bit LSB .*x86-64' || fail 'The downloaded Linux executable is not x64.'
   [ -x "$workspace/unpacked/Tot-linux-x64/tot" ] || fail 'The Linux executable permissions are missing.'
+  appimage=$(manifest_value appImage)
+  if [ "$appimage" != undefined ] && [ "$appimage" != null ] && [ -n "$appimage" ]; then
+    [ "$appimage" = "Tot-$version-linux-x64.AppImage" ] || fail 'Unexpected AppImage identity.'
+    if [ -n "$source_dir" ]; then
+      cp "$source_dir/$appimage" "$workspace/$appimage" || fail 'Missing local AppImage.'
+    elif [ -n "$source_url" ]; then
+      curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time 600 "${source_url%/}/$appimage" --output "$workspace/$appimage" || fail 'AppImage download failed.'
+    else
+      gh release download "v$version" --repo hapwi/tot --pattern "$appimage" --dir "$workspace" || fail 'Release AppImage download failed.'
+    fi
+    "$node_command" --input-type=module -e 'import fs from "node:fs"; import crypto from "node:crypto"; const m=JSON.parse(fs.readFileSync(process.argv[1])); const hash=crypto.createHash("sha256").update(fs.readFileSync(process.argv[2])).digest("hex"); if(m.appImageSha256!==hash)process.exit(1)' "$asset.manifest.json" "$workspace/$appimage" || fail 'AppImage checksum failed.'
+    appimage="$workspace/$appimage"
+    checkout="$workspace/unpacked/Tot-linux-x64/resources/app/host"
+  else
+    appimage=
+    [ -f "$checkout/scripts/desktop-install.ts" ] && [ -f "$checkout/dist/index.html" ] && [ -d "$checkout/node_modules" ] || fail 'Legacy ZIP-only builds require their matching complete built Tot checkout.'
+    "$node_command" --input-type=module -e 'import fs from "node:fs"; const p=JSON.parse(fs.readFileSync(process.argv[1])); if(p.version!==process.argv[2] || Number(process.versions.node.split(".")[0])<24)process.exit(1)' "$checkout/package.json" "$version" || fail 'The legacy Linux checkout version or Node runtime does not match.'
+  fi
   cd "$checkout"
-  node --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync(process.argv[1],JSON.stringify({path:process.argv[2],platform:"linux",arch:"x64"}))' "$workspace/linux-artifact.json" "$workspace/unpacked/Tot-linux-x64"
-  TOT_DESKTOP_ARTIFACT="$workspace/linux-artifact.json" node scripts/desktop-install.ts
+  "$node_command" --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync(process.argv[1],JSON.stringify({path:process.argv[2],platform:"linux",arch:"x64",appImage:process.argv[3]||undefined}))' "$workspace/linux-artifact.json" "$workspace/unpacked/Tot-linux-x64" "$appimage"
+  TOT_DESKTOP_ARTIFACT="$workspace/linux-artifact.json" "$node_command" scripts/desktop-install.ts
 fi

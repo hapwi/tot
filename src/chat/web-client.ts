@@ -58,7 +58,8 @@ export class NativeWebClient {
   binding(req: Pick<IncomingMessage, "headers">) {
     for (const cookie of (req.headers.cookie ?? "").split(";")) {
       const binding = this.store.get(`chat-browser:${digest(cookie.trim())}`);
-      if (this.active(binding)) return binding;
+      if (this.active(binding) && (!this.pairing.remoteRequest(req) || binding.deviceId))
+        return binding;
     }
     return null;
   }

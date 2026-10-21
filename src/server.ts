@@ -28,8 +28,9 @@ import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
+import { DesktopReleases } from "./desktop-releases.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, extname, resolve, sep } from "node:path";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -52,7 +53,7 @@ import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { Store } from "./store.ts";
-import { Pairing } from "./pairing.ts";
+import { Pairing, forwardedRequest } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
 import { registerWorkerReference } from "./work-references.ts";
 import { ProjectRouter, projectOwner } from "./project-routing.ts";
@@ -188,6 +189,7 @@ const servicePackage = objectJson(
 if (typeof servicePackage.version !== "string")
   throw new Error("The installed Tot package has no version.");
 const serviceVersion = servicePackage.version;
+const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
 const nativeWebDir = fileURLToPath(new URL("../out/tot-native-web/", import.meta.url));
@@ -324,12 +326,35 @@ const server = createServer(async (req, res) => {
         return json(res, 405, { error: "Use the scoped Tot Chat tool transport." });
       return await chatProvider.handleMcp(req, res, await body(req));
     }
+    if (req.method === "GET" && url.pathname === "/api/device-access")
+      return json(res, 200, {
+        requiresPairing: pairing.remoteRequest(req),
+        paired: Boolean(pairing.cookieDevice(req)),
+      });
     const access =
       url.pathname.startsWith("/api/") || url.pathname.startsWith("/pairing/")
         ? await pairing.guard(req, res, url)
         : { device: null };
     if (!access) return;
+    if (req.method === "GET" && url.pathname === "/api/desktop-updates")
+      return json(
+        res,
+        200,
+        await desktopReleases.view(url.searchParams.get("current") ?? serviceVersion),
+      );
+    if (req.method === "GET" && url.pathname.startsWith("/api/desktop-updates/")) {
+      const match = /^\/api\/desktop-updates\/(v[^/]+)\/([^/]+)$/.exec(url.pathname);
+      if (!match) return json(res, 404, { error: "Unknown Tot update asset." });
+      const asset = await desktopReleases.asset(match[1], match[2]);
+      res.writeHead(200, { "content-type": asset.type, "content-length": asset.size });
+      const stream = createReadStream(asset.path);
+      stream.on("error", () => res.destroy());
+      res.on("close", () => stream.destroy());
+      stream.pipe(res);
+      return;
+    }
     const hostControls =
+      !forwardedRequest(req) &&
       !access.device &&
       [new URL(origin).host, `localhost:${port}`].includes(req.headers.host ?? "") &&
       (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
@@ -354,6 +379,8 @@ const server = createServer(async (req, res) => {
           endpoint: publicOrigin,
           execution: "host",
           canManageDevices: hostControls,
+          version: serviceVersion,
+          sourceCommit: serviceIdentity.sourceCommit,
         },
         chatEnvironmentId: store.get("chat-t3-runtime")?.environmentId ?? null,
         workerEnvironmentId: t3.connection()?.environmentId ?? null,

@@ -22,9 +22,13 @@ import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guard
 import { serviceConnection, servicePage } from "./service-startup.ts";
 import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
+import { DesktopUpdates } from "./updates.ts";
+import { setupLocalHost } from "./local-host.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
+let hostingHere = false;
+let fetchHost: typeof fetch = fetch;
 app.setName("Tot");
 if (process.platform === "linux") app.setDesktopName("tot-desktop.desktop");
 const userData = join(app.getPath("appData"), "tot-desktop");
@@ -112,7 +116,7 @@ async function navigate(tab: NativePreview, value: string) {
   });
 }
 async function refreshBinding() {
-  const response = await fetch(`${origin}/api/workbench/capabilities`, {
+  const response = await fetchHost(`${origin}/api/workbench/capabilities`, {
     signal: AbortSignal.timeout(5000),
     redirect: "error",
   });
@@ -124,8 +128,7 @@ async function refreshBinding() {
       ? {
           instanceId: capability.instanceId,
           environmentId: capability.environmentId,
-          locality:
-            process.platform === "linux" && origin.startsWith("http:") ? "service-host" : "remote",
+          locality: origin.startsWith("http:") ? "service-host" : "remote",
         }
       : null;
   const authorizedProjects = new Set(capability.authorizedProjectIds ?? []);
@@ -424,8 +427,90 @@ function bounds(input: PreviewBounds) {
   tab.view.webContents.setAudioMuted(false);
 }
 async function start() {
+  const hostFetch: typeof fetch = async (input, options) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    if (url.origin !== origin) throw new Error("Host requests must use the selected Tot origin.");
+    const headers = new Headers(options?.headers);
+    const cookies = await session.defaultSession.cookies.get({ url: origin });
+    if (cookies.length)
+      headers.set("cookie", cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "));
+    headers.set("origin", origin);
+    return fetch(input, { ...options, headers, redirect: "error" });
+  };
+  fetchHost = hostFetch;
+  const updates = new DesktopUpdates({
+    version: app.getVersion(),
+    origin,
+    fetch: hostFetch,
+    automatic: app.isPackaged && process.platform === "linux" && Boolean(process.env.APPIMAGE),
+    emit: (state) => {
+      if (window && !window.isDestroyed()) window.webContents.send("tot:updates", state);
+    },
+    createUpdater: async (url) => {
+      const { default: electronUpdater } = await import("electron-updater");
+      const cookies = await session.defaultSession.cookies.get({ url: origin });
+      return new electronUpdater.AppImageUpdater({
+        provider: "generic",
+        url,
+        useMultipleRangeRequest: false,
+        requestHeaders: {
+          Origin: origin,
+          Cookie: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "),
+        },
+      });
+    },
+  });
+  const checkUpdates = async () => {
+    const state = await updates.check();
+    if (!window || window.isDestroyed()) return;
+    if (state.phase === "available") {
+      const result = await dialog.showMessageBox(window, {
+        type: "info",
+        message: `Tot ${state.version} is available`,
+        detail:
+          state.mode === "automatic"
+            ? "Download the update, then restart Tot when you are ready. Your Linux conversation service keeps running."
+            : "Download this release to update your app. Connect it to your existing Tot host to keep your conversation and settings.",
+        buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (result.response === 0) {
+        if (state.mode === "automatic") await updates.download();
+        else if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
+      }
+    } else if (state.phase === "ready") {
+      const result = await dialog.showMessageBox(window, {
+        type: "info",
+        message: `Tot ${state.version} is ready`,
+        detail: "Restart this app to finish updating. Your Linux host keeps your existing state.",
+        buttons: ["Restart to update", "Later"],
+        cancelId: 1,
+      });
+      if (result.response === 0) updates.install();
+    } else
+      await dialog.showMessageBox(window, {
+        type: state.phase === "error" ? "error" : "info",
+        message:
+          state.error ??
+          (state.phase === "downloading"
+            ? `Downloading Tot ${state.version} · ${state.progress ?? 0}%`
+            : state.phase === "checking"
+              ? "Checking for a Tot update…"
+              : `Tot ${app.getVersion()} is up to date.`),
+      });
+  };
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  if (!(await installBundledClient(session.defaultSession, join(directory, "client"), origin)))
+  if (
+    !(await installBundledClient(
+      session.defaultSession,
+      join(directory, "client"),
+      origin,
+      hostFetch,
+    ))
+  )
     console.info(
       "The installed Tot interface differs from the host. Using the host's matching interface; update this desktop app to use its bundled client.",
     );
@@ -443,6 +528,7 @@ async function start() {
             submenu: [
               { role: "about" },
               { label: "Connection…", click: changeConnection },
+              { label: "Check for Updates…", click: checkUpdates },
               { type: "separator" },
               { role: "hide" },
               { role: "hideOthers" },
@@ -455,7 +541,11 @@ async function start() {
       : ([
           {
             label: "File",
-            submenu: [{ label: "Connection…", click: changeConnection }, { role: "quit" }],
+            submenu: [
+              { label: "Connection…", click: changeConnection },
+              { label: "Check for Updates…", click: checkUpdates },
+              { role: "quit" },
+            ],
           },
         ] as Electron.MenuItemConstructorOptions[])),
     { role: "editMenu" },
@@ -505,6 +595,22 @@ async function start() {
     if (!window) throw new Error("The Tot window has closed.");
     trustedSender(event, window.webContents, origin);
     switch (request.action) {
+      case "updates":
+        switch (request.input) {
+          case "state":
+            return updates.state;
+          case "check":
+            return updates.check();
+          case "download":
+            return updates.download();
+          case "install":
+            return updates.install();
+          case "release":
+            if (updates.state.releaseUrl) await shell.openExternal(updates.state.releaseUrl);
+            return updates.state;
+          default:
+            throw new Error("Unknown update action.");
+        }
       case "state":
         await refreshBinding().catch(() => {
           previewHost = null;
@@ -545,8 +651,31 @@ async function start() {
     tabs.clear();
     window = null;
   });
+  const updateStartup = setTimeout(() => {
+    void updates.check();
+  }, 15000);
+  const updatePoll = setInterval(
+    () => {
+      void updates.check();
+    },
+    4 * 60 * 1000,
+  );
+  window.once("closed", () => {
+    clearTimeout(updateStartup);
+    clearInterval(updatePoll);
+  });
   const desktopWindow = window;
-  const service = serviceConnection({ origin });
+  const service = serviceConnection({
+    origin,
+    fetchService: hostFetch,
+    ...(hostingHere
+      ? {
+          startLocal: async () => {
+            await setupLocalHost();
+          },
+        }
+      : {}),
+  });
   const page = servicePage({
     connect: () => service.connect(),
     load: () => desktopWindow.loadURL(origin),
@@ -643,7 +772,25 @@ else {
         app.quit();
         return;
       }
+      if (selected.mode === "host") {
+        try {
+          await setupLocalHost();
+        } catch (error) {
+          const result = await dialog.showMessageBox({
+            type: "warning",
+            message: "Tot could not update its local host",
+            detail: error instanceof Error ? error.message : String(error),
+            buttons: ["Use existing host", "Close Tot"],
+            cancelId: 1,
+          });
+          if (result.response !== 0) {
+            app.quit();
+            return;
+          }
+        }
+      }
       origin = serviceOrigin(selected.origin);
+      hostingHere = selected.mode === "host";
       await start();
     })
     .catch((error) => {

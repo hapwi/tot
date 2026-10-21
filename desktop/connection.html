@@ -67,7 +67,12 @@
     </style>
   </head>
   <body>
-    <h1>Connect to your Tot</h1>
+    <h1>Set up Tot</h1>
+    <p>Choose where Tot lives. A host keeps its own conversation and settings. Other devices connect to that host.</p>
+    <button id="host" type="button">Host on this computer</button>
+    <p id="host-hint">Use an existing local Tot installation and state, or set up a new local host. Remote access stays off until you configure it.</p>
+    <h2>Connect to existing Tot</h2>
+    <button id="invitation" type="button">Import host invitation</button>
     <p>
       Enter the HTTPS address from your Tot host's Settings → Connections. Your conversation,
       provider setup and T3 connection stay on that host.
@@ -83,8 +88,7 @@
         aria-describedby="hint error"
       />
       <p id="hint">
-        Connect to the host's authorized private network. This app does not install providers, T3 or
-        another Tot service.
+        Connect this device to the host's private network. Using an existing host does not start another host or copy its state here.
       </p>
       <div id="error" role="alert"></div>
       <button type="submit">Use this service</button>

@@ -3,6 +3,15 @@ import type { DesktopRequest } from "./types.ts";
 const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
+  updates: (input) => invoke({ action: "updates", input }),
+  subscribeUpdates: (listener) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      state: import("./updates.ts").UpdateState,
+    ) => listener(state);
+    ipcRenderer.on("tot:updates", handler);
+    return () => ipcRenderer.removeListener("tot:updates", handler);
+  },
   getState: () => invoke({ action: "state" }),
   createPreview: (input) => invoke({ action: "create", input }),
   command: (input) => invoke({ action: "command", input }),

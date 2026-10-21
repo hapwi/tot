@@ -33,6 +33,7 @@ export function servicePage({
 }
 
 type ServiceOptions = {
+  startLocal?: () => Promise<void>;
   origin?: string;
   fetchService?: typeof fetch;
   run?: (
@@ -53,9 +54,10 @@ export function serviceConnection({
   timeoutMs = 20000,
   probeMs = 1000,
   retryMs = 300,
+  startLocal,
 }: ServiceOptions = {}) {
   origin = serviceOrigin(origin ?? "");
-  const local = platform === "linux" && origin.startsWith("http:");
+  const local = (platform === "linux" || Boolean(startLocal)) && origin.startsWith("http:");
   const guidance = local
     ? help
     : "Connect this device to the existing private Tailscale network and check that the Linux Tot service is running. Confirm the exact HTTPS address using Connection settings. This client never starts a remote service or creates another conversation database.";
@@ -112,11 +114,13 @@ export function serviceConnection({
       if (state === "absent" && !requested && local) {
         requested = true;
         try {
-          await run("systemctl", ["--user", "start", "--no-block", unit], {
-            timeout: Math.max(1, deadline - Date.now()),
-            signal: lifetime.signal,
-            maxBuffer: 16384,
-          });
+          if (startLocal) await startLocal();
+          else
+            await run("systemctl", ["--user", "start", "--no-block", unit], {
+              timeout: Math.max(1, deadline - Date.now()),
+              signal: lifetime.signal,
+              maxBuffer: 16384,
+            });
         } catch {
           lifetime.signal.throwIfAborted();
           if ((await probe(remaining())) === "ready") return;

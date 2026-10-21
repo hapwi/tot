@@ -1,4 +1,13 @@
 import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
+import { sourceIdentity } from "../source-identity.ts";
+import {
+  serviceFile,
+  serviceStart,
+  serviceStop,
+  serviceReload,
+  serviceStatus,
+  launchAgent,
+} from "../host-service.ts";
 import { HapstackUpdates } from "../hapstack-updates.ts";
 import { writeSessionInstructions } from "./session-instructions.ts";
 import { execFile } from "node:child_process";
@@ -99,13 +108,34 @@ export class TotChatRuntime {
     update = false,
     heldSourceSha256,
   }: { update?: boolean; heldSourceSha256?: string } = {}) {
-    if (process.platform !== "linux" || process.arch !== "x64")
+    if (
+      !(
+        (process.platform === "linux" && process.arch === "x64") ||
+        (process.platform === "darwin" && ["arm64", "x64"].includes(process.arch))
+      )
+    )
       throw new Error(
-        "Tot Chat is hosted on the existing Linux service. Other devices connect to it remotely.",
+        "Local Tot hosting is supported on Linux x64 and macOS. Other devices can connect to an existing host.",
       );
     const artifact = chatRuntimeArtifact(
       await readFile(join(this.root, "out/tot-chat-artifact.json"), "utf8"),
     );
+    const identity =
+      artifact.distribution === "runtime/tot-chat" ? sourceIdentity(this.root) : null;
+    const packaged =
+      identity?.sourceCommit === artifact.sourceCommit && identity?.sourceDirty === false;
+    if (artifact.distribution === "runtime/tot-chat" && !packaged)
+      throw new Error(
+        "The packaged Tot Chat source identity changed. Preserve the current runtime.",
+      );
+    if (packaged) {
+      artifact.distribution = join(this.root, "runtime/tot-chat");
+      artifact.entry = join(artifact.distribution, artifact.entryRelative);
+      artifact.node = join(this.root, "bin/node");
+      artifact.sourceDirectory = this.root;
+    }
+    if (artifact.platform !== process.platform || artifact.arch !== process.arch)
+      throw new Error("The Tot Chat bundle belongs to another platform.");
     if (
       artifact.product !== "Tot Chat" ||
       (artifact.sourceDirty && !heldSourceSha256) ||
@@ -113,10 +143,12 @@ export class TotChatRuntime {
     )
       throw new Error("Build the exact clean Tot Chat fork before installing its service.");
     await verifyDistribution(artifact);
-    const [head, status] = await Promise.all([
-      exec("git", ["rev-parse", "HEAD"], { cwd: this.root }),
-      exec("git", ["status", "--porcelain"], { cwd: this.root }),
-    ]);
+    const [head, status] = packaged
+      ? [{ stdout: artifact.sourceCommit }, { stdout: "" }]
+      : await Promise.all([
+          exec("git", ["rev-parse", "HEAD"], { cwd: this.root }),
+          exec("git", ["status", "--porcelain"], { cwd: this.root }),
+        ]);
     const current = head.stdout.trim();
     const changes = status.stdout.trimEnd();
     const held = await verifyHeldBuildSource(
@@ -198,12 +230,9 @@ export class TotChatRuntime {
     const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
     const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(entry)} "$@"\n`;
     await writeFile(executable, launcher, { mode: 0o700 });
-    const directory = join(
-      process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"),
-      "systemd/user",
-    );
+    const unitPath = serviceFile(unit);
+    const directory = dirname(unitPath);
     await mkdir(directory, { recursive: true });
-    const unitPath = join(directory, unit);
     let previous;
     try {
       previous = await readFile(unitPath, "utf8");
@@ -217,7 +246,37 @@ export class TotChatRuntime {
       providerSource.credentialsDirectory
         ? `Environment=${quote(`TOT_CHAT_PROVIDER_CREDENTIALS_DIR=${providerSource.credentialsDirectory}`)}\n`
         : "";
-    const text = `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll("%", "%%")}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_URL=${chatGatewayUrl()}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\n${providerCredentials}ExecStart=${[executable, "serve", "--base-dir", baseDir, "--host", "127.0.0.1", "--port", "4319"].map(quote).join(" ")}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
+    const args = [
+      executable,
+      "serve",
+      "--base-dir",
+      baseDir,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "4319",
+    ];
+    const text =
+      process.platform === "darwin"
+        ? launchAgent({
+            unit,
+            args,
+            cwd: workspace,
+            log: join(owned, "backend.log"),
+            environment: {
+              HOME: homedir(),
+              PATH: process.env.PATH ?? "/usr/bin:/bin",
+              TOT_CHAT_INSTRUCTIONS_FILE: instructionsFile,
+              TOT_CHAT_GATEWAY_URL: chatGatewayUrl(),
+              TOT_CHAT_GATEWAY_SECRET_FILE: secretFile,
+              ...(providerSource?.local === true &&
+              providerSource.environmentId === this.store.get("connection")?.environmentId &&
+              providerSource.credentialsDirectory
+                ? { TOT_CHAT_PROVIDER_CREDENTIALS_DIR: providerSource.credentialsDirectory }
+                : {}),
+            },
+          })
+        : `${marker}\n[Unit]\nDescription=Tot Chat backend\n\n[Service]\nType=simple\nWorkingDirectory=${workspace.replaceAll("%", "%%")}\nEnvironment=${quote(`HOME=${homedir()}`)}\nEnvironment=${quote(`PATH=${process.env.PATH}`)}\nEnvironment=${quote(`TOT_CHAT_INSTRUCTIONS_FILE=${instructionsFile}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_URL=${chatGatewayUrl()}`)}\nEnvironment=${quote(`TOT_CHAT_GATEWAY_SECRET_FILE=${secretFile}`)}\n${providerCredentials}ExecStart=${args.map(quote).join(" ")}\nRestart=on-failure\nRestartSec=3\nUMask=0077\n`;
     if (previous && previous !== text) {
       if (
         !saved ||
@@ -260,14 +319,14 @@ export class TotChatRuntime {
           client.close();
         }
       }
-      await exec("systemctl", ["--user", "stop", unit]);
+      await serviceStop(unit);
       await writeFile(`${unitPath}.backup-${Date.now()}`, previous, { mode: 0o600, flag: "wx" });
       await writeFile(unitPath, text, { mode: 0o600 });
-      await exec("systemctl", ["--user", "daemon-reload"]);
+      await serviceReload();
     }
     if (!previous) {
       await writeFile(unitPath, text, { mode: 0o600, flag: "wx" });
-      await exec("systemctl", ["--user", "daemon-reload"]);
+      await serviceReload();
     }
     const { files: _files, links: _links, ...metadata } = artifact;
     this.store.set("chat-t3-runtime", {
@@ -298,7 +357,7 @@ export class TotChatRuntime {
         toCommit: artifact.sourceCommit,
         installedAt: new Date().toISOString(),
       });
-    await exec("systemctl", ["--user", "start", unit]);
+    await serviceStart(unit);
     for (let attempt = 0; attempt < 30; attempt++) {
       try {
         const response = await fetch(endpoint + "/.well-known/t3/environment", {
@@ -344,19 +403,8 @@ export class TotChatRuntime {
     );
   }
   async updateBoundary(saved: ChatRuntimeRecord | null) {
-    const service = await exec("systemctl", [
-      "--user",
-      "show",
-      "tot-local.service",
-      "-p",
-      "ActiveState",
-      "--value",
-    ]);
-    if (
-      service.stdout.trim() !== "inactive" ||
-      !saved ||
-      this.store.get("coordinator-backend") !== "tot-t3"
-    )
+    const service = await serviceStatus("tot-local.service");
+    if (service !== "inactive" || !saved || this.store.get("coordinator-backend") !== "tot-t3")
       throw new Error(
         "An owned Tot Chat update requires Tot intake to be stopped at an idle boundary.",
       );
@@ -434,6 +482,6 @@ export class TotChatRuntime {
       throw new Error(
         "Tot Chat’s installed service identity changed. It was preserved without starting another runtime.",
       );
-    await exec("systemctl", ["--user", "start", unit]);
+    await serviceStart(unit);
   }
 }

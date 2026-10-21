@@ -1,8 +1,10 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, session } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { serviceOrigin } from "./guards.ts";
+import { setupLocalHost } from "./local-host.ts";
+import { hostname } from "node:os";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 const settingsPath = () => join(app.getPath("userData"), "connection.json");
@@ -11,22 +13,21 @@ ipcMain.on("tot:connection-id", (event) => {
 });
 function connection(value: string) {
   const origin = serviceOrigin(value);
-  if (process.platform === "darwin" && !origin.startsWith("https:"))
-    throw new Error(
-      "The Mac app is a remote client. Select your configured Tot host HTTPS address.",
-    );
   return { mode: origin.startsWith("https:") ? "remote" : "local", origin };
 }
 
 export async function savedConnection() {
   if (process.env.TOT_DESKTOP_SERVICE) return connection(process.env.TOT_DESKTOP_SERVICE);
   try {
-    return connection(JSON.parse(await readFile(settingsPath(), "utf8")).origin);
+    const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
+    const selected = connection(saved.origin);
+    if (saved.mode === "host" && selected.mode === "local") return { ...selected, mode: "host" };
+    return selected;
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
       console.error("Saved Tot connection could not be read. Choose the service again.");
   }
-  return process.platform === "linux" ? connection("http://127.0.0.1:4317") : null;
+  return null;
 }
 
 export type ServiceConnection = { mode: string; origin: string };
@@ -40,7 +41,7 @@ export function chooseConnection(
       parent: parent ?? undefined,
       modal: Boolean(parent),
       width: 540,
-      height: 420,
+      height: 620,
       resizable: false,
       title: "Connect Tot",
       backgroundColor: "#141517",
@@ -67,7 +68,8 @@ export function chooseConnection(
       if (value == null)
         return {
           origin: selected?.origin ?? "",
-          remoteOnly: process.platform === "darwin",
+          remoteOnly: false,
+          canHost: app.isPackaged,
           environmentOverride: Boolean(process.env.TOT_DESKTOP_SERVICE),
         };
       try {
@@ -75,7 +77,69 @@ export function chooseConnection(
           throw new Error(
             "TOT_DESKTOP_SERVICE overrides this launch. Remove that environment override before changing the saved connection.",
           );
-        const next = connection(value);
+        let next: ServiceConnection;
+        if (value === "host") next = await setupLocalHost();
+        else if (value === "invitation") {
+          const picked = await dialog.showOpenDialog(setup, {
+            title: "Choose the invitation from your Tot host",
+            properties: ["openFile"],
+            filters: [{ name: "Tot connection", extensions: ["json"] }],
+          });
+          if (picked.canceled || !picked.filePaths[0]) return { ok: false };
+          const text = await readFile(picked.filePaths[0], "utf8");
+          if (Buffer.byteLength(text) > 8192)
+            throw new Error(
+              "Choose a Tot connection invitation, not a state or configuration file.",
+            );
+          const invitation = JSON.parse(text);
+          const endpoint = serviceOrigin(invitation.endpoint);
+          if (
+            invitation.protocol !== "tot-pairing-v1" ||
+            !endpoint.startsWith("https:") ||
+            invitation.origin !== endpoint ||
+            typeof invitation.instanceId !== "string" ||
+            !/^[\w-]{43}$/.test(invitation.code) ||
+            typeof invitation.expiresAt !== "number" ||
+            !Number.isFinite(invitation.expiresAt) ||
+            invitation.expiresAt <= Date.now()
+          )
+            throw new Error(
+              "Create a new invitation for this host's HTTPS origin. Invitations expire after five minutes.",
+            );
+          const response = await fetch(`${endpoint}/pairing/exchange`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              Origin: endpoint,
+              "X-Tot-Instance": invitation.instanceId,
+            },
+            body: JSON.stringify({ code: invitation.code, deviceLabel: hostname() }),
+            redirect: "error",
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!response.ok)
+            throw new Error(
+              "The Tot host did not approve this invitation. Check its private network access and create a new invitation.",
+            );
+          const device = await response.json();
+          if (
+            device.instanceId !== invitation.instanceId ||
+            device.endpoint !== endpoint ||
+            !/^[\w-]{43}$/.test(device.accessToken)
+          )
+            throw new Error("The host identity does not match the invitation.");
+          await session.defaultSession.cookies.set({
+            url: endpoint,
+            name: "tot-device",
+            value: device.accessToken,
+            httpOnly: true,
+            secure: true,
+            sameSite: "strict",
+            expirationDate: device.expiresAt / 1000,
+            path: "/",
+          });
+          next = connection(endpoint);
+        } else next = connection(value);
         const staged = `${settingsPath()}.next`;
         await writeFile(staged, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
         await rename(staged, settingsPath());

@@ -14,6 +14,14 @@ import type { ServerResponse, IncomingMessage } from "node:http";
 
 import type { Store } from "./store.ts";
 
+export function forwardedRequest(req: Pick<IncomingMessage, "headers">) {
+  return Object.keys(req.headers).some(
+    (key) =>
+      ["x-forwarded-for", "x-forwarded-host", "forwarded"].includes(key.toLowerCase()) ||
+      key.toLowerCase().startsWith("tailscale-"),
+  );
+}
+
 export const PAIRING_SCOPES = [
   "read",
   "chat:write",
@@ -73,6 +81,7 @@ const writes: Record<string, string> = {
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
+  "/api/desktop-updates",
   "/api/machines",
   "/api/chat/status",
   "/api/coordinator/status",
@@ -129,6 +138,7 @@ export function pairingOrigin(value: string | URL) {
 }
 
 export class Pairing {
+  requireRemoteDevices = process.env.TOT_HOST_RELEASE === "1";
   store: Store;
   endpoint: string;
   localOrigins: ReadonlySet<string>;
@@ -174,6 +184,26 @@ export class Pairing {
       device.instanceId === this.instanceId &&
       device.endpoint === this.endpoint
     );
+  }
+  remoteRequest(req: Pick<IncomingMessage, "headers">) {
+    const host = req.headers.host ?? "";
+    return (
+      this.requireRemoteDevices &&
+      (!/^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) || forwardedRequest(req))
+    );
+  }
+  cookieDevice(req: Pick<IncomingMessage, "headers">) {
+    const token = (req.headers.cookie ?? "")
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("tot-device="))
+      ?.slice("tot-device=".length);
+    const device =
+      token && /^[\w-]{43}$/.test(token)
+        ? this.devices().find((value) => value.tokenHash === digest(token))
+        : null;
+    if (!this.active(device || null) || !device || device.origin !== this.endpoint) return null;
+    return device;
   }
   approve({
     origin,
@@ -276,6 +306,11 @@ export class Pairing {
     this.store.set("pairing:devices", [...this.devices(), device]);
     this.pending.delete(key);
     const { tokenHash: _tokenHash, ...record } = device;
+    if (device.origin === this.endpoint && this.endpoint.startsWith("https:"))
+      res.setHeader(
+        "set-cookie",
+        `tot-device=${accessToken}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${30 * 86400}`,
+      );
     json(res, 201, { ...record, accessToken });
   }
   async guard(
@@ -283,12 +318,39 @@ export class Pairing {
     res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
     url: URL,
   ) {
-    const origin = req.headers.origin;
+    const remote = this.remoteRequest(req);
+    const origin =
+      req.headers.origin ??
+      (remote && req.headers["sec-fetch-site"] === "same-origin" ? this.endpoint : undefined);
     const pairedRequest = Boolean(
       req.headers.authorization ||
       req.headers["x-tot-instance"] ||
       url.pathname.startsWith("/pairing/"),
     );
+    if (
+      remote &&
+      !url.pathname.startsWith("/pairing/") &&
+      !req.headers.authorization &&
+      !req.headers["x-tot-instance"]
+    ) {
+      const device = this.cookieDevice(req);
+      if (
+        !device ||
+        (origin && origin !== this.endpoint) ||
+        req.headers["sec-fetch-site"] === "cross-site"
+      )
+        reject(401, "Approve this device with an invitation from your Tot host.");
+      const scope =
+        req.method === "GET" &&
+        (reads.has(url.pathname) ||
+          url.pathname === "/api/push" ||
+          url.pathname.startsWith("/api/desktop-updates/"))
+          ? "read"
+          : writes[url.pathname];
+      if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
+        reject(403, "This device has not been approved for this action.");
+      return { device };
+    }
     if (
       !pairedRequest &&
       req.method !== "OPTIONS" &&
@@ -363,7 +425,10 @@ export class Pairing {
       return null;
     }
     const scope =
-      req.method === "GET" && (reads.has(url.pathname) || url.pathname === "/api/push")
+      req.method === "GET" &&
+      (reads.has(url.pathname) ||
+        url.pathname === "/api/push" ||
+        url.pathname.startsWith("/api/desktop-updates/"))
         ? "read"
         : writes[url.pathname];
     if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))

@@ -1,0 +1,111 @@
+import { execFileSync } from "node:child_process";
+import { cp, mkdir, readFile, writeFile, chmod } from "node:fs/promises";
+import { join, dirname } from "node:path";
+import { sourceIdentity } from "../src/source-identity.ts";
+import { chatRuntimeArtifact, nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
+
+/** Copy clean program files, never the machine's data, environment, provider homes or configuration. */
+export async function stageHostBundle(root: string, output: string) {
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  execFileSync(
+    "git",
+    [
+      "diff",
+      "--exit-code",
+      "HEAD",
+      "--",
+      "src",
+      "scripts",
+      "desktop",
+      "vendor/hapstack",
+      "package.json",
+      "package-lock.json",
+      "public",
+    ],
+    { cwd: root, stdio: "pipe" },
+  );
+  const native = chatRuntimeArtifact(
+    await readFile(join(root, "out/tot-chat-artifact.json"), "utf8"),
+  );
+  if (
+    native.sourceCommit !== commit ||
+    native.platform !== process.platform ||
+    native.arch !== process.arch
+  )
+    throw new Error(
+      "Build this platform's pinned Tot Chat backend from the current source before packaging.",
+    );
+  const files = execFileSync(
+    "git",
+    [
+      "ls-files",
+      "-z",
+      "src",
+      "scripts",
+      "desktop/guards.ts",
+      "vendor/hapstack",
+      "package.json",
+      "package-lock.json",
+      "public",
+    ],
+    { cwd: root, encoding: "utf8" },
+  )
+    .split("\0")
+    .filter(Boolean);
+  await mkdir(output, { recursive: true });
+  for (const name of files) {
+    await mkdir(dirname(join(output, name)), { recursive: true });
+    await cp(join(root, name), join(output, name));
+  }
+  // Node is build tooling from a clean CI runner, not the operator's running backend or state.
+  await mkdir(join(output, "bin"), { recursive: true });
+  await cp(process.execPath, join(output, "bin/node"));
+  await cp(
+    join(dirname(dirname(process.execPath)), "LICENSE"),
+    join(output, "bin/Node-LICENSE.txt"),
+  );
+  await chmod(join(output, "bin/node"), 0o755);
+  execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+    cwd: output,
+    stdio: "inherit",
+  });
+  await cp(join(root, "dist"), join(output, "dist"), { recursive: true });
+  const web = nativeWebArtifact(await readFile(join(root, "out/tot-web-artifact.json"), "utf8"));
+  await cp(web.distribution, join(output, "out/tot-native-web"), { recursive: true });
+  await cp(native.distribution, join(output, "runtime/tot-chat"), {
+    recursive: true,
+    dereference: false,
+  });
+  await writeFile(
+    join(output, "out/tot-chat-artifact.json"),
+    JSON.stringify(
+      {
+        ...native,
+        node: "bin/node",
+        distribution: "runtime/tot-chat",
+        entry: `runtime/tot-chat/${native.entryRelative}`,
+        sourceDirectory: ".",
+        sourceDirty: false,
+        heldSource: null,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  const { version } = JSON.parse(await readFile(join(output, "package.json"), "utf8"));
+  await writeFile(
+    join(output, "tot-host-release.json"),
+    JSON.stringify(
+      {
+        product: "Tot",
+        version,
+        sourceCommit: commit,
+        sourceDigest: sourceIdentity(output).sourceDigest,
+        platform: process.platform,
+        arch: process.arch,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+}

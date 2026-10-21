@@ -4,6 +4,9 @@
 
 Candidate: `0.4.0-alpha.10`. Release delivery is recorded only after the version reaches the repository default branch.
 
+- Publish exact-version Linux AppImage and Apple Silicon Mac Electron downloads through GitHub Releases. Linux AppImage clients can check, download and restart to update; unsigned Mac clients show release downloads for manual installation.
+- Choose Host on this computer or Connect to existing Tot on Linux and Mac. Package clean host program files separately from private state, retain existing host/pairing choices across app updates, and preserve the current Linux instance through a guarded host installation with private backups.
+- Keep new hosts local by default. Explicit private HTTPS access uses one-time, revocable device invitations; remote clients retain their selected host and use its existing conversation without creating a replacement host.
 - Bundle Tot's interface and pinned T3 client in desktop apps, with authenticated data and execution connected to the selected existing Tot host. Fall back to the host's matching interface when builds differ, preserve redirect and origin guards, and verify packaged client build provenance. Linux, Mac and phone/web access continue sharing that host's conversation; environment-owned browser tabs retain T3's remote streaming behavior.
 - Keep T3's native plan checklist out of Tot's main composer so only Tot's task bar appears.
 

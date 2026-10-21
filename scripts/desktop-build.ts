@@ -1,5 +1,7 @@
 import { stageDesktopSource } from "./source-build.ts";
 import { stageDesktopClient } from "./desktop-client.ts";
+import { sourceIdentity } from "../src/source-identity.ts";
+import { stageHostBundle } from "./host-bundle.ts";
 import { packager } from "@electron/packager";
 import { mkdir, mkdtemp, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
@@ -21,7 +23,8 @@ const { platform, arch } = targets[target as keyof typeof targets];
 const { version, devDependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const electronVersion = devDependencies.electron;
 const development = process.env.TOT_BUILD_CHANNEL === "development";
-let buildIdentity;
+const release = process.env.TOT_BUILD_CHANNEL === "release";
+let buildIdentity: Record<string, string> | undefined;
 if (development) {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -46,6 +49,40 @@ if (development) {
       "Development packaging requires a clean exact-commit GitHub Actions checkout on the private development branch.",
     );
 }
+if (release) {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  const sourceCommit = git("rev-parse", "HEAD");
+  if (
+    !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(version) ||
+    process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
+    process.env.GITHUB_REF !== `refs/tags/v${version}` ||
+    process.env.GITHUB_SHA !== sourceCommit ||
+    git("status", "--porcelain", "--untracked-files=normal")
+  )
+    throw new Error("Release packaging requires the exact clean alpha-tagged GitHub source.");
+  buildIdentity = {
+    channel: "release",
+    sourceRepository: "hapwi/tot",
+    sourceTag: `v${version}`,
+    sourceCommit,
+  };
+}
+if (process.env.TOT_BUILD_CHANNEL === "validation") {
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  if (
+    process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
+    process.env.GITHUB_SHA !== git("rev-parse", "HEAD") ||
+    git("status", "--porcelain", "--untracked-files=normal")
+  )
+    throw new Error("Package validation requires the exact clean GitHub checkout.");
+  buildIdentity = {
+    channel: "validation",
+    sourceRepository: "hapwi/tot",
+    sourceCommit: git("rev-parse", "HEAD"),
+  };
+}
 const out = resolve(process.env.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
 const artifacts = resolve(process.env.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target));
 await mkdir(artifacts, { recursive: true });
@@ -68,6 +105,7 @@ await mkdir(stageRoot, { recursive: true });
 const desktopSource = await mkdtemp(join(stageRoot, `${target}-`));
 await stageDesktopSource(join(root, "desktop"), desktopSource);
 await stageDesktopClient(root, desktopSource);
+await stageHostBundle(root, join(desktopSource, "host"));
 const [directory] = await packager({
   dir: desktopSource,
   out,
@@ -100,6 +138,11 @@ if (development)
     join(resources, "tot-development.json"),
     JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
   );
+if (release || process.env.TOT_BUILD_CHANNEL === "validation")
+  await writeFile(
+    join(resources, "tot-release.json"),
+    JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
+  );
 if (platform === "linux") {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -125,6 +168,10 @@ if (platform === "darwin") {
   await cp(join(directory, "LICENSE"), join(resources, "Electron-LICENSE.txt"));
   await cp(join(directory, "LICENSES.chromium.html"), join(resources, "LICENSES.chromium.html"));
 }
+if (platform === "darwin")
+  execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
+    stdio: "inherit",
+  });
 const archiveName = `Tot-${version}-${target}.zip`;
 const archive = join(artifacts, archiveName);
 await rm(archive, { force: true });
@@ -151,6 +198,7 @@ const manifest = {
   signing: "No application signing performed",
   notarization: "Not performed",
   execution: "Not validated on target platform by packaging",
+  hostSourceDigest: sourceIdentity().sourceDigest,
   serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
   ...(platform === "darwin"
     ? {
