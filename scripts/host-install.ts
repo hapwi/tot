@@ -315,7 +315,8 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
     const savedRuntime = store.get("chat-t3-runtime");
     const backendData = savedRuntime?.baseDir ?? join(dataDir, "chat/backend-data");
     await snapshot(join(backendData, "userdata/statev2.sqlite"), "native-state.sqlite");
-    await snapshot(join(backendData, "userdata/server-owner.sqlite"), "native-owner.sqlite");
+    // server-owner.sqlite is T3's data-less ownership lock, held exclusively by the live native
+    // server. It must never be copied, restored or unlinked.
     for (const path of [
       join(dataDir, "chat/instructions.txt"),
       ...(savedRuntime?.executable ? [savedRuntime.executable] : []),
