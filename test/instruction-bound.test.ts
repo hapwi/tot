@@ -59,3 +59,44 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
   assert.ok(Buffer.byteLength(text) <= 12000, `${Buffer.byteLength(text)} bytes`);
 });
+
+test("coordinator instructions make ownership, parallel work, proof and timers defaults without tool rituals", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-instruction-defaults-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("coordinator-backend", "tot-t3");
+  const { text } = providerInstructions(store);
+  for (const expected of [
+    /Every independent request is its own canonical task/,
+    /run authorized tasks in parallel/,
+    /tot_task_activity with workerThreadId for each task it is genuinely advancing/,
+    /it owns nothing and ends when the worker stops/,
+    /tot_attach_proof/,
+    /never wrap images in HTML or custom cards/,
+    /tot_task_pr ties a pull request to exactly one task/,
+    /never authority to merge or ship/,
+    /tot_wake without threadId\/runId sets a one-off timer/,
+    /manual holds\/stops never resume/,
+    /Reply directly to ordinary chat without tools/,
+    /a question alone never is: answer it first, with no goals, outcomes or claimed work/,
+    /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
+    /Be proactive without ritual: ordinary chat needs no tools/,
+    /workers send typed reports: progress, needs-input, handoff-ready/,
+    /answers no request, grants no approval and completes nothing/,
+    /never fetch history or kind=current as a turn-start ritual/,
+  ])
+    assert.match(text, expected);
+  // Each default is stated once.
+  for (const once of [
+    /tot_task_pr ties/g,
+    /tot_attach_proof/g,
+    /workerThreadId/g,
+    /proactive/g,
+    /needs-input/g,
+  ])
+    assert.equal(text.match(once)?.length, 1, String(once));
+  assert.ok(Buffer.byteLength(text) <= 11800, `${Buffer.byteLength(text)} bytes`);
+});

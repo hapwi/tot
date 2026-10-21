@@ -5,6 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { reportWorker } from "../src/worker-reporting.ts";
 import { spawn } from "node:child_process";
 import { runInNewContext } from "node:vm";
 import webpush from "web-push";
@@ -524,4 +526,234 @@ test("real subscription routes preserve auth, origin, request-header and paired-
   await pairingCommand(directory, { command: "revoke", deviceId: controller.deviceId });
   assert.equal((await fetch(`${origin}/api/push`, { headers: auth(controller) })).status, 401);
   assert.equal((await write("/api/push/unsubscribe")).status, 200);
+});
+
+const waitRecord = (extra: Record<string, unknown> = {}) => ({
+  key: "task-wake:budget",
+  workId: "owner",
+  environmentId: "regular",
+  projectId: "project",
+  threadId: "worker",
+  runId: "run",
+  kind: "usage-reset",
+  identity: "usage-reset:x",
+  reason: "Provider budget reached. Continue the same authorized scope after its reset.",
+  at: "2026-10-21T10:00:00.000Z",
+  timeZone: "UTC",
+  phase: "waiting",
+  recordedAt: "2026-10-20T00:00:00Z",
+  providerInstanceId: "codex",
+  ...extra,
+});
+const reviewRecord = (
+  f: ReturnType<typeof fixture>,
+  needs: string,
+  recordedAt: string,
+  kind = "device",
+) =>
+  f.store.set("task-review:owner", {
+    status: "required",
+    kind,
+    needs,
+    workId: "owner",
+    workersBasis: createHash("sha256")
+      .update(JSON.stringify(f.store.get("workers:owner", [])))
+      .digest("hex"),
+    recordedAt,
+  } as never);
+const failedWorker = (f: ReturnType<typeof fixture>) =>
+  f.store.set("workers:owner", [
+    {
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "run",
+      projectId: "project",
+      status: "failed",
+    },
+  ]);
+
+test("actionable task events notify once, never for history, and name their action", async (t) => {
+  const f = fixture(t);
+  failedWorker(f);
+  f.store.set("task-budget-wait:owner", waitRecord() as never);
+  f.subscribe();
+  await f.push.poll();
+  assert.equal(f.sent.length, 0, "a wait that already existed is a baseline, not news");
+  f.store.set("task-budget-wait:owner", waitRecord({ at: "2026-10-22T10:00:00.000Z" }) as never);
+  f.advance();
+  await Promise.all([f.push.poll(), f.push.poll()]);
+  f.advance();
+  await f.service().poll();
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0].body.body, /usage limit\. It resumes at Thu, 22 Oct 2026 10:00:00 GMT\./);
+  assert.equal(f.sent[0].body.url, "/");
+  f.store.set(
+    "task-budget-wait:owner",
+    waitRecord({
+      at: "2026-10-22T10:30:00.000Z",
+      probes: 6,
+      reason: "Provider budget reached and no reset time was reported. Resume this work manually.",
+    }) as never,
+  );
+  f.advance();
+  await f.push.poll();
+  assert.match(f.sent[1].body.body, /no reset time\. Open Tot to resume it\./);
+});
+
+test("a needed human check and a pull request ready for review notify, and a ready pull request is never a merge", async (t) => {
+  const f = fixture(t);
+  f.subscribe();
+  reviewRecord(f, "Check the send button on the iPhone", "2026-10-20T01:00:00Z");
+  f.store.set("pull-request-cards", [
+    {
+      id: "github.com/o/r#5",
+      workId: "owner",
+      linkedThreadId: "worker",
+      title: "Compact the send button",
+      state: "open",
+      isDraft: false,
+      checks: { total: 2, passed: 2, failed: 0, pending: 0 },
+    },
+    {
+      id: "github.com/o/r#6",
+      workId: "owner",
+      linkedThreadId: "worker",
+      title: "Still running",
+      state: "open",
+      checks: { total: 2, passed: 1, failed: 0, pending: 1 },
+    },
+    {
+      id: "github.com/o/r#7",
+      workId: "owner",
+      linkedThreadId: "tot-thread",
+      title: "On the shared thread",
+      state: "open",
+      checks: { total: 1, passed: 1, failed: 0, pending: 0 },
+    },
+  ] as never);
+  f.advance();
+  await f.push.poll();
+  assert.deepEqual(f.sent.map((entry) => entry.body.body).sort(), [
+    "Needs your check: Check the send button on the iPhone",
+    "Pull request ready: Compact the send button. Open Tot to review it. Nothing is merged.",
+  ]);
+  const link = (url: string) => ({
+    prId: "github.com/o/r#7",
+    taskId: "owner",
+    url,
+    linkedAt: "now",
+  });
+  f.store.set("task-pr-links", [link("https://github.com/o/r/pull/7")]);
+  f.advance();
+  await f.push.poll();
+  assert.equal(
+    f.sent.length,
+    3,
+    "an explicit link makes the shared-thread pull request the task's",
+  );
+});
+
+test("a device that is showing Tot, or a muted kind, gets no notification", async (t) => {
+  const f = fixture(t);
+  f.subscribe("device", "browser:a");
+  f.push.focus("browser:a", { focused: true });
+  reviewRecord(f, "Pick the release name", "2026-10-20T01:00:00Z", "decision");
+  f.advance();
+  await f.push.poll();
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.store.db.prepare("SELECT state FROM push_deliveries").get()?.state, "focused");
+  f.advance();
+  f.advance();
+  f.advance();
+  await f.push.poll();
+  assert.equal(f.sent.length, 0, "the focused event is settled, not queued for later");
+  f.push.focus("browser:a", { focused: false });
+  f.store.set("push-muted-kinds", ["needs-human"]);
+  reviewRecord(f, "Pick the other name", "2026-10-20T02:00:00Z");
+  f.advance();
+  await f.push.poll();
+  assert.equal(f.sent.length, 0, "the user muted this kind");
+  f.store.set("push-muted-kinds", []);
+  reviewRecord(f, "Pick the other name", "2026-10-20T03:00:00Z");
+  f.advance();
+  await f.push.poll();
+  assert.equal(f.sent.length, 1);
+});
+
+const askRef = {
+  workId: "owner",
+  rowId: "owner",
+  environmentId: "regular",
+  threadId: "worker",
+  runId: "run",
+};
+
+test("a current worker needs-input report alerts once through needs-human, never as history, a duplicate or a stopped or held scope", async (t) => {
+  const f = fixture(t);
+  reportWorker(f.store, askRef, {
+    kind: "needs-input",
+    question: "Old question before subscribing?",
+  });
+  f.subscribe();
+  await f.push.poll();
+  assert.equal(f.sent.length, 0, "a report that existed at subscribe time is a baseline");
+  reportWorker(f.store, askRef, { kind: "needs-input", question: "Drop the old table?" });
+  f.advance();
+  await Promise.all([f.push.poll(), f.push.poll()]);
+  f.advance();
+  await f.service().poll();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].body.body, "A worker is asking you something: Drop the old table?");
+  assert.equal(
+    f.sent[0].body.url,
+    "/?pushThread=worker&pushEnvironment=regular&pushInstance=tot-instance",
+  );
+  assert.equal(f.store.db.prepare("SELECT kind FROM push_events").get()?.kind, "needs-human");
+
+  // Not a second alert for the same native question, a delivered or finished report, a stop or a hold.
+  const g = fixture(t);
+  g.subscribe();
+  g.questions([{}]);
+  reportWorker(g.store, askRef, { kind: "needs-input", question: "Same thing, natively?" });
+  g.advance();
+  await g.push.poll();
+  assert.deepEqual(
+    g.sent.map((entry) => entry.body.body),
+    ["Project work needs your input. Open Tot to respond."],
+    "the native question alerts once; its callback adds no second alert",
+  );
+  const quiet = async (setup: (h: ReturnType<typeof fixture>) => void) => {
+    const h = fixture(t);
+    h.subscribe();
+    reportWorker(h.store, askRef, { kind: "needs-input", question: "Quiet?" });
+    setup(h);
+    h.advance();
+    await h.push.poll();
+    assert.equal(h.sent.length, 0);
+  };
+  await quiet((h) => {
+    const [report] = h.store.db
+      .prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-report:*'")
+      .all();
+    h.store.set(String(report.key), { ...JSON.parse(String(report.value)), phase: "delivered" });
+  });
+  await quiet((h) =>
+    h.store.set("workers:owner", [{ ...h.store.get("workers:owner", [])[0], status: "completed" }]),
+  );
+  await quiet((h) => h.store.set("stop:owner", { requestedAt: "2026-10-20", completed: false }));
+  await quiet((h) =>
+    h.store.set("ordered-work", {
+      version: 1,
+      items: [{ id: "hold", workId: "owner", gate: "deferred", title: "Held" }],
+    } as never),
+  );
+
+  // A device already showing Tot is told nothing.
+  const focused = fixture(t);
+  focused.subscribe("device", "browser:a");
+  focused.push.focus("browser:a", { focused: true });
+  reportWorker(focused.store, askRef, { kind: "needs-input", question: "Seen already?" });
+  focused.advance();
+  await focused.push.poll();
+  assert.equal(focused.sent.length, 0);
 });

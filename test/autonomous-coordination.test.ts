@@ -175,20 +175,51 @@ test("wake ownership cannot drift to a later run after restart", (t) => {
   );
 });
 
-test("bounded retry backoff survives reopen and exposes a concrete terminal blocker", (t) => {
+test("transient failures back off to a ceiling and never become a blocker, across reopen", (t) => {
   const f = fixture(t);
   f.store.set("worker-wake:retry", { phase: "pending", workId: "task" });
-  retryWake(f.store, "worker-wake:retry", new Error("Connection unavailable"), instant);
-  assert.equal(
-    f.store.get<{ nextAttemptAt: string }>("worker-wake:retry")?.nextAttemptAt,
-    "2026-10-20T15:00:05.000Z",
-  );
-  for (let attempt = 1; attempt < 5; attempt++)
-    retryWake(f.store, "worker-wake:retry", new Error("Connection unavailable"), instant);
+  const delays: number[] = [];
+  let now = instant;
+  for (let elapsed = 0; elapsed < 600000;) {
+    retryWake(f.store, "worker-wake:retry", new Error("Connection unavailable"), now);
+    const saved = f.store.get<{ phase: string; nextAttemptAt: string }>("worker-wake:retry")!;
+    assert.equal(saved.phase, "pending");
+    const delay = Date.parse(saved.nextAttemptAt) - now;
+    delays.push(delay);
+    elapsed += delay;
+    now += delay;
+  }
+  assert.deepEqual(delays, [5000, 10000, 20000, 40000, 80000, 160000, 300000]);
   const reopened = new Store(f.directory);
   t.after(() => reopened.close());
   assert.deepEqual(reopened.get("worker-wake:retry"), f.store.get("worker-wake:retry"));
-  assert.equal(reopened.get<{ phase: string }>("worker-wake:retry")?.phase, "retry-blocked");
+  assert.equal(reopened.get<{ failure: string }>("worker-wake:retry")?.failure, "transient");
+});
+
+test("a wake that belongs to history is kept apart from one that needs the user", (t) => {
+  const f = fixture(t);
+  for (const [message, phase, failure] of [
+    [
+      "This retained notification remains historical until genuine new work adopts the assignment through Tot Chat.",
+      "historical",
+      "historical",
+    ],
+    ["The worker notification no longer matches its accepted source.", "historical", "historical"],
+    ["T3 authorization expired. Reconnect in settings.", "retry-blocked", "needs-user"],
+    ["Something unrecognised", "pending", "transient"],
+  ]) {
+    f.store.set("worker-wake:kind", { phase: "pending", workId: "task" });
+    retryWake(f.store, "worker-wake:kind", new Error(message), instant, "grant-1");
+    assert.deepEqual(
+      [
+        f.store.get<{ phase: string }>("worker-wake:kind")?.phase,
+        f.store.get<{ failure: string }>("worker-wake:kind")?.failure,
+      ],
+      [phase, failure],
+      message,
+    );
+  }
+  assert.equal(f.store.get<{ blockedBy: null }>("worker-wake:kind")?.blockedBy, undefined);
 });
 
 test("focused tracks allow isolated writers and reject duplicate scopes, checkout conflicts and split integration owners", (t) => {
@@ -553,3 +584,208 @@ for (const [name, other, rejects] of [
     if (rejects) await assert.rejects(check, /writing in this checkout/);
     else await check;
   });
+
+function totSession(store: Store, id = "chat") {
+  store.set("chat-current-session", id);
+  store.set(`chat-session:${id}`, {
+    id,
+    backend: "tot-t3",
+    epoch: "epoch-1",
+    environmentId: "tot-env",
+    threadId: "tot-thread",
+    projectId: "tot",
+    state: "idle",
+    activeRunId: null,
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+  } as never);
+}
+const taskWake = {
+  workId: "task",
+  kind: "timer" as const,
+  identity: "check-back",
+  reason: "Look at the deploy again and continue the accepted fix.",
+  at: "2026-10-20T15:00:00Z",
+  timeZone: "UTC",
+};
+
+test("a task-owned wake needs a verified Tot session, no worker, and survives restart firing once", (t) => {
+  const f = fixture(t);
+  f.store.set("workers:task", []);
+  assert.throws(() => f.service.schedule(taskWake), /verified current Tot Chat session/);
+  totSession(f.store);
+  const wake = f.service.schedule(taskWake);
+  assert.deepEqual(
+    [wake.owner, wake.sessionId, wake.environmentId, wake.threadId],
+    ["task", "chat", "tot-env", "tot-thread"],
+  );
+  assert.deepEqual(f.service.schedule(taskWake), wake);
+  assert.throws(
+    () => f.service.schedule({ ...taskWake, reason: "Different" }),
+    /different content/,
+  );
+  for (let restart = 0; restart < 2; restart++) {
+    const reopened = new Store(f.directory);
+    t.after(() => reopened.close());
+    new AutonomousCoordination(
+      reopened,
+      () => "regular",
+      () => instant,
+    ).pump();
+  }
+  const rows = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-wake:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.equal(rows.length, 1);
+  assert.deepEqual(
+    [rows[0].event.taskOwned, rows[0].event.sessionId, rows[0].event.threadId],
+    [true, "chat", "tot-thread"],
+  );
+});
+
+test("a task-owned wake waits for its time and its session, and holds and stops keep it from firing", (t) => {
+  const f = fixture(t);
+  totSession(f.store);
+  const early = new AutonomousCoordination(
+    f.store,
+    () => "regular",
+    () => instant - 1000,
+  );
+  const wake = early.schedule(taskWake);
+  early.pump();
+  assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "waiting");
+  f.store.set("chat-current-session", null);
+  f.service.pump();
+  assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "waiting", "no session: stays saved");
+  totSession(f.store);
+  f.store.set("stop:task", { requestedAt: "2026-10-20", completed: true });
+  f.service.pump();
+  assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "held");
+  f.store.set("stop:task", null);
+  f.service.pump();
+  assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "queued");
+});
+
+test("a pull request linked to Tot's own thread wakes its task without a worker, once per change, and never authorizes a merge", (t) => {
+  const f = fixture(t);
+  f.store.set("workers:task", []);
+  totSession(f.store);
+  const card = {
+    id: "github.com/hapwi/tot#9",
+    title: "Fix it",
+    state: "open",
+    checks: { total: 2, passed: 1, failed: 0, pending: 1 },
+    workId: "task",
+    linkedThreadId: "tot-thread",
+    linkedEnvironmentId: "tot-env",
+  };
+  f.store.set("task-pr-links", [
+    { prId: card.id, taskId: "task", url: "https://github.com/hapwi/tot/pull/9", linkedAt: "now" },
+  ]);
+  f.store.set("pull-request-cards", [card] as never);
+  f.service.pump();
+  f.service.pump();
+  const wakes = () =>
+    f.store.db
+      .prepare("SELECT value FROM settings WHERE key GLOB 'task-wake:*'")
+      .all()
+      .map((row) => JSON.parse(String(row.value)) as DurableWake);
+  assert.equal(wakes().length, 1);
+  assert.deepEqual([wakes()[0].kind, wakes()[0].owner], ["pr-checks", "task"]);
+  const inbox = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-wake:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.equal(inbox.length, 1);
+  assert.match(inbox[0].event.update.guidance, /never authority to merge/);
+  f.store.set("pull-request-cards", [{ ...card, review: "CHANGES_REQUESTED" }] as never);
+  f.service.pump();
+  assert.equal(wakes().length, 2, "a review decision is news");
+  f.store.set("pull-request-cards", [{ ...card, review: "CHANGES_REQUESTED" }] as never);
+  f.service.pump();
+  assert.equal(wakes().length, 2, "the same state wakes nothing");
+  f.store.set("pull-request-cards", [
+    { ...card, review: "CHANGES_REQUESTED", linkedThreadId: "another-thread" },
+  ] as never);
+  f.store.set("pull-request-cards", [
+    { ...card, id: "github.com/hapwi/tot#10", linkedThreadId: "another-thread" },
+  ] as never);
+  f.service.pump();
+  assert.equal(wakes().length, 2, "a thread that is not Tot's own is not task-owned");
+});
+
+test("two tasks sharing Tot's one thread are woken only for the pull requests explicitly linked to them", (t) => {
+  const f = fixture(t);
+  f.store.set("workers:task", []);
+  f.store.set("workers:other", []);
+  totSession(f.store);
+  const card = (number: number, workId: string, extra: Record<string, unknown> = {}) => ({
+    id: `github.com/hapwi/tot#${number}`,
+    title: `PR ${number}`,
+    state: "open",
+    checks: { total: 2, passed: 1, failed: 0, pending: 1 },
+    workId,
+    linkedThreadId: "tot-thread",
+    linkedEnvironmentId: "tot-env",
+    ...extra,
+  });
+  const link = (number: number, taskId: string) => ({
+    prId: `github.com/hapwi/tot#${number}`,
+    taskId,
+    url: `https://github.com/hapwi/tot/pull/${number}`,
+    linkedAt: "now",
+  });
+  f.store.set("task-pr-links", [
+    link(1, "task"),
+    link(2, "other"),
+    link(3, "task"),
+    link(3, "other"),
+  ]);
+  const settle = (checks: unknown) => {
+    f.store.set("pull-request-cards", [
+      card(1, "task", { checks }),
+      card(2, "other"),
+      card(3, "task", {
+        associations: [
+          { workId: "task", threadId: "tot-thread", environmentId: "tot-env" },
+          { workId: "other", threadId: "tot-thread", environmentId: "tot-env" },
+        ],
+      }),
+      // Linked on the shared thread but never given to a task: nobody wakes for it.
+      card(4, "task"),
+    ] as never);
+    f.service.pump();
+  };
+  const woken = () =>
+    f.store.db
+      .prepare("SELECT value FROM settings WHERE key GLOB 'task-wake:*'")
+      .all()
+      .map((row) => JSON.parse(String(row.value)) as DurableWake)
+      .map((wake) => `${wake.workId}:${wake.reason.slice(0, 20)}`)
+      .sort();
+  settle({ total: 2, passed: 1, failed: 0, pending: 1 });
+  assert.deepEqual(woken(), [
+    "other:Pull request PR 2 ch",
+    "other:Pull request PR 3 ch",
+    "task:Pull request PR 1 ch",
+    "task:Pull request PR 3 ch",
+  ]);
+  settle({ total: 2, passed: 1, failed: 1, pending: 0 });
+  assert.deepEqual(
+    woken(),
+    [
+      "other:Pull request PR 2 ch",
+      "other:Pull request PR 3 ch",
+      "task:Pull request PR 1 ch",
+      "task:Pull request PR 1 ch",
+      "task:Pull request PR 3 ch",
+    ],
+    "only the changed pull request wakes anyone, and only its own task",
+  );
+  assert.equal(
+    woken().some((entry) => entry.includes("PR 4")),
+    false,
+    "an unassigned pull request wakes no task",
+  );
+});

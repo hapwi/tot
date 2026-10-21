@@ -7,6 +7,7 @@ import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import { updateTaskActivity } from "../src/task-activity.ts";
 import { workSummary } from "../src/work-summary.ts";
+import { retainTaskIdentity } from "../src/task-identity.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-activity-"));
@@ -154,4 +155,148 @@ test("guarded rename preserves task history and stale revisions cannot overwrite
     }),
     /evidence/,
   );
+});
+
+test("one live worker advancing two tasks shows both Working while unrelated tasks stay idle and ownership stays unique", async (t) => {
+  const f = fixture(t);
+  const at = new Date().toISOString();
+  f.store.set("connection", { environmentId: "regular", endpoint: "http://127.0.0.1:3773" });
+  f.store.set("discovery", {
+    projects: [
+      { id: "tot", title: "Tot" },
+      { id: "app", title: "App" },
+    ],
+  });
+  for (const id of ["taskA"])
+    f.store.put("work", {
+      id,
+      project_id: "tot",
+      coordinator_id: "chat",
+      request: `Do ${id}`,
+      prompt: "",
+      status: "waiting_for_workers",
+      thread_id: "chat",
+      run_id: `run-${id}`,
+      activity: "[]",
+      created_at: at,
+      updated_at: at,
+    });
+  f.store.set("workers:taskA", [
+    {
+      environmentId: "regular",
+      threadId: "shared-thread",
+      runId: "r1",
+      projectId: "tot",
+      status: "running",
+    },
+  ]);
+  retainTaskIdentity(f.store, "taskA");
+  const row = (id: string) => f.rows().find((item) => item.id === id)!;
+  assert.deepEqual([row("taskA").state, row("ordered:reconcile").state], ["working", "queued"]);
+  const input = {
+    ...f.input,
+    taskId: "ordered:reconcile",
+    requestId: "second-task",
+    workerThreadId: "shared-thread",
+  };
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, { ...input, workerThreadId: "not-a-worker" }),
+    /live accepted worker thread/,
+  );
+  await updateTaskActivity(f.store, f.t3, f.binding, input);
+  assert.deepEqual(
+    [
+      row("taskA").state,
+      row("taskA").isWorking,
+      row("ordered:reconcile").state,
+      row("ordered:reconcile").isWorking,
+    ],
+    ["working", true, "working", true],
+    "both tasks are advanced by the one worker",
+  );
+  assert.equal(row("ordered:release").state, "queued", "an unrelated queued task stays idle");
+  assert.equal(row("ordered:held").state, "held", "a held task stays held");
+  assert.equal(f.store.all("work").length, 2, "no work row was created for the second task");
+  assert.deepEqual(
+    f.store.get("workers:taskA", []).map((worker) => worker.threadId),
+    ["shared-thread"],
+  );
+  // The coordinator going idle does not end it; only the worker stopping does.
+  f.store.set("chat-session:session", { ...f.store.get("chat-session:session")!, state: "idle" });
+  assert.equal(row("ordered:reconcile").state, "working");
+  f.store.set("workers:taskA", [{ ...f.store.get("workers:taskA", [])[0], status: "completed" }]);
+  assert.equal(row("ordered:reconcile").isWorking, false);
+  f.store.set("workers:taskA", [{ ...f.store.get("workers:taskA", [])[0], status: "running" }]);
+  f.store.set("stop:taskA", { requestedAt: at, completed: true });
+  assert.equal(
+    row("ordered:reconcile").state === "working",
+    false,
+    "a stopped worker never shows activity",
+  );
+});
+
+test("a worker shows a task Working only in that task's own authorized project and only as a verified continuation", async (t) => {
+  const f = fixture(t);
+  const at = new Date().toISOString();
+  f.store.set("connection", { environmentId: "regular", endpoint: "http://127.0.0.1:3773" });
+  f.store.set("discovery", { projects: [{ id: "tot", title: "Tot" }] });
+  f.store.put("work", {
+    id: "taskA",
+    project_id: "tot",
+    coordinator_id: "chat",
+    request: "Do taskA",
+    prompt: "",
+    status: "waiting_for_workers",
+    thread_id: "chat",
+    run_id: "run-taskA",
+    activity: "[]",
+    created_at: at,
+    updated_at: at,
+  });
+  const worker = {
+    environmentId: "regular",
+    threadId: "shared-thread",
+    runId: "r2",
+    projectId: "tot",
+    status: "running",
+  };
+  f.store.set("workers:taskA", [worker]);
+  retainTaskIdentity(f.store, "taskA");
+  const ask = (workerThreadId: string, requestId: string) =>
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...f.input,
+      taskId: "ordered:reconcile",
+      requestId,
+      workerThreadId,
+    });
+  f.store.set("ordered-work", {
+    version: 1,
+    items: f.store
+      .get("ordered-work")!
+      .items.map((item) => (item.id === "reconcile" ? { ...item, projectIds: ["app"] } : item)),
+  });
+  await assert.rejects(
+    ask("shared-thread", "wrong-project"),
+    /accepted continuation in this task's project/,
+  );
+  f.store.set("ordered-work", {
+    version: 1,
+    items: f.store
+      .get("ordered-work")!
+      .items.map((item) => (item.id === "reconcile" ? { ...item, projectIds: ["tot"] } : item)),
+  });
+  f.store.set("workers:taskA", [{ ...worker, previousRunId: "r1" }]);
+  await assert.rejects(ask("shared-thread", "unverified"), /accepted continuation/);
+  f.store.set("workers:taskA", [
+    {
+      ...worker,
+      previousRunId: "r1",
+      continuations: [{ from: "r1", to: "r2", itemId: "item", messageId: "m" }],
+    },
+  ]);
+  await ask("shared-thread", "verified");
+  assert.equal(f.rows().find((row) => row.id === "ordered:reconcile")?.state, "working");
+  // The receipt is bound to its project: the same thread under another project is not it.
+  f.store.set("workers:taskA", [{ ...f.store.get("workers:taskA", [])[0], projectId: "app" }]);
+  assert.equal(f.rows().find((row) => row.id === "ordered:reconcile")?.state, "queued");
 });

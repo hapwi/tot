@@ -18,6 +18,9 @@ import type { WorkerStream } from "./worker-stream.ts";
 import { canonicalTaskId, taskWakes } from "../autonomous-coordination.ts";
 import { taskRows } from "../task-lifecycle.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
+import { taskPullRequest, type OwnPullRequests } from "../task-pull-requests.ts";
+import { syncPullRequests } from "../pull-requests.ts";
+import { attachProof, type ProofPost } from "../proof-attachments.ts";
 
 import { prepareDeveloperBrief } from "../chat/developer-brief.ts";
 import { recordRelease } from "../releases.ts";
@@ -99,6 +102,10 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   abstract session(id?: string | null): S | null;
   abstract saveSession(session: S): void;
   abstract source(binding: CoordinatorBinding): SourceAuthority;
+  /** Tot Chat's own thread, where every task shares one set of pull request links. */
+  ownPullRequests?(): OwnPullRequests | null;
+  /** Posts a native message with attachments into Tot Chat's own thread. */
+  proofPost?(): ProofPost | null;
   abstract owns(work: WorkRow | null | undefined): boolean;
   abstract send(session: S, work: WorkRow, events: unknown[] | null): Promise<void>;
   initializeStorage() {
@@ -246,6 +253,28 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (name === "tot_task_activity")
       return updateTaskActivity(this.store, this.worker, binding, args);
+    if (name === "tot_attach_proof") {
+      const post = this.proofPost?.();
+      if (!post) throw new Error("Native proof attachments are unavailable here.");
+      // A worker notification may attach proof only for its own assignment.
+      if (
+        this.store.get(`work-kind:${work.id}`)?.endsWith("control") &&
+        canonicalTaskId(this.store, args.taskId) !== canonicalTaskId(this.store, binding.workId)
+      )
+        throw new Error("A worker notification can attach proof only for its own assignment.");
+      return attachProof(this.store, this.worker, args, post, join(this.workspace, "proof"));
+    }
+    if (name === "tot_task_pr") {
+      const own = this.ownPullRequests?.();
+      if (!own) throw new Error("Tot Chat's own pull request links are unavailable.");
+      return taskPullRequest(this.store, args, own, async (workId) => {
+        const task = this.work(workId);
+        if (task)
+          await syncPullRequests(this.store, this.worker, task, {
+            readTotThread: () => own.list(),
+          });
+      });
+    }
     if (name === "tot_wake") {
       if (!this.autonomy) throw new Error("Durable wakes are unavailable.");
       if (!args.at)
@@ -253,7 +282,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           this.store,
           taskRows(this.store, args.workId).map((row: WorkRow) => row.id),
         );
-      this.source({ ...binding, workId: args.workId }).assertCurrent();
+      // A task-owned timer needs the live verified turn, not an ownership transfer of the task: a
+      // later genuine user turn may set one for Tot's unfinished task. A worker notification may only
+      // set one for its own assignment, and stops and finished scope still refuse it.
+      const sourceId = binding.sourceWorkId ?? binding.workId;
+      const control = this.store.get(`work-kind:${sourceId}`)?.endsWith("control");
+      if (args.threadId === undefined && args.runId === undefined && !control)
+        this.source({ ...binding, workId: sourceId, sourceWorkId: sourceId }).assertCurrent();
+      else this.source({ ...binding, workId: args.workId }).assertCurrent();
       return this.autonomy.schedule(args);
     }
     if (name === "tot_followthrough") {

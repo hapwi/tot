@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Receive worker reports and handoffs through a private Tot interface, with durable receipts, native completion confirmation and recovery after interruptions.
+- Follow task-owned timers, explicitly linked pull requests and provider budget resets while preserving manual holds and stops. Show genuine activity when Tot works directly or one worker advances several tasks.
+- Show worker proof as native attachments and deliver actionable notifications with device focus, preferences and duplicate suppression.
+- Answer questions directly, recommend useful next steps and continue already-authorized work without repeated confirmation. Align the collapsed composer's footer controls with T3's spacing.
+
 - Recognize T3's verified native usage-limit auto-resume as the same unfinished assignment, keeping its original acceptance and stop guards so Tot can observe and continue the resumed worker.
 
 - Sync Stash across desktop, browser and phone through shared instance storage, preserving existing saved drafts and keeping offline or rejected entries on their original device.

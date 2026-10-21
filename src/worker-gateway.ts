@@ -1,0 +1,198 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+import { attachProof, type ProofPost } from "./proof-attachments.ts";
+import { reportWorker } from "./worker-reporting.ts";
+import { workerForCapability } from "./worker-capability.ts";
+import { isRecord, errorMessage } from "./shared/json.ts";
+import type { Store } from "./store.ts";
+import type { T3 } from "./t3.ts";
+
+const capability = {
+  type: "string",
+  description: "The capability from your Tot brief. It is bound to this one assignment.",
+};
+const TOOLS = [
+  {
+    name: "tot_report",
+    description:
+      'Send Tot a short typed report for this assignment. kind "progress": useful progress (summary). kind "needs-input": a question only the user can answer (question, optional summary for context); keep working on what you can. kind "handoff-ready", the default, before your final message: summary, changed files, checks, unfinished work and proof ids. You get a durable receipt, and repeating the same report returns the same receipt. A report is only your description: it answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task and authorizes no commit, push, pull request, shipping or other action. Tot confirms completion from T3\'s own run status.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        capability,
+        threadId: { type: "string", description: "Your own T3 thread id." },
+        kind: { enum: ["progress", "needs-input", "handoff-ready"] },
+        summary: { type: "string" },
+        question: { type: "string" },
+        changedFiles: { type: "array", items: { type: "string" }, maxItems: 50 },
+        checks: {
+          type: "array",
+          maxItems: 20,
+          items: {
+            type: "object",
+            properties: {
+              command: { type: "string" },
+              result: { enum: ["passed", "failed", "not-run"] },
+              note: { type: "string" },
+            },
+            required: ["command", "result"],
+            additionalProperties: false,
+          },
+        },
+        unfinished: { type: "array", items: { type: "string" }, maxItems: 20 },
+        proof: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 8,
+          description: "Ids returned by tot_proof.",
+        },
+      },
+      required: ["capability", "threadId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "tot_proof",
+    description:
+      "Show proof from your own checkout in the user's Tot chat as normal attachments: screenshots (PNG, JPEG, WebP, GIF), video (MP4, WebM, MOV), PDFs, text or log files. Give 1 to 4 absolute files inside your checkout. Add prUrl only for a pull request linked to your task. This only shows evidence; it never grants authority to merge, ship or act externally.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        capability,
+        threadId: { type: "string", description: "Your own T3 thread id." },
+        paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4 },
+        caption: { type: "string" },
+        prUrl: { type: "string" },
+      },
+      required: ["capability", "threadId", "paths"],
+      additionalProperties: false,
+    },
+  },
+];
+
+/**
+ * A small MCP endpoint for regular T3 worker threads to call Tot. T3 issues per-thread credentials
+ * only for its own MCP server, so a third-party server cannot learn which thread is calling. Tot
+ * therefore trusts no caller identity: every call carries the assignment capability from that
+ * worker's brief, and Tot checks the named thread against its own record of accepted, live,
+ * unstopped workers for exactly that assignment. There is no shared key. It starts nothing and
+ * carries no authority.
+ */
+export class WorkerGateway {
+  store: Store;
+  t3: T3;
+  directory: string;
+  post: () => ProofPost | null;
+  constructor(store: Store, t3: T3, directory: string, post: () => ProofPost | null) {
+    this.store = store;
+    this.t3 = t3;
+    this.directory = directory;
+    this.post = post;
+  }
+  local(req: Pick<IncomingMessage, "headers" | "method">) {
+    return (
+      req.method === "POST" &&
+      !req.headers.origin &&
+      /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(req.headers.host ?? "")
+    );
+  }
+  /** Runs one tool as exactly the assignment's accepted worker, or refuses. */
+  async call(name: string, args: unknown) {
+    if (!isRecord(args)) throw new Error("Tool arguments must be an object.");
+    const { worker, workId, rowId } = workerForCapability(
+      this.store,
+      this.t3.connection()?.environmentId,
+      args.capability,
+      args.threadId,
+    );
+    if (name === "tot_report")
+      return reportWorker(
+        this.store,
+        {
+          workId,
+          rowId,
+          environmentId: worker.environmentId!,
+          threadId: worker.threadId,
+          runId: worker.runId ?? "",
+        },
+        args,
+      );
+    if (name === "tot_proof") {
+      const post = this.post();
+      if (!post) throw new Error("Tot Chat is not available to show proof right now.");
+      return attachProof(
+        this.store,
+        this.t3,
+        {
+          taskId: workId,
+          paths: Array.isArray(args.paths) ? (args.paths as string[]) : [],
+          result: { threadId: worker.threadId, runId: worker.runId ?? "" },
+          ...(typeof args.caption === "string" ? { caption: args.caption } : {}),
+          ...(typeof args.prUrl === "string" ? { prUrl: args.prUrl } : {}),
+        },
+        post,
+        join(this.directory, "proof"),
+      );
+    }
+    throw new Error("Tot offers only tot_report and tot_proof here.");
+  }
+  /** The same reporting operation over local HTTP, for a worker whose T3 has no Tot MCP server. */
+  async report(req: IncomingMessage, res: ServerResponse<IncomingMessage>, body: unknown) {
+    const send = (status: number, value: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(value));
+    };
+    if (!this.local(req))
+      return send(403, { error: "Tot's worker reports are local to this machine." });
+    try {
+      send(200, await this.call("tot_report", body));
+    } catch (error) {
+      send(422, { error: errorMessage(error) });
+    }
+  }
+  async handle(
+    req: IncomingMessage,
+    res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+    body: { id?: string | number | null; method?: string; params?: Record<string, unknown> },
+  ) {
+    const reply = (status: number, value?: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(value ? JSON.stringify(value) : "");
+    };
+    if (!this.local(req))
+      return reply(403, { error: "Tot's worker tools are local to this machine." });
+    if (body.id == null) return reply(202);
+    const respond = (result: unknown) => reply(200, { jsonrpc: "2.0", id: body.id, result });
+    try {
+      if (body.method === "initialize" || body.method === "tools/list")
+        // Seeing a worker host here shows the registration works, so briefs may offer the tools.
+        this.store.set("worker-gateway-seen", { at: new Date().toISOString() });
+      if (body.method === "initialize")
+        return respond({
+          protocolVersion: String(body.params?.protocolVersion ?? "2025-03-26"),
+          capabilities: { tools: {} },
+          serverInfo: { name: "tot-worker", version: "2" },
+        });
+      if (body.method === "ping") return respond({});
+      if (body.method === "tools/list") return respond({ tools: TOOLS });
+      if (body.method === "tools/call") {
+        try {
+          const result = await this.call(String(body.params?.name), body.params?.arguments);
+          return respond({
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result,
+          });
+        } catch (error) {
+          return respond({ isError: true, content: [{ type: "text", text: errorMessage(error) }] });
+        }
+      }
+      return reply(200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        error: { code: -32601, message: "Unsupported method." },
+      });
+    } catch (error) {
+      return reply(400, { error: errorMessage(error) });
+    }
+  }
+}

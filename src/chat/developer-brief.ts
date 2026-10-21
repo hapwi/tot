@@ -3,6 +3,12 @@ import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
 import { requestWorkflow, workerHandoffInstructions } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
+import {
+  mintWorkerCapability,
+  workerReportingInstructions,
+  workerReportUrl,
+} from "../worker-capability.ts";
+import { localWorkerConnection } from "../provider/host-source.ts";
 import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
 import { focusedScope } from "../autonomous-coordination.ts";
@@ -123,7 +129,35 @@ export function prepareDeveloperBrief(
         feedback.filter((work) => selectedIds.has(work.id)),
       )
     : null;
-  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}\n\n${workerHandoffInstructions}`;
+  // Offered where it can be used: over MCP once a worker host has reached Tot's tool server, and
+  // over local HTTP when the worker runs on this machine. Its capability is for this brief alone.
+  const environmentId = store.get("connection")?.environmentId;
+  const mcp = Boolean(store.get("worker-gateway-seen"));
+  const reportUrl = localWorkerConnection(store.get("connection")) ? workerReportUrl(store) : null;
+  const reportScope = createHash("sha256")
+    .update(
+      JSON.stringify([
+        source.run_id,
+        input.intendedBehavior,
+        input.context,
+        input.acceptanceCriteria,
+        peerHandoff ?? null,
+      ]),
+    )
+    .digest("hex");
+  const reporting =
+    projectId && environmentId && (mcp || reportUrl)
+      ? `\n\n${workerReportingInstructions(
+          mintWorkerCapability(store, {
+            workId: assignmentWorkId,
+            projectId,
+            environmentId,
+            scope: reportScope,
+          }),
+          { mcp, url: reportUrl },
+        )}`
+      : "";
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}\n\n${workerHandoffInstructions}${reporting}`;
   const content = peerHandoff
     ? `${taskContent}\n\nContinuation inspection ${createHash("sha256").update(JSON.stringify(peerHandoff)).digest("hex").slice(0, 16)}: retain accepted task ${peerHandoff.workId}, original run ${peerHandoff.anchorRunId}; peer messages inspected through ${peerHandoff.latestRunId}. No independent scope is accepted.`
     : taskContent;

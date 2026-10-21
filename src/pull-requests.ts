@@ -7,6 +7,7 @@ export type PrReference = Pick<PullRequest, "url" | "host" | "repository" | "num
   Record<string, unknown>;
 import type { T3 } from "./t3.ts";
 import { sourceClient, assertWorker, isTotSource } from "./connections.ts";
+import { explicitTasks, isExplicitLink, type UnassignedPullRequest } from "./task-pull-requests.ts";
 // Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
 // list_thread_pull_requests snapshots. Tot persists references, never T3 state.
 // Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
@@ -100,10 +101,15 @@ export async function syncPullRequests(
   work: WorkRow,
   {
     readGithub,
+    readTotThread,
   }: {
     readGithub?: (
       pr: T3ToolOutput<"list_thread_pull_requests">["pullRequests"][number],
     ) => Promise<unknown>;
+    /** Tot Chat's own thread, read through its backend. Only the supported link list, never a watch. */
+    readTotThread?: (
+      threadId: string,
+    ) => Promise<T3ToolOutput<"list_thread_pull_requests">["pullRequests"]>;
   } = {},
 ) {
   const now = Date.now(),
@@ -111,24 +117,60 @@ export async function syncPullRequests(
   if (now - store.get(key, 0) < 30000) return;
   store.set(key, now);
   const cards = store.get("pull-request-cards", []);
-  const threads = [
-    ...(isTotSource(store.get(`work-source:${work.id}`))
-      ? []
-      : [{ threadId: work.thread_id, client: sourceClient(store, t3, work) }]),
-    ...store.get(`workers:${work.id}`, []).map((worker) => {
+  const source = store.get(`work-source:${work.id}`);
+  const threads: {
+    threadId: string;
+    environmentId: string | undefined;
+    /** Every task shares this thread, so a link on it names no task by itself. */
+    shared?: boolean;
+    list: () => Promise<{
+      pullRequests?: T3ToolOutput<"list_thread_pull_requests">["pullRequests"];
+    }>;
+  }[] = [
+    ...(isTotSource(source)
+      ? source.threadId && source.environmentId && readTotThread
+        ? [
+            {
+              threadId: source.threadId,
+              environmentId: source.environmentId,
+              shared: true,
+              list: async () => ({ pullRequests: await readTotThread(source.threadId!) }),
+            },
+          ]
+        : []
+      : typeof work.thread_id === "string"
+        ? (() => {
+            const client = sourceClient(store, t3, work);
+            return [
+              {
+                threadId: work.thread_id,
+                environmentId: client.connection()?.environmentId,
+                list: () => client.call("list_thread_pull_requests", { threadId: work.thread_id! }),
+              },
+            ];
+          })()
+        : []),
+    ...store.get(`workers:${work.id}`, []).flatMap((worker) => {
       assertWorker(store, t3, work.id, worker);
-      return { threadId: worker.threadId, client: t3 };
+      return typeof worker.threadId === "string"
+        ? [
+            {
+              threadId: worker.threadId,
+              environmentId: t3.connection()?.environmentId,
+              list: () => t3.call("list_thread_pull_requests", { threadId: worker.threadId }),
+            },
+          ]
+        : [];
     }),
-  ].filter(
-    (reference): reference is { threadId: string; client: T3 } =>
-      typeof reference.threadId === "string",
-  );
+  ];
   // Cards are one shared array, and GitHub reads stay serial so a later card sees the earlier write.
-  for (const { threadId, client } of threads) {
+  const unassigned = new Map<string, UnassignedPullRequest>();
+  let sharedRead = false;
+  for (const { threadId, environmentId, shared, list } of threads) {
     let linked;
     try {
       // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request cards share one array across threads
-      linked = await client.call("list_thread_pull_requests", { threadId });
+      linked = await list();
     } catch {
       continue;
     } // Unsupported grants leave existing references intact.
@@ -138,6 +180,21 @@ export async function syncPullRequests(
         id = pullRequestIdentity(pr);
       } catch {
         continue;
+      }
+      if (shared) {
+        sharedRead = true;
+        if (!explicitTasks(store, id).length)
+          unassigned.set(id, {
+            id,
+            url: pr.url,
+            repository: pr.repository,
+            number: pr.number,
+            title: pr.title ?? null,
+            state: pr.state ?? null,
+            observedAt: new Date(now).toISOString(),
+          });
+        // Only an explicit link ties this pull request to this task.
+        if (!isExplicitLink(store, id, work.id)) continue;
       }
       const previous = cards.find((card: { id: string }) => card.id === id);
       if (previous?.host === "origin.cursor.com" && pr.host === "cursor.com") continue;
@@ -163,7 +220,7 @@ export async function syncPullRequests(
             {
               workId: work.id,
               threadId,
-              environmentId: client.connection()?.environmentId,
+              environmentId,
               projectId:
                 store.get(`workers:${work.id}`, []).find((worker) => worker.threadId === threadId)
                   ?.projectId ?? work.project_id,
@@ -177,7 +234,7 @@ export async function syncPullRequests(
         id,
         workId: previous?.workId ?? work.id,
         linkedThreadId: threadId,
-        linkedEnvironmentId: client.connection()?.environmentId,
+        linkedEnvironmentId: environmentId,
         associations,
         checkedAt: new Date(now).toISOString(),
         source: "t3_snapshot",
@@ -222,4 +279,5 @@ export async function syncPullRequests(
     }
   }
   store.set("pull-request-cards", cards);
+  if (sharedRead) store.set("unassigned-pull-requests", [...unassigned.values()]);
 }

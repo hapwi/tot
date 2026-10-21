@@ -16,6 +16,12 @@ import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { PendingInputs } from "../src/pending-input.ts";
 import { prepareTaskReport } from "../src/task-reports.ts";
+import { totFactProof } from "../src/worker-facts.ts";
+import { taskControlActivity } from "../src/task-activity.ts";
+import { acceptedRun } from "../src/accepted-runs.ts";
+import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
+import { reportWorker } from "../src/worker-reporting.ts";
+import { continuationGate } from "../src/autonomous-coordination.ts";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 function fixture(t: test.TestContext) {
@@ -76,7 +82,11 @@ function fixture(t: test.TestContext) {
   let status = "running",
     runId = "run1",
     requestIds: string[] = [],
-    lost = false;
+    lost = false,
+    itemCount = 10,
+    outage: string | null = null,
+    factOutage: string | null = null,
+    messages: Record<string, unknown>[] = [];
   const calls: { name: string; input: Record<string, unknown> }[] = [],
     deliveries: { control: WorkRow; events: (WorkerEvent & { update: WorkerUpdate })[] }[] = [];
   const questions = [
@@ -93,6 +103,17 @@ function fixture(t: test.TestContext) {
   const worker = new T3(store);
   t.mock.method(worker, "call", async (name: string, input: Record<string, unknown>) => {
     calls.push({ name, input });
+    if (outage) throw new Error(outage);
+    if (name === "t3_thread_read" && input.view === "messages")
+      return {
+        thread: { threadId: "worker", projectId: "project", latestRunId: runId, itemCount },
+        items: messages
+          .filter(
+            (item) =>
+              typeof item.position !== "number" || item.position > Number(input.afterPosition),
+          )
+          .slice(0, Number(input.limit ?? messages.length)),
+      };
     if (name === "t3_thread_read")
       return {
         thread: {
@@ -101,7 +122,7 @@ function fixture(t: test.TestContext) {
           title: "README",
           latestRunId: runId,
           pendingRequestCount: requestIds.length,
-          itemCount: 10,
+          itemCount,
         },
         recentRuns: [{ runId, status }],
         items: [],
@@ -120,6 +141,12 @@ function fixture(t: test.TestContext) {
   t.mock.method(chat, "active", () => true);
   t.mock.method(chat, "pending", () => []);
   t.mock.method(chat, "canRetryReport", async () => true);
+  const facts: { messageId: string; text: string; attempt: number }[] = [];
+  t.mock.method(chat, "recordFact", async (fact: (typeof facts)[number]) => {
+    if (factOutage) throw new Error(factOutage);
+    if (!facts.some((saved) => saved.messageId === fact.messageId)) facts.push(fact);
+    return { messageId: fact.messageId };
+  });
   t.mock.method(
     chat,
     "dispatch",
@@ -137,6 +164,7 @@ function fixture(t: test.TestContext) {
   const pending = new PendingInputs(store, worker),
     stream = new WorkerStream(store, worker, chat, () => {});
   stream.pendingInputs = pending;
+  chat.autonomy = stream.autonomy;
   const target = {
     key: hash(["regular", "worker"]),
     environmentId: "regular",
@@ -186,6 +214,19 @@ function fixture(t: test.TestContext) {
     },
     lose: () => {
       lost = true;
+    },
+    setOutage: (value: string | null) => {
+      outage = value;
+    },
+    setItemCount: (value: number) => {
+      itemCount = value;
+    },
+    setFactOutage: (value: string | null) => {
+      factOutage = value;
+    },
+    facts,
+    setMessages: (value: Record<string, unknown>[]) => {
+      messages = value;
     },
   };
 }
@@ -255,8 +296,9 @@ test("waiting to completed and duplicate events report one terminal run, using s
   assert.equal(f.deliveries[1].events[0].update.kind, "failed");
 });
 
-async function completedControl(t: test.TestContext) {
+async function completedControl(t: test.TestContext, messages: Record<string, unknown>[] = []) {
   const f = fixture(t);
+  f.setMessages(messages);
   await f.receive("completed", 1);
   const control = f.deliveries[0].control;
   Object.assign(f.session, {
@@ -1110,4 +1152,1074 @@ test("cleanup audits a release of the task the user selected without a new owner
     [{ id: "release" }],
   );
   assert.deepEqual(reconciled, ["release"]);
+});
+
+const workerMessage = (text: string, extra: Record<string, unknown> = {}) => ({
+  itemId: "final-item",
+  runId: "run1",
+  sourceThreadId: "worker",
+  visibility: "local",
+  type: "assistant_message",
+  status: "completed",
+  text,
+  textTruncated: false,
+  ...extra,
+});
+const wakePhases = (store: Store) =>
+  store.db
+    .prepare(
+      "SELECT json_extract(value,'$.phase') AS phase FROM settings WHERE key GLOB 'worker-wake:*'",
+    )
+    .all()
+    .map((row) => row.phase);
+const TRANSIENT = "T3 connection was interrupted. Saved work will be reconciled before retrying.";
+
+test("a ten minute native outage retries without a blocker and then reports once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T12:00:00Z") });
+  const f = fixture(t);
+  f.setMessages([workerMessage("Updated the README. Tests pass.")]);
+  f.setOutage(TRANSIENT);
+  await f.receive("completed", 1);
+  for (let elapsed = 0; elapsed < 600000; elapsed += 5000) {
+    t.mock.timers.tick(5000);
+    await f.stream.wake();
+    assert.deepEqual(
+      wakePhases(f.store).filter((phase) => phase !== "pending"),
+      [],
+      `no blocker after ${elapsed + 5000}ms`,
+    );
+  }
+  assert.equal(f.deliveries.length, 0);
+  const [row] = f.store.db
+    .prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:%'")
+    .all();
+  const waiting = JSON.parse(String(row.value));
+  assert.equal(waiting.failure, "transient");
+  assert.ok(waiting.attempts > 5, "retries continue past the old five attempt limit");
+  assert.ok(Date.parse(waiting.nextAttemptAt) - Date.now() <= 300000);
+
+  f.setOutage(null);
+  t.mock.timers.tick(300000);
+  await f.stream.wake();
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.deliveries[0].events[0].update.kind, "completed");
+  const report = f.store.get(f.deliveries[0].events[0].reportKey!)!;
+  assert.equal(report.terminal?.text, "Updated the README. Tests pass.");
+});
+
+test("a result for a replaced coordinator session stays unreported history instead of a blocker", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("The change is ready locally.")]);
+  f.store.set("work-source:owner", {
+    backend: "tot-t3",
+    sessionId: "older-chat",
+    epoch: "older",
+    environmentId: "tot",
+  });
+  await f.receive("completed", 1);
+  assert.deepEqual(wakePhases(f.store), ["historical"]);
+  assert.equal(f.deliveries.length, 0);
+  const reports = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-report:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].phase, "pending");
+  assert.equal(reports[0].terminal.text, "The change is ready locally.");
+  const reads = f.calls.length;
+  await f.stream.wake();
+  assert.equal(f.calls.length, reads, "history is not reread for delivery");
+});
+
+test("a wake that needs the user's connection resumes only after that grant changes", async (t) => {
+  const f = fixture(t);
+  f.setOutage("T3 authorization expired. Reconnect in settings; your conversation is saved.");
+  await f.receive("completed", 1);
+  const [blocked] = f.store.db
+    .prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:%'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.equal(blocked.phase, "retry-blocked");
+  assert.equal(blocked.failure, "needs-user");
+  const reads = f.calls.length;
+  await f.stream.wake();
+  assert.equal(f.calls.length, reads, "an unchanged grant is not retried");
+  f.setOutage(null);
+  f.store.set("worker-stream-auth", {
+    ...f.store.get("worker-stream-auth")!,
+    grantId: "reconnected",
+  });
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+});
+
+test("the worker's exact final report is saved once, stays out of the prompt, and is posted as a fact", async (t) => {
+  const text = ["Changed README.md.", "", "Checks: lint passed.", "Limit: no browser run."].join(
+    "\n",
+  );
+  const f = await completedControl(t, [workerMessage(text)]);
+  const event = f.deliveries[0].events[0];
+  const saved = f.store.get(event.reportKey!)!;
+  assert.deepEqual(
+    [saved.terminal?.itemId, saved.terminal?.runId, saved.terminal?.threadId, saved.terminal?.text],
+    ["final-item", "run1", "worker", text],
+  );
+  assert.equal(saved.terminal?.textHash, hash(text));
+  assert.ok(!JSON.stringify(f.deliveries[0].events).includes("Limit: no browser run."));
+  assert.equal(saved.fact?.phase, "visible");
+  assert.equal(f.facts.length, 1);
+  assert.equal(
+    f.facts[0].text,
+    "**Worker finished** · Tot: Prepare the README locally\n\n> Changed README.md.\n>\n> Checks: lint passed.\n> Limit: no browser run.\n\n_The worker's own report, not yet assessed by Tot._",
+  );
+  const prepared = await f.chat.tool("chat", "tot_task_update", {
+    kind: "result",
+    status: "completed",
+    summary: "The local README change is ready.",
+  });
+  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.equal(prepared.text, "**Done**\n\nThe local README change is ready.\n\n- Not shipped");
+  f.chat.receiveMessage({
+    id: "visible",
+    threadId: "main",
+    runId: "monitor-run",
+    role: "assistant",
+    text: prepared.text,
+    streaming: false,
+    createdAt: new Date().toISOString(),
+  });
+  assert.equal(f.store.get(event.reportKey!)!.phase, "delivered");
+  assert.deepEqual(f.store.get("message-report:tot-chat-message:tot:visible")?.terminal, {
+    itemId: "final-item",
+    textHash: hash(text),
+    length: text.length,
+    truncated: false,
+  });
+});
+
+test("without a fact bridge the model report carries the worker's final report, with honest cut notes", async (t) => {
+  const text = "x".repeat(9000);
+  const f = fixture(t);
+  t.mock.method(f.chat, "recordFact", async () => null);
+  f.setMessages([workerMessage(text, { textTruncated: true, nextTextOffset: 9000 })]);
+  await f.receive("completed", 1);
+  const control = f.deliveries[0].control;
+  const reportKey = f.deliveries[0].events[0].reportKey!;
+  assert.notEqual(f.store.get(reportKey)!.fact?.phase, "visible");
+  Object.assign(f.session, { activeInputId: "n", activeRunId: "monitor-run", state: "running" });
+  f.chat.synchronized = true;
+  f.store.set("provider-input:n", { workId: control.id, assignmentWorkId: "owner" });
+  f.chat.update(control.id, { run_id: "monitor-run" });
+  f.store.set(`work-source:${control.id}`, {
+    ...f.store.get(`work-source:${control.id}`),
+    runId: "monitor-run",
+  });
+  await f.chat.tool("chat", "tot_outcome", { status: "completed", evidence: "Inspected." });
+  const prepared = await f.chat.tool("chat", "tot_task_update", {
+    kind: "result",
+    status: "completed",
+    summary: "Ready.",
+  });
+  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared.text.includes("**Worker's final report**"));
+  assert.ok(
+    prepared.text.includes(
+      "_Showing the first 8000 of 40000 saved characters. The saved copy stops at 40000 characters. The worker thread holds the rest._",
+    ),
+  );
+});
+
+test("a busy coordinator or an unrelated question still shows the worker's facts once, and assessment waits", async (t) => {
+  for (const hold of ["running", "question"] as const) {
+    const f = fixture(t);
+    f.setMessages([workerMessage("Done. Tests pass.")]);
+    if (hold === "running") Object.assign(f.session, { state: "running" });
+    else t.mock.method(f.chat, "pending", () => [{ id: "unrelated" }] as never);
+    await f.receive("completed", 1);
+    await f.stream.wake();
+    await f.stream.wake();
+    assert.equal(f.facts.length, 1, `${hold}: the fact is visible without a model turn`);
+    assert.equal(f.deliveries.length, 0, `${hold}: assessment stays queued`);
+    assert.deepEqual(wakePhases(f.store), ["pending"]);
+    await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+    assert.equal(f.facts.length, 1, `${hold}: a restart does not repeat the fact`);
+    Object.assign(f.session, { state: "idle" });
+    t.mock.method(f.chat, "pending", () => []);
+    await f.stream.wake();
+    await f.stream.wake();
+    assert.equal(f.deliveries.length, 1, hold);
+    assert.equal(f.facts.length, 1, hold);
+    assert.equal(
+      f.store.get(f.deliveries[0].events[0].reportKey!)!.fact?.messageId,
+      f.facts[0].messageId,
+    );
+  }
+});
+
+test("a native outage while recording a fact retries without a blocker and records it once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T12:00:00Z") });
+  const f = fixture(t);
+  f.setMessages([workerMessage("Done.")]);
+  Object.assign(f.session, { state: "running" });
+  f.setFactOutage(TRANSIENT);
+  await f.receive("completed", 1);
+  for (let elapsed = 0; elapsed < 600000; elapsed += 5000) {
+    t.mock.timers.tick(5000);
+    await f.stream.wake();
+  }
+  const [report] = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-report:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.equal(report.fact.phase, "pending");
+  assert.ok(report.fact.attempts > 3);
+  assert.deepEqual(wakePhases(f.store), ["pending"]);
+  f.setFactOutage(null);
+  t.mock.timers.tick(300000);
+  await f.stream.wake();
+  await f.stream.wake();
+  assert.equal(f.facts.length, 1);
+});
+
+test("a stopped task shows no fact", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Done.")]);
+  f.store.set("stop:owner", { requestedAt: "2026-10-20", completed: true });
+  f.store.set("worker-wake:stopped", {
+    key: "worker-wake:stopped",
+    environmentId: "regular",
+    threadId: "worker",
+    runId: "run1",
+    workId: "owner",
+    sequence: 1,
+    status: "completed",
+    observedAt: new Date().toISOString(),
+    phase: "pending",
+  });
+  await f.stream.wake();
+  assert.equal(f.facts.length, 0);
+  assert.equal(f.deliveries.length, 0);
+});
+
+test("a replaced session's result still reaches the chat as a fact and revives once adopted", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("The change is ready locally.")]);
+  f.store.set("work-source:owner", {
+    backend: "tot-t3",
+    sessionId: "older-chat",
+    epoch: "older",
+    environmentId: "tot",
+  });
+  await f.receive("completed", 1);
+  assert.deepEqual(wakePhases(f.store), ["historical"]);
+  assert.equal(f.facts.length, 1);
+  assert.equal(f.deliveries.length, 0);
+  f.store.set("work-source:owner", {
+    backend: "tot-t3",
+    sessionId: "chat",
+    epoch: "epoch",
+    environmentId: "tot",
+  });
+  await f.stream.wake();
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.facts.length, 1);
+});
+
+test("a final report far behind later messages is still found and bounded", async (t) => {
+  const f = fixture(t);
+  f.setItemCount(70);
+  f.setMessages([workerMessage("Found it.", { position: 3 })]);
+  await f.receive("completed", 1);
+  const saved = f.store.get(f.deliveries[0].events[0].reportKey!)!;
+  assert.equal(saved.terminal?.text, "Found it.");
+  const reads = f.calls.filter((call) => call.input.view === "messages").length;
+  assert.ok(reads >= 4 && reads <= 10, `read ${reads} pages`);
+});
+
+test("repeated coordinator failures stop at a bounded number of attempts and resume when the coordinator changes", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Done.")]);
+  await f.receive("completed", 1);
+  const [wakeRow] = f.store.db
+    .prepare("SELECT key FROM settings WHERE key LIKE 'worker-wake:%'")
+    .all();
+  const key = String(wakeRow.key) as `worker-wake:${string}`;
+  for (let attempt = 1; attempt <= 12; attempt++) {
+    const wake = f.store.get(key)!;
+    if (wake.phase === "retry-blocked") break;
+    const inputId = String(wake.inputId);
+    f.store.set(`provider-input:${inputId}`, {
+      ...f.store.get(`provider-input:${inputId}`),
+      phase: "terminal",
+      status: "failed",
+    });
+    f.store.set(key, { ...wake, phase: "accepted" });
+    await f.stream.wake();
+    f.forceRetryDue();
+    await f.stream.wake();
+  }
+  const blocked = f.store.get(key)!;
+  assert.equal(blocked.phase, "retry-blocked");
+  assert.equal(blocked.blockedOn, "coordinator");
+  assert.ok(blocked.event!.deliveryAttempt! <= 11);
+  const controls = f.store
+    .all("work")
+    .filter((work) => f.store.get(`work-kind:${work.id}`) === "provider-control");
+  assert.ok(controls.length <= 11, `${controls.length} control rows`);
+  Object.assign(f.session, { selection: { ...f.session.selection, modelId: "another-model" } });
+  await f.stream.wake();
+  assert.equal(f.store.get(key)!.phase === "retry-blocked", false);
+});
+
+test("an oversized final report is paged within a bound and marked shortened", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("x".repeat(15000), { textTruncated: true, nextTextOffset: 15000 })]);
+  await f.receive("completed", 1);
+  const saved = f.store.get(f.deliveries[0].events[0].reportKey!)!;
+  assert.equal(saved.terminal?.length, 40000);
+  assert.equal(saved.terminal?.truncated, true);
+});
+
+test("Tot signs facts exactly as the Tot Chat backend verifies them", () => {
+  assert.equal(
+    totFactProof(
+      { threadId: "thread-vector", messageId: "message-vector", text: "Worker finished." },
+      "k".repeat(43),
+    ),
+    "MpN6l5IB_AV0PbwQSuhDX5q9RBJH_EDFvxEDzyZ5REw",
+  );
+});
+
+const pastIso = () => new Date(Date.now() - 1000).toISOString();
+const limitControls = (resetAt?: string) => async () => ({
+  thread: { id: "worker", latestRunId: "run1", providerInstanceId: "codex", projectId: "project" },
+  turnItems: [
+    {
+      runId: "run1",
+      type: "error",
+      failure: { class: "usage_limit", ...(resetAt ? { resetAt } : {}) },
+    },
+  ],
+});
+const inspectionKey = "budget-inspection:owner:run1";
+const dueNow = (f: ReturnType<typeof fixture>) =>
+  f.store.set(inspectionKey, {
+    ...f.store.get(inspectionKey)!,
+    nextAttemptAt: "2000-01-01T00:00:00Z",
+  });
+const wakeCount = (store: Store) =>
+  Number(
+    store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'task-wake:*'").get()!.n,
+  );
+
+test("a task-owned wake reaches the coordinator with no worker, reads nothing from T3, and acts for its task only", async (t) => {
+  const f = fixture(t);
+  f.store.set("workers:owner", []);
+  f.store.set("chat-current-session", "chat");
+  f.store.set("chat-session:chat", f.session as never);
+  f.stream.autonomy.schedule({
+    workId: "owner",
+    kind: "timer",
+    identity: "later",
+    reason: "Check the deploy again.",
+    at: pastIso(),
+    timeZone: "UTC",
+  });
+  await f.stream.wake();
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.deliveries[0].events[0].taskOwned, true);
+  assert.equal(f.deliveries[0].events[0].update.wakeKind, "timer");
+  assert.equal(f.calls.length, 0, "no worker is read");
+  const control = f.deliveries[0].control;
+  const proof = f.store.get(`worker-control:${control.id}`)!;
+  assert.deepEqual([proof.taskOwned, proof.sessionId, proof.epoch], [true, "chat", "epoch"]);
+  Object.assign(f.session, { activeRunId: "monitor-run", state: "running" });
+  f.store.set("chat-session:chat", f.session as never);
+  f.chat.synchronized = true;
+  f.chat.update(control.id, { run_id: "monitor-run", status: "running" });
+  f.store.set(`work-source:${control.id}`, {
+    ...f.store.get(`work-source:${control.id}`),
+    runId: "monitor-run",
+  });
+  const authority = { workId: "owner", sourceWorkId: control.id, coordinatorRunId: "monitor-run" };
+  f.chat.source(authority).assertCurrent();
+  assert.equal(taskControlActivity(f.store, "owner"), true);
+  assert.equal(taskControlActivity(f.store, "another-task"), false);
+  f.store.set(`worker-control:${control.id}`, { ...proof, epoch: "older" });
+  assert.throws(() => f.chat.source(authority), /ownership transfer/);
+  assert.equal(taskControlActivity(f.store, "owner"), true, "activity follows the control run");
+  f.store.set(`worker-control:${control.id}`, proof);
+  f.store.set(`stop:${control.id}`, { requestedAt: "2026-10-20", completed: false });
+  assert.equal(taskControlActivity(f.store, "owner"), false);
+});
+
+test("a failed budget read is kept and retried until the native state is actually read", async (t) => {
+  const f = fixture(t);
+  let reading = false;
+  t.mock.method(f.stream, "threadControls", async () => {
+    if (!reading) throw new Error(TRANSIENT);
+    return limitControls(pastIso())();
+  });
+  await f.receive("failed", 1);
+  assert.deepEqual(
+    [f.store.get(inspectionKey)!.phase, f.store.get(inspectionKey)!.attempts, wakeCount(f.store)],
+    ["pending", 1, 0],
+  );
+  assert.equal(f.store.get("task-budget-wait:owner"), null);
+  reading = true;
+  await f.stream.wake();
+  assert.equal(f.store.get(inspectionKey)!.phase, "pending", "not yet due");
+  dueNow(f);
+  await f.stream.wake();
+  assert.equal(f.store.get(inspectionKey)!.phase, "armed");
+  assert.equal(wakeCount(f.store), 1);
+  assert.equal(f.store.get("task-budget-wait:owner")!.kind, "usage-reset");
+});
+
+test("a usage limit without a reset time shows a waiting state, probes a bounded number of times, and arms the verified reset when it appears", async (t) => {
+  const f = fixture(t);
+  let resetAt: string | undefined;
+  t.mock.method(f.stream, "threadControls", async () => limitControls(resetAt)());
+  await f.receive("failed", 1);
+  assert.equal(f.store.get(inspectionKey)!.phase, "probing");
+  assert.match(f.store.get("task-budget-wait:owner")!.reason, /not reported yet/);
+  assert.equal(wakeCount(f.store), 0, "an unknown reset arms nothing");
+  dueNow(f);
+  await f.stream.wake();
+  assert.equal(f.store.get(inspectionKey)!.probes, 2);
+  resetAt = pastIso();
+  dueNow(f);
+  await f.stream.wake();
+  assert.equal(f.store.get(inspectionKey)!.phase, "armed");
+  assert.equal(f.store.get("task-budget-wait:owner")!.at, resetAt);
+  assert.equal(wakeCount(f.store), 1);
+
+  const g = fixture(t);
+  t.mock.method(g.stream, "threadControls", async () => limitControls()());
+  await g.receive("failed", 1);
+  for (let probe = 0; probe < 8 && g.store.get(inspectionKey)!.phase === "probing"; probe++) {
+    dueNow(g);
+    await g.stream.wake();
+  }
+  assert.equal(g.store.get(inspectionKey)!.phase, "unknown");
+  assert.equal(g.store.get(inspectionKey)!.probes, 6);
+  assert.match(g.store.get("task-budget-wait:owner")!.reason, /Resume this work manually/);
+  assert.equal(wakeCount(g.store), 0);
+});
+
+test("a manual hold or stop is never answered with a budget resume", async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.stream, "threadControls", async () => limitControls(pastIso())());
+  f.store.set("ordered-work", {
+    version: 1,
+    items: [{ id: "hold", workId: "owner", gate: "deferred", title: "Held phone work" }],
+  });
+  await f.receive("failed", 1);
+  assert.equal(f.store.get(inspectionKey), null);
+  assert.equal(wakeCount(f.store), 0);
+});
+
+test("a final report beyond the first 200 messages is searched in saved passes and never reported as missing early", async (t) => {
+  const f = fixture(t);
+  f.setItemCount(500);
+  f.setMessages([workerMessage("Deep result.", { position: 10 })]);
+  Object.assign(f.session, { state: "running" });
+  await f.receive("completed", 1);
+  const reportKey = () =>
+    String(
+      f.store.db.prepare("SELECT key FROM settings WHERE key GLOB 'worker-report:*'").get()!.key,
+    ) as `worker-report:${string}`;
+  assert.deepEqual(
+    [f.store.get(reportKey())!.terminalScan?.end, f.store.get(reportKey())!.terminalScan?.complete],
+    [100, false],
+    "two bounded passes ran and saved where they stopped",
+  );
+  assert.equal(f.facts.length, 0, "no fact while the search is still running");
+  await f.stream.wake();
+  assert.equal(f.store.get(reportKey())!.terminalScan, undefined);
+  assert.equal(f.store.get(reportKey())!.terminal?.text, "Deep result.");
+  assert.equal(f.facts.length, 1);
+  assert.ok(f.facts[0].text.includes("> Deep result."));
+});
+
+test("a final report that is truly absent is reported as not found within the messages that were searched", async (t) => {
+  const f = fixture(t);
+  f.setItemCount(30);
+  f.setMessages([]);
+  Object.assign(f.session, { state: "running" });
+  await f.receive("completed", 1);
+  await f.stream.wake();
+  assert.equal(f.facts.length, 1);
+  assert.match(f.facts[0].text, /not found in the latest 30 messages of the worker thread/);
+});
+
+test("clients that read Tot's own message list still see a worker fact, tied to its task and acknowledging nothing", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Done.")]);
+  await f.receive("completed", 1);
+  const [fact] = f.facts;
+  f.chat.receiveMessage({
+    id: fact.messageId,
+    threadId: "main",
+    runId: null,
+    role: "assistant",
+    text: fact.text,
+    streaming: false,
+    createdAt: "2026-10-20T00:00:00Z",
+  } as never);
+  const mirrored = f.store.all("messages", "id=?", `tot-chat-message:tot:${fact.messageId}`)[0];
+  assert.deepEqual(
+    [mirrored.work_id, mirrored.role, mirrored.text],
+    ["owner", "assistant", fact.text],
+  );
+  const [report] = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-report:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.notEqual(report.phase, "delivered");
+});
+
+const advance = (f: Awaited<ReturnType<typeof completedControl>>, threadId = "worker") =>
+  f.store.set("workers:owner", [
+    {
+      environmentId: "regular",
+      threadId,
+      runId: "run2",
+      projectId: "project",
+      status: "running",
+      assignmentWorkId: "owner",
+    },
+  ]);
+
+test("a retained report and its evidence stay valid after the same worker advances, without adopting the later run", async (t) => {
+  const f = await completedControl(t, [workerMessage("Run one result.")]);
+  advance(f);
+  assert.deepEqual(
+    f.store.get("accepted-runs:owner")?.map((worker) => worker.runId),
+    ["run1"],
+    "the superseded run is kept as it was",
+  );
+  const exact = { environmentId: "regular", threadId: "worker", runId: "run1" };
+  assert.equal(acceptedRun(f.store, "owner", exact)?.runId, "run1");
+  assert.equal(acceptedRun(f.store, "owner", { ...exact, runId: "run2" })?.status, "running");
+  assert.equal(
+    acceptedRun(f.store, "owner", { ...exact, runId: "run9" }),
+    null,
+    "no run is invented",
+  );
+  assert.equal(acceptedRun(f.store, "owner", { ...exact, threadId: "other" }), null);
+  const authority = {
+    workId: "owner",
+    sourceWorkId: f.control.id,
+    coordinatorRunId: "monitor-run",
+  };
+  f.chat.source({ ...authority, completedOutcome: true }).assertCurrent();
+  // Authorizing the later run puts the task back in progress; the control may still act for run one.
+  f.chat.update("owner", { status: "waiting_for_workers" });
+  f.chat.source(authority).assertCurrent();
+  f.chat.update("owner", { status: "completed" });
+  assert.equal(
+    f.chat.retainedEventWork({ ...f.deliveries[0].events[0], reportOnly: true }).id,
+    f.control.id,
+    "the pending report's control is still its own after the worker advanced",
+  );
+  const prepared = await f.chat.tool("chat", "tot_task_update", {
+    kind: "result",
+    status: "completed",
+    summary: "Run one is ready.",
+  });
+  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  const reportKey = f.deliveries[0].events[0].reportKey!;
+  assert.deepEqual(
+    [
+      f.store.get(reportKey)!.context?.worker.runId,
+      f.store.get("workers:owner")![0].runId,
+      f.store.get(reportKey)!.event.runId,
+    ],
+    ["run1", "run2", "run1"],
+    "the report keeps run one while the worker is on run two",
+  );
+});
+
+test("an advanced report is still refused after a stop, or when the worker thread is no longer the task's", async (t) => {
+  const stopped = await completedControl(t);
+  advance(stopped);
+  stopped.store.set("stopped-run:run1", true);
+  await assert.rejects(
+    stopped.chat.tool("chat", "tot_task_update", {
+      kind: "result",
+      status: "completed",
+      summary: "Ready.",
+    }),
+    /Tot Chat source is no longer|no longer belongs/,
+  );
+  const replaced = await completedControl(t);
+  advance(replaced, "a-different-thread");
+  await assert.rejects(
+    replaced.chat.tool("chat", "tot_task_update", {
+      kind: "result",
+      status: "completed",
+      summary: "Ready.",
+    }),
+    /no longer belongs to the exact accepted worker/,
+  );
+});
+
+function laterUserTurn(f: ReturnType<typeof fixture>, id = "later") {
+  const at = new Date().toISOString();
+  f.store.put("work", {
+    id,
+    project_id: "project",
+    coordinator_id: "tot-t3:chat",
+    request: "Check back on the README task in an hour",
+    prompt: "",
+    status: "running",
+    thread_id: "main",
+    run_id: `${id}-run`,
+    activity: "[]",
+    created_at: at,
+    updated_at: at,
+  });
+  f.store.set(`work-source:${id}`, {
+    backend: "tot-t3",
+    sessionId: "chat",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "main",
+    runId: `${id}-run`,
+  });
+  f.store.set(`provider-input:${id}`, {
+    id,
+    workId: id,
+    sessionId: "chat",
+    kind: "user",
+    phase: "accepted",
+    runId: `${id}-run`,
+    createdAt: at,
+  });
+  f.store.set("chat-current-session", "chat");
+  Object.assign(f.session, { activeInputId: id, activeRunId: `${id}-run`, state: "running" });
+  f.store.set("chat-session:chat", f.session as never);
+  f.chat.synchronized = true;
+}
+const wakeArgs = {
+  workId: "owner",
+  kind: "timer" as const,
+  identity: "hour-later",
+  reason: "Check the README task again.",
+  at: "2026-10-21T10:00:00Z",
+  timeZone: "UTC",
+};
+
+test("a later genuine user turn can set a task-owned timer for an unfinished task, but stops and finished work refuse it", async (t) => {
+  const f = fixture(t);
+  laterUserTurn(f);
+  f.store.set("workers:owner", []);
+  const wake = (await f.chat.tool("chat", "tot_wake", wakeArgs)) as {
+    owner?: string;
+    workId: string;
+  };
+  assert.deepEqual([wake.owner, wake.workId], ["task", "owner"]);
+  assert.equal(
+    ((await f.chat.tool("chat", "tot_wake", { workId: "owner" })) as unknown[]).length,
+    1,
+    "the timer is listed",
+  );
+  f.store.set("stop:owner", { requestedAt: "2026-10-20", completed: true });
+  await assert.rejects(
+    f.chat.tool("chat", "tot_wake", { ...wakeArgs, identity: "after-stop" }),
+    /unfinished, unstopped work/,
+  );
+  f.store.set("stop:owner", null);
+  f.chat.update("owner", { status: "cancelled" });
+  await assert.rejects(
+    f.chat.tool("chat", "tot_wake", { ...wakeArgs, identity: "after-cancel" }),
+    /unfinished, unstopped work/,
+  );
+});
+
+test("a worker notification may set a timer only for its own assignment", async (t) => {
+  const f = await completedControl(t);
+  f.store.put("work", {
+    ...f.chat.work("owner"),
+    id: "unrelated",
+    status: "waiting_for_workers",
+    created_at: "2026-10-20",
+  });
+  f.chat.update("owner", { status: "waiting_for_workers" });
+  f.store.set("chat-current-session", "chat");
+  f.store.set("chat-session:chat", f.session as never);
+  await assert.rejects(
+    f.chat.tool("chat", "tot_wake", { ...wakeArgs, workId: "unrelated" }),
+    /ownership transfer|no longer/,
+  );
+});
+
+test("a worker that the native usage recovery resumed is followed to its new run, only when the continuation is exact", async (t) => {
+  for (const forged of [false, true]) {
+    const f = fixture(t);
+    const resetAt = 1792557600000;
+    const original = {
+      runId: "run1",
+      ordinal: 1,
+      status: "failed",
+      providerInstanceId: "claudeAgent",
+      model: "m",
+      completedAt: "2026-10-21T04:36:36.683Z",
+    };
+    const resumed = {
+      ...original,
+      runId: "run2",
+      ordinal: 2,
+      status: "running",
+      requestedAt: "2026-10-21T04:40:04.088Z",
+      completedAt: null,
+    };
+    const messageId = `limit-resume:worker:run1:${resetAt}:request-1`;
+    f.chat.update("owner", { status: "blocked" });
+    f.store.set("workers:owner", [
+      {
+        environmentId: "regular",
+        threadId: "worker",
+        runId: "run1",
+        projectId: "project",
+        status: "failed",
+        assignmentWorkId: "owner",
+      },
+    ]);
+    f.store.set("budget-inspection:owner:run1", {
+      workId: "owner",
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "run1",
+      phase: "armed",
+      attempts: 0,
+      observedAt: "2026-10-21T04:00:00Z",
+    });
+    (
+      f.worker.call as unknown as { mock: { mockImplementation: (fn: unknown) => void } }
+    ).mock.mockImplementation(async (_name: string, input: Record<string, unknown>) => ({
+      thread: {
+        threadId: "worker",
+        projectId: "project",
+        latestRunId: "run2",
+        activeRunId: "run2",
+        status: "running",
+        providerInstanceId: "claudeAgent",
+        itemCount: 4,
+        pendingRequestCount: 0,
+      },
+      recentRuns: [resumed, original],
+      items:
+        input.view === "messages"
+          ? [
+              {
+                itemId: `turn-item:message:${encodeURIComponent(messageId)}`,
+                runId: "run2",
+                messageId,
+                visibility: "local",
+                sourceThreadId: "worker",
+                type: "user_message",
+                createdBy: "user",
+                creationSource: forged ? "mcp" : "server",
+                text: "Continue where you left off.",
+                updatedAt: resumed.requestedAt,
+              },
+            ]
+          : [],
+      hasMore: false,
+    }));
+    await f.stream.wake();
+    const record = f.store.get("budget-inspection:owner:run1")!;
+    const worker = f.store.get("workers:owner")![0];
+    if (forged) {
+      assert.deepEqual(
+        [worker.runId, record.phase],
+        ["run1", "armed"],
+        "a forged input is not followed",
+      );
+    } else {
+      assert.deepEqual(
+        [worker.runId, record.phase, record.resumedRunId],
+        ["run2", "resumed", "run2"],
+      );
+      assert.deepEqual(
+        f.store.get("accepted-runs:owner")?.map((saved) => saved.runId),
+        ["run1"],
+        "the run it resumed from stays accepted as it was",
+      );
+    }
+  }
+});
+
+const handoff = {
+  summary: "Compacted the send button and kept phones large.",
+  changedFiles: ["web/src/composer.tsx", "web/src/index.css"],
+  checks: [{ command: "node --test test/composer.test.ts", result: "passed" as const }],
+  unfinished: ["Check it on a real iPhone"],
+  proof: [],
+};
+
+test("a saved handoff rides the one report path: visible while the coordinator is busy, once across restart, confirmed by native terminal status", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Final words from the worker.")]);
+  Object.assign(f.session, { state: "running" });
+  const receipt = saveHandoff(
+    f.store,
+    { workId: "owner", environmentId: "regular", threadId: "worker", runId: "run1" },
+    handoff,
+  );
+  assert.equal(receipt.state, "handoff-ready");
+  await f.receive("completed", 1);
+  await f.stream.wake();
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  assert.equal(f.facts.length, 1, "busy coordinator and restart: still one visible message");
+  assert.ok(f.facts[0].text.includes("> Final words from the worker."));
+  assert.ok(f.facts[0].text.includes("**Handoff**"));
+  assert.ok(f.facts[0].text.includes("- Changed: web/src/composer.tsx, web/src/index.css"));
+  assert.ok(f.facts[0].text.includes("- Checks: node --test test/composer.test.ts passed"));
+  assert.ok(f.facts[0].text.includes("- Unfinished: Check it on a real iPhone"));
+  const [report] = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-report:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.equal(report.handoffReceiptId, receipt.receiptId);
+  assert.equal(handoffState(f.store, receipt), "delivered");
+  assert.equal(f.chat.work("owner").status, "waiting_for_workers", "the handoff completed nothing");
+});
+
+test("a handoff saved after the report was captured still joins the fact, and a worker with no handoff keeps the native fallback", async (t) => {
+  const late = fixture(t);
+  late.setMessages([workerMessage("Done.")]);
+  Object.assign(late.session, { state: "running" });
+  late.setFactOutage(TRANSIENT);
+  await late.receive("completed", 1);
+  assert.equal(late.facts.length, 0);
+  saveHandoff(
+    late.store,
+    { workId: "owner", environmentId: "regular", threadId: "worker", runId: "run1" },
+    handoff,
+  );
+  late.setFactOutage(null);
+  late.store.db
+    .prepare(
+      "UPDATE settings SET value=json_remove(value,'$.fact') WHERE key GLOB 'worker-report:*'",
+    )
+    .run();
+  await late.stream.wake();
+  assert.ok(late.facts[0].text.includes("**Handoff**"));
+
+  const none = fixture(t);
+  none.setMessages([workerMessage("Done.")]);
+  Object.assign(none.session, { state: "running" });
+  await none.receive("completed", 1);
+  assert.ok(!none.facts[0].text.includes("**Handoff**"));
+  assert.ok(none.facts[0].text.includes("> Done."), "native terminal detection still reports it");
+});
+
+const ref = {
+  workId: "owner",
+  rowId: "owner",
+  environmentId: "regular",
+  threadId: "worker",
+  runId: "run1",
+};
+const reports = (store: Store) =>
+  store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-report:*'")
+    .all()
+    .map((row) => JSON.parse(String(row.value)));
+
+test("a needs-input report wakes Tot once through the existing path, survives a busy coordinator and restart, and answers nothing", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.session, { state: "running" });
+  const first = reportWorker(f.store, ref, {
+    kind: "needs-input",
+    question: "Drop the old table?",
+  });
+  const again = reportWorker(f.store, ref, {
+    kind: "needs-input",
+    question: "Drop the old table?",
+  });
+  assert.deepEqual(
+    [again.receiptId, again.wakes],
+    [first.receiptId, false],
+    "a repeat is the same receipt, no second wake",
+  );
+  assert.equal(first.state, "reported");
+  await f.stream.wake();
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  assert.equal(f.deliveries.length, 0, "busy: saved, not lost, not delivered");
+  Object.assign(f.session, { state: "idle" });
+  await f.stream.wake();
+  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  assert.equal(f.deliveries.length, 1, "delivered once across busy periods and restart");
+  const { update } = f.deliveries[0].events[0];
+  assert.deepEqual(
+    [update.kind, update.reportKind, update.text, update.receiptId],
+    ["worker-needs-input", "needs-input", "Drop the old table?", first.receiptId],
+  );
+  assert.match(
+    String(update.guidance),
+    /answers no pending request, grants no approval, lifts no hold or stop/,
+  );
+  assert.equal(
+    f.calls.some((call) => ["t3_pending_request_respond", "t3_thread_send"].includes(call.name)),
+    false,
+    "reporting never answered a request or sent anything",
+  );
+  assert.equal(f.chat.work("owner").status, "waiting_for_workers");
+  // The coordinator reports it visibly through tot_task_update, which cannot be dismissed as routine.
+  const control = f.deliveries[0].control;
+  Object.assign(f.session, { activeInputId: "n", activeRunId: "monitor-run", state: "running" });
+  f.chat.synchronized = true;
+  f.store.set("provider-input:n", { workId: control.id, assignmentWorkId: "owner" });
+  f.chat.update(control.id, { run_id: "monitor-run" });
+  f.store.set(`work-source:${control.id}`, {
+    ...f.store.get(`work-source:${control.id}`),
+    runId: "monitor-run",
+  });
+  f.store.set("discovery", { projects: [{ id: "project", title: "Tot" }] });
+  await assert.rejects(
+    f.chat.tool("chat", "tot_task_update", { kind: "input", status: "needs-input", summary: " " }),
+    /summary/i,
+  );
+  const prepared = (await f.chat.tool("chat", "tot_task_update", {
+    kind: "input",
+    status: "needs-input",
+    summary: "The worker asks whether to drop the old table. It is waiting on you.",
+  })) as { text: string };
+  assert.match(prepared.text, /^\*\*Needs your input\*\*/);
+});
+
+test("progress folds into one waiting wake with the latest text, then wakes at most once a minute", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.session, { state: "running" });
+  const at = Date.parse("2026-10-20T12:00:00Z");
+  const woke = [
+    reportWorker(f.store, ref, { kind: "progress", summary: "Reading the code." }, at).wakes,
+    reportWorker(f.store, ref, { kind: "progress", summary: "Editing the button." }, at + 5000)
+      .wakes,
+    reportWorker(f.store, ref, { kind: "progress", summary: "Running the checks." }, at + 9000)
+      .wakes,
+  ];
+  assert.deepEqual(woke, [true, false, false]);
+  assert.equal(
+    reports(f.store).filter((report) => report.event.update.kind === "progress").length,
+    1,
+  );
+  Object.assign(f.session, { state: "idle" });
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(
+    f.deliveries[0].events[0].update.text,
+    "Running the checks.",
+    "one delivery carries the latest",
+  );
+  // Delivered and past the minute: the next one wakes again; inside the minute it does not.
+  const [saved] = reports(f.store);
+  f.store.set(saved.event.reportKey, { ...saved, phase: "delivered" });
+  assert.equal(
+    reportWorker(f.store, ref, { kind: "progress", summary: "Almost there." }, at + 30000).wakes,
+    false,
+  );
+  assert.equal(
+    reportWorker(f.store, ref, { kind: "progress", summary: "Finishing up." }, at + 70000).wakes,
+    true,
+  );
+});
+
+test("handoff-ready wakes Tot for assessment but completes nothing; only native terminal status plus the saved result confirms it", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Final words from the worker.")]);
+  Object.assign(f.session, { state: "running" });
+  const ready = reportWorker(f.store, ref, { kind: "handoff-ready", ...handoff });
+  assert.equal(ready.state, "handoff-ready");
+  Object.assign(f.session, { state: "idle" });
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.deliveries[0].events[0].update.kind, "worker-handoff");
+  assert.equal(
+    f.chat.work("owner").status,
+    "waiting_for_workers",
+    "handoff-ready completed nothing",
+  );
+  assert.equal(f.store.get("provider-outcome:owner"), null);
+  assert.equal(f.facts.length, 0, "no visible fact until native terminal status");
+  // A newer handoff from the same run replaces one still waiting.
+  Object.assign(f.session, { state: "running" });
+  const second = reportWorker(f.store, ref, {
+    kind: "handoff-ready",
+    ...handoff,
+    summary: "A better handoff.",
+  });
+  const third = reportWorker(f.store, ref, {
+    kind: "handoff-ready",
+    ...handoff,
+    summary: "The best handoff.",
+  });
+  assert.notEqual(second.receiptId, third.receiptId);
+  assert.equal(
+    reports(f.store).filter(
+      (report) => report.event.update.kind === "worker-handoff" && report.phase === "pending",
+    ).length,
+    1,
+  );
+  await f.receive("completed", 1);
+  await f.stream.wake();
+  assert.equal(f.facts.length, 1, "native terminal status posts the one fact");
+  assert.ok(
+    f.facts[0].text.includes("**Handoff**") &&
+      f.facts[0].text.includes("> Final words from the worker."),
+  );
+  assert.equal(
+    handoffState(
+      f.store,
+      saveHandoff(
+        f.store,
+        { workId: "owner", environmentId: "regular", threadId: "worker", runId: "run1" },
+        { ...handoff, summary: "The best handoff." },
+      ),
+    ),
+    "delivered",
+  );
+});
+
+test("a model that never reports changes nothing: native terminal detection still delivers the result", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Done without any report.")]);
+  await f.receive("completed", 1);
+  assert.equal(f.deliveries[0].events[0].update.kind, "completed");
+  assert.ok(f.facts[0].text.includes("> Done without any report."));
+});
+
+test("reports are bounded per run, attributed to the exact run, and a hold still stands", async (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 10; n++)
+    reportWorker(f.store, ref, { kind: "needs-input", question: `Question ${n}?` });
+  assert.throws(
+    () => reportWorker(f.store, ref, { kind: "needs-input", question: "One more?" }),
+    /needs-input report limit/,
+  );
+  assert.ok(
+    reportWorker(f.store, ref, { kind: "needs-input", question: "Question 3?" }),
+    "a repeat is still fine",
+  );
+  assert.throws(() => reportWorker(f.store, ref, { kind: "progress" }), /progress summary/);
+  assert.throws(() => reportWorker(f.store, ref, { kind: "finished" }), /Report kind/);
+  f.store.set("ordered-work", {
+    version: 1,
+    items: [{ id: "hold", workId: "owner", gate: "deferred", title: "Held" }],
+  } as never);
+  const other = { ...ref, runId: "run2", threadId: "other-worker" };
+  reportWorker(f.store, other, { kind: "needs-input", question: "A different run asks." });
+  assert.equal(
+    reports(f.store).filter((report) => report.event.runId === "run2").length,
+    1,
+    "a report belongs to its own run",
+  );
+  assert.match(continuationGate(f.store, "owner") ?? "", /manual hold/, "reporting lifted no hold");
 });

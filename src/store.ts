@@ -2,7 +2,8 @@ import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlit
 import { mkdirSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import type { Tables } from "./shared/records.ts";
-import type { Settings } from "./shared/settings.ts";
+import type { Settings, WorkerRecord } from "./shared/settings.ts";
+import { mergeRetained, supersededRuns } from "./accepted-runs.ts";
 import type { JsonValue } from "./shared/json.ts";
 import { migratePersonalMemory } from "./personal-memory.ts";
 
@@ -79,10 +80,18 @@ export class Store {
     return row ? (JSON.parse(String(row.value)) as T) : fallback;
   }
   set(key: string, value: unknown) {
+    if (key.startsWith("workers:") && Array.isArray(value)) this.retainSuperseded(key, value);
     const result = this.statement(
       "INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
     ).run(key, JSON.stringify(value));
     if (result.changes) this.changed("settings", key);
+  }
+  private retainSuperseded(key: string, next: WorkerRecord[]) {
+    const previous = this.get<WorkerRecord[]>(key, []) ?? [];
+    const added = supersededRuns(previous, next);
+    if (!added.length) return;
+    const retainedKey = `accepted-runs:${key.slice("workers:".length)}`;
+    this.set(retainedKey, mergeRetained(this.get<WorkerRecord[]>(retainedKey, []) ?? [], added));
   }
   all<K extends keyof Tables>(table: K, where = "1", ...values: SQLInputValue[]): Tables[K][] {
     if (!["messages", "coordinators", "work", "knowledge"].includes(table))

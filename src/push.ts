@@ -23,8 +23,12 @@ type PushEvent = {
   kind: string;
   environmentId: string;
   threadId: string;
-  runId: string;
+  runId?: string;
+  /** Task events name no worker run; they carry their own text and are not tied to a live worker. */
+  body?: string;
 };
+// A device that reported it is looking at Tot this recently needs no notification.
+const FOCUS_FRESH_MS = 45000;
 type PushSend = (
   subscription: webpush.PushSubscription,
   payload: string,
@@ -34,6 +38,10 @@ type VapidDetails = NonNullable<webpush.RequestOptions["vapidDetails"]>;
 import { createECDH, createHash, randomBytes } from "node:crypto";
 import webpush from "web-push";
 import { workerEnvironment } from "./connections.ts";
+import { taskResumeAuthorization, taskReview } from "./task-lifecycle.ts";
+import { continuationGate } from "./autonomous-coordination.ts";
+import { isExplicitLink } from "./task-pull-requests.ts";
+import { brief, humanText } from "./work-labels.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Pairing } from "./pairing.ts";
 import type { PendingInputConnections } from "./pending-input.ts";
@@ -45,6 +53,9 @@ const copy: Record<string, string> = {
   completed: "Project work finished. Open Tot to review the result.",
   failed: "Project work stopped with an error. Open Tot to review it.",
   question: "Project work needs your input. Open Tot to respond.",
+  "budget-wait": "Work is paused for a usage limit. Open Tot to see when it resumes.",
+  "needs-human": "Work needs something from you. Open Tot to take a look.",
+  "pr-ready": "A pull request is ready for your review. Open Tot to look at it.",
 };
 const pushHosts = new Set([
   "fcm.googleapis.com",
@@ -231,7 +242,160 @@ export class PushNotifications {
       if (!this.store.get(key))
         this.store.set(key, { status: target.status, done: terminal.has(target.status) });
     }
+    for (const event of this.taskEvents()) this.store.set(`push-task-seen:${event.id}`, true);
     return { id };
+  }
+  /** The device's own report that Tot is in front of the user, from the open app. */
+  focus(owner: string, input: { focused: unknown }) {
+    this.store.set(`push-focus:${owner}`, { focused: input.focused === true, at: this.now() });
+    return { ok: true };
+  }
+  focused(owner: string) {
+    const saved = this.store.get(`push-focus:${owner}`);
+    return Boolean(saved?.focused && this.now() - saved.at < FOCUS_FRESH_MS);
+  }
+  muted(kind: string) {
+    return this.store.get<string[]>("push-muted-kinds", []).includes(kind);
+  }
+  // Actionable changes that name a task, not a worker run: a budget wait, a needed human check,
+  // delivery that needs the user, or a pull request that is ready. Read from saved records only.
+  taskEvents() {
+    const events: PushEvent[] = [];
+    const task = (key: string) => key.slice(key.indexOf(":") + 1);
+    const done = (taskId: string) =>
+      ["done", "shipped", "superseded"].includes(
+        this.store.get<{ status?: string }>(`task-lifecycle:${taskId}`)?.status ?? "",
+      );
+    const base = { environmentId: "", threadId: "" };
+    for (const row of this.store.db
+      .prepare("SELECT key FROM settings WHERE key GLOB 'task-budget-wait:*'")
+      .all()) {
+      const taskId = task(String(row.key));
+      const wait = taskResumeAuthorization(this.store, taskId);
+      if (!wait || done(taskId)) continue;
+      const at = String("at" in wait ? wait.at : (wait.resetAt ?? ""));
+      const known = Number.isFinite(Date.parse(at));
+      const probing = "probes" in wait && wait.probes !== undefined;
+      const exhausted = probing && /manually/i.test(String(wait.reason ?? ""));
+      if (probing && !exhausted) continue;
+      events.push({
+        ...base,
+        id: hash(["budget", taskId, wait.runId, exhausted ? "manual" : at]),
+        kind: "budget-wait",
+        body:
+          exhausted || !known
+            ? "Work is paused for a usage limit with no reset time. Open Tot to resume it."
+            : `Work is paused for a usage limit. It resumes at ${new Date(at).toUTCString()}.`,
+      });
+    }
+    for (const row of this.store.db
+      .prepare("SELECT key FROM settings WHERE key GLOB 'task-review:*'")
+      .all()) {
+      const taskId = task(String(row.key)),
+        review = taskReview(this.store, taskId);
+      if (review && !done(taskId))
+        events.push({
+          ...base,
+          id: hash(["review", taskId, this.store.get(`task-review:${taskId}`)?.recordedAt]),
+          kind: "needs-human",
+          body: `Needs your check: ${brief(humanText(review.needs ?? ""), 120)}`,
+        });
+    }
+    for (const row of this.store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
+      )
+      .all()) {
+      const wake = JSON.parse(String(row.value)) as { workId?: string; error?: string };
+      if (wake.workId && !done(this.store.get(`work-goal:${wake.workId}`) ?? wake.workId))
+        events.push({
+          ...base,
+          id: hash(["blocked", row.key, wake.error]),
+          kind: "needs-human",
+          body: `Delivery needs you: ${brief(humanText(wake.error ?? "Open Tot for details."), 120)}`,
+        });
+    }
+    // A worker's own needs-input report, only while it is current: undelivered, from a live accepted
+    // run, not stopped or held, and not already a native pending question (which has its own alert).
+    const questions = this.pendingInputs.view().filter((request) => request.status === "pending");
+    const targets = this.targets();
+    for (const row of this.store.db
+      .prepare(
+        "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.update.kind')='worker-needs-input' AND json_extract(value,'$.phase') IN ('pending','prepared')",
+      )
+      .all()) {
+      const { event } = JSON.parse(String(row.value)) as {
+        event: {
+          workId: string;
+          environmentId: string;
+          threadId: string;
+          runId: string;
+          update: { receiptId?: string; text?: string };
+        };
+      };
+      const taskId = this.store.get(`work-goal:${event.workId}`) ?? event.workId;
+      const target = targets.find(
+        (item) =>
+          item.workId === event.workId &&
+          item.environmentId === event.environmentId &&
+          item.threadId === event.threadId &&
+          item.runId === event.runId,
+      );
+      if (
+        !target ||
+        terminal.has(target.status) ||
+        done(taskId) ||
+        continuationGate(this.store, event.workId) ||
+        questions.some(
+          (request) =>
+            request.environmentId === event.environmentId && request.threadId === event.threadId,
+        )
+      )
+        continue;
+      events.push({
+        environmentId: event.environmentId,
+        threadId: event.threadId,
+        id: hash(["worker-needs-input", event.update.receiptId]),
+        kind: "needs-human",
+        body: `A worker is asking you something: ${brief(humanText(event.update.text ?? ""), 100)}`,
+      });
+    }
+    for (const card of this.store.get("pull-request-cards", [])) {
+      const checks = card.checks;
+      if (
+        card.state !== "open" ||
+        card.isDraft ||
+        !checks?.total ||
+        checks.failed ||
+        checks.pending ||
+        checks.passed !== checks.total ||
+        card.review === "CHANGES_REQUESTED" ||
+        card.mergeState === "DIRTY"
+      )
+        continue;
+      const links = [
+        { workId: card.workId, threadId: card.linkedThreadId },
+        ...(card.associations ?? []),
+      ];
+      // A pull request on Tot Chat's shared thread belongs to a task only by explicit link.
+      const owned = links.some(
+        (link) =>
+          link.workId &&
+          !done(this.store.get(`work-goal:${link.workId}`) ?? link.workId) &&
+          (this.store
+            .get(`workers:${link.workId}`, [])
+            .some((worker) => worker.threadId === link.threadId) ||
+            isExplicitLink(this.store, card.id, link.workId)),
+      );
+      if (owned)
+        events.push({
+          ...base,
+          id: hash(["pr-ready", card.id, checks.total, card.review ?? null]),
+          kind: "pr-ready",
+          body: `Pull request ready: ${brief(humanText(card.title ?? ""), 80)}. Open Tot to review it. Nothing is merged.`,
+        });
+    }
+    return events;
   }
   unsubscribe(owner: string, origin: string, input: { endpoint: unknown }) {
     if (typeof input.endpoint !== "string") throw new Error("Choose this browser subscription.");
@@ -374,6 +538,13 @@ export class PushNotifications {
         /* No terminal evidence means no notification. Retry observation later. */
       }
     }
+    for (const event of this.taskEvents()) {
+      const seen = `push-task-seen:${event.id}` as const;
+      if (this.store.get(seen) || this.closed) continue;
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- each task event claims its delivery rows before the next
+      await this.event(event);
+      this.store.set(seen, true);
+    }
     for (const request of this.pendingInputs.view()) {
       const target = targets.find(
         (target) =>
@@ -390,7 +561,9 @@ export class PushNotifications {
     }
   }
   async event(event: PushEvent) {
-    if (!this.enabled || !this.vapid || this.closed || !copy[event.kind]) return;
+    if (!this.enabled || !this.vapid || this.closed || !copy[event.kind] || this.muted(event.kind))
+      return;
+    const workerEvent = event.runId !== undefined;
     const at = this.now();
     this.store.db
       .prepare("INSERT OR IGNORE INTO push_events VALUES (?,?,?,?,?)")
@@ -402,6 +575,7 @@ export class PushNotifications {
     for (const row of this.subscriptions()) {
       if (this.closed || row.created_at > saved.observed_at) continue;
       if (
+        workerEvent &&
         !this.targets().some(
           (target) =>
             target.environmentId === event.environmentId &&
@@ -411,15 +585,24 @@ export class PushNotifications {
       )
         continue;
       if (!this.subscriptions().some((current) => current.id === row.id)) continue;
+      // A device that is showing Tot right now is told nothing, and the event is not retried for it.
+      if (this.focused(row.owner)) {
+        this.store.db
+          .prepare("INSERT OR IGNORE INTO push_deliveries VALUES (?,?,'focused',NULL)")
+          .run(event.id, row.id);
+        continue;
+      }
       const claim = this.store.db
         .prepare("INSERT OR IGNORE INTO push_deliveries VALUES (?,?,'sending',NULL)")
         .run(event.id, row.id);
       if (!claim.changes) continue;
       const payload = JSON.stringify({
         title: "Tot",
-        body: copy[event.kind],
+        body: event.body ?? copy[event.kind],
         tag: `tot-${event.id}`,
-        url: `/?${new URLSearchParams({ pushThread: event.threadId, pushEnvironment: event.environmentId, pushInstance: this.pairing.instanceId })}`,
+        url: event.threadId
+          ? `/?${new URLSearchParams({ pushThread: event.threadId, pushEnvironment: event.environmentId, pushInstance: this.pairing.instanceId })}`
+          : "/",
       });
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each subscription is claimed and its delivery outcome recorded before the next send

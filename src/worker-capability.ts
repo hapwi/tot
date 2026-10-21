@@ -1,0 +1,145 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { workerEnvironment } from "./connections.ts";
+import type { Store } from "./store.ts";
+import type { WorkerRecord } from "./shared/settings.ts";
+
+export interface WorkerCapability {
+  workId: string;
+  projectId: string;
+  environmentId: string;
+  epoch: number;
+  issuedAt: string;
+}
+const LIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const canonical = (store: Pick<Store, "get">, id: string) => store.get(`work-goal:${id}`) ?? id;
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+function secret(store: Store) {
+  let key = store.get<string>("worker-capability-secret");
+  if (!key) store.set("worker-capability-secret", (key = randomBytes(32).toString("base64url")));
+  return key;
+}
+
+/**
+ * A credential for exactly one dispatched brief of one accepted assignment in one project and
+ * environment. `scope` is that brief's own identity (its coordinator turn and content), so a later
+ * brief to the same assignment gets a different capability, while preparing the same brief again
+ * gets the same one. It names no thread: it works only for the worker that accepted the very brief
+ * that carries it, and only for the run that acceptance created. Tot keeps only its hash.
+ */
+export function mintWorkerCapability(
+  store: Store,
+  input: { workId: string; projectId: string; environmentId: string; scope: string },
+) {
+  const workId = canonical(store, input.workId);
+  const epoch = store.get<number>(`worker-capability-epoch:${workId}`, 0) ?? 0;
+  const token = `totcap_${createHmac("sha256", secret(store))
+    .update(JSON.stringify([workId, input.projectId, input.environmentId, epoch, input.scope]))
+    .digest("base64url")}`;
+  const key = `worker-capability:${digest(token)}` as const;
+  if (!store.get(key))
+    store.set(key, {
+      workId,
+      projectId: input.projectId,
+      environmentId: input.environmentId,
+      epoch,
+      issuedAt: new Date().toISOString(),
+    });
+  return token;
+}
+/** Refuses every capability already minted for this assignment; the next brief mints a new one. */
+export function revokeWorkerCapabilities(store: Store, workId: string) {
+  const id = canonical(store, workId);
+  store.set(
+    `worker-capability-epoch:${id}`,
+    (store.get<number>(`worker-capability-epoch:${id}`, 0) ?? 0) + 1,
+  );
+}
+
+/**
+ * The accepted live worker a capability may act as, or an error naming why not. A capability for
+ * worker A names no thread of worker B, and a stop, replacement, finished scope or changed project
+ * ends it without any separate revocation step.
+ */
+export function workerForCapability(
+  store: Store,
+  environmentId: string | undefined,
+  token: unknown,
+  threadId: unknown,
+): { capability: WorkerCapability; worker: WorkerRecord; workId: string; rowId: string } {
+  const refused = (reason: string) => new Error(`This capability cannot act here: ${reason}`);
+  if (
+    typeof token !== "string" ||
+    !/^totcap_[\w-]{20,}$/.test(token) ||
+    typeof threadId !== "string"
+  )
+    throw refused("name your capability and your own threadId.");
+  const capability = store.get<WorkerCapability>(`worker-capability:${digest(token)}`);
+  if (
+    !capability ||
+    capability.epoch !== (store.get<number>(`worker-capability-epoch:${capability.workId}`, 0) ?? 0)
+  )
+    throw refused("it was not issued or has been revoked.");
+  if (!environmentId || capability.environmentId !== environmentId)
+    throw refused("it belongs to another T3 environment.");
+  if (!store.get("discovery")?.projects.some((project) => project.id === capability.projectId))
+    throw refused("its project is no longer authorized.");
+  const goal = store.get(`goal:${capability.workId}`);
+  if (goal?.projectId && goal.projectId !== capability.projectId)
+    throw refused("the task's project changed.");
+  const status = store.get<{ status?: string }>(`task-lifecycle:${capability.workId}`)?.status;
+  if (["done", "shipped", "superseded"].includes(status ?? ""))
+    throw refused("the task is finished.");
+  for (const work of store.all("work")) {
+    if (canonical(store, work.id) !== capability.workId) continue;
+    if (
+      store.get(`stop:${work.id}`) ||
+      ["cancelled", "interrupted", "rolled_back"].includes(work.status)
+    )
+      throw refused("the task was stopped.");
+  }
+  for (const work of store.all("work")) {
+    if (canonical(store, work.id) !== capability.workId) continue;
+    if (workerEnvironment(store, work.id) !== environmentId) continue;
+    const worker = store
+      .get(`workers:${work.id}`, [])
+      .find(
+        (saved) =>
+          saved.threadId === threadId &&
+          saved.environmentId === environmentId &&
+          saved.projectId === capability.projectId,
+      );
+    if (!worker) continue;
+    if (store.get(`stopped-run:${worker.runId}`)) throw refused("that run was stopped.");
+    if (!LIVE.has(worker.status)) throw refused("that worker is not running.");
+    // The capability rides in the brief Tot dispatched. Only the worker that accepted that exact
+    // brief, on the run that acceptance created, may use it: a replacement, a later brief to the
+    // same thread, or a run T3 resumed natively is a different caller with no credential here.
+    const receipt = worker.routingReceipt?.startsWith("native-mcp:")
+      ? store.get(worker.routingReceipt as `native-mcp:${string}`)
+      : null;
+    const acceptedRun = receipt?.accepted?.runId;
+    if (
+      receipt?.phase !== "accepted" ||
+      !receipt.brief?.message.includes(token) ||
+      receipt.accepted?.threadId !== threadId ||
+      (acceptedRun ? acceptedRun !== worker.runId : Boolean(worker.previousRunId))
+    )
+      throw refused("it belongs to an earlier brief or run, not this worker's current one.");
+    return { capability, worker, workId: capability.workId, rowId: work.id };
+  }
+  throw refused("that thread is not this assignment's accepted worker.");
+}
+
+/** The brief's reporting step: the same operation over MCP where it is registered, and over local HTTP. */
+export const workerReportingInstructions = (
+  token: string,
+  where: { mcp: boolean; url: string | null },
+) =>
+  `Report to Tot. Send short typed reports while you work, with your own threadId and capability ${token}: kind "progress" (useful progress), "needs-input" (a question only the user can answer; keep working on what you can) and, before your final message, "handoff-ready" (summary, changed files, checks, unfinished work, proof ids from proof). Each returns a durable receipt and repeats safely.${where.mcp ? ` Use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, threadId, kind and the report's fields.` : ""} A report is only your description: it answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task and authorizes no commit, push, pull request, shipping or other action. If reporting is unavailable or fails, put the same handoff in your final message; Tot detects completion from T3's own run status either way.`;
+
+/** Where workers reach Tot's private transport right now, read from its own lifecycle record. */
+export const workerReportUrl = (store: Store) => {
+  const saved = store.get<{ phase?: string; reportUrl?: string | null }>("worker-transport");
+  return saved?.phase === "listening" ? (saved.reportUrl ?? null) : null;
+};

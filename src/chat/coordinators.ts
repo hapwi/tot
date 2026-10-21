@@ -107,6 +107,10 @@ export class Coordinators {
   canRetryReport(input: Parameters<T3ChatCoordinator["canRetryReport"]>[0]) {
     return this.owner(input.workId).canRetryReport(input);
   }
+  // Only Tot Chat's own backend records facts; the older direct-provider coordinator cannot.
+  recordFact(fact: Parameters<T3ChatCoordinator["recordFact"]>[0]) {
+    return this.current() === this.chat ? this.chat.recordFact(fact) : Promise.resolve(null);
+  }
   retainedEventWork(event: Parameters<T3ChatCoordinator["retainedEventWork"]>[0]) {
     return this.current().retainedEventWork(event);
   }

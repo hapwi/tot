@@ -1,4 +1,4 @@
-import type { WorkerEvent } from "./worker-events.ts";
+import type { TerminalReport, TerminalScan, WorkerEvent } from "./worker-events.ts";
 import type { WorkSource, WorkerRecord } from "./settings.ts";
 import type { DurableWake } from "../autonomous-coordination.ts";
 
@@ -115,7 +115,40 @@ export interface ResumeAuthorization {
   recordedAt: string;
   wakeKey?: string;
 }
-export type BudgetWait = DurableWake & { providerInstanceId: string };
+export type BudgetWait = DurableWake & {
+  providerInstanceId: string;
+  /** No reset time yet: bounded probes continue until the provider reports one. */
+  probes?: number;
+};
+/** A failed run's budget state, kept until the native controls have actually been read once. */
+export interface BudgetInspection {
+  workId: string;
+  environmentId: string;
+  threadId: string;
+  runId: string;
+  phase: "pending" | "probing" | "armed" | "none" | "unknown" | "resumed";
+  resumeCheckAt?: string;
+  resumedRunId?: string;
+  attempts: number;
+  /** Times the provider was asked again for a reset time it had not reported. */
+  probes?: number;
+  nextAttemptAt?: string;
+  resetAt?: string | null;
+  error?: string;
+  observedAt: string;
+}
+/** Tot's own coordinator provider hit a usage limit. */
+export interface CoordinatorBudget {
+  runId: string;
+  phase: "waiting" | "armed" | "held" | "reset-passed" | "superseded" | "unknown";
+  resetAt: string | null;
+  probes: number;
+  /** Failed attempts to arm the native control. */
+  failures?: number;
+  nextProbeAt?: string;
+  error?: string;
+  observedAt: string;
+}
 export interface CleanupOutcome {
   status: string;
   reason?: string;
@@ -152,6 +185,15 @@ export interface CleanupReceipt {
   checkedAt?: string;
   inventoryComplete?: boolean;
 }
+export interface WorkerFact {
+  phase: "pending" | "visible";
+  messageId: string;
+  text: string;
+  attempts: number;
+  nextAttemptAt?: string;
+  error?: string;
+  visibleAt?: string;
+}
 export interface WorkerReport {
   key: string;
   event: WorkerEvent & { update: NonNullable<WorkerEvent["update"]> };
@@ -165,6 +207,11 @@ export interface WorkerReport {
   preparedAt?: string;
   deliveredAt?: string;
   source?: { sessionId: string; runId: string };
+  terminal?: TerminalReport;
+  terminalScan?: TerminalScan;
+  /** The worker's own saved handoff for this exact run, shown beside its final report. */
+  handoffReceiptId?: string;
+  fact?: WorkerFact;
   context?: {
     workId: string;
     projectId?: string;

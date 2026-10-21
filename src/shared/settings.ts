@@ -30,6 +30,8 @@ import type {
   TaskReviewReceipt,
   ResumeAuthorization,
   BudgetWait,
+  BudgetInspection,
+  CoordinatorBudget,
   CleanupReceipt,
   WorkerReport,
   ShipmentSettlementRecord,
@@ -492,6 +494,21 @@ export interface Settings {
   [key: `task-review:${string}`]: TaskReviewReceipt;
   [key: `task-resume-authorization:${string}`]: ResumeAuthorization;
   [key: `task-budget-wait:${string}`]: BudgetWait;
+  [key: `accepted-runs:${string}`]: WorkerRecord[];
+  [key: `proof-attachment:${string}`]: import("../proof-attachments.ts").ProofRecord;
+  [key: `push-focus:${string}`]: { focused: boolean; at: number };
+  [key: `push-task-seen:${string}`]: boolean;
+  "push-muted-kinds": string[];
+  "worker-capability-secret": string;
+  "worker-gateway-seen": { at: string };
+  [key: `worker-capability:${string}`]: import("../worker-capability.ts").WorkerCapability;
+  [key: `worker-capability-epoch:${string}`]: number;
+  [key: `worker-handoff:${string}`]: import("../worker-handoff.ts").HandoffReceipt;
+  [key: `worker-handoff-run:${string}`]: string;
+  "task-pr-links": import("../task-pull-requests.ts").TaskPullRequestLink[];
+  "unassigned-pull-requests": import("../task-pull-requests.ts").UnassignedPullRequest[];
+  [key: `budget-inspection:${string}`]: BudgetInspection;
+  [key: `coordinator-budget:${string}`]: CoordinatorBudget;
   [key: `task-resumption:${string}`]: TaskResumption;
   [key: `task-identity:${string}`]: TaskIdentity;
   [key: `task-activity:${string}`]: TaskActivityReceipt;
@@ -559,6 +576,9 @@ export interface Settings {
     runId: string;
     eventKey?: string;
     reportKey?: string;
+    taskOwned?: boolean;
+    sessionId?: string;
+    epoch?: string;
   };
   [key: `assessment-source:${string}`]: {
     workId: string;
@@ -643,7 +663,12 @@ export interface Settings {
   })[];
   [key: `message-report:${string}`]: NonNullable<
     import("./task-records.ts").WorkerReport["context"]
-  > & { reportKey: string; kind?: string; status?: string };
+  > & {
+    reportKey: string;
+    kind?: string;
+    status?: string;
+    terminal?: { itemId: string; textHash: string; length: number; truncated: boolean };
+  };
   "pending-input-records": PendingInputRecord[];
   [key: `pending-input-attempt:${string}`]: PendingAnswerAttempt;
   "chat-current-session": string;

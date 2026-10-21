@@ -86,6 +86,139 @@ these transport rows and monitoring duration folds before virtualization, while
 keeping useful assistant replies, failures, native input and real-work durations.
 The main Tot minimap is omitted.
 
+### Worker facts without a model turn
+
+Regular T3's external API (`docs/orchestration-v2/orchestrator-mcp-server.md`) has no way to put an
+assistant message in a thread without a run: `message.dispatch` starts or queues one, and a blocking
+question holds the active run. Tot Chat is Tot's own fork, so patch `0015-tot-worker-facts.patch` adds
+one command, `tot.fact.record`. It records a run-less assistant message that starts, steers and answers
+nothing. The command is signed with HMAC-SHA256 over the thread, message ID and text hash, using the
+gateway key only Tot's service and the backend hold, so a browser session cannot author one. A repeated
+message ID is recorded once. The change needs a rebuilt backend; until then recording fails, the saved
+report stays pending, and the model-delivered report still carries the worker's final report.
+
+When a worker run finishes, Tot validates its final message once (exact environment, thread, run and
+item, paged back through up to 200 earlier messages and up to 40,000 saved characters), saves it with its
+hash on the `worker-report`, and posts a concise fact (first 1,500 characters) before anything waits on
+the coordinator. That happens while the coordinator is busy or an unrelated question is pending, for
+stopped-free tasks only, and for results up to three days old. Assessment, actions and shipment follow
+from the coordinator turn as before and do not repeat the fact. Visible and saved truncation are stated
+separately. A result parked as history (replaced session) still posts its fact and returns to normal
+delivery once a new adoption gives it a live owner.
+
+Wake failures are classified. Temporary outages retry with a 5-minute ceiling and never become a
+blocker. History is parked without being retried. Only a lapsed connection or pairing stays blocked, and
+it resumes when that grant changes. A coordinator that fails ten consecutive deliveries blocks with its
+reason and resumes when the coordinator selection or session changes, so retries add at most ten
+control rows per result.
+
+### Task-owned waits, pull requests and budget
+
+`tot_wake` without `threadId` and `runId` makes a wake owned by the canonical task and the verified
+current Tot Chat session. It needs no worker, is saved before it is armed, fires once across restarts,
+and waits, saved, while no verified session exists. Holds and stops keep it from firing, and release
+lets it fire. The coordinator turn it starts is a control for that task only: its activity drives that
+task's Working state, never queued goals in general.
+
+Every task shares Tot Chat's one thread, so a pull request linked there names no task. The
+`tot_task_pr` tool records an explicit association between one canonical task and a pull request
+(`task-pr-links`). It also links the pull request to Tot Chat's thread through T3's supported
+`thread.pull-request.link` command, and reads the thread's links through its backend projection. A
+change in checks, state, review decision or conflict wakes only the tasks explicitly linked to that
+pull request. A task can have several pull requests, and one pull request serves several tasks only
+through one link per task. Links nobody claimed stay in `unassigned-pull-requests` and wake no one. Tot
+does not call T3's `thread.pull-request.watch` for its own thread, because that wakes the thread
+directly and would bypass Tot's holds and stops. A pull request observation is news and never
+authorizes a merge.
+
+A worker thread that advances to a new run keeps the run it was accepted as. The superseded record is
+kept in `accepted-runs:*`, and a run Tot already captured a report for also counts. A pending report,
+its control and its progress evidence therefore stay valid for the run they were accepted on, without
+adopting the later run or gaining any other authority.
+
+`tot_task_activity` with `workerThreadId` shows a task Working for as long as that accepted worker
+thread is live, so one worker advancing two tasks shows both. It owns nothing and moves no worker
+ownership. Tot's own work uses the coordinator turn as before. Other queued or held tasks stay idle.
+
+A failed worker run's budget inspection is saved until the native state is actually read. A usage limit
+with no reset time shows "Waiting for budget reset", probes up to five times (15, 30, 60, 120 and 240
+minutes), and arms the verified reset when it appears. After the last probe it says to resume manually.
+For Tot's own provider, a usage-limit failure with a verified reset arms T3's native
+`thread.metadata.update` resume control (`autoResume`), unless the run was stopped or its work is on
+hold. A reset that has already passed is armed too, and T3's own recovery sweep (pinned
+`UsageLimitRecoveryWorker`) sends the continuation when an armed reset is due. T3 refuses a window that
+had already expired when the run failed, so that one stays manual. Arming is retried five times at most.
+Tot never resumes anything itself.
+
+### Proof attachments, the worker MCP and notifications
+
+`tot_attach_proof` (coordinator) and `tot_proof` (workers) show screenshots, video, PDFs and text or
+log files in Tot Chat as normal native attachments, with no HTML wrapper or card. Both go through
+`src/proof-attachments.ts`: the task must be real, the result must be an accepted run of that task
+(current, retained or reported) that exists on the named worker thread, and a pull request is shown
+only when that task was explicitly linked to it. Files must be inside that exact worker thread's own
+worktree or its authorized project root (realpath, no symlink escape), of an allowed type, and within
+T3's limits (images 10 MiB, other files 50 MiB, four per message). Tot copies the validated bytes into
+its own `proof/` directory, uploads them through T3's supported upload, and records the message with
+the extended, signed `tot.fact.record` command (patch 0015, which now also signs the attachments).
+Provenance (task, environment, thread, run, item, sha256, source path) is kept in `proof-attachment:*`.
+Images are native image attachments. T3 has no video attachment type, so video and other files are
+file attachments; how the native client renders them is unverified here.
+
+Regular T3 workers report to Tot with one transport-independent operation, `reportWorker`
+(`src/worker-reporting.ts`), through Tot's private worker transport (`src/worker-transport.ts`): its own
+loopback listener (`127.0.0.1`, not the browser-facing service, Tailscale or the native web proxy) with
+two routes over the same gateway: `POST /mcp` (MCP tools `tot_report` and `tot_proof`) and `POST /report`
+(HTTP). The listener refuses any request with an Origin header or a non-loopback Host, and every action
+needs an assignment capability, so browsers have no worker control authority and no route to it exists
+on the shared listener. T3 follows the same pattern for its own tools: a provider session gets a
+private MCP endpoint and credential (`apps/server/src/mcp/McpSessionRegistry.ts`, injected by
+`ProviderSessionManager`; `claudeMcpQueryOverrides` in `ClaudeAdapterV2.ts`, Codex `-c
+mcp_servers.t3-code.*`), and its replayable events carry a sequence cursor; Tot's equivalent is the one
+durable report and wake inbox below, with receipts and acknowledgment, not a second queue.
+Lifecycle: `start()` binds at startup (preferred port from `TOT_WORKER_PORT`, else the last port, else a
+free one), publishes the real address in the `worker-transport` setting and in
+`<Tot data dir>/worker-transport.json` (mode 0600, replaced if stale), `recover()` restarts it from the
+existing recovery tick, and `close()` removes the address on shutdown. Briefs offer HTTP only while it is
+listening. Native T3 terminal events remain confirmation and fallback.
+
+A report is the worker's own description. It answers no native pending request, grants no approval,
+lifts no hold or stop, cannot complete the task and authorizes no SCM, shipping or other action. A
+needs-input report is not a native question and cannot be answered as one. A handoff saved before the
+run ends means only "handoff-ready"; native terminal status plus the saved result confirms completion,
+and the single visible fact then shows the handoff beside the worker's final message. Native
+completion detection is unchanged and remains the fallback if a worker never reports.
+
+Identity. T3 issues a per-thread credential only for its own `t3-code` MCP server; a third-party MCP
+server or an HTTP call gets no caller identity, and T3 injects nothing per thread into a worker's tools.
+Tot therefore trusts no caller identity. Every call carries a capability that Tot mints into one
+dispatched brief (`src/worker-capability.ts`): an HMAC bound to the canonical task, project,
+environment and that brief's own identity, stored only as a hash. It is honored only for the worker
+whose accepted native-mcp receipt contains that exact brief, on the run that acceptance created, while
+that worker is live, unstopped and in the task's authorized project. A replacement worker, a later brief
+to the same thread, a run T3 resumed natively, a stop, a finished task, a changed project, another
+environment or an explicit revocation each end it, so an old credential cannot report or show proof as
+a replacement or a newer run. A natively resumed run has no fresh capability (Tot cannot issue one
+without dispatching a new brief) and falls back to native events.
+
+Issuance and registration Tot can run with supported interfaces: issuance is automatic, because
+`tot_prepare_brief` mints the capability into each brief when reporting is reachable, and HTTP needs
+no registration (the brief carries the live `reportUrl`). MCP is offered after a worker host reaches the
+transport once (`worker-gateway-seen`): add an MCP server named `tot` with the `mcpUrl` from
+`worker-transport.json` to the worker provider's own MCP configuration (for example Codex's
+`config.toml` or Claude's MCP settings), then call `tools/list` once from a worker. This is the exact
+boundary: T3 itself injects only its own `t3-code` MCP server per provider session
+(`claudeMcpQueryOverrides`, `ProviderSessionManager`), so it offers no way to add a third-party server
+or per-thread identity to a worker. The provider's own configuration is static, which is why every call
+carries the brief-scoped capability. Tot does not change T3 or provider configuration.
+
+Push gains three actionable events beside completed, failed and question: `budget-wait`,
+`needs-human` (a needed check, or delivery blocked on the user) and `pr-ready` (open, not draft, all
+checks passed, no requested changes or conflict; it states that nothing is merged). They share the
+existing dedupe tables and per-device opt-in. Events present when a device subscribes are a baseline,
+and a kind can be muted with `push-muted-kinds`. A device whose open app reported focus in the last 45
+seconds (`POST /api/push/focus`, sent by `use-push-focus.ts`) gets no notification for that event.
+
 Actual native pending questions appear above the native composer. Tot can answer
 routine questions from existing context through the same validated request/schema
 and response path as a direct user answer. Permission requests keep their separate
