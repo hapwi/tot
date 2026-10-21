@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: `0.5.0-alpha.4`.
+## 0.5.0-alpha.4 - 2026-10-21
+
+Published [GitHub prerelease v0.5.0-alpha.4](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.4) from `05596b352c0febf4561ea6656b010124176d451d` through [PR #40](https://github.com/hapwi/tot/pull/40) and [release preparation PR #41](https://github.com/hapwi/tot/pull/41). [Release workflow 39623101187](https://github.com/hapwi/tot/actions/runs/39623101187) passed both platform packages and publication. All nine published asset sizes/digests and both client/host source identities were verified.
+
+Installed the published Linux AppImage and Mac app, and upgraded the Linux host through its guarded installer with private backups. Both visible clients reported App alpha.4 and Host alpha.4 at the release source commit. The host retained its instance, conversation and worker environment identities. Linux now saves the existing local host role; Mac retains its remote origin and the exact secure HttpOnly device cookie. The sidebar was absent and the bottom-left settings control was present in both running clients. Both clients were reopened without temporary inspection flags. New-device pairing and changes to the existing Tailscale listener were not exercised.
 
 - Remove the navigation sidebar. Put Settings in the bottom-left page popover with Routines and separate app/host versions, and organize settings into General, Appearance, Model, Connections and T3 Code.
 - Replace downloaded device invitation files with private one-use pairing links in desktop and web clients. Add host-only Tailscale HTTPS setup, port-conflict protection and device revocation; keep same-host API requests authenticated after pairing.
