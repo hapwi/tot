@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile, lstat } from "node:fs/promises";
+import { mkdir, readFile, writeFile, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
+import { shellBuildSource } from "./client-build-source.ts";
 
 /** Package UI only. Host state, provider runtimes and credentials never enter a desktop client. */
 export async function stageDesktopClient(root: string, output: string) {
@@ -36,10 +37,24 @@ export async function stageDesktopClient(root: string, output: string) {
   };
   const shell = join(root, "dist");
   // Read only the built UI output, never the host's public fallback or private state.
-  await readFile(join(shell, "index.html"));
-  for (const name of (await readdir(shell, { recursive: true })).sort()) {
-    if ((await lstat(join(shell, name))).isDirectory()) continue;
-    const { bytes, digest } = await copy(shell, name);
+  const shellBuild = JSON.parse(await readFile(join(shell, "tot-client-build.json"), "utf8"));
+  const current = shellBuildSource(root);
+  if (
+    shellBuild.sourceCommit !== current.sourceCommit ||
+    shellBuild.sourceDirty !== false ||
+    current.sourceDirty ||
+    shellBuild.hosted !== false ||
+    !shellBuild.files ||
+    typeof shellBuild.files !== "object" ||
+    Array.isArray(shellBuild.files) ||
+    typeof shellBuild.files["index.html"] !== "string"
+  )
+    throw new Error(
+      "Rebuild the Tot interface from the current clean client sources with npm run build before packaging.",
+    );
+  for (const [name, expected] of Object.entries(shellBuild.files)) {
+    if (typeof expected !== "string") throw new Error("Invalid Tot interface build digest.");
+    const { bytes, digest } = await copy(shell, name, expected);
     await put(name, bytes, digest);
   }
   for (const [name, expected] of Object.entries(native.files)) {
@@ -51,6 +66,8 @@ export async function stageDesktopClient(root: string, output: string) {
     join(directory, "manifest.json"),
     JSON.stringify(
       {
+        sourceCommit: shellBuild.sourceCommit,
+        sourceDirty: shellBuild.sourceDirty,
         upstreamCommit: native.upstreamCommit,
         nativeRevision: native.revision,
         files,

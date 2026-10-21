@@ -4,18 +4,61 @@ import { extname, join } from "node:path";
 import { serviceOrigin } from "./guards.ts";
 import type { Session } from "electron";
 
-export async function installBundledClient(session: Session, directory: string, origin: string) {
+export async function installBundledClient(
+  session: Session,
+  directory: string,
+  origin: string,
+  fetchHost: typeof fetch = fetch,
+) {
+  origin = serviceOrigin(origin);
   const localClient = await bundledClient(directory, origin);
+  // The host tracks main independently of installed clients. Compare both entry documents,
+  // whose hashed imports identify their builds, using Node's network fetch before interception.
+  const matchesHost = async () => {
+    try {
+      const matches = await Promise.all(
+        ["/", "/code/"].map(async (path) => {
+          const url = `${origin}${path}`;
+          const [local, host] = await Promise.all([
+            localClient(new Request(url)),
+            fetchHost(url, {
+              redirect: "error",
+              cache: "no-store",
+              signal: AbortSignal.timeout(5000),
+            }),
+          ]);
+          if (!local || !host.ok) return false;
+          const digest = (bytes: ArrayBuffer) =>
+            createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
+          return digest(await local.arrayBuffer()) === digest(await host.arrayBuffer());
+        }),
+      );
+      return matches.every(Boolean);
+    } catch {
+      return false;
+    }
+  };
+  if (!(await matchesHost())) return false;
+  let useBundle = true;
   // Keep the real host origin so native T3 cookies, uploads and WebSockets retain their guards.
   session.protocol.handle(new URL(origin).protocol.slice(0, -1), async (request) => {
-    const local = await localClient(request);
+    const url = new URL(request.url);
+    // Recheck on full app reloads too; a host update must not pin an old installed interface.
+    if (useBundle && url.origin === origin && url.pathname === "/" && request.mode === "navigate")
+      useBundle = await matchesHost();
+    const local = useBundle ? await localClient(request) : null;
     if (local) return local;
     const headers = new Headers(request.headers);
     // Electron omits Origin from intercepted requests. Restore Chromium's trusted initiator,
     // including foreign/opaque origins, rather than granting every request the host's origin.
     if (request.initiatorOrigin !== undefined) headers.set("origin", request.initiatorOrigin);
-    return session.fetch(request, { headers, bypassCustomProtocolHandlers: true });
+    return session.fetch(request, {
+      headers,
+      redirect: "manual",
+      bypassCustomProtocolHandlers: true,
+    });
   });
+  return true;
 }
 
 const shellPolicy =

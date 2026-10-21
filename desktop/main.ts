@@ -425,7 +425,10 @@ function bounds(input: PreviewBounds) {
 }
 async function start() {
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  await installBundledClient(session.defaultSession, join(directory, "client"), origin);
+  if (!(await installBundledClient(session.defaultSession, join(directory, "client"), origin)))
+    console.info(
+      "The installed Tot interface differs from the host. Using the host's matching interface; update this desktop app to use its bundled client.",
+    );
   const changeConnection = async () => {
     if (await chooseConnection(window, { origin })) {
       app.relaunch();

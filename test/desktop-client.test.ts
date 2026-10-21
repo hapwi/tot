@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stageDesktopClient } from "../scripts/desktop-client.ts";
 import { bundledClient, installBundledClient } from "../desktop/client-assets.ts";
+import { shellBuildSource, writeShellBuildManifest } from "../scripts/client-build-source.ts";
 
 async function fixture(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), "tot-device-client-"));
@@ -43,11 +45,43 @@ async function fixture(t: test.TestContext) {
   await put("dist/assets/tot.png", "artwork");
   await put(".env.local", "PRIVATE_HOST_CONFIGURATION");
   await put("private/conversation.sqlite", "PRIVATE_CONVERSATION");
-  return { root, put, artifact, output: join(root, "desktop") };
+  await put("web/index.html", "client source");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+  git("init", "--quiet");
+  git("add", "web/index.html");
+  git(
+    "-c",
+    "user.name=Tot test",
+    "-c",
+    "user.email=tot@example.test",
+    "commit",
+    "--quiet",
+    "-m",
+    "fixture",
+  );
+  const stampShell = (extra: string[] = []) =>
+    writeShellBuildManifest(
+      root,
+      join(root, "dist"),
+      shellBuildSource(root),
+      ["index.html", "static/app.js", "assets/tot.png", ...extra],
+      false,
+    );
+  stampShell();
+  return { root, put, artifact, stampShell, output: join(root, "desktop") };
 }
 
+const matchingHost: typeof fetch = async (input) =>
+  new Response(
+    new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+      .pathname === "/"
+      ? "<html>Installed Tot client</html>"
+      : "<html>Native T3 client</html>",
+  );
+
 test("desktop packaging contains both interfaces, without a host runtime or private state", async (t) => {
-  const { root, output } = await fixture(t);
+  const { root, output, put } = await fixture(t);
+  await put("dist/not-from-this-build.txt", "Unrelated retained file");
   await stageDesktopClient(root, output);
   const manifest = JSON.parse(await readFile(join(output, "client/manifest.json"), "utf8"));
   assert.equal(manifest.upstreamCommit, "pinned-t3");
@@ -107,7 +141,7 @@ test("installed clients use their own UI and leave authenticated host traffic un
 });
 
 test("client packaging rejects changed native files, source mismatches and file links", async (t) => {
-  const { root, output, put, artifact } = await fixture(t);
+  const { root, output, put, artifact, stampShell } = await fixture(t);
   await put("native/assets/thread.js", "changed");
   await assert.rejects(stageDesktopClient(root, output), /native client asset changed/);
   await put(
@@ -117,6 +151,7 @@ test("client packaging rejects changed native files, source mismatches and file 
   await assert.rejects(stageDesktopClient(root, output), /pinned T3 source/);
   await put("out/tot-web-artifact.json", JSON.stringify(artifact));
   await symlink(join(root, ".env.local"), join(root, "dist/static/linked.js"));
+  stampShell(["static/linked.js"]);
   await assert.rejects(stageDesktopClient(root, output), /regular files/);
 });
 
@@ -141,7 +176,7 @@ test("desktop transport preserves the real initiator, cookies and request body f
   await stageDesktopClient(root, output);
   type InterceptedRequest = Request & { initiatorOrigin?: string };
   let handle!: (request: InterceptedRequest) => Promise<Response>;
-  const forwarded: { headers: Headers; body: string; bypass: boolean }[] = [];
+  const forwarded: { headers: Headers; body: string; bypass: boolean; redirect: string }[] = [];
   const session = {
     protocol: {
       handle(scheme: string, callback: typeof handle) {
@@ -151,17 +186,26 @@ test("desktop transport preserves the real initiator, cookies and request body f
     },
     async fetch(
       request: Request,
-      options: { headers: Headers; bypassCustomProtocolHandlers: boolean },
+      options: { headers: Headers; bypassCustomProtocolHandlers: boolean; redirect: string },
     ) {
       forwarded.push({
         headers: options.headers,
         body: await request.text(),
         bypass: options.bypassCustomProtocolHandlers,
+        redirect: options.redirect,
       });
       return new Response("host response");
     },
   } as unknown as Parameters<typeof installBundledClient>[0];
-  await installBundledClient(session, join(output, "client"), "https://linux.example.test");
+  assert.equal(
+    await installBundledClient(
+      session,
+      join(output, "client"),
+      "https://linux.example.test",
+      matchingHost,
+    ),
+    true,
+  );
   for (const initiatorOrigin of [
     "https://linux.example.test",
     "https://foreign.example.test",
@@ -183,7 +227,96 @@ test("desktop transport preserves the real initiator, cookies and request body f
     assert.equal(sent.headers.get("x-tot-request"), "1");
     assert.equal(sent.body, '{"visible":true}');
     assert.equal(sent.bypass, true);
+    assert.equal(sent.redirect, "manual");
   }
   await handle(new Request("https://linux.example.test/"));
   assert.equal(forwarded.length, 4, "Bundled interface requests never reach the host");
+});
+
+test("a different or unavailable host build falls back without intercepting its interface", async (t) => {
+  const { root, output } = await fixture(t);
+  await stageDesktopClient(root, output);
+  let interceptions = 0;
+  const session = {
+    protocol: {
+      handle() {
+        interceptions++;
+      },
+    },
+  } as unknown as Parameters<typeof installBundledClient>[0];
+  const mismatch: typeof fetch = async (input) =>
+    new URL(String(input)).pathname === "/code/"
+      ? new Response("New host T3 client")
+      : matchingHost(input);
+  assert.equal(
+    await installBundledClient(
+      session,
+      join(output, "client"),
+      "https://linux.example.test",
+      mismatch,
+    ),
+    false,
+  );
+  const unavailable: typeof fetch = async () => {
+    throw new Error("offline");
+  };
+  assert.equal(
+    await installBundledClient(
+      session,
+      join(output, "client"),
+      "https://linux.example.test",
+      unavailable,
+    ),
+    false,
+  );
+  assert.equal(interceptions, 0);
+});
+
+test("desktop packaging rejects stale, dirty, hosted and modified shell builds", async (t) => {
+  const { root, output, put, stampShell } = await fixture(t);
+  const metadata = join(root, "dist/tot-client-build.json");
+  const original = JSON.parse(await readFile(metadata, "utf8"));
+  for (const change of [{ sourceCommit: "older" }, { sourceDirty: true }, { hosted: true }]) {
+    await writeFile(metadata, JSON.stringify({ ...original, ...change }));
+    await assert.rejects(stageDesktopClient(root, output), /current clean client sources/);
+  }
+  stampShell();
+  await put("web/index.html", "changed source");
+  await assert.rejects(stageDesktopClient(root, output), /current clean client sources/);
+  await put("web/index.html", "client source");
+  await put("dist/static/app.js", "changed compiled output");
+  await assert.rejects(stageDesktopClient(root, output), /asset changed/);
+});
+
+test("reloading after a host update stops serving every bundled chunk", async (t) => {
+  const { root, output } = await fixture(t);
+  await stageDesktopClient(root, output);
+  let changed = false;
+  let handle!: (request: Request) => Promise<Response>;
+  const session = {
+    protocol: {
+      handle(_scheme: string, callback: typeof handle) {
+        handle = callback;
+      },
+    },
+    fetch: async () => new Response("host interface"),
+  } as unknown as Parameters<typeof installBundledClient>[0];
+  const host: typeof fetch = (input, options) =>
+    changed ? Promise.resolve(new Response("new build")) : matchingHost(input, options);
+  assert.equal(
+    await installBundledClient(session, join(output, "client"), "https://linux.example.test", host),
+    true,
+  );
+  assert.equal(
+    (await handle(new Request("https://linux.example.test/"))).headers.get("x-tot-client-source"),
+    "bundled",
+  );
+  changed = true;
+  const reload = new Request("https://linux.example.test/");
+  Object.defineProperty(reload, "mode", { value: "navigate" });
+  assert.equal(await (await handle(reload)).text(), "host interface");
+  assert.equal(
+    await (await handle(new Request("https://linux.example.test/static/app.js"))).text(),
+    "host interface",
+  );
 });
