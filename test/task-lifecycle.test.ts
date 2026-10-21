@@ -155,10 +155,22 @@ function fixture(t: test.TestContext) {
   return { store, directory, service, t3, calls, pages, accepted, command, summary, release };
 }
 
-test("shipment closes assessed scope by default and survives restart without a duplicate receipt", (t) => {
+test("shipment closes assessed scope only after cleanup and survives restart without a duplicate receipt", (t) => {
   const f = fixture(t);
   f.accepted("ship");
   f.release("ship");
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "ship"), null);
+  f.store.set("shipment-cleanup:release", {
+    releaseId: "release",
+    required: true,
+    status: "completed",
+    inventoryComplete: true,
+    checkedAt: new Date().toISOString(),
+    candidates: [],
+    reason: "Verified absent",
+    nextAction: "",
+  });
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship")!.status, "shipped");
   const before = f.store.get("task-lifecycle:ship");
@@ -685,4 +697,43 @@ test("verified coordinator cleanup closes its blocked task without rewriting ass
   assert.deepEqual(f.store.get("workers:cleanup"), workers);
   assert.deepEqual(f.store.get("provider-outcome:cleanup"), assessment);
   assert.equal(f.summary().find((item) => item.id === "cleanup")!.state, "done");
+});
+
+test("shipment attempts cannot close through default or explicit completion until every closing check passes", async (t) => {
+  const f = fixture(t);
+  f.accepted("ship");
+  f.release("ship");
+  const release = f.store.get("release-events", [])[0];
+  const source = f.store.get("release-source:release")!;
+  f.store.set("shipment-closeouts", [
+    {
+      delivery: { ...release, status: "unverified" },
+      source,
+      registeredAt: new Date().toISOString(),
+      error: "Recording rejected",
+    },
+  ]);
+  f.store.set("release-events", []);
+  f.store.set("release-source:release", null);
+  f.store.set("shipment-cleanup:release", {
+    required: true,
+    status: "completed",
+    inventoryComplete: true,
+    checkedAt: new Date().toISOString(),
+    candidates: [],
+  });
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "ship"), null);
+  assert.equal(f.summary().find((item) => item.id === "ship")!.state, "blocked");
+  await assert.rejects(f.service.command(f.command("ship")), /remaining scope/);
+  f.release("ship");
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "ship"), null);
+  await assert.rejects(
+    f.service.command(f.command("ship", { requestId: "still-pending" })),
+    /remaining scope/,
+  );
+  f.store.set("shipment-settlement:release", { releaseId: "release", status: "settled" });
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "ship")!.status, "shipped");
 });

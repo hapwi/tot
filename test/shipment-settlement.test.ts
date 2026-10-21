@@ -273,3 +273,26 @@ test("a completion arriving during an in-flight deferral is not lost", async (t)
   assert.equal(f.store.get("shipment-settlement:release")?.status, "settled");
   assert.equal(f.count(), 1);
 });
+
+test("rejected tracking does not prevent separately verified idle thread settlement", async (t) => {
+  const f = fixture(t);
+  const source = f.store.get("release-source:release")!;
+  f.store.set("shipment-closeouts", [
+    {
+      delivery: { ...f.release, status: "unverified" },
+      source: {
+        environmentId: source.environmentId,
+        threadId: source.threadId,
+        runId: source.runId,
+        itemId: source.itemId,
+      },
+      registeredAt: new Date().toISOString(),
+      error: "Tracking unavailable",
+    },
+  ]);
+  f.store.set("release-events", []);
+  f.store.set("release-source:release", null);
+  assert.equal((await f.settlement.reconcile("release"))[0].status, "settled");
+  assert.equal(f.count(), 1);
+  assert.deepEqual(f.store.get("release-events", []), []);
+});

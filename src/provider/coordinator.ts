@@ -292,7 +292,7 @@ const tools = [
   {
     name: "tot_cleanup",
     description:
-      "Reconcile required cleanup for an exact verified release of the current accepted assignment. For a release assigned to another task the user selected in this message, pass that task as workId with exact current user evidence; this audits it without a new owner worker. Optionally register exact accepted implementation owners included in that shipment. Returns durable candidate worktree and separate local/remote branch outcomes, blockers and next actions. This audits native bindings and local files; it cannot remove managed trees while T3 lacks a scoped guarded lifecycle. Shipment and settlement never establish cleanup success.",
+      "Reconcile the closing gate for an exact shipment or failed recording attempt of the current accepted assignment. Pass its release/closeout ID; it is durable even when tot_record_shipment rejected tracking. For a release assigned to another task the user selected in this message, pass that task as workId with exact current user evidence; this audits it without a new owner worker. Optionally register exact accepted implementation owners included in that shipment. Returns delivery recording, thread settlement, durable candidate worktree and separate local/remote branch outcomes, blockers and next actions. Finish independent checks even if another is blocked. This audits native bindings and local files; it cannot remove managed trees while T3 lacks a scoped guarded lifecycle. Shipment and settlement never establish cleanup success.",
     inputSchema: schema(
       {
         releaseId: string,

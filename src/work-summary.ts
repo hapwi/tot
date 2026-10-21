@@ -198,7 +198,7 @@ function taskState({
   if (cleanup)
     return {
       state: "blocked",
-      label: shipment ? `Blocked after ${shipment.version ?? "shipping"}` : "Cleanup blocked",
+      label: shipment ? `Blocked after ${shipment.version ?? "shipping"}` : "Closeout pending",
     };
   if (review) return { state: "ready-to-test", label: "Ready to test" };
   if (lifecycle?.status === "done") return { state: "done", label: "Done" };

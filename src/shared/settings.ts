@@ -1,3 +1,4 @@
+import type { ShipmentCloseout } from "../shipment-closeout.ts";
 import type { TaskResumption } from "../task-resumption.ts";
 import type { TaskIdentity } from "../task-identity.ts";
 import type { TaskActivityReceipt } from "../task-activity.ts";
@@ -487,6 +488,7 @@ export interface Settings {
   };
   "ordered-work": OrderedPlan;
   "release-coverages": ReleaseCoverage[];
+  "shipment-closeouts": ShipmentCloseout[];
   [key: `task-lifecycle:${string}`]: LifecycleReceipt;
   [key: `task-lifecycle-command:${string}`]: {
     fingerprint: string;

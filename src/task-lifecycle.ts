@@ -1,3 +1,8 @@
+import {
+  closeoutSubjects,
+  closeoutAttempt,
+  verifiedCloseoutDelivery,
+} from "./shipment-closeout.ts";
 import { retainTaskIdentity } from "./task-identity.ts";
 import { createHash } from "node:crypto";
 import { workById } from "./coordinator-source.ts";
@@ -248,15 +253,40 @@ export function verifiedShipments(store: LifecycleRead, rows: WorkRow[]) {
   });
 }
 export function taskCleanups(store: LifecycleRead, id: string) {
-  return store
-    .get("release-events", [])
+  return closeoutSubjects(store)
     .filter(
       (release) =>
         root(store, store.get(`task-cleanup-owner:${release.id}`)?.workId ?? release.workId) ===
         root(store, id),
     )
-    .map((release) => ({ releaseId: release.id, ...store.get(`shipment-cleanup:${release.id}`) }))
-    .filter((receipt) => receipt.required && receipt.status !== "completed");
+    .map((release) => {
+      const cleanup = store.get(`shipment-cleanup:${release.id}`);
+      const attempt = closeoutAttempt(store, release.id);
+      const remaining: string[] = [];
+      if (attempt && !verifiedCloseoutDelivery(store, release.id))
+        remaining.push(`Delivery recording: ${attempt.error ?? "verification pending"}`);
+      if (
+        !cleanup ||
+        (cleanup.required &&
+          (cleanup.status !== "completed" || !cleanup.inventoryComplete || !cleanup.checkedAt))
+      )
+        remaining.push(cleanup?.reason ?? "Cleanup inventory pending.");
+      if (attempt && store.get(`shipment-settlement:${release.id}`)?.status !== "settled")
+        remaining.push(
+          `Thread settlement: ${store.get(`shipment-settlement:${release.id}`)?.reason ?? "pending"}`,
+        );
+      return {
+        ...cleanup,
+        releaseId: release.id,
+        required: !!remaining.length,
+        status: remaining.length ? "blocked" : "completed",
+        reason: remaining.join(" "),
+        nextAction: remaining.length
+          ? `Reconcile ${release.id} with tot_cleanup; finish each remaining closeout check independently.`
+          : "",
+      };
+    })
+    .filter((receipt) => receipt.required);
 }
 function openParts(store: LifecycleRead, id: string) {
   return store
@@ -325,7 +355,7 @@ export class TaskLifecycle {
     this.unsubscribe = this.store.subscribe((table, key) => {
       if (
         table === "work" ||
-        /^(workers:|provider-outcome:|worker-report:|goal:|work-goal:|stop:|ordered-work$|release-events$|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
+        /^(workers:|provider-outcome:|worker-report:|goal:|work-goal:|stop:|ordered-work$|release-events$|shipment-closeouts$|shipment-settlement:|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
           key ?? "",
         )
       )

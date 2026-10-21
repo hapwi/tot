@@ -1,3 +1,4 @@
+import { closeoutSubjects, closeoutSource, closeoutAttempt } from "./shipment-closeout.ts";
 import type { ReleaseEvent } from "../web/src/lib/api.ts";
 import type {
   CleanupReceipt,
@@ -29,7 +30,7 @@ export function cleanupReceipt(
       required: true,
       status: "pending",
       candidates: [],
-      reason: "Post-shipment cleanup inventory has not been reconciled.",
+      reason: "Required delivery closeout inventory has not been reconciled.",
       nextAction:
         "Reconcile this release with tot_cleanup. Delivery and thread settlement do not complete cleanup.",
     }
@@ -246,13 +247,11 @@ export class ShipmentCleanup {
       throw new Error(
         "Wait for the current exact cleanup reconciliation before changing its scope.",
       );
-    const release = this.store
-      .get("release-events", [])
-      .find((release) => release.id === releaseId);
+    const release = closeoutSubjects(this.store).find((release) => release.id === releaseId);
     const environmentId = this.t3.connection()?.environmentId;
     if (
       !release ||
-      this.store.get(`release-source:${releaseId}`)?.environmentId !== environmentId ||
+      closeoutSource(this.store, releaseId)?.environmentId !== environmentId ||
       !Array.isArray(scope) ||
       scope.length > 20
     )
@@ -298,15 +297,11 @@ export class ShipmentCleanup {
   }
   async reconcile(releaseId?: string) {
     const environmentId = this.t3.connection()?.environmentId;
-    const releases = this.store
-      .get("release-events", [])
-      .filter(
-        (release) =>
-          (releaseId
-            ? release.id === releaseId
-            : this.store.get(`shipment-cleanup:${release.id}`)) &&
-          this.store.get(`release-source:${release.id}`)?.environmentId === environmentId,
-      );
+    const releases = closeoutSubjects(this.store).filter(
+      (release) =>
+        (releaseId ? release.id === releaseId : this.store.get(`shipment-cleanup:${release.id}`)) &&
+        closeoutSource(this.store, release.id)?.environmentId === environmentId,
+    );
     const results = [];
     for (const release of releases) {
       const old = cleanupReceipt(this.store, release);
@@ -323,7 +318,7 @@ export class ShipmentCleanup {
   }
   async perform(release: ReleaseEvent) {
     const { store, t3 } = this,
-      source = store.get(`release-source:${release.id}`),
+      source = closeoutSource(store, release.id),
       environmentId = t3.connection()?.environmentId;
     const old = cleanupReceipt(store, release),
       candidates = structuredClone(old.candidates),
@@ -341,8 +336,11 @@ export class ShipmentCleanup {
       return receipt;
     };
     if (
-      release.status !== "shipped" ||
-      source?.verification !== "github_default_branch_and_package_version" ||
+      !source ||
+      ((release.status !== "shipped" ||
+        !("verification" in source) ||
+        source.verification !== "github_default_branch_and_package_version") &&
+        !closeoutAttempt(store, release.id)) ||
       source.environmentId !== environmentId
     )
       return save({
@@ -396,7 +394,7 @@ export class ShipmentCleanup {
             store.get(`stopped-run:${worker.runId}`),
           ]),
           store.get("ordered-work"),
-          store.get(`release-source:${release.id}`),
+          closeoutSource(store, release.id),
           store.get(`task-cleanup-owner:${release.id}`),
         ]);
       const before = ownership();
@@ -497,6 +495,7 @@ export class ShipmentCleanup {
           };
           candidates.push(candidate);
         }
+        candidate.deliveredCommit = release.commit;
         if (
           !candidate.owners.some(
             (owner) => owner.threadId === worker.threadId && owner.runId === worker.runId,
