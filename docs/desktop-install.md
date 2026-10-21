@@ -1,8 +1,8 @@
 # Install Tot Desktop
 
-The combined Linux test candidate is `0.4.0-alpha.9`. Preparing or loading this build does not mark it released.
+Tot `0.4.0-alpha.9` is delivered to the repository default branch; exact source evidence is recorded in [the changelog](../CHANGELOG.md#040-alpha9---2026-10-21).
 
-Tot 0.4.0-alpha.7 is delivered to the repository default branch under the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
+Releases follow the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
 ## Install a private GitHub development snapshot
 
