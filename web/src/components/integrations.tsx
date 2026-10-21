@@ -63,7 +63,7 @@ function defaultEndpoint(state: Meta) {
   return (
     (remote ? state.t3PublicEndpoint : null) ??
     state.connection?.endpoint ??
-    "http://127.0.0.1:3773"
+    "http://127.0.0.1:3773/mcp"
   );
 }
 
@@ -106,7 +106,7 @@ export function ConnectForm({
     <form onSubmit={connect}>
       <FieldGroup className="gap-4">
         <Field>
-          <FieldLabel htmlFor="t3-endpoint">T3 Code server</FieldLabel>
+          <FieldLabel htmlFor="t3-endpoint">T3 Code MCP address</FieldLabel>
           <Input
             id="t3-endpoint"
             type="url"
@@ -115,9 +115,8 @@ export function ConnectForm({
             onChange={(e) => setEndpoint(e.target.value)}
           />
           <FieldDescription>
-            This saves one project-worker connection on your Tot host for all authorized clients.
-            Authorize access on T3's own screen. Tot Chat's provider setup stays on the Tot host. No
-            credentials go into chat.
+            Paste the MCP URL from your regular T3 Code instance, then approve access in T3. Saved
+            once on the Tot host for all your devices.
           </FieldDescription>
         </Field>
         <Button type="submit" disabled={pending} className="self-start">
@@ -139,7 +138,7 @@ function loopbackHost(endpoint: string) {
   }
 }
 
-/** The welcome's one action. The server address stays visible but secondary until it needs attention. */
+/** Host onboarding explicitly configures the regular T3 instance once. */
 export function WelcomeConnect({
   state,
   onError,
@@ -148,61 +147,41 @@ export function WelcomeConnect({
   onError: (message: string) => void;
 }) {
   const { endpoint, setEndpoint, pending, connect } = useT3Connect(state, onError);
-  const [editing, setEditing] = useState(false);
-  // A phone or another computer resolves loopback to itself, never to the machine running Tot.
   const otherDevice = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
   const loopback = otherDevice ? loopbackHost(endpoint) : null;
-  const showField = editing || Boolean(loopback);
   return (
-    <form onSubmit={connect} className="flex w-full flex-col gap-3">
-      {showField && (
-        <Field>
-          <FieldLabel htmlFor="t3-endpoint">T3 Code server</FieldLabel>
-          <Input
-            id="t3-endpoint"
-            type="url"
-            required
-            autoFocus={editing}
-            value={endpoint}
-            onChange={(e) => setEndpoint(e.target.value)}
-          />
-          {loopback && (
-            <FieldDescription>
-              On this device, {loopback} is the device itself, not the computer running Tot. Approve
-              from that computer, or use its private T3 address.
-            </FieldDescription>
-          )}
-        </Field>
-      )}
-      <Button
-        type="submit"
-        size="lg"
-        disabled={pending}
-        className="h-11 w-full rounded-xl text-[0.95rem] sm:w-auto sm:self-start sm:px-5"
-      >
+    <form onSubmit={connect} className="flex w-full flex-col gap-4">
+      <Field>
+        <FieldLabel htmlFor="t3-endpoint">T3 Code MCP address</FieldLabel>
+        <Input
+          id="t3-endpoint"
+          type="url"
+          required
+          value={endpoint}
+          placeholder="http://127.0.0.1:3773/mcp"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => setEndpoint(event.target.value)}
+        />
+        <FieldDescription>
+          Paste the MCP URL from your regular T3 Code instance. This lets Tot control your projects
+          and coding agents.
+        </FieldDescription>
+        {loopback && (
+          <FieldDescription>
+            Use T3’s private HTTPS address from this device, or finish this step on the host
+            computer.
+          </FieldDescription>
+        )}
+      </Field>
+      <Button type="submit" disabled={pending} className="self-start">
         {pending && <Spinner data-icon="inline-start" />}
-        {state.connection ? "Reconnect with T3 Code" : "Connect with T3 Code"}
+        {state.connection ? "Reconnect T3 Code" : "Connect T3 Code"}
         {!pending && <ArrowUpRightIcon data-icon="inline-end" />}
       </Button>
-      <p className="text-xs/relaxed text-pretty text-muted-foreground">
-        You’ll approve access on T3’s own screen. Choose approval-required access so I can work in
-        your projects. Never paste passwords or keys into chat.
+      <p className="text-xs text-muted-foreground">
+        Approve access in T3. Your other devices reuse this connection.
       </p>
-      {!showField && (
-        <p className="-mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-          <span className="truncate">T3 server {endpoint}</span>
-          <Button
-            type="button"
-            variant="link"
-            size="xs"
-            className="h-auto px-1 text-xs"
-            aria-label="Change T3 Code server"
-            onClick={() => setEditing(true)}
-          >
-            Change
-          </Button>
-        </p>
-      )}
     </form>
   );
 }

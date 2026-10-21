@@ -21,7 +21,6 @@ import {
 } from "@/lib/workbench";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
@@ -180,7 +179,6 @@ export function WorkbenchPanel({
         </div>
       )}
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border/70 pr-2 pl-2 pt-[var(--tot-safe-top)] box-content">
-        {overlay && narrow && <SidebarTrigger className="size-8 shrink-0" />}
         <div
           ref={strip}
           role="tablist"

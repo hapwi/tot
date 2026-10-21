@@ -47,7 +47,7 @@ export function validateEndpoint(
     !url.password &&
     !url.search &&
     !url.hash &&
-    url.pathname === "/"
+    ["/", "/mcp"].includes(url.pathname)
   )
     return url.origin;
   if (
@@ -57,10 +57,10 @@ export function validateEndpoint(
     url.password ||
     url.search ||
     url.hash ||
-    url.pathname !== "/"
+    !["/", "/mcp"].includes(url.pathname)
   ) {
     throw new Error(
-      "Use a loopback HTTP T3 origin on the Tot host, or ask the host owner to configure your exact HTTPS T3 origin with TOT_T3_PUBLIC_ENDPOINT.",
+      "Use the loopback HTTP T3 MCP address on the host, or approve your exact HTTPS T3 address from Tot on its host computer.",
     );
   }
   return url.origin;
@@ -166,8 +166,12 @@ export class T3 {
       throw new Error("Tot requires a T3 environment with Orchestrator V2.");
     return d;
   }
-  async beginAuth(input: string, redirectUri: string) {
-    const endpoint = validateEndpoint(input);
+  async beginAuth(
+    input: string,
+    redirectUri: string,
+    approvedPublicEndpoint = process.env.TOT_T3_PUBLIC_ENDPOINT,
+  ) {
+    const endpoint = validateEndpoint(input, approvedPublicEndpoint);
     const [descriptor, metadata] = await Promise.all([
       this.descriptor(endpoint),
       this.http<OAuthMetadata>(endpoint, "/.well-known/oauth-authorization-server"),

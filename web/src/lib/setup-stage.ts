@@ -6,6 +6,9 @@ export function setupStage(
   state: Pick<TotState, "connection" | "discovery" | "selection"> &
     Partial<Pick<TotState, "coordinator">>,
 ): SetupStage {
+  // A new host connects its project-worker instance before choosing a lead model.
+  // An existing conversation remains available independently of worker connectivity.
+  if (!state.connection && !state.coordinator?.session) return "connect";
   if (state.coordinator?.backend === "paused") return "model";
   if (state.coordinator?.backend === "tot-t3")
     return state.coordinator.selection && state.coordinator.session?.threadId ? "ready" : "model";

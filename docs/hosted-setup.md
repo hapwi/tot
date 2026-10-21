@@ -2,17 +2,25 @@
 
 Tot's Vercel project serves static React assets. Your running Tot service owns memory, projects, messages, settings, T3 OAuth, and provider access. There is no cloud application backend or tenant database.
 
-Choose the static frontend's HTTPS origin and configure the Tot host's private HTTPS origin with `TOT_PUBLIC_ORIGIN`. The browser's machine must have access to that private network. No Funnel, public backend listener, domain purchase, or T3 relay credential is part of this setup.
+## Set up the host
 
-## Approve a browser
+On first host setup, paste your regular T3 Code instance’s MCP URL and approve access in T3. This connection is saved on the Tot host and reused by every paired device. A local URL such as `http://127.0.0.1:3773/mcp` works when T3 runs on the Tot host; an HTTPS address explicitly approved on the host can point to another reachable T3 instance.
 
-Replace the example HTTPS origins with your configured host and frontend origins. Run this on the Tot host after activating the pairing-enabled service. Set `TOT_DATA_DIR` if the service uses a non-default directory. The local control socket belongs to that running Tot instance.
+On the host computer, open **Settings → Connections** and enable **Tailscale access**. Tot uses Tailscale Serve for private HTTPS while its service stays on loopback. Port 8443 is the default so it does not replace T3’s listener; an occupied port is refused. Both devices must already be signed in to the same authorized Tailscale network. Tot never enables Funnel.
 
-```sh
-node scripts/pair-machine.ts grant --origin https://tot-client.example --label "My browser" --access control --out /tmp/tot-browser-invitation.json
-```
+Existing installations using `TOT_PUBLIC_ORIGIN` retain that configured address and manage their listener outside Tot. They can still create pairing links in Settings. No public backend, domain purchase or T3 Connect relay is required.
 
-The output file is private, expires after five minutes, and works once. Select it under **Add a machine with its private invitation** on the website. Never paste the file contents into chat or logs. Delete the file after pairing. The code does not appear in a URL or console output.
+## Pair a device
+
+1. On the host, choose **Settings → Connections → Pair a device**.
+2. Name the device, choose its access, and create a pairing link.
+3. Open the link in a browser on the other device, or paste it into the Tot desktop connection window. Confirm the device name and connect.
+
+Links work once and expire after five minutes. Credentials stay in the URL fragment, which is removed by the client before chat opens and is never sent in an HTTP request. Cancel an unused link on the host, or revoke a paired device from its device list. Do not share links in chat or logs.
+
+For a separately hosted frontend, expand **Separate web client** and enter its exact HTTPS origin before creating the link. The link opens that frontend and grants access only from that approved origin. There is no invitation file to transfer.
+
+The existing `scripts/pair-machine.ts` CLI remains available for legacy integrations and terminal administration. Its private JSON invitations are not the desktop/web setup flow.
 
 `--access read` grants read-only data and streams. `--access control` also grants chat, preferences, model selection, agent controls, pending answers, T3 connection renewal, and work management. These permissions remain limited by the host's T3 grant and existing approval rules. The default is read only.
 
@@ -29,7 +37,7 @@ node scripts/pair-machine.ts revoke --device '<device-id>'
 
 The existing local Tot service reuses its own authorized T3 MCP connection. The hosted browser never receives the T3 credential. New or renewed T3 authorization uses a callback at the configured Tot backend origin. Complete approval in the separate T3 browser page, then refresh the connection in Tot. Project-worker providers stay in regular T3. Configure and authenticate Tot Chat providers once on the Tot Linux host as described in [host provisioning](managed-runtime.md). Client devices need no provider installation or login.
 
-The current implementation uses the existing exact `TOT_PUBLIC_ORIGIN` and `TOT_T3_PUBLIC_ENDPOINT` settings. Do not add the hosted website to `TOT_ALLOWED_ORIGINS`. Hosted-origin authority comes from a local invitation and device grant, not the legacy local-interface allowlist. The listener stays on loopback behind the existing private HTTPS proxy.
+Host-approved HTTPS T3 addresses are recorded in the authorized T3 connection; `TOT_T3_PUBLIC_ENDPOINT` remains supported for preconfigured hosts. Do not add the hosted website to `TOT_ALLOWED_ORIGINS`. Hosted-origin authority comes from a local invitation and device grant, not the legacy local-interface allowlist. The listener stays on loopback behind the existing private HTTPS proxy.
 
 ## Build and deploy only the interface
 

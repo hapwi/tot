@@ -457,6 +457,7 @@ export interface Settings {
   };
   "pairing:instanceId": string;
   "pairing:devices": PairedDevice[];
+  "private-network": { endpoint: string; port: number; enabled: boolean };
   [key: `chat-card-display:${string}`]: {
     workId: string;
     pullRequests: string[];

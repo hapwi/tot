@@ -148,7 +148,7 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
   const target = machineRequest(path);
   const response = await fetch(target.url, {
     ...options,
-    credentials: path.startsWith("/api/push") && !target.machine ? "same-origin" : "omit",
+    credentials: target.machine ? "omit" : "same-origin",
     redirect: "error",
     cache: "no-store",
     signal: options.signal ? AbortSignal.any([target.signal, options.signal]) : target.signal,

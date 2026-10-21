@@ -1,3 +1,4 @@
+import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity } from "./task-activity.ts";
 import { writeEvent } from "./event-stream.ts";
 import {
@@ -90,7 +91,13 @@ import {
 process.umask(0o077);
 const port = Number(process.env.TOT_PORT ?? 4317);
 const origin = `http://127.0.0.1:${port}`;
-const publicOrigin = process.env.TOT_PUBLIC_ORIGIN ?? origin;
+const dataDir =
+  process.env.TOT_DATA_DIR ??
+  join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "tot");
+const store = new Store(dataDir);
+const savedNetwork = store.get("private-network");
+let publicOrigin =
+  process.env.TOT_PUBLIC_ORIGIN ?? (savedNetwork?.enabled ? savedNetwork.endpoint : origin);
 const allowedOrigins = new Set([
   origin,
   `http://localhost:${port}`,
@@ -98,12 +105,11 @@ const allowedOrigins = new Set([
   ...(process.env.TOT_ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),
 ]);
 const allowedHosts = new Set([...allowedOrigins].map((value) => new URL(value).host));
-const dataDir =
-  process.env.TOT_DATA_DIR ??
-  join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "tot");
-const store = new Store(dataDir);
+const privateNetwork = new PrivateNetwork(origin);
+let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
+if (savedNetwork?.enabled) pairing.requireRemoteDevices = true;
 await pairing.control(dataDir);
 const connections = new Connections(store);
 const t3 = connections.worker;
@@ -377,6 +383,15 @@ const server = createServer(async (req, res) => {
           name: hostname(),
           platform: process.platform,
           endpoint: publicOrigin,
+          networkManaged: Boolean(process.env.TOT_PUBLIC_ORIGIN),
+          network: hostControls
+            ? await privateNetwork.status(
+                store.get("private-network")?.port ??
+                  (publicOrigin.startsWith("https:")
+                    ? Number(new URL(publicOrigin).port || 443)
+                    : 8443),
+              )
+            : null,
           execution: "host",
           canManageDevices: hostControls,
           version: serviceVersion,
@@ -479,18 +494,59 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await nativeWeb.bootstrap(req, res, access));
       if (url.pathname === "/api/chat/input-client")
         return json(res, 200, nativeWeb.associateInput(req, input, access, workArea));
+      if (url.pathname === "/api/machines/network") {
+        if (!hostControls)
+          return json(res, 403, { error: "Configure Tailscale from Tot on its host computer." });
+        if (networkBusy)
+          return json(res, 409, { error: "Tailscale setup is already in progress." });
+        if (typeof input.enabled !== "boolean" || typeof input.port !== "number")
+          return json(res, 400, {
+            error: "Choose whether to enable Tailscale and its HTTPS port.",
+          });
+        const previous = store.get("private-network");
+        if (previous?.enabled && previous.port !== input.port)
+          return json(res, 409, {
+            error: "Turn off the current Tot listener before changing its port.",
+          });
+        if (process.env.TOT_PUBLIC_ORIGIN)
+          return json(res, 409, {
+            error:
+              "This host uses TOT_PUBLIC_ORIGIN. Manage its existing Tailscale listener outside Tot, or remove that override before using automatic setup.",
+          });
+        networkBusy = true;
+        try {
+          pairing.requireRemoteDevices = true;
+          const endpoint = await privateNetwork.configure(input.enabled, input.port);
+          const nextOrigin = input.enabled ? endpoint : origin;
+          store.set("private-network", { endpoint, port: input.port, enabled: input.enabled });
+          allowedOrigins.delete(publicOrigin);
+          allowedHosts.delete(new URL(publicOrigin).host);
+          publicOrigin = nextOrigin;
+          // Keep local host access available while changing remote access.
+          for (const value of [origin, `http://localhost:${port}`, publicOrigin]) {
+            allowedOrigins.add(value);
+            allowedHosts.add(new URL(value).host);
+          }
+          pairing.endpoint = publicOrigin;
+          pairing.requireRemoteDevices = true;
+          return json(res, 200, { ok: true });
+        } finally {
+          networkBusy = false;
+        }
+      }
       if (url.pathname === "/api/machines/invite" || url.pathname === "/api/machines/revoke") {
         if (!hostControls)
           return json(res, 403, {
-            error:
-              "Approve or revoke other devices from Tot on the Linux host at its loopback address.",
+            error: "Manage devices from Tot on its host computer.",
           });
         return json(
           res,
           200,
           url.pathname.endsWith("/invite")
             ? pairing.approve({ ...input, origin: input.origin })
-            : pairing.revoke(input.deviceId),
+            : input.code
+              ? pairing.cancel(input.code)
+              : pairing.revoke(input.deviceId),
         );
       }
       if (url.pathname === "/api/pending-input/answer")
@@ -518,6 +574,9 @@ const server = createServer(async (req, res) => {
           await t3.beginAuth(
             strings(input, ["endpoint"]).endpoint,
             `${access.device ? publicOrigin : req.headers.origin}/auth/callback`,
+            hostControls
+              ? new URL(strings(input, ["endpoint"]).endpoint).origin
+              : (process.env.TOT_T3_PUBLIC_ENDPOINT ?? t3.connection()?.endpoint),
           ),
         );
       if (url.pathname === "/api/discover") {

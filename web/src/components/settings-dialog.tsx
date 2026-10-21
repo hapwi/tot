@@ -1,8 +1,10 @@
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { HostConnections } from "@/components/host-connections";
 import { PushSettings } from "@/components/push-settings";
 import { TotChatSettings } from "@/components/tot-chat-settings";
 import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
 import { useEffect, useRef, useState } from "react";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 
 import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
@@ -27,7 +29,6 @@ import {
   FieldLabel,
   FieldLegend,
   FieldSet,
-  FieldTitle,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -37,11 +38,11 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Companion } from "@/components/companion";
-import { ConnectForm, IntegrationList, RefreshDiscoveryButton } from "@/components/integrations";
+import { ConnectForm, IntegrationList } from "@/components/integrations";
 import { ModelPicker } from "@/components/model-picker";
 import { usePreferences } from "@/components/preferences";
 
-export type SettingsTab = "tot" | "instructions" | "model" | "connection";
+export type SettingsTab = "tot" | "instructions" | "model" | "connection" | "workers";
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
@@ -67,6 +68,7 @@ export function SettingsDialog({
   refresh,
 }: SettingsDialogProps) {
   const state = useMeta();
+  const wide = useMediaQuery("(min-width: 640px)");
   const activeWork = useHasActiveWork();
   const { saved, setPreview } = usePreferences();
   // The draft is captured when the dialog opens, so later saved-state refreshes
@@ -131,26 +133,27 @@ export function SettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
         <DialogHeader className="px-6 pt-6 pb-4">
           <DialogTitle>Settings</DialogTitle>
-          <DialogDescription>
-            Make {saved.nickname} yours, set personal preferences, and manage the model and
-            connection.
+          <DialogDescription className="sr-only">
+            Preferences, appearance, models and connected devices.
           </DialogDescription>
         </DialogHeader>
         <Tabs
+          orientation={wide ? "vertical" : "horizontal"}
           value={tab}
           onValueChange={(v) => onTabChange(v as SettingsTab)}
-          className="min-h-0 flex-1 gap-0"
+          className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <TabsList className="mx-6">
-            <TabsTrigger value="tot">Companion</TabsTrigger>
-            <TabsTrigger value="instructions">Preferences</TabsTrigger>
+          <TabsList className="mx-4 mb-3 h-auto shrink-0 justify-start overflow-x-auto sm:mx-0 sm:mb-0 sm:w-36 sm:flex-col sm:items-stretch sm:justify-start sm:rounded-none sm:border-r sm:bg-transparent sm:px-3 sm:py-2 [&>button]:shrink-0 sm:[&>button]:flex-none sm:[&>button]:justify-start">
+            <TabsTrigger value="instructions">General</TabsTrigger>
+            <TabsTrigger value="tot">Appearance</TabsTrigger>
             <TabsTrigger value="model">Model</TabsTrigger>
             <TabsTrigger value="connection">Connections</TabsTrigger>
+            <TabsTrigger value="workers">T3 Code</TabsTrigger>
           </TabsList>
-          <TabsContent value="tot" className="flex min-h-0 flex-col">
+          <TabsContent value="tot" className="flex min-h-0 min-w-0 flex-1 flex-col">
             <PreferencesForm
               draft={draft}
               change={change}
@@ -183,7 +186,7 @@ export function SettingsDialog({
               </div>
             </DialogFooter>
           </TabsContent>
-          <TabsContent value="instructions" className="flex min-h-0 flex-col">
+          <TabsContent value="instructions" className="flex min-h-0 min-w-0 flex-1 flex-col">
             <InstructionsForm
               open={open}
               name={saved.nickname}
@@ -191,7 +194,7 @@ export function SettingsDialog({
               refresh={refresh}
             />
           </TabsContent>
-          <TabsContent value="model" className="overflow-y-auto px-6 py-5">
+          <TabsContent value="model" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5">
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor="settings-model">Lead model</FieldLabel>
@@ -206,70 +209,75 @@ export function SettingsDialog({
                 <FieldDescription>
                   {activeWork
                     ? "Finish or reconcile the current work before changing the model."
-                    : `Applies to new requests. ${saved.nickname} works across all ${state.discovery?.projects.length ?? 0} projects T3 authorizes.`}
+                    : "Used for new requests."}
                 </FieldDescription>
               </Field>
-              <RefreshDiscoveryButton onError={onError} onDone={() => void refresh()} />
-              <Separator />
-              <FieldSet>
-                <FieldLegend variant="label">Projects in reach</FieldLegend>
-                <FieldDescription>
-                  Read from T3. Add or remove projects in T3 Code.
-                </FieldDescription>
-                <ul className="flex flex-col gap-1 text-sm">
-                  {(state.discovery?.projects ?? []).map((project) => (
-                    <li
-                      key={project.id}
-                      className="flex min-w-0 items-baseline justify-between gap-3 rounded-md px-1 py-0.5"
-                    >
-                      <span className="truncate font-medium">{project.title}</span>
-                      <span className="truncate font-mono text-xs text-muted-foreground">
-                        {project.workspaceRoot}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </FieldSet>
-            </FieldGroup>
-          </TabsContent>
-          <TabsContent value="connection" className="overflow-y-auto px-6 py-5">
-            <FieldGroup>
-              <HostConnections onError={onError} />
-              <Separator />
-              <TotChatSettings onError={onError} refresh={refresh} />
-              <Separator />
-              <FieldLegend variant="label">T3 Code project workers</FieldLegend>
-              <FieldDescription>
-                Optional. Tot Chat keeps working when this project connection is unavailable.
-              </FieldDescription>
-              <ConnectionSummary state={state} />
-              <ConnectForm state={state} onError={onError} />
               <ProviderCoordinatorSettings
                 status={state.coordinator}
                 onError={onError}
                 refresh={refresh}
               />
+              <Collapsible>
+                <CollapsibleTrigger asChild>
+                  <Button variant="ghost" size="sm">
+                    Advanced chat setup
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="pt-3">
+                  <TotChatSettings onError={onError} refresh={refresh} />
+                </CollapsibleContent>
+              </Collapsible>
+            </FieldGroup>
+          </TabsContent>
+          <TabsContent
+            value="connection"
+            className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
+          >
+            <HostConnections onError={onError} />
+          </TabsContent>
+          <TabsContent value="workers" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5">
+            <FieldGroup>
+              <FieldSet>
+                <FieldLegend variant="label">T3 Code</FieldLegend>
+                <FieldDescription>
+                  Connect your regular T3 Code instance so Tot can work in your projects. All
+                  devices use this host’s connection.
+                </FieldDescription>
+              </FieldSet>
+              <ConnectionSummary state={state} />
+              <ConnectForm state={state} onError={onError} />
               <Separator />
               <FieldSet>
                 <FieldLegend variant="label">Integrations</FieldLegend>
-                <FieldDescription>
-                  Worker availability reported by your connected T3 instance. Tot Chat uses its own
-                  host provider catalog.
-                </FieldDescription>
+                <FieldDescription>Available on your connected T3 Code instance.</FieldDescription>
                 <IntegrationList state={state} />
               </FieldSet>
-              {state.dataDir && (
-                <Field>
-                  <FieldTitle>Local history</FieldTitle>
-                  <FieldDescription>
-                    Conversation, project knowledge, goals and work references are stored on the Tot
-                    host.
-                  </FieldDescription>
-                  <code className="rounded-md bg-muted px-2 py-1.5 font-mono text-xs break-all">
-                    {state.dataDir}
-                  </code>
-                </Field>
-              )}
+              <Collapsible>
+                <CollapsibleTrigger asChild>
+                  <Button variant="ghost" size="sm">
+                    Projects ({state.discovery?.projects.length ?? 0})
+                  </Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="pt-3">
+                  <FieldSet>
+                    <FieldLegend variant="label">Projects</FieldLegend>
+                    <FieldDescription>Manage these projects in T3 Code.</FieldDescription>
+                    <ul className="flex flex-col gap-1 text-sm">
+                      {(state.discovery?.projects ?? []).map((project) => (
+                        <li
+                          key={project.id}
+                          className="flex min-w-0 items-baseline justify-between gap-3 rounded-md px-1 py-0.5"
+                        >
+                          <span className="truncate font-medium">{project.title}</span>
+                          <span className="truncate font-mono text-xs text-muted-foreground">
+                            {project.workspaceRoot}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </FieldSet>
+                </CollapsibleContent>
+              </Collapsible>
             </FieldGroup>
           </TabsContent>
         </Tabs>
@@ -283,9 +291,7 @@ function ConnectionSummary({ state }: { state: Meta }) {
   if (!c)
     return (
       <Alert>
-        <AlertDescription>
-          Project workers are disconnected. Tot Chat is independent.
-        </AlertDescription>
+        <AlertDescription>Connect T3 Code to work in your projects.</AlertDescription>
       </Alert>
     );
   const expired = c.expiresAt < Date.now();
@@ -295,9 +301,7 @@ function ConnectionSummary({ state }: { state: Meta }) {
         {expired
           ? "Authorization expired. Reconnect below."
           : `Connected to ${c.label ?? c.endpoint}`}
-        {c.version ? ` · T3 ${c.version}` : ""}. Authorization {expired ? "expired" : "expires"}{" "}
-        {new Date(c.expiresAt).toLocaleString()}.
-        {state.connectionError ? ` ${state.connectionError}` : ""}
+        {state.connectionError && <span className="block">{state.connectionError}</span>}
       </AlertDescription>
     </Alert>
   );
@@ -412,8 +416,7 @@ function PreferencesForm({
         <Field data-invalid={!nameValid || undefined}>
           <FieldLabel htmlFor="nickname">Bot name</FieldLabel>
           <FieldDescription>
-            Your assistant's personal name, distinct from your name and project names. The default
-            is Tot. Use 1–32 characters on one line, without leading or trailing spaces.
+            What your assistant calls itself. Use 1–32 characters.
           </FieldDescription>
           <Input
             id="nickname"
@@ -605,7 +608,7 @@ function InstructionsForm({
   }
 
   return (
-    <form onSubmit={save} className="flex min-h-0 flex-col">
+    <form onSubmit={save} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="min-h-0 overflow-y-auto px-6 py-5">
         <FieldGroup>
           <FieldDescription>

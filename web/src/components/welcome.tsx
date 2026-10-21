@@ -33,10 +33,10 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
 
   const copy = {
     connect: {
-      title: expired ? "Reconnect to T3 Code" : `Hi, I’m ${name}.`,
+      title: expired ? "Reconnect to T3 Code" : "Connect your T3 Code instance",
       description: expired
         ? "T3 authorization has expired. Reconnect to pick up where we left off; your conversation is still here."
-        : "Your Tot Bot head developer. I plan the work and hand the coding to agents in T3 Code.",
+        : "Your Tot host needs access to T3 Code to work in your projects. Connect it once here.",
     },
     discover: {
       title: "Authorization saved",

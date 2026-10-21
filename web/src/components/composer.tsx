@@ -268,7 +268,7 @@ function ComposerSendButton({
       size="icon-sm"
       data-action={stopAction ? "stop" : "send"}
       className={cn(
-        "size-8 rounded-full transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
+        "size-7 rounded-full transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
         tone,
       )}
       disabled={stopAction ? stopping : !canSend}
@@ -332,7 +332,7 @@ function ComposerToolbar({
     <InputGroupAddon
       align="block-end"
       data-tot-composer-toolbar=""
-      className="cursor-text gap-2 px-3 pt-1 pb-3 sm:px-4"
+      className="cursor-text gap-2 px-3 pt-1 pb-2.5 sm:px-4"
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, [role=dialog]"))
           editorRef.current?.focus();

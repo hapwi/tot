@@ -1194,7 +1194,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,116 @@
+@@ -2367,3 +2367,127 @@
      }
    }
  }
@@ -1236,20 +1236,31 @@
 +  overflow-y: auto;
 +}
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-height: 2.5rem; }
-+/* Touch-sized actions on phones and touch screens; desktop keeps T3's compact 32px controls. */
-+@media (max-width: 639px), (pointer: coarse) {
-+  [data-tot-main-composer] [data-chat-composer-transition-actions] button,
-+  [data-tot-main-composer] [data-chat-composer-footer-controls] button {
-+    min-height: 2.5rem;
-+    min-width: 2.5rem;
++/* Keep the send/stop action on the same 28px rhythm as the toolbar. */
++[data-tot-main-composer] [data-chat-composer-transition-actions] button:is([type="submit"], [aria-label="Stop generation"], [aria-label="Resume thread"]) {
++  width: 1.75rem;
++  height: 1.75rem;
++  min-width: 1.75rem;
++  min-height: 1.75rem;
++  box-shadow: none;
++}
++[data-tot-main-composer] [data-chat-composer-transition-actions] button:is([type="submit"], [aria-label="Stop generation"], [aria-label="Resume thread"]) svg { width: 0.875rem; height: 0.875rem; }
++[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.75rem; }
++[data-tot-main-composer] [data-chat-composer-footer]:not(.h-12) { padding-bottom: 0.625rem; }
++@media (pointer: coarse) {
++  [data-tot-main-composer] [data-chat-composer-transition-actions] button {
++    position: relative;
++    overflow: visible;
++  }
++  [data-tot-main-composer] [data-chat-composer-transition-actions] button::after {
++    content: ""; position: absolute; min-width: 44px; min-height: 44px;
++    left: 50%; top: 50%; transform: translate(-50%, -50%);
 +  }
 +}
-+[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.5rem; }
-+/* The actions sit one inset from the right edge and from the bottom, as in T3's footer
-+   (px-3 pb-3, sm:px-4 sm:pb-4), so the send button clears the rounded corner evenly.
-+   T3's resting footer (absolute, h-12, py-0) centers the actions on the one-line input. */
-+[data-tot-main-composer] [data-chat-composer-footer]:not(.h-12) { padding-bottom: 0.75rem; }
-+@media (min-width: 640px) { [data-tot-main-composer] [data-chat-composer-footer]:not(.h-12) { padding-bottom: 1rem; } }
++/* Leave the bottom-left settings control beside the composer on smaller windows. */
++@media (max-width: 899px) {
++  [data-tot-composer-stack="true"] { margin-left: 2.75rem; width: calc(100% - 2.75rem); }
++}
 +[data-tot-main-composer] [data-chat-composer-body] > div:has(> [data-chat-composer-expanded-image]) {
 +  max-height: min(9.5rem, 25dvh);
 +  overflow-y: auto;
