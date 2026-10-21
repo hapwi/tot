@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+Candidate: `0.5.0-alpha.4`.
+
 - Remove the navigation sidebar. Put Settings in the bottom-left page popover with Routines and separate app/host versions, and organize settings into General, Appearance, Model, Connections and T3 Code.
 - Replace downloaded device invitation files with private one-use pairing links in desktop and web clients. Add host-only Tailscale HTTPS setup, port-conflict protection and device revocation; keep same-host API requests authenticated after pairing.
 - Show the regular T3 Code MCP address explicitly during new-host setup, accept its `/mcp` URL, and reuse the authorized connection across devices.
 - Balance composer padding and reduce send/stop buttons to match the toolbar, including Tot’s embedded chat composer.
 
-Candidate: `0.5.0-alpha.3`.
+## 0.5.0-alpha.3 - 2026-10-21
+
+Published [GitHub prerelease v0.5.0-alpha.3](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.3) from `0e967c2e0bc349c22d172d04fb68a1f70d211f00` through [PR #39](https://github.com/hapwi/tot/pull/39). [Release workflow 39617904024](https://github.com/hapwi/tot/actions/runs/39617904024) passed packaging and publication. This release excludes the later settings and device-pairing changes in PR #40.
 
 - Show the running App (or Web app) version separately from the connected host version in the sidebar and connection settings. Connected devices can run different versions.
 - A client connected to an existing host waits for it to recover instead of starting the host itself. Only the chosen host role manages its service.
