@@ -67,7 +67,6 @@ jobs:
       - name: Build the matching interfaces
         run: |
           npm run build
-          /usr/bin/time -p npm run chat:web:build
           npm run chat:build
       - name: Package exact release client
         env:

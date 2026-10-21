@@ -1,6 +1,6 @@
 # T3 chat baseline
 
-This document records the current embedded-client implementation and its preserved
+This document records the historical embedded-client implementation and its preserved
 behavior. The intended Tot-owned UI direction is in the [client migration
 plan](tot-client-migration.md); the framed client is not a permanent product
 requirement. Tot is a separate application with its own backend, built using

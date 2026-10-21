@@ -154,7 +154,7 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
   const status = taskStatus(task);
   const attach = () => {
     window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: taskReference(task) }));
-    window.dispatchEvent(new Event("tot-close-native-panel"));
+    window.dispatchEvent(new Event("tot-close-work-area"));
   };
   return (
     <article className="flex h-full min-h-0 flex-col" aria-label={task.title}>

@@ -44,7 +44,7 @@ function Document({
     return {
       appearance: document.documentElement.classList.contains("dark") ? "dark" : "light",
       variables: Object.fromEntries(
-        nativeColorTokens.map((token) => [
+        [...nativeColorTokens, "font-sans", "font-mono", "radius"].map((token) => [
           `--${token}`,
           styles.getPropertyValue(`--${token}`).trim(),
         ]),

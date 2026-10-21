@@ -17,8 +17,6 @@ const pin: {
   commit: string;
   archive: string;
   sha256: string;
-  webArchive: string;
-  webSha256: string;
 } = JSON.parse(await readFile(join(vendor, "SOURCE.json"), "utf8"));
 const archive = join(vendor, pin.archive);
 const hash = (bytes: string | NodeJS.ArrayBufferView<ArrayBufferLike> | NonSharedBuffer) =>

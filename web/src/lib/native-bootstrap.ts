@@ -3,7 +3,7 @@ import { ApiError, type TotState } from "./api";
 import { acceptWorkAreaClient } from "./work-area-client";
 
 export async function openNativeConversation(): Promise<
-  (TotState & { nativeClientUrl: string; harnessPending: true }) | null
+  (TotState & { harnessPending: true }) | null
 > {
   const request = machineRequest("/api/chat/bootstrap");
   const response = await fetch(request.url, {
@@ -21,11 +21,9 @@ export async function openNativeConversation(): Promise<
   if (!result.native) return null;
   if (
     result.environmentId !== result.shell?.coordinator?.session?.environmentId ||
-    result.threadId !== result.shell?.coordinator?.session?.threadId ||
-    typeof result.url !== "string" ||
-    !result.url.startsWith("/code/")
+    result.threadId !== result.shell?.coordinator?.session?.threadId
   )
     throw new Error("Tot’s conversation identity changed. Reload to reconnect.");
   if (result.client?.clientToken) acceptWorkAreaClient(result.client);
-  return { ...result.shell, nativeClientUrl: result.url };
+  return result.shell;
 }

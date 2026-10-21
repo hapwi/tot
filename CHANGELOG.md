@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add Tot’s own conversation, composer, native queue controls, attachments, task/result links and published visuals behind an internal development switch. Preserve scoped drafts and shared saved prompts without loading a second chat application.
+- Render conversation, composer, queue controls, attachments, task/result links and published visuals directly in Tot. Preserve scoped drafts and shared saved prompts, and remove the framed chat application and its separate build/package.
 
 - Keep shipment closeout open even when delivery recording fails. Reconcile cleanup and thread settlement independently, and prevent task completion while delivery, cleanup or settlement remains unresolved.
 

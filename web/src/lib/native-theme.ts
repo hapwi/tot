@@ -1,4 +1,4 @@
-// The shell's existing palette also brands the pinned T3 client.
+// Shared palette token names for Tot’s sandboxed published visuals.
 export const nativeColorTokens = [
   "background",
   "foreground",

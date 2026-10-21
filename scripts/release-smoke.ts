@@ -90,6 +90,13 @@ try {
   const response = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
   if (!response.ok || (await response.json()).display !== "standalone")
     throw new Error("The release has no usable phone/PWA manifest.");
+  const legacy = await fetch(`http://127.0.0.1:${port}/code/environment/conversation`, {
+    redirect: "manual",
+  });
+  if (legacy.status !== 303 || legacy.headers.get("location") !== "/")
+    throw new Error("Old conversation links do not return to Tot.");
+  if ((await fetch(`http://127.0.0.1:${port}/code/assets/retired.js`)).status !== 404)
+    throw new Error("Retired chat client chunks must stay unavailable.");
   if (process.platform === "darwin") {
     // Only the disposable Mac runner uses these separate state and LaunchAgent files. The home stays
     // short because the host's private Unix sockets must fit macOS's 104-byte socket path limit.

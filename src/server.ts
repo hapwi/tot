@@ -76,7 +76,6 @@ import { syncPullRequests } from "./pull-requests.ts";
 import { WorkerGateway } from "./worker-gateway.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
-import { nativeAssetPath } from "./native-assets.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
@@ -198,8 +197,6 @@ const serviceVersion = servicePackage.version;
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
-const nativeWebDir = fileURLToPath(new URL("../out/tot-native-web/", import.meta.url));
-const nativePackagesDir = fileURLToPath(new URL("../out/tot-web-package/", import.meta.url));
 const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
 const appleIconPaths = new Set([
   "/apple-touch-icon.png",
@@ -313,10 +310,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   const url = new URL(req.url ?? "/", origin);
-  const nativeView =
-    url.searchParams.get("native") === "1" &&
-    chatProvider.active() &&
-    store.get("chat-native-client-ready");
+  const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
   try {
     if (isNativeRequest(url.pathname)) {
       nativeWeb.http(req, res);
@@ -459,11 +453,7 @@ const server = createServer(async (req, res) => {
         );
       }
       if (url.pathname === "/api/chat/bootstrap") {
-        if (
-          !chatProvider.active() ||
-          !chatProvider.session() ||
-          !store.get("chat-native-client-ready")
-        )
+        if (!chatProvider.active() || !chatProvider.session())
           return json(res, 200, { native: false });
         const browser = await nativeWeb.bootstrap(req, res, access),
           session = chatProvider.session();
@@ -1339,29 +1329,13 @@ const server = createServer(async (req, res) => {
       res.end();
       return;
     }
+    // Old conversation bookmarks return to the same Tot conversation. Retired
+    // client chunks stay 404; they must never receive HTML or boot another app.
     if (url.pathname === "/code" || url.pathname.startsWith("/code/")) {
-      const directory = resolve(nativeWebDir);
-      const name = url.pathname.slice("/code/".length);
-      const file = nativeAssetPath(directory, nativePackagesDir, name);
-      if (!file) return json(res, 404, { error: "Not found." });
-      res.setHeader(
-        "content-security-policy",
-        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
-      );
-      res.setHeader(
-        "content-type",
-        {
-          ".html": "text/html; charset=utf-8",
-          ".js": "text/javascript; charset=utf-8",
-          ".css": "text/css; charset=utf-8",
-          ".svg": "image/svg+xml",
-          ".png": "image/png",
-          ".woff2": "font/woff2",
-          ".wasm": "application/wasm",
-        }[extname(file)] ?? "application/octet-stream",
-      );
-      cacheClientAsset(res, file);
-      return sendResponse(req, res, 200, readFileSync(file));
+      if (extname(url.pathname)) return json(res, 404, { error: "Not found." });
+      res.writeHead(303, { location: "/" });
+      res.end();
+      return;
     }
     const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).slice(1);
     const publicDir = existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;

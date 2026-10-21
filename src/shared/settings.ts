@@ -677,7 +677,6 @@ export interface Settings {
   "chat-current-session": string;
   "provider-current-session": string;
   "chat-native-client-since": string;
-  "chat-native-client-ready": boolean;
   "chat-access-ceiling": string;
   [key: `work-environment:${string}`]: string;
   [key: `work-worker-environment:${string}`]: string;

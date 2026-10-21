@@ -95,6 +95,8 @@ function companionAssets(): Plugin {
     },
     closeBundle() {
       if (!building || !buildSource) return;
+      cpSync(`${root}LICENSE.t3`, `${output}/LICENSE.t3`);
+      files.add("LICENSE.t3");
       cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`);
       writeFileSync(
         `${output}/push-worker.js`,
@@ -163,8 +165,8 @@ export default defineConfig({
       "/api": toBackend,
       "/auth": toBackend,
       "/theme-init.js": toBackend,
-      // The native chat (messages and composer) is the host's /code client; it also uses these
-      // T3 paths (see isNativeRequest in src/chat/web-client.ts) and the /ws socket.
+      // Tot's direct conversation uses the existing authenticated backend routes.
+      // Keep /code forwarding for old bookmarks; no second client is built.
       "/code": toBackend,
       "/.well-known": toBackend,
       "/oauth": toBackend,

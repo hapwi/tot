@@ -2318,7 +2318,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const session = this.session();
     return {
       backend: "tot-t3",
-      nativeClient: this.store.get("chat-native-client-ready", false),
+      nativeClient: this.active(),
       providerAccess: this.store.get("chat-catalog")?.providers.map((provider) => ({
         instanceId: provider.instanceId,
         name: provider.displayName ?? provider.instanceId,

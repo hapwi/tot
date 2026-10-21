@@ -1,11 +1,5 @@
 import { runtimeSource } from "../src/runtime-source.ts";
 export { runtimeSource } from "../src/runtime-source.ts";
-/** Tot's own native web modules, copied into the pinned client's `apps/web/src/tot`. */
-export const nativeWebExtensions = [
-  "TotResultCards.tsx",
-  "TotTaskReferences.ts",
-  "promptStashSync.ts",
-] as const;
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { execFileSync } from "node:child_process";

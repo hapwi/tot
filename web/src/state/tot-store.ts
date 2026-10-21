@@ -294,7 +294,7 @@ export class TotStore {
           hydrate();
           return;
         }
-        // Subscribe before mounting the frame. Worker metadata must not compete with native chat startup.
+        // Subscribe before starting the conversation stream. Worker metadata follows chat startup.
         window.addEventListener("tot-native-client-ready", hydrate, { once: true });
         const timer = setTimeout(hydrate, 15000);
         this.stopStartupWait = () => {
