@@ -1,6 +1,6 @@
 # Tot-owned chat client
 
-Status: proposed for user approval. This document does not authorize implementation, activation, installation or a release.
+Status: implementation authorized by the user on 2026-10-21. Installation, activation and release remain separate actions under the repository's authority rules.
 
 ## Product and scope
 
@@ -24,6 +24,7 @@ The second application adds a separate boot and render path. Source inspection e
 ## Ownership and boundaries
 
 - Tot owns one UI application, its chat backend, coordinator identity, preferences, memory, goals, evidence and recovery behavior.
+- Tot's backend also owns its task records: goals, priorities, assignment status, blockers and completion evidence. Normal T3 worker threads/runs are execution references attached to those Tot tasks, not the task-management authority.
 - Tot's backend remains authoritative for conversation, accepted commands, run/turn identity, model selection and pending requests. Its use of T3 source is implementation lineage, not a connection to the user's normal T3 server.
 - Normal T3 Code retains project workers, their workspaces, permissions and execution state. Tot continues calling its supported MCP tools under the existing grant.
 - All authorized devices connect to the same Tot host and conversation. Tailscale transports that connection; device approval/revocation remains separate from the normal-T3 MCP grant and provider login.
@@ -94,6 +95,14 @@ Keep the working Tot backend while replacing the client. If measurements show sl
 
 The archive-and-patch backend build is a real source-maintenance choice, separate from the framed UI. If Tot needs its reused backend code checked in as ordinary editable source too, plan that explicitly after mapping the server/provider dependency closure and state compatibility. It can retain T3's proven engine while becoming easier to maintain as Tot code. This client plan neither requires that larger move nor declares the current backend architecture permanently settled.
 
-## Approval boundary
+## Implementation evidence
 
-Approve this direction and PR sequence before migration implementation. Merging this planning document records the proposal; it does not approve cutover or deployment. Settings PR #43 is independent and has already merged after both packaging checks passed.
+The first implementation adds Tot-owned orchestration-v2 browser RPC, sequenced thread state and focused projection/visibility code ported from the matching T3 source with its MIT license. The existing frame remains the active UI while the replacement surface is built. Seven isolated checks cover snapshot/replay, chronological steering, duplicate events, bounded restoration, rollback visibility, lost mutation acknowledgements, reconnect cursors and cancellation. The new modules and checks pass a focused TypeScript check.
+
+Read-only inspection of the existing dev UI after restarting its stopped Vite process measured one uncached load at approximately 1.87 s to the shell and 5.26 s to the embedded composer, then a warm reload at 0.47 s / 1.30 s. These are individual development observations, not production benchmarks. There was no separately authorized normal-T3 browser comparison. A separate probe of the new direct connection reached a synchronized snapshot in 194 ms after authorization/bootstrap and module loading, with 126 visible entries and older history available. That probe establishes real protocol compatibility; its timing excludes UI boot and cannot be compared as a full-app speedup. No conversation message or project task was created.
+
+The `t3-tot-checker` checkout was also consulted for current subscription and composer structure. Its newer HEAD is a reference; the implemented wire contract remains pinned to Tot's running backend.
+
+## Activation boundary
+
+The user has approved starting the migration. Preserve existing gates for installed-host activation and deployment; merging source changes does not install them. Settings PR #43 is independent and has already merged after both packaging checks passed.

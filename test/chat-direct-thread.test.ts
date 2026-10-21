@@ -1,0 +1,256 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ChatRpc, ChatAcceptanceUnknown } from "../web/src/lib/chat/rpc.ts";
+import { ChatThreadStore } from "../web/src/lib/chat/thread.ts";
+import { nativeAttempt, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
+import type { ChatThreadEvent } from "../src/chat/contracts.ts";
+
+class Socket extends EventTarget {
+  readyState = 0;
+  sent: Record<string, unknown>[] = [];
+  constructor() {
+    super();
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event("open"));
+    });
+  }
+  send(value: string) {
+    this.sent.push(JSON.parse(value));
+  }
+  close() {
+    this.readyState = 3;
+    this.dispatchEvent(new Event("close"));
+  }
+  receive(value: unknown) {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) }));
+  }
+}
+
+function connection() {
+  const sockets: Socket[] = [];
+  const tickets: string[] = [];
+  const rpc = new ChatRpc({
+    origin: "https://tot.example",
+    fetch: (async (url, options) => {
+      assert.equal(String(url), "https://tot.example/api/auth/websocket-ticket");
+      assert.equal(options?.credentials, "same-origin");
+      assert.equal(new Headers(options?.headers).has("authorization"), false);
+      return Response.json({ ticket: "one-use-ticket" });
+    }) as typeof fetch,
+    socket: (url) => {
+      tickets.push(url);
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    timeoutMs: 1000,
+  });
+  return { rpc, sockets, tickets };
+}
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+const snapshot = (sequence = 12): ChatThreadEvent => ({
+  kind: "snapshot",
+  snapshotSequence: sequence,
+  projection: nativeProjection(),
+});
+
+test("snapshot and replay use one native subscription and cancel it on stop", async () => {
+  const { rpc, sockets, tickets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  store.start();
+  store.start();
+  await tick();
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].sent.length, 1);
+  const request = sockets[0].sent[0];
+  assert.equal(request.tag, "orchestration.subscribeThread");
+  assert.equal((request.payload as { threadId: string }).threadId, "thread");
+  assert.match(tickets[0], /^wss:\/\/tot\.example\/ws\?/);
+  sockets[0].receive({
+    _tag: "Chunk",
+    requestId: request.id,
+    values: [snapshot(), { kind: "synchronized" }],
+  });
+  assert.equal(store.getState().status, "live");
+  assert.equal(store.getState().sequence, 12);
+  assert.equal(sockets[0].sent[1]._tag, "Ack");
+  store.stop();
+  await tick();
+  assert.equal(sockets[0].sent.at(-1)?._tag, "Interrupt");
+  assert.equal(store.getState().projection?.thread.id, "thread");
+  rpc.close();
+});
+
+test("global sequence gaps are valid, duplicates are ignored, and steering stays chronological", () => {
+  const { rpc } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  store.receive(snapshot());
+  const item = (id: string, ordinal: number) => ({
+    type: "user_message",
+    id,
+    ordinal,
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    status: "completed",
+    createdAt: "2026-10-21T00:00:00Z",
+    updatedAt: "2026-10-21T00:00:00Z",
+    text: id,
+    messageId: id,
+    inputIntent: "normal",
+  });
+  const event = (sequence: number, value: unknown) =>
+    ({
+      kind: "event",
+      sequence,
+      event: {
+        id: String(sequence),
+        threadId: "thread",
+        occurredAt: "2026-10-21T00:00:00Z",
+        type: "turn-item.updated",
+        payload: value,
+      },
+    }) as ChatThreadEvent;
+  store.receive(event(18, item("steering", 3)));
+  store.receive(event(25, item("first", 1)));
+  const accepted = store.getState();
+  store.receive(event(18, item("duplicate", 5)));
+  assert.equal(store.getState(), accepted);
+  assert.deepEqual(
+    accepted.projection?.visibleTurnItems.map((row) => row.sourceItemId),
+    ["first", "steering"],
+  );
+  assert.equal(accepted.sequence, 25);
+  rpc.close();
+});
+
+test("bounded snapshots restore omitted local items and rolled-back turns disappear", () => {
+  const { rpc } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  const run = nativeRun("run", "thread", "running");
+  const item = {
+    type: "assistant_message",
+    id: "reply",
+    threadId: "thread",
+    runId: "run",
+    nodeId: null,
+    ordinal: 2,
+    status: "completed",
+    createdAt: "2026-10-21T00:00:00Z",
+    updatedAt: "2026-10-21T00:00:00Z",
+    messageId: "reply",
+    text: "reply",
+  };
+  const projection = nativeProjection({
+    runs: [run],
+    attempts: [nativeAttempt("attempt", "run")],
+    visibleTurnItems: [
+      { position: 0, visibility: "local", sourceThreadId: "thread", sourceItemId: "reply", item },
+    ],
+  });
+  store.receive({
+    kind: "snapshot",
+    snapshotSequence: 2,
+    projection,
+    turnItemsOmitLocalVisible: true,
+    hasMoreHistory: true,
+    historyCursor: "older",
+    latestLocalTurnOrdinal: 2,
+  } as ChatThreadEvent);
+  assert.equal(store.getState().projection?.turnItems[0].id, "reply");
+  store.receive({
+    kind: "event",
+    sequence: 4,
+    event: {
+      id: "rollback",
+      threadId: "thread",
+      occurredAt: "2026-10-21T00:00:01Z",
+      type: "run.updated",
+      payload: { ...run, status: "rolled_back" },
+    },
+  });
+  assert.equal(store.getState().projection?.visibleTurnItems.length, 0);
+  assert.equal(store.getState().history.cursor, "older");
+  assert.throws(
+    () =>
+      store.receive({
+        ...snapshot(),
+        projection: nativeProjection({ thread: { ...projection.thread, id: "foreign" } }),
+      } as ChatThreadEvent),
+    /another conversation/,
+  );
+  rpc.close();
+});
+
+test("lost mutation acknowledgements remain uncertain and are never automatically replayed", async () => {
+  const { rpc, sockets } = connection();
+  const request = rpc.request(
+    "orchestration.dispatchCommand",
+    { type: "thread.archive", commandId: "one-command", threadId: "thread" },
+    { mutation: true },
+  );
+  await tick();
+  assert.equal(sockets[0].sent.filter((frame) => frame._tag === "Request").length, 1);
+  sockets[0].close();
+  await assert.rejects(request, ChatAcceptanceUnknown);
+  await tick();
+  assert.equal(sockets.length, 1);
+  rpc.close();
+});
+
+test("an acknowledged command resolves once and a closed client refuses new work", async () => {
+  const { rpc, sockets } = connection();
+  const request = rpc.request(
+    "orchestration.dispatchCommand",
+    { type: "thread.archive", commandId: "one-command", threadId: "thread" },
+    { mutation: true },
+  );
+  await tick();
+  sockets[0].receive({
+    _tag: "Exit",
+    requestId: sockets[0].sent[0].id,
+    exit: { _tag: "Success", value: { sequence: 32 } },
+  });
+  assert.deepEqual(await request, { sequence: 32 });
+  rpc.close();
+  await assert.rejects(rpc.request("server.getConfig", {}), /closed/);
+});
+
+test("reconnect retains the visible projection and resumes from the last accepted cursor", async (t) => {
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start();
+  await tick();
+  sockets[0].receive({
+    _tag: "Chunk",
+    requestId: sockets[0].sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
+  const projection = store.getState().projection;
+  sockets[0].close();
+  await tick();
+  assert.equal(store.getState().status, "disconnected");
+  assert.equal(store.getState().projection, projection);
+  await new Promise((resolve) => setTimeout(resolve, 550));
+  assert.equal(sockets.length, 2);
+  assert.equal((sockets[1].sent[0].payload as { afterSequence: number }).afterSequence, 42);
+  sockets[1].receive({
+    _tag: "Chunk",
+    requestId: sockets[1].sent[0].id,
+    values: [{ kind: "synchronized" }],
+  });
+  assert.equal(store.getState().status, "live");
+  assert.equal(store.getState().projection, projection);
+});
+
+test("stopping while authorization is pending creates no abandoned subscription", async () => {
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  store.start();
+  store.stop();
+  await tick();
+  assert.equal(sockets[0].sent.length, 0);
+  rpc.close();
+});

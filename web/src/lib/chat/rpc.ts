@@ -1,0 +1,223 @@
+import type { ChatMethods } from "../../../../src/shared/chat-contracts.ts";
+
+type Method = keyof ChatMethods;
+type Pending = {
+  finish: (error?: Error, value?: unknown) => void;
+  item?: (value: unknown) => void;
+  mutation: boolean;
+};
+
+/** Acceptance is unknown after a sent mutation loses its acknowledgement. Never retry it automatically. */
+export class ChatAcceptanceUnknown extends Error {
+  constructor() {
+    super(
+      "The connection closed before acceptance was confirmed. Reconcile this message before sending again.",
+    );
+    this.name = "ChatAcceptanceUnknown";
+  }
+}
+
+export type RpcOptions = {
+  origin: string;
+  fetch?: typeof fetch;
+  socket?: (url: string) => WebSocket;
+  timeoutMs?: number;
+};
+
+/** Tot's browser transport for its pinned orchestration-v2 backend. Credentials stay HttpOnly. */
+export class ChatRpc {
+  private socket: WebSocket | null = null;
+  private connecting: Promise<WebSocket> | null = null;
+  private pending = new Map<string, Pending>();
+  private counter = 0;
+  private closed = false;
+  private abort = new AbortController();
+
+  private readonly options: RpcOptions;
+  constructor(options: RpcOptions) {
+    this.options = options;
+  }
+
+  private async open(): Promise<WebSocket> {
+    const response = await (this.options.fetch ?? fetch)(
+      new URL("/api/auth/websocket-ticket", this.options.origin),
+      {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "error",
+        cache: "no-store",
+        headers: { "x-tot-request": "1" },
+        signal: AbortSignal.any([
+          this.abort.signal,
+          AbortSignal.timeout(this.options.timeoutMs ?? 15000),
+        ]),
+      },
+    );
+    if (!response.ok) throw new Error("Tot could not authorize its conversation connection.");
+    const ticket = await response.json();
+    if (typeof ticket.ticket !== "string" || !ticket.ticket)
+      throw new Error("Tot returned an invalid connection ticket.");
+    if (this.closed) throw new Error("The conversation connection is closed.");
+    const url = new URL("/ws", this.options.origin);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("wsTicket", ticket.ticket);
+    url.searchParams.set("orchestrationProtocol", "2");
+    const socket = (this.options.socket ?? ((value) => new WebSocket(value)))(url.href);
+    this.socket = socket;
+    socket.addEventListener("message", (event) => this.receive(socket, event));
+    socket.addEventListener("close", () => {
+      if (this.socket !== socket) return;
+      this.socket = null;
+      for (const pending of [...this.pending.values()])
+        pending.finish(
+          pending.mutation ? new ChatAcceptanceUnknown() : new Error("Tot Chat disconnected."),
+        );
+    });
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        socket.removeEventListener("open", opened);
+        socket.removeEventListener("error", failed);
+        socket.removeEventListener("close", failed);
+        if (error) reject(error);
+        else resolve();
+      };
+      const opened = () => finish();
+      const failed = () => finish(new Error("Tot Chat could not open its connection."));
+      const timer = setTimeout(() => {
+        finish(new Error("Tot Chat connection timed out."));
+        socket.close();
+      }, this.options.timeoutMs ?? 15000);
+      socket.addEventListener("open", opened, { once: true });
+      socket.addEventListener("error", failed, { once: true });
+      socket.addEventListener("close", failed, { once: true });
+    });
+    return socket;
+  }
+
+  private connect() {
+    if (this.closed) return Promise.reject(new Error("The conversation connection is closed."));
+    if (this.socket?.readyState === 1) return Promise.resolve(this.socket);
+    if (!this.connecting)
+      this.connecting = this.open().finally(() => {
+        this.connecting = null;
+      });
+    return this.connecting;
+  }
+
+  private receive(socket: WebSocket, event: MessageEvent) {
+    if (this.socket !== socket) return;
+    try {
+      if (typeof event.data !== "string" || event.data.length > 4 * 1024 * 1024)
+        throw new Error("Invalid conversation frame.");
+      const frame = JSON.parse(event.data);
+      if (frame._tag === "Ping") {
+        socket.send(JSON.stringify({ _tag: "Pong" }));
+        return;
+      }
+      const pending = this.pending.get(String(frame.requestId));
+      if (!pending) return;
+      if (frame._tag === "Chunk" && Array.isArray(frame.values)) {
+        for (const value of frame.values) pending.item?.(value);
+        socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
+      } else if (frame._tag === "Exit") {
+        if (frame.exit?._tag === "Success") pending.finish(undefined, frame.exit.value);
+        else pending.finish(new Error("Tot rejected the conversation request."));
+      }
+    } catch {
+      socket.close();
+    }
+  }
+
+  private start<K extends Method>(
+    tag: K,
+    payload: ChatMethods[K]["input"],
+    options: { item?: (value: ChatMethods[K]["event"]) => void; mutation?: boolean } = {},
+  ) {
+    let cancelled = false;
+    let cancelPending: (() => void) | undefined;
+    const done = this.connect().then((socket) => {
+      if (cancelled) throw new Error("Conversation request cancelled.");
+      return new Promise<ChatMethods[K]["output"]>((resolve, reject) => {
+        const id = String(++this.counter);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let sent = false;
+        const finish = (error?: Error, value?: unknown) => {
+          if (!this.pending.delete(id)) return;
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve(value as ChatMethods[K]["output"]);
+        };
+        const interrupt = () => {
+          if (socket.readyState === 1)
+            socket.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
+        };
+        cancelPending = () => {
+          finish(
+            sent && options.mutation
+              ? new ChatAcceptanceUnknown()
+              : new Error("Conversation request cancelled."),
+          );
+          interrupt();
+        };
+        this.pending.set(id, {
+          finish,
+          item: options.item
+            ? (value) => options.item!(value as ChatMethods[K]["event"])
+            : undefined,
+          mutation: options.mutation === true,
+        });
+        if (!options.item)
+          timer = setTimeout(() => {
+            finish(
+              options.mutation
+                ? new ChatAcceptanceUnknown()
+                : new Error("Conversation request timed out."),
+            );
+            interrupt();
+          }, this.options.timeoutMs ?? 30000);
+        try {
+          socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+          sent = true;
+        } catch {
+          finish(new Error("Tot could not send the conversation request."));
+        }
+      });
+    });
+    return {
+      done,
+      cancel: () => {
+        cancelled = true;
+        cancelPending?.();
+      },
+    };
+  }
+
+  request<K extends Method>(
+    tag: K,
+    payload: ChatMethods[K]["input"],
+    options: { mutation?: boolean } = {},
+  ) {
+    return this.start(tag, payload, options).done;
+  }
+
+  subscribe<K extends Method>(
+    tag: K,
+    payload: ChatMethods[K]["input"],
+    item: (value: ChatMethods[K]["event"]) => void,
+  ) {
+    return this.start(tag, payload, { item });
+  }
+
+  close() {
+    this.closed = true;
+    this.abort.abort();
+    for (const pending of [...this.pending.values()])
+      pending.finish(
+        pending.mutation
+          ? new ChatAcceptanceUnknown()
+          : new Error("Conversation connection closed."),
+      );
+    this.socket?.close();
+  }
+}
