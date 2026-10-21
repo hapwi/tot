@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-Candidate: `0.5.0-alpha.1`. This fixes existing-host adoption and first-time desktop connection startup; the published alpha.10 remains unchanged.
+No pending changes.
+
+## 0.5.0-alpha.1 - 2026-10-21
+
+Published [GitHub prerelease v0.5.0-alpha.1](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.1) from `06f93f2884e668a7285dc900fb8553a8962e1f40` through [PR #36](https://github.com/hapwi/tot/pull/36). The annotated tag, published release and all nine asset sizes/SHA-256 digests were verified. [Release workflow 39605836317](https://github.com/hapwi/tot/actions/runs/39605836317) passed both platform packages and isolated host installation checks.
+
+Installed the published Linux client and adopted the existing Linux host into its immutable release directory. Both services are active, with the original instance, chat and worker IDs retained. Remote requests without device approval, including a loopback Host-header spoof through Tailscale Serve, returned 401. Installed the published Mac client and confirmed it retained its secure pairing cookie and reconnected to the same Linux conversation without onboarding or creating a Mac host. The actual Mac window has matching frame/content bounds and the injected drag/no-drag header styling; native dragging and visual traffic-light alignment were not exercised. No provider turn or browser-download Gatekeeper quarantine flow was tested.
+
+Unsigned Mac downloads remain the selected policy: Mac updates offer the release for manual installation. Linux AppImage clients retain in-app download and restart updates. T3 uses the same electron-updater mechanism; its Mac installation path requires signing, which is not configured for Tot.
 
 - Preserve the running backend's ownership lock while backing up and restoring durable conversation databases during existing-host adoption.
 - Keep the desktop app open after onboarding connects to an existing Tot host. Previously, closing the connection window could quit Tot before its main window opened.
