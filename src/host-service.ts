@@ -47,7 +47,12 @@ export async function serviceStart(unit: TotService) {
 }
 export async function serviceStop(unit: TotService) {
   if (process.platform !== "darwin") {
-    await exec("systemctl", ["--user", "stop", unit], options);
+    try {
+      await exec("systemctl", ["--user", "stop", unit], options);
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("code" in error) || Number(error.code) !== 5)
+        throw error;
+    }
     return;
   }
   try {

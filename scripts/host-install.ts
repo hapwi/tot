@@ -305,7 +305,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
   try {
     if ((await optional(unitPath)) !== originalUnit)
       throw new Error("The host service changed during preparation.");
-    if (currentState === "active" || process.platform === "darwin")
+    if (originalUnit || currentState === "active" || process.platform === "darwin")
       await serviceStop("tot-local.service");
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     store = new Store(dataDir);
@@ -413,13 +413,16 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
       if (switched) await serviceStop("tot-local.service");
       if (runtimeAttempted) {
         await serviceStop("tot-chat.service");
-        for (const item of snapshots) {
-          await rm(`${item.path}-wal`, { force: true });
-          await rm(`${item.path}-shm`, { force: true });
-          await rm(`${item.path}-journal`, { force: true });
-          if (item.backup) await cp(item.backup, item.path);
-          else await rm(item.path, { force: true });
-        }
+      }
+      for (const item of snapshots) {
+        if (!runtimeAttempted && item.path !== join(dataDir, "tot.sqlite")) continue;
+        await rm(`${item.path}-wal`, { force: true });
+        await rm(`${item.path}-shm`, { force: true });
+        await rm(`${item.path}-journal`, { force: true });
+        if (item.backup) await cp(item.backup, item.path);
+        else await rm(item.path, { force: true });
+      }
+      if (runtimeAttempted) {
         for (const item of privateFiles) {
           if (item.text !== null) await writeFile(item.path, item.text);
           else await rm(item.path, { force: true });
