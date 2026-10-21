@@ -426,3 +426,84 @@ test("one-off wakes reject missing timezone or malformed prerequisite identities
     0,
   );
 });
+
+for (const invalid of [
+  null,
+  "active",
+  "later",
+  "pending",
+  "queued",
+  "changed",
+  "wrong-project",
+  "finished-later",
+])
+  test(`checkout ownership uses exact native completion (${invalid ?? "completed"})`, async (t) => {
+    const { reserveAvailableScope } = await import("../src/autonomous-coordination.ts");
+    const { T3 } = await import("../src/t3.ts");
+    const f = fixture(t);
+    const input = {
+      workId: "task",
+      projectId: "tot",
+      environmentId: "regular",
+      receiptKey: "route:old",
+      workspace: { type: "root" as const },
+      scope: { key: "old", files: ["src/"], integrationOwnerWorkId: "task", dependsOn: [] },
+    };
+    reserveFocusedScope(f.store, input);
+    f.store.set("route:old", {
+      phase: "accepted",
+      accepted: { threadId: "thread-task", runId: "run-task" },
+    });
+    const history = f.store.all("work");
+    const owners = f.store.get("workers:task");
+    const t3 = new T3(f.store);
+    f.store.set("connection", { environmentId: "regular" });
+    const calls: string[] = [];
+    t.mock.method(t3, "call", async (name: string) => {
+      calls.push(name);
+      if (name === "t3_pending_request_list")
+        return { requestIds: invalid === "pending" ? ["question"] : [] };
+      if (name === "t3_queue_list") {
+        if (invalid === "changed") f.store.set("workers:task", [{ ...owners![0], runId: "new" }]);
+        return { items: invalid === "queued" ? [{}] : [], nextCursor: null };
+      }
+      return {
+        thread: {
+          threadId: "thread-task",
+          projectId: invalid === "wrong-project" ? "another" : "tot",
+          latestRunId: ["later", "finished-later"].includes(invalid ?? "") ? "new" : "run-task",
+          activeRunId: invalid === "active" ? "new" : null,
+          pendingRequestCount: 0,
+          settled: true,
+        },
+        recentRuns: [
+          { runId: "run-task", ordinal: 1, status: "completed" },
+          ...(invalid === "finished-later"
+            ? [{ runId: "new", ordinal: 2, status: "completed" }]
+            : []),
+        ],
+      };
+    });
+    const launch = () =>
+      reserveAvailableScope(f.store, t3, {
+        ...input,
+        workId: "other",
+        receiptKey: "route:new",
+        scope: { ...input.scope, key: "new", integrationOwnerWorkId: "other" },
+      });
+    if (invalid && invalid !== "finished-later")
+      await assert.rejects(launch(), /owns this checkout|ownership changed/);
+    else {
+      await launch();
+      // Completion frees the checkout, without completing its task or changing acceptance/history.
+      assert.deepEqual(f.store.get("workers:task"), owners);
+      assert.deepEqual(f.store.all("work"), history);
+      assert.equal(f.store.get("task-lifecycle:task"), null);
+      assert.ok(
+        calls.every((name) =>
+          ["t3_thread_read", "t3_pending_request_list", "t3_queue_list"].includes(name),
+        ),
+      );
+      await launch();
+    }
+  });

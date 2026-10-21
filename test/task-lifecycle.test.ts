@@ -660,3 +660,29 @@ test("goal details retain their canonical title after a native thread rename", (
   assert.equal(goalView(f.store, work)?.title, before);
   assert.equal(before, "task");
 });
+
+test("verified coordinator cleanup closes its blocked task without rewriting assessment or acceptance", async (t) => {
+  const f = fixture(t);
+  f.accepted("ship");
+  f.accepted("cleanup", "blocked");
+  f.release("ship");
+  f.store.set("task-cleanup-owner:release", { workId: "cleanup", releaseIds: ["release"] });
+  const workers = f.store.get("workers:cleanup");
+  const assessment = f.store.get("provider-outcome:cleanup");
+  const close = () => f.service.command(f.command("cleanup"));
+  await assert.rejects(close(), /assessment or remaining scope/);
+  f.store.set("shipment-cleanup:release", {
+    required: true,
+    status: "completed",
+    inventoryComplete: true,
+    checkedAt: new Date().toISOString(),
+    candidates: [],
+  });
+  f.store.set("ordered-work", { items: [{ workId: "cleanup", gate: "deferred" }] });
+  await assert.rejects(close(), /holds/);
+  f.store.set("ordered-work", { items: [] });
+  assert.equal((await close()).status, "done");
+  assert.deepEqual(f.store.get("workers:cleanup"), workers);
+  assert.deepEqual(f.store.get("provider-outcome:cleanup"), assessment);
+  assert.equal(f.summary().find((item) => item.id === "cleanup")!.state, "done");
+});

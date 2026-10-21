@@ -863,3 +863,129 @@ test("native routing reuses a selected unfinished owner and rejects an independe
   assert.equal(store.get("work-goal:followup"), "user");
   assert.equal(chat.work("followup").request, "Keep the same fix scoped");
 });
+
+for (const invalid of [
+  null,
+  "epoch",
+  "hold",
+  "pending",
+  "active",
+  "foreign-item",
+  "truncated",
+  "stop",
+  "changed",
+  "permission",
+])
+  test(`a later user reconciles retained completion only (${invalid ?? "verified"})`, async (t) => {
+    const { TaskLifecycle } = await import("../src/task-lifecycle.ts");
+    const { store, chat } = fixture(t);
+    t.mock.method(chat, "active", () => true);
+    t.mock.method(chat, "recover", () => {});
+    t.mock.method(chat, "event", () => {});
+    chat.synchronized = true;
+    const run = nativeRun("run", "thread", "running", { userMessageId: "user" });
+    chat.receiveRun(run);
+    chat.receiveMessage(user);
+    chat.receiveRun(run);
+    store.set("workers:user", [
+      {
+        threadId: "worker",
+        runId: "worker-run",
+        projectId: "project",
+        environmentId: "regular",
+        status: "completed",
+      },
+    ]);
+    chat.receiveRun({ ...run, status: "completed" });
+    const later = nativeMessage("later", {
+      ...user,
+      id: "later",
+      runId: "later-run",
+      text: "Reconcile completed work",
+      createdAt: "2026-10-20T01:00:00Z",
+    });
+    const currentRun = nativeRun("later-run", "thread", "running", { userMessageId: "later" });
+    chat.receiveRun(currentRun);
+    chat.receiveMessage(later);
+    chat.receiveRun(currentRun);
+    chat.taskLifecycle = new TaskLifecycle(store, chat.worker);
+    t.after(() => chat.taskLifecycle?.close());
+    t.mock.method(chat.rpc, "request", async () => ({
+      thread: { id: "thread" },
+      runs: [currentRun],
+    }));
+    const accepted = store.get("workers:user");
+    const source = store.get("work-source:user");
+    if (invalid === "epoch") store.set("work-source:user", { ...source, epoch: "old" });
+    if (invalid === "stop") store.set("stop:user", true);
+    if (invalid === "hold")
+      store.set("ordered-work", { items: [{ workId: "user", gate: "deferred" }] });
+    t.mock.method(chat.worker, "call", async (name: string) => {
+      if (name === "t3_pending_request_list")
+        return { requestIds: invalid === "pending" ? ["q"] : [] };
+      if (name === "t3_queue_list") {
+        if (invalid === "changed")
+          store.set("workers:user", [{ ...accepted![0], runId: "changed" }]);
+        return { items: [], nextCursor: null };
+      }
+      return {
+        thread: {
+          threadId: "worker",
+          projectId: "project",
+          latestRunId: "worker-run",
+          activeRunId: invalid === "active" ? "worker-run" : null,
+          pendingRequestCount: invalid === "permission" ? 1 : 0,
+          settled: true,
+        },
+        recentRuns: [{ runId: "worker-run", ordinal: 1, status: "completed" }],
+        items: [
+          {
+            itemId: "result",
+            runId: "worker-run",
+            sourceThreadId: invalid === "foreign-item" ? "other" : "worker",
+            createdBy: "agent",
+            type: "assistant_message",
+            visibility: "local",
+            text: "Exact completed result",
+            textTruncated: invalid === "truncated",
+            nextTextOffset: null,
+          },
+        ],
+      };
+    });
+    const args = {
+      workId: "user",
+      status: "completed",
+      evidence: "Inspected exact accepted terminal result",
+      results: [{ threadId: "worker", runId: "worker-run", itemId: "result" }],
+    };
+    if (invalid) {
+      await assert.rejects(chat.tool("session", "tot_outcome", args));
+      assert.equal(store.get("provider-outcome:user"), null);
+    } else {
+      await assert.rejects(
+        chat.tool("session", "tot_outcome", { ...args, results: undefined }),
+        /ownership transfer/,
+      );
+      assert.throws(
+        () =>
+          chat.source({
+            workId: "user",
+            sourceWorkId: "later",
+            coordinatorRunId: "later-run",
+            ...{ reconcileOutcome: true },
+          }),
+        /ownership transfer/,
+      );
+      await chat.tool("session", "tot_outcome", args);
+      assert.ok(store.get("provider-outcome:user")?.results?.[0].textHash);
+      assert.equal(chat.work("user").status, "completed");
+      assert.deepEqual(store.get("workers:user"), accepted);
+      assert.deepEqual(store.get("work-source:user"), source);
+      assert.equal(chat.work("later").status, "running");
+      assert.throws(
+        () => chat.source({ workId: "user", sourceWorkId: "later", coordinatorRunId: "later-run" }),
+        /ownership transfer/,
+      );
+    }
+  });

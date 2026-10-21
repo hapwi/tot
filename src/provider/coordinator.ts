@@ -107,7 +107,7 @@ const tools = [
   {
     name: "tot_lifecycle",
     description:
-      "Reconcile task scope durably without rewriting old outcomes. complete closes only verified assessed delivery, never user-test acceptance. supersede transfers every obsolete or remaining contribution to canonical accepted owners, retaining exact result/history links. assign-cleanup keeps verified release cleanup with one accepted owner. If that owner advanced, supply its exact latest completed result in results; its original accepted completed run remains immutable. bind-hold links an existing deferred plan item to its verified original owner/project without resuming it. authorize-resume verifies the exact usage-limited provider/run and persists a one-off continuation wake when no manual hold/stop remains; otherwise it retains the exact native-control blocker. Requires current exact user words as evidence. Inspect exact terminal results first. Holds, stops, pending questions, unfinished parts and required shipments block closure.",
+      "Reconcile task scope durably without rewriting old outcomes. complete closes verified assessed delivery, or a blocked cleanup task whose assigned cleanup receipts have verified complete inventories, using exact terminal items without rewriting its earlier assessment. Never implies user-test acceptance. supersede transfers every obsolete or remaining contribution to canonical accepted owners, retaining exact result/history links. assign-cleanup keeps verified release cleanup with one accepted owner. If that owner advanced, supply its exact latest completed result in results; its original accepted completed run remains immutable. bind-hold links an existing deferred plan item to its verified original owner/project without resuming it. authorize-resume verifies the exact usage-limited provider/run and persists a one-off continuation wake when no manual hold/stop remains; otherwise it retains the exact native-control blocker. Requires current exact user words as evidence. Inspect exact terminal results first. Holds, stops, pending questions, unfinished parts and required shipments block closure.",
     inputSchema: schema(
       {
         action: {
@@ -477,12 +477,20 @@ const tools = [
   {
     name: "tot_outcome",
     description:
-      "Assess routed project work after inspecting its exact accepted worker result. Not for ordinary conversation. Completion needs exact accepted successful terminal evidence. Default to completed delivery for routine work reviewed through live feedback. Set review only for a genuine unresolved device check, user test or decision, specifying what is needed. Do not create a routine Ready to test pile. Report delivery, user acceptance, shipment and cleanup stay distinct. Focused fix checks remain required; final smoke/version/running-state verification belongs to an authorized shipping flow.",
+      "Assess routed project work after inspecting its exact accepted worker result. Not for ordinary conversation. Completion needs exact accepted successful terminal evidence. To reconcile a retained task from a later user turn, supply workId and results with each exact accepted run and complete assistant item. This verifies completion without transferring execution ownership. Default to completed delivery for routine work reviewed through live feedback. Set review only for a genuine unresolved device check, user test or decision, specifying what is needed. Report delivery, user acceptance, shipment and cleanup stay distinct.",
     inputSchema: schema(
       {
         status: { enum: ["completed", "blocked", "failed"] },
         evidence: string,
         workId: string,
+        results: {
+          type: "array",
+          items: schema({ threadId: string, runId: string, itemId: string }, [
+            "threadId",
+            "runId",
+            "itemId",
+          ]),
+        },
         review: {
           anyOf: [
             schema({ kind: { enum: ["device", "decision", "user-test"] }, needs: string }, [

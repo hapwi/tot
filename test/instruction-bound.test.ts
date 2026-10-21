@@ -47,7 +47,14 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const { text } = providerInstructions(store);
   assert.match(text, /Ordered work v9/);
   assert.match(text, /Routine completed delivery is done/);
-  assert.match(text, /Only authorized shipping performs final smoke checks/);
+  assert.match(text, /Tot directly owns authorized shipping/);
+  assert.match(text, /Regular T3 workers implement and run focused checks/);
+  assert.match(text, /Workers do not commit, push, create\/merge PRs, update\/restart apps/);
+  assert.match(text, /Tot directly owns local SCM, commits, PRs\/merges, app updates\/releases/);
+  assert.match(text, /Statuses describe work, not locks or authority/);
+  assert.match(text, /preserve actual activity, input, permissions, stops and dependencies/);
+  assert.match(text, /report the bootstrap delivery constraint; never assign delivery to workers/);
+  assert.doesNotMatch(text, /commits and shipping happen in those regular T3 workers/);
   assert.match(text, /Keep unknown targets Unreleased/);
   assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
   assert.ok(Buffer.byteLength(text) <= 12000, `${Buffer.byteLength(text)} bytes`);

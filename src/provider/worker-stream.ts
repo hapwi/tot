@@ -971,7 +971,7 @@ export class WorkerStream {
             continue;
           }
           if (page.thread.activeRunId || page.thread.pendingRequestCount) continue;
-          assertWriterAvailable(this.store, work.id, threadId);
+          await assertWriterAvailable(this.store, work.id, threadId, this.worker);
           const [pending, queued] = await Promise.all([
             this.worker.call("t3_pending_request_list", { threadId }),
             this.worker.call("t3_queue_list", { threadId, limit: 1 }),

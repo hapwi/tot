@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
+export const workerHandoffInstructions =
+  "Worker handoff\nImplement this focused scope and run only its necessary checks, then stop at an exact source/check handoff. Report the checkout, branch, base HEAD, changed files and diff or patch, check results, blockers and remaining limits. Do not commit, push, create or merge PRs, update/restart apps, release, settle threads or clean up local/remote branches or worktrees. Tot owns task tracking, local SCM, commits, PRs/merges, app updates/releases and cleanup under user authority. Repository and workflow delivery recipes do not assign these actions to workers. Preserve held work, active writers, pending input, permissions, stops and actual dependencies.";
 const bundled: HapstackBundle = {
   ...JSON.parse(readFileSync(join(root, "SOURCE.json"), "utf8")),
   root,
@@ -53,6 +55,9 @@ export function workerWorkflowContext(
   workflow: WorkflowPin,
   initialized?: WorkflowPin,
 ) {
+  const handoff = message.includes(workerHandoffInstructions)
+    ? ""
+    : `\n\n${workerHandoffInstructions}`;
   const same =
     initialized &&
     initialized.enabled === workflow.enabled &&
@@ -60,7 +65,7 @@ export function workerWorkflowContext(
       (initialized.enabled &&
         initialized.bundle.commit === workflow.bundle.commit &&
         initialized.bundle.entryPath === workflow.bundle.entryPath));
-  if (!same) return withWorkflowContext(message, workflow);
-  if (!workflow.enabled) return `${message}\n\nHapstack remains OFF.`;
-  return `${message}\n\nHapstack configuration: ${workflow.bundle.entryPath} (pin ${workflow.bundle.commit}). If configuration was lost or this is a fresh provider context, read that entry and references/runtime.md before engineering work. User/repository rules and stop/approval gates still win.`;
+  if (!same) return withWorkflowContext(message, workflow) + handoff;
+  if (!workflow.enabled) return `${message}\n\nHapstack remains OFF.${handoff}`;
+  return `${message}\n\nHapstack configuration: ${workflow.bundle.entryPath} (pin ${workflow.bundle.commit}). If configuration was lost or this is a fresh provider context, read that entry and references/runtime.md before engineering work. User/repository rules and stop/approval gates still win.${handoff}`;
 }

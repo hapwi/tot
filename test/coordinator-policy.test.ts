@@ -63,6 +63,15 @@ function assertBoundaries(prompt: string) {
   assert.match(prompt, /Direct project edits here require the user's explicit request/);
   assert.match(prompt, /report that exact gap instead of inventing permission/);
   assert.match(prompt, /worker's terminal turn or handoff is not delivery/);
+  assert.match(prompt, /Workers must not commit, push, create or merge PRs, update\/restart apps/);
+  assert.match(
+    prompt,
+    /Tot directly owns task tracking, local SCM, commits, PRs\/merges, app updates\/releases/,
+  );
+  assert.match(
+    prompt,
+    /report the bootstrap delivery constraint; never send delivery back to a worker/,
+  );
   assert.match(prompt, /smallest necessary checks/);
   assert.match(prompt, /Shipments require a server-verified release receipt/);
   assert.match(

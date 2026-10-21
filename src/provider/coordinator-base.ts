@@ -49,11 +49,14 @@ const hash = (value: unknown) =>
     .update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value))
     .digest("hex");
 const now = () => new Date().toISOString();
+// An internal completion-only capability; JSON/HTTP bindings cannot request it.
+export const completionReconciliation = Symbol("completion-reconciliation");
 export type CoordinatorBinding = {
   workId: string;
   coordinatorRunId: string;
   sourceWorkId?: string;
   completedOutcome?: boolean;
+  [completionReconciliation]?: boolean;
 };
 export type SourceAuthority = { assertCurrent: () => void; verify: () => Promise<unknown> };
 export abstract class CoordinatorBase<S extends ProviderSession> {
@@ -357,11 +360,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return updateGoal(this.store, this.worker, { ...args, ...binding });
     if (name === "tot_outcome") {
       const assessed = this.work(args.workId ?? binding.workId);
-      this.source({
+      const assessmentBinding = {
         workId: assessed?.id,
         sourceWorkId: work.id,
         coordinatorRunId: work.run_id,
-      }).assertCurrent();
+        [completionReconciliation]: args.status === "completed" && !!args.results?.length,
+      };
+      const authority = this.source(assessmentBinding);
+      authority.assertCurrent();
       if (
         !["completed", "blocked", "failed"].includes(args.status) ||
         typeof args.evidence !== "string" ||
@@ -374,6 +380,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       // cannot be completed as an assignment.
       if (args.status === "completed" && !this.store.get(`workers:${assessed.id}`, []).length)
         throw new Error("No accepted project work exists for this outcome.");
+      let verifiedResults;
+      if (args.status === "completed" && args.results?.length) {
+        if (!this.taskLifecycle) throw new Error("Task completion verification is unavailable.");
+        await authority.verify();
+        verifiedResults = await this.taskLifecycle.verify(assessed.id, args.results, true);
+        authority.assertCurrent();
+      }
       if (args.status === "completed")
         for (const worker of this.store.get(`workers:${assessed.id}`, [])) {
           if (
@@ -414,6 +427,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           );
         }
       this.source(binding).assertCurrent();
+      authority.assertCurrent();
       if (
         args.status === "completed" &&
         this.store.get(`release-required:${assessed.id}`) &&
@@ -444,6 +458,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         review: args.review ?? null,
         source: this.store.get(`work-source:${work.id}`),
         assessedAt: now(),
+        ...(verifiedResults ? { results: verifiedResults } : {}),
       });
       if (assessed.id !== work.id) {
         finishQueuedWork(

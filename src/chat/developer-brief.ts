@@ -1,7 +1,7 @@
 import type { WorkRow } from "../shared/records.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
-import { requestWorkflow } from "../hapstack-context.ts";
+import { requestWorkflow, workerHandoffInstructions } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
@@ -123,7 +123,7 @@ export function prepareDeveloperBrief(
         feedback.filter((work) => selectedIds.has(work.id)),
       )
     : null;
-  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}\n\n${workerHandoffInstructions}`;
   const content = peerHandoff
     ? `${taskContent}\n\nContinuation inspection ${createHash("sha256").update(JSON.stringify(peerHandoff)).digest("hex").slice(0, 16)}: retain accepted task ${peerHandoff.workId}, original run ${peerHandoff.anchorRunId}; peer messages inspected through ${peerHandoff.latestRunId}. No independent scope is accepted.`
     : taskContent;

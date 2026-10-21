@@ -11,6 +11,8 @@ import {
   ShipmentCleanup,
   cleanupReceipt,
   inspectCleanupCandidate,
+  inspectRemovedCleanupCandidate,
+  inspectRootCleanupBranch,
 } from "../src/shipment-cleanup.ts";
 import { releaseEvents } from "../src/releases.ts";
 
@@ -70,6 +72,8 @@ function fixture(t: test.TestContext) {
   store.set("connection", { environmentId: "environment", endpoint: "http://127.0.0.1:3773" });
   t.mock.method(t3, "call", async (name: T3ToolName, args: { threadId: string }) => {
     calls.push({ name, args });
+    if (name === "t3_pending_request_list") return { requestIds: [] };
+    if (name === "t3_queue_list") return { items: [], nextCursor: null };
     assert.equal(name, "t3_thread_read");
     return {
       thread: {
@@ -95,7 +99,8 @@ function fixture(t: test.TestContext) {
     thread,
     calls,
     t3,
-    service: () => new ShipmentCleanup(store, t3, () => {}, { inspect }),
+    service: () =>
+      new ShipmentCleanup(store, t3, () => {}, { inspect, inspectRemoved: async () => false }),
     reopen() {
       store.close();
       store = new Store(directory);
@@ -125,7 +130,7 @@ test("restarts and concurrent retries retain exact identities and send no destru
   const f = fixture(t),
     service = f.service();
   await Promise.all([service.reconcile("release"), service.reconcile("release")]);
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 3);
   f.reopen();
   await f.service().reconcile("release");
   const receipt = f.store.get("shipment-cleanup:release");
@@ -133,7 +138,11 @@ test("restarts and concurrent retries retain exact identities and send no destru
   assert.equal(receipt.candidates.length, 1);
   assert.equal(receipt.candidates[0].owners.length, 1);
   assert.equal(receipt.candidates[0].observedHead, "b".repeat(40));
-  assert.ok(f.calls.every((call) => call.name === "t3_thread_read"));
+  assert.ok(
+    f.calls.every((call) =>
+      ["t3_thread_read", "t3_pending_request_list", "t3_queue_list"].includes(call.name),
+    ),
+  );
 });
 
 test("an active shared owner vetoes retention regardless of inspection order", async (t) => {
@@ -228,4 +237,104 @@ test("the real Git boundary preserves primary checkout, unique files and ignored
     ).status,
     "blocked",
   );
+});
+
+test("coordinator cleanup is observed without removing anything or clearing held work", async (t) => {
+  const f = fixture(t);
+  let removed = false;
+  const service = new ShipmentCleanup(f.store, f.t3, () => {}, {
+    inspect: async () => ({ status: "blocked" }),
+    inspectRemoved: async () => removed,
+  });
+  await service.reconcile("release");
+  const scope = f.store.get("workers:assignment");
+  const held = { items: [{ workId: "readme", gate: "deferred" }] };
+  f.store.set("ordered-work", held);
+  removed = true;
+  const [receipt] = await service.reconcile("release");
+  assert.equal(receipt.status, "completed");
+  assert.ok(receipt.inventoryComplete);
+  assert.ok(
+    [
+      receipt.candidates[0].worktree,
+      receipt.candidates[0].localBranch,
+      receipt.candidates[0].remoteBranch,
+    ].every((part) => part.status === "completed"),
+  );
+  assert.deepEqual(f.store.get("workers:assignment"), scope);
+  assert.deepEqual(f.store.get("ordered-work"), held);
+});
+
+test("absence requires the path, Git worktree, local branch and actual remote ref all to be absent", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-cleanup-absent-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const root = join(directory, "root"),
+    remote = join(directory, "remote.git");
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("init", "-b", "main", root);
+  writeFileSync(join(root, "README.md"), "held README\n");
+  git("-C", root, "add", "README.md");
+  git(
+    "-C",
+    root,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-m",
+    "fixture",
+  );
+  git("clone", "--bare", root, remote);
+  git("-C", root, "remote", "add", "origin", remote);
+  const candidate = {
+    path: join(directory, "absent"),
+    branchRef: "refs/heads/absent",
+    deliveredCommit: "a".repeat(40),
+    owners: [],
+    worktree: { status: "blocked" },
+    localBranch: { status: "blocked" },
+    remoteBranch: { status: "blocked" },
+  };
+  assert.equal(await inspectRemovedCleanupCandidate(root, candidate), true);
+  assert.equal(await inspectRootCleanupBranch(root, "main"), true);
+  assert.equal(await inspectRootCleanupBranch(root, null), true);
+  assert.equal(await inspectRootCleanupBranch(root, undefined), false);
+  assert.equal(await inspectRootCleanupBranch(root, "absent"), true);
+  git("-C", remote, "branch", "remote-only", "main");
+  assert.equal(
+    await inspectRemovedCleanupCandidate(root, {
+      ...candidate,
+      branchRef: "refs/heads/remote-only",
+    }),
+    false,
+  );
+  assert.equal(await inspectRootCleanupBranch(root, "remote-only"), false);
+  git("-C", root, "branch", "local-only", "main");
+  assert.equal(await inspectRootCleanupBranch(root, "local-only"), false);
+  assert.equal(
+    await inspectRemovedCleanupCandidate(root, {
+      ...candidate,
+      branchRef: "refs/heads/local-only",
+    }),
+    false,
+  );
+  assert.equal(await inspectRemovedCleanupCandidate(root, { ...candidate, path: root }), false);
+  assert.equal(readFileSync(join(root, "README.md"), "utf8"), "held README\n");
+});
+
+test("root-only cleanup completes after exact branch and native non-use verification", async (t) => {
+  const f = fixture(t);
+  f.thread.worktreePath = "";
+  let absent = false;
+  const service = new ShipmentCleanup(f.store, f.t3, () => {}, {
+    inspectRootBranch: async () => absent,
+  });
+  assert.equal((await service.reconcile("release"))[0].status, "blocked");
+  absent = true;
+  const receipt = (await service.reconcile("release"))[0];
+  assert.equal(receipt.status, "completed");
+  assert.ok(receipt.inventoryComplete);
+  assert.deepEqual(receipt.candidates, []);
 });

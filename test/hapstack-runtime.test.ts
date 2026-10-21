@@ -203,6 +203,14 @@ test("managed workflow is injected automatically, carried by native worker calls
     message: "Another scoped follow-up while disabled.",
   });
   assert.match(sent[3].arguments.message, /Hapstack remains OFF/);
+  for (const sentMessage of sent) {
+    assert.match(
+      sentMessage.arguments.message,
+      /Do not commit, push, create or merge PRs, update\/restart apps/,
+    );
+    assert.match(sentMessage.arguments.message, /Tot owns task tracking, local SCM/);
+    assert.equal(sentMessage.arguments.message.split("Worker handoff\n").length - 1, 1);
+  }
   assert.ok(!sent[3].arguments.message.includes("tot-workflow-context"));
   store.set("preferences", { hapstack: true });
   await bridge.call(binding, "t3_thread_send", {
