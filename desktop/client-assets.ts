@@ -52,9 +52,11 @@ export async function installBundledClient(
     // Electron omits Origin from intercepted requests. Restore Chromium's trusted initiator,
     // including foreign/opaque origins, rather than granting every request the host's origin.
     if (request.initiatorOrigin !== undefined) headers.set("origin", request.initiatorOrigin);
+    // Electron's fetch cannot relay manual 3xx responses (it cancels them). Reject redirects
+    // instead of following one in main and presenting another site's body at this trusted origin.
     return session.fetch(request, {
       headers,
-      redirect: "manual",
+      redirect: "error",
       bypassCustomProtocolHandlers: true,
     });
   });

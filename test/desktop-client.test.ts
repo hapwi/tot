@@ -227,7 +227,7 @@ test("desktop transport preserves the real initiator, cookies and request body f
     assert.equal(sent.headers.get("x-tot-request"), "1");
     assert.equal(sent.body, '{"visible":true}');
     assert.equal(sent.bypass, true);
-    assert.equal(sent.redirect, "manual");
+    assert.equal(sent.redirect, "error");
   }
   await handle(new Request("https://linux.example.test/"));
   assert.equal(forwarded.length, 4, "Bundled interface requests never reach the host");
