@@ -4,6 +4,7 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { lifecycleSnapshot, taskRows } from "../src/task-lifecycle.ts";
 import { orderedWorkSummary } from "../src/ordered-work.ts";
+import { changeTopics } from "../src/state-feed.ts";
 
 test("task snapshots share one history read and refresh task membership on the next pass", (t) => {
   const { store } = coordinatorFixture(t, T3ChatCoordinator);
@@ -57,4 +58,35 @@ test("instruction summaries stop after the first two unfinished scopes", (t) => 
   assert.match(summary, /first/);
   assert.match(summary, /second/);
   assert.doesNotMatch(summary, /later/);
+});
+
+test("stream cursors and unchanged sessions stay quiet while actual session changes invalidate views", (t) => {
+  const { store, coordinator } = coordinatorFixture(t, T3ChatCoordinator);
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", "chat");
+  store.set("chat-session:chat", {
+    id: "chat",
+    backend: "tot-t3",
+    state: "idle",
+    threadId: "thread",
+    updatedAt: "2026-10-20",
+  } as never);
+  const topics: string[] = [];
+  store.subscribe((table, key) => topics.push(...changeTopics(table, key)));
+  const notifications = t.mock.method(coordinator, "notify");
+  const session = coordinator.requireSession();
+  coordinator.saveSession({ ...session, updatedAt: "2026-10-21" });
+  coordinator.receive({
+    kind: "event",
+    sequence: 1,
+    event: { type: "checkpoint.updated" },
+  } as never);
+  assert.deepEqual(topics, []);
+  assert.equal(notifications.mock.callCount(), 0);
+  assert.equal(store.get("chat-cursor:chat"), 1);
+  assert.equal(coordinator.requireSession().updatedAt, session.updatedAt);
+  coordinator.saveSession({ ...session, state: "waiting" });
+  assert.ok(topics.includes("connection"));
+  assert.ok(topics.includes("workSummary"));
+  assert.equal(coordinator.requireSession().state, "waiting");
 });

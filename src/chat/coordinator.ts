@@ -142,6 +142,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return session;
   }
   saveSession(session: ChatProviderSession) {
+    const { updatedAt: _previousTime, ...previous } = this.session(session.id) ?? {};
+    const { updatedAt: _nextTime, ...next } = session;
+    if (JSON.stringify(previous) === JSON.stringify(next)) return;
     this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() });
   }
   configuration() {
@@ -854,7 +857,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       }
       this.store.set(`chat-cursor:${session.id}`, sequence);
     });
-    this.notify();
+    // Store changes already invalidate their affected views. Cursor-only events must not
+    // rebuild all saved work, instructions, questions and agent state on every stream item.
   }
   receiveNativeChildren(children: ChatSubagent[]) {
     const session = this.requireSession();
