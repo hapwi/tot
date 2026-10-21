@@ -6,7 +6,7 @@ export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
   command: MessageCommand;
   phase: "sending" | "unconfirmed" | "accepted";
-  draft?: { text: string; photoIds: string[]; taskId?: string };
+  draft?: { text: string; photoIds: string[]; taskId?: string; context?: string };
 };
 export type ChatSessionState = ChatThreadState & {
   pending: PendingMessage | null;

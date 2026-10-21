@@ -1,5 +1,5 @@
-import { attachTaskReference, parseTaskReference, taskMessage } from "@tot/lib/task-context";
-import type { TaskReference } from "@tot/lib/api";
+import { attachTaskReference, parseTaskReference, taskMessage } from "../task-context.ts";
+import type { TaskReference } from "../api.ts";
 
 const taskDrafts = new Map<string, TaskReference | null>();
 const taskListeners = new Set<() => void>();

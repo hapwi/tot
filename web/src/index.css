@@ -212,7 +212,7 @@
     @apply font-sans;
   }
 }
-/* Registered so their computed values are plain lengths the shell can hand to the embedded chat. */
+/* Registered so viewport and safe-area measurements resolve to plain lengths. */
 @property --tot-safe-top {
   syntax: "<length>";
   inherits: true;

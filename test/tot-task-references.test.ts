@@ -1,18 +1,7 @@
 import assert from "node:assert/strict";
-import { register } from "node:module";
 import test from "node:test";
 
-const lib = new URL("../web/src/lib/", import.meta.url).href;
-register(
-  `data:text/javascript,${encodeURIComponent(
-    `export async function resolve(specifier, context, next) {
-       return specifier.startsWith("@tot/lib/")
-         ? next(${JSON.stringify(lib)} + specifier.slice(9) + ".ts", context)
-         : next(specifier, context);
-     }`,
-  )}`,
-);
-const references = await import("../vendor/tot-chat/web/TotTaskReferences.ts");
+const references = await import("../web/src/lib/chat/task-references.ts");
 const { attachTaskReference } = await import("../web/src/lib/task-context.ts");
 
 const task = {

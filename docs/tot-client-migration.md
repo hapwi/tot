@@ -1,6 +1,6 @@
 # Tot-owned chat client
 
-Status: implementation authorized by the user on 2026-10-21. Installation, activation and release remain separate actions under the repository's authority rules.
+Status: implementation authorized by the user on 2026-10-21; direct client and packaging cutover implemented in source. Installation, activation and release remain separate actions under the repository's authority rules.
 
 ## Product and scope
 
@@ -10,7 +10,7 @@ Tot Chat talks to Tot's backend for the coordinator conversation. When the coord
 
 This is not a full T3 application fork or an upstream upgrade. Bring across only the source needed for Tot's chat behavior, with MIT attribution and its exact source revision. Preserve the current backend while measuring whether its startup or configuration needs a focused correction.
 
-## Current implementation and evidence
+## Starting implementation and evidence
 
 - `web/src/components/native-conversation.tsx` loads `/code/<environment>/<thread>` in an iframe. It exchanges messages with the embedded client, inspects its document and portals Tot work-area content into it.
 - `scripts/tot-web-build.ts` extracts the pinned source archives, applies patches and builds a second web application. Its output is packaged and served separately from Tot's Vite application.
@@ -103,7 +103,11 @@ Read-only inspection of the existing dev UI after restarting its stopped Vite pr
 
 The `t3-tot-checker` checkout was also consulted for current subscription and composer structure. Its newer HEAD is a reference; the implemented wire contract remains pinned to Tot's running backend.
 
-The second implementation adds a direct React timeline, lazy native activity/output details, an exact-ID composer and queue controls, approvals, attachment upload, published HTML themes/resize/expansion, task references, originating-window link recovery, result cards and shared prompt stash. The development switch is `?chat-client=tot`; the framed application remains the default until the packaging cutover. Drafts are scoped by environment/conversation, imported once from the old native store, and retained when bytes or acceptance are unavailable. Acknowledged optimistic messages cannot overwrite another pending receipt. Browser inspection found equal composer margins at 1280, 500 and 390 pixels, with no whole-chat iframe or page errors. Focused checks cover durable acceptance, draft import, history merge, visual envelopes and stash synchronization. Targeted compilation reports existing backend/desktop import errors outside the new chat modules; it is not a clean full-project typecheck.
+The second implementation adds a direct React timeline, lazy native activity/output details, an exact-ID composer and queue controls, approvals, attachment upload, published HTML themes/resize/expansion, task references, originating-window link recovery, result cards and shared prompt stash. The surface was first delivered behind `?chat-client=tot` and then became the default in the packaging cutover. Drafts are scoped by environment/conversation, imported once from the old native store, and retained when bytes or acceptance are unavailable. Acknowledged optimistic messages cannot overwrite another pending receipt. Browser inspection found equal composer margins at 1280, 500 and 390 pixels, with no whole-chat iframe or page errors. Focused checks cover durable acceptance, draft import, history merge, visual envelopes and stash synchronization. Targeted compilation reports existing backend/desktop import errors outside the new chat modules; it is not a clean full-project typecheck.
+
+The cutover removes the whole-chat iframe, cross-frame messages, document observers, work-area portals, web-client patch/archive/build and second application assets. Desktop and host packaging now use Tot’s one Vite output, with ported MIT source attribution. Authenticated HTTP/WebSocket, attachment and published-visual routes remain. Old `/code` conversation bookmarks return to Tot; retired chunks stay 404. Desktop clients compare the one UI entry with the chosen host and fall back to its interface when versions differ; older installed clients retain their existing mismatch fallback. The server/backend source pin, provider sessions, conversation state, normal-T3 worker MCP and Tot-owned task store remain separate from this client cutover.
+
+A read-only default-client probe measured one uncached dev load at 2.12 s to both composer and messages, and a warm load at 0.43 s to the composer / 0.61 s to messages, compared with the earlier embedded-composer observations of 5.26 s / 1.30 s. These remain individual dev observations on the same host, not production benchmarks. The probe verified draft retention through reload, visible composer with the work area expanded/restored, old-history loading, equal desktop/mobile margins, zero `/code` requests, zero dispatched chat commands and no page errors. An isolated transport check also verified cookie enforcement and device revocation. No live provider turn or physical mobile keyboard test was performed.
 
 ## Activation boundary
 

@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { join, dirname, relative } from "node:path";
 import { sourceIdentity } from "../src/source-identity.ts";
-import { chatRuntimeArtifact, nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
+import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 
 /** Copy clean program files, never the machine's data, environment, provider homes or configuration. */
 export async function stageHostBundle(root: string, output: string) {
@@ -81,13 +81,12 @@ export async function stageHostBundle(root: string, output: string) {
     stdio: "inherit",
   });
   await cp(join(root, "dist"), join(output, "dist"), { recursive: true });
-  const web = nativeWebArtifact(await readFile(join(root, "out/tot-web-artifact.json"), "utf8"));
-  await cp(web.distribution, join(output, "out/tot-native-web"), { recursive: true });
   await cp(native.distribution, join(output, "runtime/tot-chat"), {
     recursive: true,
     dereference: false,
     verbatimSymlinks: true,
   });
+  await mkdir(join(output, "out"), { recursive: true });
   await writeFile(
     join(output, "out/tot-chat-artifact.json"),
     JSON.stringify(

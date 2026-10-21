@@ -3,6 +3,9 @@ import { LegendList } from "@legendapp/list/react";
 import { ArrowDownIcon, CopyIcon } from "lucide-react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { taskMessage } from "@/lib/task-context";
+import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
+import { useWorkSummary } from "@/components/work-summary";
+import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
 import { Activity } from "./activity";
 import { ChatAttachment } from "./assets";
@@ -90,7 +93,7 @@ function MessageItem({ item, showResults }: { item: TurnItem; showResults: boole
   );
   return (
     <div className={cn("py-3", user && "flex flex-col items-end")} data-chat-message={item.id}>
-      <MessageTask text={text} />
+      <MessageTask item={item} text={text} />
       {user ? (
         <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
           <BubbleContent className="rounded-3xl bg-muted px-4 py-3">{body}</BubbleContent>
@@ -133,6 +136,33 @@ export function DirectTimeline({
     () => directTimelineRows(state.projection?.visibleTurnItems ?? []),
     [state.projection?.visibleTurnItems],
   );
+  const tasks = useWorkSummary();
+  useEffect(() => {
+    setTotTaskContext(
+      tasks
+        .filter((task) => task.chatRuns?.length)
+        .map((task) => ({
+          reference: taskReference(task),
+          runs: task.chatRuns!,
+          status: taskStatus(task),
+          working: taskWorking(task),
+          label: task.label,
+        })),
+    );
+    for (const row of rows)
+      if (
+        row.kind === "message" &&
+        (row.row.item.type === "user_message" || row.row.item.type === "assistant_message")
+      ) {
+        const item = row.row.item;
+        rememberTotTask({
+          id: item.messageId,
+          runId: item.runId,
+          role: item.type === "user_message" ? "user" : "assistant",
+          text: item.text,
+        });
+      }
+  }, [rows, tasks]);
   const lastAssistant = useMemo(
     () =>
       new Map(

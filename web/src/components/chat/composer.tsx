@@ -16,6 +16,7 @@ import {
   useComposerSize,
   useDurableDraft,
 } from "@/components/composer";
+import { contextId } from "@/lib/chat/draft-context";
 import { attachTaskReference, parseTaskReference, taskMessage } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
 import { QueueControls } from "./queue";
@@ -46,6 +47,19 @@ export function DirectComposer({
   const { prefs } = usePreferences();
   const keys = chatDraftKeys(session.environmentId, session.thread.threadId);
   keys.task = machineStorageKey(keys.task);
+  const contextKey = machineStorageKey(keys.context);
+  const [records, setRecords] = useState<unknown[]>(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(contextKey) ?? "[]");
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
+    }
+  });
+  const changeRecords = (value: unknown[]) => {
+    localStorage.setItem(contextKey, JSON.stringify(value));
+    setRecords(value);
+  };
   const { draft, update, flushDraft } = useDurableDraft(keys.text);
   const [task, setTask] = useState<TaskReference | null>(() => {
     try {
@@ -113,11 +127,13 @@ export function DirectComposer({
       saved &&
       draft === saved.text &&
       JSON.stringify(photos.map((photo) => photo.id)) === JSON.stringify(saved.photoIds) &&
-      task?.taskId === saved.taskId
+      task?.taskId === saved.taskId &&
+      JSON.stringify(records) === saved.context
     ) {
       update("");
       setAttachments([]);
       changeTask(null);
+      changeRecords([]);
     }
   }, [state.accepted, state.acceptedDraft, draft, photos, task, update, setAttachments]);
   async function associate(commandId: string) {
@@ -220,10 +236,28 @@ export function DirectComposer({
         activeRunId: active?.id,
         queue,
       });
+      if (records.length)
+        command.context = {
+          version: 1,
+          records: [
+            ...records,
+            ...uploaded.map((attachment, index) => ({
+              version: 1,
+              contextId: contextId(attachment.type, photos[index].id),
+              kind: attachment.type,
+              label: attachment.name,
+              attachmentId: attachment.id,
+              name: attachment.name,
+              mimeType: attachment.mimeType,
+              sizeBytes: attachment.sizeBytes,
+            })),
+          ],
+        };
       await session.send(command, {
         text: draft,
         photoIds: photos.map((photo) => photo.id),
         taskId: task?.taskId,
+        context: JSON.stringify(records),
       });
       onSubmitted();
       void shell.refresh();
@@ -279,14 +313,16 @@ export function DirectComposer({
       attachments: images,
       files,
       droppedImageNames: [],
+      records,
     };
   }
   function restoreStash(entry: StashedPrompt) {
-    if (draft.trim() || photos.length)
+    if (draft.trim() || photos.length || records.length)
       throw new Error("Save or clear your current draft before restoring another prompt.");
     const value = taskMessage(entry.prompt);
     update(value.text);
     changeTask(value.reference);
+    changeRecords(Array.isArray(entry.records) ? entry.records : []);
     setAttachments(
       nativeDraftPhotos(entry, session.environmentId).map((photo) => ({ ...photo, photo })),
     );
@@ -413,6 +449,36 @@ export function DirectComposer({
           data-chat-composer-main-surface
           className="tot-composer-main rounded-3xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
         >
+          {records.length > 0 && (
+            <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
+              {records.map((record, index) => (
+                <span
+                  key={index}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
+                >
+                  <span className="truncate">
+                    {record &&
+                    typeof record === "object" &&
+                    "label" in record &&
+                    typeof record.label === "string"
+                      ? record.label
+                      : "Attached excerpt"}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Remove attached excerpt"
+                    onClick={() =>
+                      changeRecords(records.filter((_, position) => position !== index))
+                    }
+                  >
+                    <XIcon />
+                  </Button>
+                </span>
+              ))}
+            </div>
+          )}
           {task && (
             <div className="flex items-center gap-2 px-4 pt-3 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1 truncate">Regarding {task.title}</span>

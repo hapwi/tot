@@ -1,12 +1,10 @@
 import { usePrefetchProjectIcons } from "@/lib/project-icons";
 import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary } from "@/components/work-summary";
-import { NativeWorkAreaContext } from "@/lib/native-work-area";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
-import { NativeConversation } from "@/components/native-conversation";
-import { DirectChatProvider, directChatDevelopment } from "@/components/chat/chat-context";
+import { DirectChatProvider } from "@/components/chat/chat-context";
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
@@ -238,7 +236,6 @@ function useShellNotice() {
 }
 
 function useShellShortcuts(
-  nativeChat: boolean,
   benchRef: RefObject<WorkbenchState>,
   dispatch: Dispatch<WorkbenchAction>,
   composerRef: RefObject<HTMLTextAreaElement | null>,
@@ -248,13 +245,12 @@ function useShellShortcuts(
   useEffect(() => {
     const shortcut = (event: Event) => {
       if ((event as CustomEvent).detail === "work-area.toggle") {
-        if (nativeChat) window.dispatchEvent(new Event("tot-toggle-native-panel"));
-        else dispatch({ type: benchRef.current.open ? "hide" : "show" });
+        dispatch({ type: benchRef.current.open ? "hide" : "show" });
       }
     };
     window.addEventListener("tot-shell-shortcut", shortcut);
     return () => window.removeEventListener("tot-shell-shortcut", shortcut);
-  }, [nativeChat, benchRef, dispatch]);
+  }, [benchRef, dispatch]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
@@ -268,10 +264,6 @@ function useShellShortcuts(
         )
           return;
         event.preventDefault();
-        if (nativeChat) {
-          window.dispatchEvent(new Event("tot-toggle-native-panel"));
-          return;
-        }
         if (now.open) {
           dispatch({ type: "hide" });
           composerRef.current?.focus({ preventScroll: true });
@@ -288,7 +280,7 @@ function useShellShortcuts(
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, nativeChat, benchRef, dispatch, composerRef]);
+  }, [open, benchRef, dispatch, composerRef]);
 }
 
 function useProjectContext(current: Surface | null, projects: Project[]) {
@@ -485,58 +477,12 @@ function useShellNavigation(
   return navigation;
 }
 
-function useNativeWorkAreaState(
-  bench: WorkbenchState,
-  benchRef: RefObject<WorkbenchState>,
-  add: AddContext,
-  surfaceBody: (surface: Surface) => ReactNode,
-  dispatch: Dispatch<WorkbenchAction>,
-  closeSurface: ShellSurfaceContext["closeSurface"],
-) {
-  const [nativePanelOpen, setNativePanelOpen] = useState(false);
-  const nativeVisibility = useCallback(
-    (visible: boolean, id: string | null) => {
-      setNativePanelOpen(visible);
-      if (!visible) dispatch({ type: "hide" });
-      else if (
-        id &&
-        benchRef.current.surfaces.some((surface) => surface.id === id) &&
-        benchRef.current.activeId !== id
-      )
-        dispatch({ type: "activate", id: id as Surface["id"] });
-    },
-    [benchRef, dispatch],
-  );
-  // Closing a tab removes only that view; T3 already chose which tab stays selected.
-  const nativeClosed = useCallback(
-    (ids: string[], activeId: string | null) => {
-      const surfaces = new Map(benchRef.current.surfaces.map((surface) => [surface.id, surface]));
-      const closedIds = new Set(ids);
-      for (const id of ids) {
-        const surface = surfaces.get(id as Surface["id"]);
-        if (surface) closeSurface(surface);
-      }
-      if (activeId && benchRef.current.surfaces.some((surface) => surface.id === activeId))
-        dispatch({ type: "activate", id: activeId as Surface["id"] });
-      else if (!benchRef.current.surfaces.some((surface) => !closedIds.has(surface.id)))
-        dispatch({ type: "hide" });
-    },
-    [benchRef, dispatch, closeSurface],
-  );
-  const nativeWorkArea = useMemo(
-    () => ({ bench, add, render: surfaceBody, visibility: nativeVisibility, closed: nativeClosed }),
-    [bench, add, surfaceBody, nativeVisibility, nativeClosed],
-  );
-  return { nativePanelOpen, nativeWorkArea };
-}
-
 function useShellAddContext(
   current: Surface | null,
   projects: Project[],
   capabilities: ShellSurfaceContext["capabilities"],
   open: ShellSurfaceContext["open"],
   newBrowser: AddContext["newBrowser"],
-  nativeChat: boolean,
   connected: boolean,
 ) {
   const filesReason =
@@ -553,11 +499,11 @@ function useShellAddContext(
       workspace: selectedWorkspace,
       open: (surface) => open(surface),
       newBrowser,
-      desktop: desktopAvailable() || nativeChat,
+      desktop: desktopAvailable(),
       connected,
       filesReason,
     }),
-    [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, nativeChat],
+    [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace],
   );
   return add;
 }
@@ -566,7 +512,6 @@ function useWorkbenchTabActions(
   bench: WorkbenchState,
   open: ShellSurfaceContext["open"],
   dispatch: Dispatch<WorkbenchAction>,
-  nativeChat: boolean,
 ) {
   const closeSurface = useCallback(
     (surface: Surface) => {
@@ -579,14 +524,9 @@ function useWorkbenchTabActions(
   );
   const newBrowser = useCallback(
     (projectId: string | null) => {
-      if (nativeChat && !desktopAvailable()) {
-        dispatch({ type: "hide" });
-        window.dispatchEvent(new Event("tot-open-native-browser"));
-        return;
-      }
       open(surfaces.browser(`new-${crypto.randomUUID()}`, true, projectId));
     },
-    [open, nativeChat, dispatch],
+    [open],
   );
   useEffect(() => {
     closePendingBrowsers(
@@ -601,11 +541,11 @@ function useWorkbenchTabActions(
   return { closeSurface, newBrowser };
 }
 
-function useWorkbenchFrame(nativeChat: boolean, narrow: boolean) {
+function useWorkbenchFrame(narrow: boolean) {
   const WORKBENCH_KEY = machineStorageKey("tot:workbench:v1");
   const [bench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench);
   useEffect(() => saveWorkbench(WORKBENCH_KEY, bench), [WORKBENCH_KEY, bench]);
-  const overlay = !nativeChat && bench.open && (narrow || bench.maximized);
+  const overlay = bench.open && (narrow || bench.maximized);
   const current = bench.open ? activeSurface(bench) : null;
   return { bench, dispatch, overlay, current };
 }
@@ -618,7 +558,7 @@ function Shell() {
         state.meta.coordinator.session?.environmentId && state.meta.coordinator.session.threadId,
       ),
   );
-  const directChat = directChatDevelopment() && canUseNativeClient() && ownsChat;
+  const directChat = canUseNativeClient() && ownsChat;
   return (
     <DirectChatProvider enabled={directChat}>
       <ShellContent directChat={directChat} />
@@ -628,16 +568,10 @@ function Shell() {
 
 function ShellContent({ directChat }: { directChat: boolean }) {
   const store = useTotStore();
-  const nativeChat =
-    useStoreSelector((state) =>
-      Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId),
-    ) &&
-    canUseNativeClient() &&
-    !directChat;
   useVisualViewport();
   const { prefs } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
-  const { bench, dispatch, overlay, current } = useWorkbenchFrame(nativeChat, narrow);
+  const { bench, dispatch, overlay, current } = useWorkbenchFrame(narrow);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("instructions");
@@ -681,12 +615,12 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   useEffect(() => {
     benchRef.current = bench;
   }, [bench]);
-  useShellShortcuts(nativeChat, benchRef, dispatch, composerRef, open);
+  useShellShortcuts(benchRef, dispatch, composerRef, open);
   useEffect(() => {
     if (!directChat) return;
     const close = () => dispatch({ type: "hide" });
-    window.addEventListener("tot-close-native-panel", close);
-    return () => window.removeEventListener("tot-close-native-panel", close);
+    window.addEventListener("tot-close-work-area", close);
+    return () => window.removeEventListener("tot-close-work-area", close);
   }, [directChat, dispatch]);
 
   const suggest = useCallback(
@@ -703,21 +637,12 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     (id: string) => void store.retryMessage(id).catch((error) => showNotice(error.message)),
     [store, showNotice],
   );
-  const { closeSurface, newBrowser } = useWorkbenchTabActions(bench, open, dispatch, nativeChat);
+  const { closeSurface, newBrowser } = useWorkbenchTabActions(bench, open, dispatch);
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(), []);
 
-  const add = useShellAddContext(
-    current,
-    projects,
-    capabilities,
-    open,
-    newBrowser,
-    nativeChat,
-    connected,
-  );
+  const add = useShellAddContext(current, projects, capabilities, open, newBrowser, connected);
   const returnConversation = useStableCallback(() => {
     dispatch({ type: "hide" });
-    if (nativeChat) window.dispatchEvent(new Event("tot-close-native-panel"));
     returnToComposer();
   });
   const actionEnvironment = useStoreSelector(
@@ -782,86 +707,55 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     [surfaceContext],
   );
 
-  const { nativePanelOpen, nativeWorkArea } = useNativeWorkAreaState(
-    bench,
-    benchRef,
-    add,
-    surfaceBody,
-    dispatch,
-    closeSurface,
-  );
   return (
-    <NativeWorkAreaContext.Provider value={nativeWorkArea}>
-      <LocalNavigationContext.Provider value={navigation}>
-        <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
-          <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <ShellHeader
-                nativePanelOpen={nativeChat && nativePanelOpen}
-                onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
-                name={name}
-                working={working}
-                bench={bench}
-                onOpenSettings={() => setSettingsOpen(true)}
-                onShowWorkArea={() =>
-                  nativeChat
-                    ? window.dispatchEvent(new Event("tot-toggle-native-panel"))
-                    : bench.activeId
-                      ? dispatch({ type: "show" })
-                      : open(surfaces.launcher())
-                }
-              />
-              <DesktopUpdateNotice />
-              <ShellStage
-                directChat={directChat}
-                nativeChat={nativeChat}
-                covered={overlay}
-                name={name}
-                working={working}
-                scrollToEndRef={scrollToEndRef}
-                reply={reply}
-                retryMessage={retryMessage}
-                showNotice={showNotice}
-                composerInset={composerInset}
-                suggest={suggest}
-                onOpenWork={openWork}
-              />
-              {!nativeChat && (
-                <ShellComposerDock
-                  directChat={directChat}
-                  composerOverlay={composerOverlay}
-                  notice={notice}
-                  onDismissNotice={() => setNotice(null)}
-                  name={name}
-                  showNotice={showNotice}
-                  onOpenAgent={openAgent}
-                  onOpenWork={openWork}
-                  composerRef={composerRef}
-                  attachRef={attachRef}
-                  onSubmitted={onSubmitted}
-                  replyTo={replyTo}
-                  onClearReply={clearReply}
-                />
-              )}
-              {overlay && current && (
-                <WorkbenchPanel
-                  state={bench}
-                  dispatch={dispatch}
-                  overlay
-                  narrow={narrow}
-                  composerInset={composerInset}
-                  add={add}
-                  renderSurface={surfaceBody}
-                  onCloseSurface={closeSurface}
-                  onReturnToComposer={returnToComposer}
-                />
-              )}
-            </div>
-            {!nativeChat && !overlay && current && (
+    <LocalNavigationContext.Provider value={navigation}>
+      <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
+        <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <ShellHeader
+              onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
+              name={name}
+              working={working}
+              bench={bench}
+              onOpenSettings={() => setSettingsOpen(true)}
+              onShowWorkArea={() =>
+                bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
+              }
+            />
+            <DesktopUpdateNotice />
+            <ShellStage
+              directChat={directChat}
+              covered={overlay}
+              name={name}
+              working={working}
+              scrollToEndRef={scrollToEndRef}
+              reply={reply}
+              retryMessage={retryMessage}
+              showNotice={showNotice}
+              composerInset={composerInset}
+              suggest={suggest}
+              onOpenWork={openWork}
+            />
+            <ShellComposerDock
+              directChat={directChat}
+              composerOverlay={composerOverlay}
+              notice={notice}
+              onDismissNotice={() => setNotice(null)}
+              name={name}
+              showNotice={showNotice}
+              onOpenAgent={openAgent}
+              onOpenWork={openWork}
+              composerRef={composerRef}
+              attachRef={attachRef}
+              onSubmitted={onSubmitted}
+              replyTo={replyTo}
+              onClearReply={clearReply}
+            />
+            {overlay && current && (
               <WorkbenchPanel
                 state={bench}
                 dispatch={dispatch}
-                overlay={false}
+                overlay
                 narrow={narrow}
                 composerInset={composerInset}
                 add={add}
@@ -870,22 +764,35 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 onReturnToComposer={returnToComposer}
               />
             )}
-          </main>
-          <SettingsDialog
-            open={settingsOpen}
-            onOpenChange={setSettingsOpen}
-            tab={settingsTab}
-            onTabChange={setSettingsTab}
-            onError={showNotice}
-            refresh={store.refresh}
-            onRoutines={() => {
-              setSettingsOpen(false);
-              open(surfaces.routines());
-            }}
-          />
-        </div>
-      </LocalNavigationContext.Provider>
-    </NativeWorkAreaContext.Provider>
+          </div>
+          {!overlay && current && (
+            <WorkbenchPanel
+              state={bench}
+              dispatch={dispatch}
+              overlay={false}
+              narrow={narrow}
+              composerInset={composerInset}
+              add={add}
+              renderSurface={surfaceBody}
+              onCloseSurface={closeSurface}
+              onReturnToComposer={returnToComposer}
+            />
+          )}
+        </main>
+        <SettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          tab={settingsTab}
+          onTabChange={setSettingsTab}
+          onError={showNotice}
+          refresh={store.refresh}
+          onRoutines={() => {
+            setSettingsOpen(false);
+            open(surfaces.routines());
+          }}
+        />
+      </div>
+    </LocalNavigationContext.Provider>
   );
 }
 
@@ -945,7 +852,6 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
 }
 
 function ShellHeader({
-  nativePanelOpen,
   name,
   working,
   bench,
@@ -953,7 +859,6 @@ function ShellHeader({
   onOpenChanges,
   onOpenSettings,
 }: {
-  nativePanelOpen: boolean;
   name: string;
   working: boolean;
   bench: WorkbenchState;
@@ -987,19 +892,10 @@ function ShellHeader({
         <Companion className="size-16" mood={working ? "working" : "idle"} />
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
-      {/* The embedded chat draws two panel controls in the last 73px; keep the usual 8px gap before them.
-          Mac desktop shells end their drag region there instead (desktop/window-chrome.ts); mr-20 is the
-          hook older shells use. */}
-      <div
-        data-native-panel-controls={nativePanelOpen || undefined}
-        className={cn(
-          "ml-auto flex items-center gap-2",
-          nativePanelOpen && (macWindowControls ? "mr-20" : "mr-[69px]"),
-        )}
-      >
+      <div className="ml-auto flex items-center gap-2">
         {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
-        {!disconnected && !bench.open && !nativePanelOpen && (
+        {!disconnected && !bench.open && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -1024,7 +920,6 @@ function ShellHeader({
 
 function ShellStage({
   directChat,
-  nativeChat,
   covered,
   name,
   working,
@@ -1037,7 +932,6 @@ function ShellStage({
   onOpenWork,
 }: {
   directChat: boolean;
-  nativeChat: boolean;
   covered: boolean;
   name: string;
   working: boolean;
@@ -1064,8 +958,6 @@ function ShellStage({
           scrollToEndRef={scrollToEndRef}
           onError={showNotice}
         />
-      ) : nativeChat && stage !== "connect" ? (
-        <NativeConversation />
       ) : showWelcome ? (
         // Reserve the dock's measured footprint so the centered welcome never sits under it.
         <div

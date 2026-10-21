@@ -202,7 +202,7 @@ export function WorkbenchPanel({
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
-                variant="ghost"
+                variant="outline"
                 size="icon-sm"
                 aria-label={
                   state.maximized
@@ -221,7 +221,7 @@ export function WorkbenchPanel({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
-              variant="ghost"
+              variant="outline"
               size="icon-sm"
               aria-label="Hide work area"
               aria-keyshortcuts="Control+J Meta+J"

@@ -1,27 +1,31 @@
-import { useContext } from "react";
+import { useContext, useSyncExternalStore } from "react";
 import type { TurnItem } from "@/lib/chat/projection";
-import { taskMessage } from "@/lib/task-context";
+import { liveTotTask, subscribeTotTask, totTaskVersion } from "@/lib/chat/task-references";
 import { useStoreSelector, usePullRequests, useReleases } from "@/state/selectors";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { PullRequestCard } from "@/components/pull-request-card";
 import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
 
-export function MessageTask({ text }: { text: string }) {
-  const { reference } = taskMessage(text);
-  const navigation = useContext(LocalNavigationContext);
-  const task = useStoreSelector((state) =>
-    state.meta?.workSummary?.items.find((item) => item.id === reference?.taskId),
+export function MessageTask({ item, text }: { item: TurnItem; text: string }) {
+  useSyncExternalStore(subscribeTotTask, totTaskVersion);
+  const task = liveTotTask(
+    text,
+    item.runId,
+    "messageId" in item ? String(item.messageId) : item.id,
   );
-  if (!reference) return null;
+  const navigation = useContext(LocalNavigationContext);
+  if (!task) return null;
   return (
     <button
       type="button"
       className="mb-1 flex max-w-full items-center gap-2 rounded-md px-1 py-1 text-xs text-muted-foreground hover:bg-muted"
-      onClick={() => navigation?.work(reference.taskId)}
+      onClick={() => navigation?.work(task.reference.taskId)}
     >
-      <span className="truncate">{reference.title}</span>
-      {task && <span className="shrink-0">{task.label}</span>}
+      <span className="truncate">{task.reference.title}</span>
+      {item.type === "assistant_message" && task.live && (
+        <span className="shrink-0">{task.live.label}</span>
+      )}
     </button>
   );
 }

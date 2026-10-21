@@ -12,12 +12,12 @@ export async function installBundledClient(
 ) {
   origin = serviceOrigin(origin);
   const localClient = await bundledClient(directory, origin);
-  // The host tracks main independently of installed clients. Compare both entry documents,
-  // whose hashed imports identify their builds, using Node's network fetch before interception.
+  // The host tracks main independently. Compare the single UI entry document
+  // before intercepting; older installed clients fall back when their entry differs.
   const matchesHost = async () => {
     try {
       const matches = await Promise.all(
-        ["/", "/code/"].map(async (path) => {
+        ["/"].map(async (path) => {
           const url = `${origin}${path}`;
           const [local, host] = await Promise.all([
             localClient(new Request(url)),
@@ -67,8 +67,6 @@ export async function installBundledClient(
 
 const shellPolicy =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
-const nativePolicy =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -110,19 +108,14 @@ export async function bundledClient(directory: string, selectedOrigin: string) {
       throw new Error("Invalid bundled Tot client file.");
     files.set(`/${name}`, { path: join(directory, name), digest });
   }
-  if (!files.has("/index.html") || !files.has("/code/index.html"))
-    throw new Error("Build both the Tot interface and its pinned T3 client before packaging.");
+  if (!files.has("/index.html")) throw new Error("Build the Tot interface before packaging.");
 
   return async (request: Pick<Request, "url" | "method">): Promise<Response | null> => {
     const url = new URL(request.url);
     if (url.origin !== origin || !["GET", "HEAD"].includes(request.method)) return null;
-    const native = url.pathname === "/code" || url.pathname.startsWith("/code/");
-    const path =
-      url.pathname === "/"
-        ? "/index.html"
-        : native && !extname(url.pathname)
-          ? "/code/index.html"
-          : url.pathname;
+    const legacyEntry =
+      (url.pathname === "/code" || url.pathname.startsWith("/code/")) && !extname(url.pathname);
+    const path = url.pathname === "/" ? "/index.html" : legacyEntry ? "/index.html" : url.pathname;
     const file = files.get(path);
     if (!file) {
       // Never mix another client's hashed chunks into this installed version.
@@ -136,7 +129,7 @@ export async function bundledClient(directory: string, selectedOrigin: string) {
     return new Response(request.method === "HEAD" ? null : new Uint8Array(bytes), {
       headers: {
         "content-type": types[extname(path)] ?? "application/octet-stream",
-        "content-security-policy": native ? nativePolicy : shellPolicy,
+        "content-security-policy": shellPolicy,
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",

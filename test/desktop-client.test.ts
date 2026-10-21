@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,29 +16,6 @@ async function fixture(t: test.TestContext) {
     await mkdir(join(file, ".."), { recursive: true });
     await writeFile(file, text);
   };
-  const nativeFiles = {
-    "index.html": "<html>Native T3 client</html>",
-    "assets/thread.js": "globalThis.nativeClient = true;",
-  };
-  for (const [name, text] of Object.entries(nativeFiles)) await put(`native/${name}`, text);
-  const artifact = {
-    sourceCommit: "source",
-    sourceDirty: false,
-    sourceChanges: "",
-    heldReadmeSha256: null,
-    upstreamCommit: "pinned-t3",
-    webArchiveSha256: "archive",
-    revision: "revision",
-    distribution: join(root, "native"),
-    files: Object.fromEntries(
-      Object.entries(nativeFiles).map(([name, text]) => [
-        name,
-        createHash("sha256").update(text).digest("hex"),
-      ]),
-    ),
-  };
-  await put("out/tot-web-artifact.json", JSON.stringify(artifact));
-  await put("vendor/tot-chat/SOURCE.json", JSON.stringify({ commit: "pinned-t3" }));
   await put("dist/index.html", "<html>Installed Tot client</html>");
   await put("dist/static/app.js", "globalThis.client = true;");
   await put("dist/assets/tot.png", "artwork");
@@ -69,27 +45,19 @@ async function fixture(t: test.TestContext) {
       false,
     );
   stampShell();
-  return { root, put, artifact, stampShell, output: join(root, "desktop") };
+  return { root, put, stampShell, output: join(root, "desktop") };
 }
 
-const matchingHost: typeof fetch = async (input) =>
-  new Response(
-    new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
-      .pathname === "/"
-      ? "<html>Installed Tot client</html>"
-      : "<html>Native T3 client</html>",
-  );
+const matchingHost: typeof fetch = async () => new Response("<html>Installed Tot client</html>");
 
-test("the client UI bundle contains both interfaces without private state", async (t) => {
+test("the client UI bundle contains one Tot interface without private state", async (t) => {
   const { root, output, put } = await fixture(t);
   await put("dist/not-from-this-build.txt", "Unrelated retained file");
   await stageDesktopClient(root, output);
   const manifest = JSON.parse(await readFile(join(output, "client/manifest.json"), "utf8"));
-  assert.equal(manifest.upstreamCommit, "pinned-t3");
+  assert.equal(manifest.interface, "tot-react-v1");
   assert.deepEqual(Object.keys(manifest.files).sort(), [
     "assets/tot.png",
-    "code/assets/thread.js",
-    "code/index.html",
     "index.html",
     "static/app.js",
   ]);
@@ -113,8 +81,8 @@ test("installed clients use their own UI and leave authenticated host traffic un
     assert.equal(response?.headers.get("x-tot-client-source"), "bundled");
     assert.equal(await response?.text(), "<html>Installed Tot client</html>");
     const native = await client(new Request(`${origin}/code/environment/tot-chat%3Asame-thread`));
-    assert.equal(await native?.text(), "<html>Native T3 client</html>");
-    assert.match(native?.headers.get("content-security-policy") ?? "", /frame-ancestors 'self'/);
+    assert.equal(await native?.text(), "<html>Installed Tot client</html>");
+    assert.match(native?.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
     for (const path of [
       "/api/chat/bootstrap",
       "/api/auth/session",
@@ -141,16 +109,8 @@ test("installed clients use their own UI and leave authenticated host traffic un
   }
 });
 
-test("client packaging rejects changed native files, source mismatches and file links", async (t) => {
-  const { root, output, put, artifact, stampShell } = await fixture(t);
-  await put("native/assets/thread.js", "changed");
-  await assert.rejects(stageDesktopClient(root, output), /native client asset changed/);
-  await put(
-    "out/tot-web-artifact.json",
-    JSON.stringify({ ...artifact, upstreamCommit: "other-t3" }),
-  );
-  await assert.rejects(stageDesktopClient(root, output), /pinned T3 source/);
-  await put("out/tot-web-artifact.json", JSON.stringify(artifact));
+test("client packaging rejects file links without requiring another web build", async (t) => {
+  const { root, output, stampShell } = await fixture(t);
   await symlink(join(root, ".env.local"), join(root, "dist/static/linked.js"));
   stampShell(["static/linked.js"]);
   await assert.rejects(stageDesktopClient(root, output), /regular files/);
@@ -245,10 +205,7 @@ test("a different or unavailable host build falls back without intercepting its 
       },
     },
   } as unknown as Parameters<typeof installBundledClient>[0];
-  const mismatch: typeof fetch = async (input) =>
-    new URL(String(input)).pathname === "/code/"
-      ? new Response("New host T3 client")
-      : matchingHost(input);
+  const mismatch: typeof fetch = async () => new Response("Older installed host interface");
   assert.equal(
     await installBundledClient(
       session,

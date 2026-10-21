@@ -1,8 +1,14 @@
+import { draftContextRecords } from "./draft-context.ts";
 import { taskMessage } from "../task-context.ts";
 import type { Photo } from "../api.ts";
 export const chatDraftKeys = (environmentId: string, threadId: string) => {
   const prefix = `tot:chat-draft:${environmentId}:${threadId}`;
-  return { text: prefix, photos: `${prefix}:photos`, task: `${prefix}:task` };
+  return {
+    text: prefix,
+    photos: `${prefix}:photos`,
+    task: `${prefix}:task`,
+    context: `${prefix}:context`,
+  };
 };
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 export type NativeDraftPhoto = Photo & {
@@ -31,7 +37,12 @@ function copyFramedDraft(
   keyOf: (key: string) => string,
 ) {
   const raw = chatDraftKeys(environmentId, threadId);
-  const keys = { text: keyOf(raw.text), photos: keyOf(raw.photos), task: keyOf(raw.task) };
+  const keys = {
+    text: keyOf(raw.text),
+    photos: keyOf(raw.photos),
+    task: keyOf(raw.task),
+    context: keyOf(raw.context),
+  };
   const marker = keyOf(`tot:chat-draft-import:${environmentId}:${threadId}`);
   if (storage.getItem(marker)) return;
   let source: unknown;
@@ -48,6 +59,9 @@ function copyFramedDraft(
     | undefined;
   if (!draft) return;
   const photos = nativeDraftPhotos(draft, environmentId);
+  const records = draftContextRecords(draft);
+  if (records.length && !storage.getItem(keys.context))
+    storage.setItem(keys.context, JSON.stringify(records));
   const existing = storage.getItem(keys.text);
   if (!existing && typeof draft.prompt === "string") {
     const prompt = taskMessage(draft.prompt);

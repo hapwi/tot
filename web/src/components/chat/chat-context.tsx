@@ -15,9 +15,6 @@ import { ChatSession } from "@/lib/chat/session";
 
 const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
-const directChatPreview =
-  import.meta.env.DEV && new URLSearchParams(location.search).get("chat-client") === "tot";
-export const directChatDevelopment = () => directChatPreview;
 
 function ConnectedChat({
   environmentId,

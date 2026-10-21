@@ -3,14 +3,12 @@ import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
-import { chatRuntimeArtifact, nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
-import { nativeWebExtensions, runtimeSource } from "./source-build.ts";
+import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const backend = chatRuntimeArtifact(
   await readFile(join(root, "out/tot-chat-artifact.json"), "utf8"),
 );
-const frontend = nativeWebArtifact(await readFile(join(root, "out/tot-web-artifact.json"), "utf8"));
 const vendor = join(root, "vendor/tot-chat");
 const digest = (bytes: readonly Uint8Array[]) =>
   createHash("sha256").update(Buffer.concat(bytes)).digest("hex");
@@ -22,22 +20,8 @@ const backendHash = digest([
   ...(await Promise.all(patches.map((name) => readFile(join(vendor, "patches", name))))),
   policy,
 ]);
-const webHash = digest([
-  await readFile(join(vendor, "web-client.patch")),
-  ...(await Promise.all(nativeWebExtensions.map((name) => readFile(join(vendor, "web", name))))),
-  Buffer.from(runtimeSource(await readFile(join(vendor, "web/theme-init.ts"), "utf8"))),
-  await readFile(join(root, "public/assets/pwa/tot-v2-180.png")),
-  policy,
-]);
-if (backend.patchSha256 !== backendHash || frontend.revision !== webHash)
-  throw new Error(
-    "Native typecheck requires current pinned sources. Run chat:build and chat:web:build first.",
-  );
-const webSource = join(
-  root,
-  "out/tot-web-source",
-  `${frontend.upstreamCommit}-${frontend.revision.slice(0, 16)}`,
-);
+if (backend.patchSha256 !== backendHash)
+  throw new Error("Backend typecheck requires current pinned sources. Run chat:build first.");
 const contexts = [
   {
     directory: join(backend.sourceDirectory, "apps/server"),
@@ -45,20 +29,6 @@ const contexts = [
     target: "src/mcp/toolkits/tot-checked-visualization.test.ts",
     compilerOptions: {},
     include: ["src"],
-  },
-  {
-    directory: join(webSource, "apps/web"),
-    source: "vendor/tot-chat/tests/web/native-thread-rendering.browser.tsx",
-    target: "src/components/chat/MessagesTimeline.tot-checked.browser.test.tsx",
-    compilerOptions: {
-      composite: false,
-      paths: {
-        "~/*": ["./src/*"],
-        "@tot/*": [join(root, "web/src/*")],
-        "@/*": [join(root, "web/src/*")],
-      },
-    },
-    include: ["src", "vite"],
   },
 ];
 
@@ -89,7 +59,7 @@ const results = await Promise.allSettled(
             ? resolve()
             : reject(
                 new Error(
-                  `Native ${context.directory.endsWith("server") ? "backend" : "frontend"} typecheck exited ${code}. Build current sources with chat:build and chat:web:build first.`,
+                  `Native ${context.directory.endsWith("server") ? "backend" : "frontend"} typecheck exited ${code}. Build current sources with chat:build first.`,
                 ),
               ),
         );

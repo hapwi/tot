@@ -74,9 +74,9 @@ To reuse an existing host, create a one-time pairing link on that host in Settin
 
 Existing Linux desktop users choose **Host on this computer** once in Connection settings to adopt the existing development service. Existing Linux hosting is adopted only after verifying its exact managed service, taking a private database/configuration backup, reaching the native idle boundary and confirming the same instance and conversation after activation. Custom services are preserved. The released service runs from its versioned installation, so development checkout builds no longer change the private web address. New hosts bind loopback by default; remote access must be explicitly configured over a private HTTPS network and each remote device approved. No public listener or Tailscale Funnel is enabled.
 
-New desktop builds carry Tot's interface, its matching pinned T3 web client, and clean host program files for the target platform. The app loads those files from its installed bundle while API calls, authorization, uploads, event streams and WebSockets use the selected host's existing origin and normal security checks. When connected to an existing host, no local HTTP server or second conversation is created. Changing the host connection restarts the client; reconnecting to the same host retains the loaded page and draft. Phone and regular web clients open their chosen host's private HTTPS address, approve that device once and share the same conversation. The PWA manifest supports adding that address to the home screen.
+New desktop builds carry Tot's single React interface and clean host program files for the target platform. The app loads those files from its installed bundle while API calls, authorization, uploads, event streams and WebSockets use the selected host's existing origin and normal security checks. When connected to an existing host, no local HTTP server or second conversation is created. Changing the host connection restarts the client; reconnecting to the same host retains the loaded page and draft. Phone and regular web clients open their chosen host's private HTTPS address, approve that device once and share the same conversation. The PWA manifest supports adding that address to the home screen.
 
-Before using its bundle, the app checks both entry documents against the host's builds. If either differs or cannot be checked, it loads the host-served interface instead. Full app reloads recheck the match. This keeps an older installed Tot usable when the Linux Tot host advances; updating your separate T3 Code installation is independent. Desktop packaging also requires an interface built from the current clean client sources and verifies its recorded output digests. Unrelated held documentation and generated fallback JavaScript are not client build inputs.
+Before using its bundle, the app checks its entry document against the host's build. If it differs or cannot be checked, it loads the host-served interface instead. Full app reloads recheck the match. This keeps an older installed Tot usable when the Linux Tot host advances; updating your separate T3 Code installation is independent. Desktop packaging also requires an interface built from the current clean client sources and verifies its recorded output digests. Unrelated held documentation and generated fallback JavaScript are not client build inputs.
 
 While using its bundle, forwarded HTTP requests reject redirects rather than rendering a redirected page under the trusted host origin. Open a redirecting sign-in or other navigation in the system browser. Host-served fallback keeps the normal browser redirect behavior and its existing off-host navigation guard.
 
@@ -115,7 +115,6 @@ The current checkout-based Linux commands remain:
 
 ```sh
 npm run build
-npm run chat:web:build
 npm run desktop:build
 npm run desktop:install
 ```
@@ -132,7 +131,6 @@ Use the installed packager 20.3.0 and Electron 44.4.5:
 
 ```sh
 npm run build
-npm run chat:web:build
 npm run chat:build
 npm run desktop:build:mac
 npm run desktop:build
@@ -140,4 +138,4 @@ npm run desktop:build
 
 Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.
 
-The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies the desktop window integration, built Tot interface, pinned T3 web client, clean host program files and Node, icon, licenses, and Electron runtime. Service state, environment files, profiles, and personal checkout contents do not belong in these assets.
+The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies the desktop window integration, built Tot interface, clean host program files and Node, icon, licenses, and Electron runtime. Service state, environment files, profiles, and personal checkout contents do not belong in these assets.
