@@ -12,6 +12,8 @@ Tot Code is its own instance of the matching pinned T3 backend and web client, w
 
 Tot's chat is the coordinator. The actual T3 client submits messages, steers active turns and renders replies. Tot observes accepted inputs for its durable harness without a second intake or dispatch. Native provider tools follow the selected T3 runtime/approval policy. Project implementation remains in regular T3 workers, controlled through that instance's supported MCP tools and grant. Tot's memory, goal ownership and verified PR/shipment cards supplement those tools. Stops, blocking decisions and uncertain deliveries retain their exact identities and gates.
 
+Tot is a separate companion product with its own versions, releases and update lifecycle. One configured Tot host owns the continuing conversation and durable state; Linux, Mac and phone clients connect to that same Tot. The user's separate T3 Code installation has its own versions and updates. Tot updates maintain compatibility with T3's supported interfaces; updating Tot does not automatically update or replace regular T3 Code, and the two products do not need matching version numbers.
+
 ## Primary experience
 
 Tot is an installed desktop coding workbench built around one ongoing conversation across sessions and connected projects. The composer remains available while inspecting project files, changes, agent activity and native desktop previews. Phone and web connect to the same local service; embedded browsing is desktop-only. This is the user's continuing relationship with their head developer, rather than a new chat for every assignment. A user can discuss a project, assign a goal, change priorities, ask for progress, or redirect work without managing each worker conversation.

@@ -1,9 +1,11 @@
 import { runtimeSource } from "./scripts/source-build.ts";
+import { shellBuildSource, writeShellBuildManifest } from "./scripts/client-build-source.ts";
 import {
   cpSync,
   createReadStream,
   existsSync,
   readFileSync,
+  readdirSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -41,10 +43,19 @@ const toBackend = {
 // copied verbatim into dist/assets so /assets/... URLs work in both setups.
 function companionAssets(): Plugin {
   let building = false;
+  let buildSource: ReturnType<typeof shellBuildSource> | null = null;
+  const files = new Set<string>();
   return {
     name: "tot-companion-assets",
     config(_, { command }) {
       building = command === "build";
+    },
+    buildStart() {
+      if (building) buildSource = shellBuildSource(root);
+      files.clear();
+    },
+    writeBundle(_, bundle) {
+      for (const name of Object.keys(bundle)) files.add(name);
     },
     configureServer(server) {
       server.middlewares.use("/push-worker.js", (_req, res) => {
@@ -70,7 +81,7 @@ function companionAssets(): Plugin {
       });
     },
     closeBundle() {
-      if (!building) return;
+      if (!building || !buildSource) return;
       cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`);
       writeFileSync(
         `${output}/push-worker.js`,
@@ -96,6 +107,25 @@ function companionAssets(): Plugin {
       );
       const source = `${root}public/assets`;
       if (existsSync(source)) cpSync(source, `${output}/assets`, { recursive: true });
+      for (const name of [
+        "manifest.webmanifest",
+        "manifest-light.webmanifest",
+        "push-worker.js",
+        "theme-init.js",
+        "apple-touch-icon.png",
+        "apple-touch-icon-precomposed.png",
+      ])
+        files.add(name);
+      if (existsSync(source))
+        for (const name of readdirSync(source, { recursive: true, encoding: "utf8" }))
+          if (statSync(`${source}/${name}`).isFile()) files.add(`assets/${name}`);
+      writeShellBuildManifest(
+        root,
+        output,
+        buildSource,
+        files,
+        process.env.VITE_TOT_HOSTED === "1",
+      );
     },
   };
 }

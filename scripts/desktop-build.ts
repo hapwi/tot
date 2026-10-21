@@ -1,4 +1,5 @@
 import { stageDesktopSource } from "./source-build.ts";
+import { stageDesktopClient } from "./desktop-client.ts";
 import { packager } from "@electron/packager";
 import { mkdir, mkdtemp, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
@@ -66,6 +67,7 @@ const stageRoot = join(root, "out/desktop-source");
 await mkdir(stageRoot, { recursive: true });
 const desktopSource = await mkdtemp(join(stageRoot, `${target}-`));
 await stageDesktopSource(join(root, "desktop"), desktopSource);
+await stageDesktopClient(root, desktopSource);
 const [directory] = await packager({
   dir: desktopSource,
   out,
