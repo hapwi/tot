@@ -1,3 +1,5 @@
+import { attachGeneratedImages } from "../src/generated-images.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -225,4 +227,94 @@ test("the signature covers the attachments and is unchanged for a message withou
     totFactProof({ ...claim, attachments: [{ ...attachments[0], id: "b" }] }, secret),
   );
   assert.equal(totFactProof({ ...claim, attachments: [] }, secret), plain);
+});
+
+test("local image retry reuses durable upload identity and posts natively without projection reads", async (t) => {
+  const f = coordinatorFixture(t, T3ChatCoordinator);
+  const session = {
+    id: "chat",
+    backend: "tot-t3",
+    epoch: "epoch",
+    environmentId: "tot-env",
+    projectId: "project",
+    threadId: "tot-thread",
+    state: "idle",
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+    selection: { providerId: "codex", modelId: "m", providerTitle: "C", modelTitle: "M" },
+  };
+  f.store.set("chat-current-session", "chat");
+  f.store.set("chat-session:chat", session as never);
+  t.mock.method(f.coordinator, "active", () => true);
+  const secretFile = join(f.directory, "fact-secret");
+  writeFileSync(secretFile, "fixture-secret");
+  f.store.set("chat-t3-runtime", {
+    endpoint: "http://127.0.0.1:12345",
+    environmentId: "tot-env",
+    secretFile,
+  } as never);
+  f.store.set("chat-t3-auth", {
+    accessToken: "fixture-auth",
+    environmentId: "tot-env",
+    expiresAt: Date.now() + 60000,
+  } as never);
+  const operations: string[] = [];
+  const messages = new Map<string, Record<string, unknown>>();
+  const request = async (tag: string, input: Record<string, unknown>) => {
+    operations.push(tag);
+    if (tag === "attachments.createUploadUrl")
+      return {
+        relativeUrl: "/upload/one",
+        attachmentId: "native-one",
+        expiresAt: Date.now() + 60000,
+      };
+    assert.equal(tag, "orchestration.dispatchCommand");
+    assert.equal(input.type, "tot.fact.record");
+    assert.equal(input.proof, totFactProof(input as never, "fixture-secret"));
+    messages.set(String(input.messageId), input);
+    return {};
+  };
+  t.mock.method(f.coordinator.rpc, "request", request);
+  let uploads = 0;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    uploads++;
+    assert.equal(String(url), "http://127.0.0.1:12345/upload/one");
+    assert.equal((init.headers as Record<string, string>).Authorization, "Bearer fixture-auth");
+    assert.deepEqual(init.body, PNG);
+    return new Response("", { status: 200 });
+  });
+  const path = join(f.directory, "local.png");
+  writeFileSync(path, PNG);
+  const attach = () =>
+    attachGeneratedImages(
+      { paths: [path], caption: "Preview" },
+      f.coordinator.proofPost()!,
+      f.directory,
+      join(f.directory, "copies"),
+    );
+  const first = await attach();
+  await attach();
+  const recoveredClient = new T3ChatClient(f.store);
+  t.after(() => recoveredClient.close());
+  t.mock.method(recoveredClient, "request", request);
+  t.mock.method(f.coordinator.rpc, "upload", recoveredClient.upload.bind(recoveredClient));
+  const recovered = await attach();
+  assert.equal(first.posted, recovered.posted);
+  assert.deepEqual(operations, [
+    "attachments.createUploadUrl",
+    "orchestration.dispatchCommand",
+    "orchestration.dispatchCommand",
+    "orchestration.dispatchCommand",
+  ]);
+  assert.equal(uploads, 1);
+  assert.equal(messages.size, 1);
+  assert.deepEqual(messages.get(first.posted)!.attachments, [
+    {
+      type: "image",
+      id: "native-one",
+      name: "local.png",
+      mimeType: "image/png",
+      sizeBytes: PNG.length,
+    },
+  ]);
 });

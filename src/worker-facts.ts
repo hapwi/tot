@@ -1,3 +1,4 @@
+import { acceptedRun } from "./accepted-runs.ts";
 import { createHash, createHmac } from "node:crypto";
 import { taskTitle } from "./goal-progress.ts";
 import { workById } from "./coordinator-source.ts";
@@ -125,7 +126,9 @@ export function workerFactText(store: Store, report: WorkerReport): string {
 function workerFactBody(store: Store, report: WorkerReport): string {
   const { project, title } = subject(store, report);
   const failed = report.event.update.kind === "failed";
-  const head = `**${failed ? "Worker failed" : "Worker finished"}**${
+  const model = acceptedRun(store, report.event.workId, report.event)?.modelSelection?.model;
+  const author = model && /(?:^|-)sol(?:$|-)/i.test(model) ? "Sol's update" : "Worker update";
+  const head = `**${author}** · ${failed ? "Run failed" : "Run completed"}${
     project || title ? ` · ${[project, title].filter(Boolean).join(": ")}` : ""
   }`;
   const terminal = report.terminal;
@@ -137,13 +140,10 @@ function workerFactBody(store: Store, report: WorkerReport): string {
       scan?.complete
         ? `The run ${outcome}. Its final report was not found in the latest ${scan.scanned} messages of the worker thread. The thread holds it if it exists.`
         : `The run ${outcome} and left no final report text.`
-    }\n\n_The worker's own result, not yet assessed by Tot._`;
+    }\n\n_Reported by the worker._`;
   }
   const shown =
     text.length > FACT_VISIBLE_CHARS ? text.slice(0, FACT_VISIBLE_CHARS).trimEnd() : text;
-  const note = [
-    "The worker's own report, not yet assessed by Tot.",
-    ...terminalNotes(terminal, shown.length),
-  ];
+  const note = ["Reported by the worker.", ...terminalNotes(terminal, shown.length)];
   return `${head}\n\n${quote(shown)}\n\n_${note.join(" ")}_`;
 }
