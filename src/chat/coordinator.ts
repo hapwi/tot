@@ -33,6 +33,7 @@ import type { PublicChatMessage } from "./contracts.ts";
 import { taskReference } from "../autonomous-coordination.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { version } from "../version.ts";
+import { botName } from "../bot-name.ts";
 import { writeSessionInstructions } from "./session-instructions.ts";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
@@ -2336,7 +2337,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           }
         : null,
       pending: this.pending(),
-      policy: { ...providerInstructions(this.store), text: undefined },
+      policy: {
+        name: botName(this.store),
+        hash: session?.instructionHash,
+        version: session?.instructionVersion,
+        workflow: session?.workflow,
+      },
       handoff: this.store.get("chat-handoff"),
       error: this.store.get("chat-connection-error"),
     };

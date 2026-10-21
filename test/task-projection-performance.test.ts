@@ -90,3 +90,23 @@ test("stream cursors and unchanged sessions stay quiet while actual session chan
   assert.ok(topics.includes("workSummary"));
   assert.equal(coordinator.requireSession().state, "waiting");
 });
+
+test("status shows applied instructions without evaluating unfinished task history", (t) => {
+  const { store, coordinator } = coordinatorFixture(t, T3ChatCoordinator);
+  store.set("chat-current-session", "chat");
+  store.set("chat-session:chat", {
+    id: "chat",
+    instructionHash: "applied-hash",
+    instructionVersion: 18,
+  } as never);
+  store.set("ordered-work", {
+    version: 1,
+    items: [{ id: "unfinished", gate: "continue", workId: "task" }],
+  } as never);
+  t.mock.method(store, "all", () => {
+    throw new Error("Displaying status must not scan task history");
+  });
+  const status = coordinator.view();
+  assert.equal(status.policy.hash, "applied-hash");
+  assert.equal(status.policy.version, 18);
+});
