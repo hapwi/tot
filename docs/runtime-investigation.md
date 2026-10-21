@@ -45,6 +45,12 @@ journal (100 entries / 4 MiB), removal of terminal live-run replies/activity, RP
 request cleanup on exit/disconnect/timeout, and browser/worker socket cleanup.
 Durable SQLite history is intentional persistence, not an in-memory cache to delete.
 
+After applying the bounded bridge at `be83f2e9`, two rounds of 25 state reads and
+SSE reconnects measured collected heap at 25,716,392 → 26,423,752 → 25,321,128 bytes.
+TCP resources stayed at 10; timeout resources declined from 7 to 5 as startup work
+finished. This supports cleanup in the exercised reconnect path, while remaining
+a short sample rather than a long-running leak guarantee.
+
 ## Performance evidence
 
 On the same saved history, one ordered-instruction summary fell from 880 ms / 37,764
@@ -52,3 +58,8 @@ store reads to 75 ms / 1,318 reads with identical output. Prepared-report candid
 recovery found the same nine messages in 38 ms instead of 608 ms. Local state endpoint
 samples improved from about 2.9 seconds to 110–121 ms after the earlier changes.
 These are path-specific observations, not model-generation or whole-app guarantees.
+
+The remaining PR/timer recovery pass now shares a fresh lifecycle snapshot across
+its synchronous checks. It updates wake receipts during that pass; actual acceptance,
+holds, stops and delivery evidence keep their existing guards. A new pass takes a
+new snapshot so changed authorization and task state cannot remain cached indefinitely.

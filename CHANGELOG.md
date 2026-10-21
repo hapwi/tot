@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share one task-lifecycle read across each PR and timer recovery pass instead of reloading task history for every saved item.
+
 - Bound queued browser events to 8 MiB per connection, close stalled streams for snapshot recovery, and release client references on response closure.
 - Keep worker cursor/progress traffic from launching full recovery and task projection when no result, question or status changed.
 
