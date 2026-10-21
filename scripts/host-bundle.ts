@@ -75,6 +75,7 @@ export async function stageHostBundle(root: string, output: string) {
   await cp(native.distribution, join(output, "runtime/tot-chat"), {
     recursive: true,
     dereference: false,
+    verbatimSymlinks: true,
   });
   await writeFile(
     join(output, "out/tot-chat-artifact.json"),

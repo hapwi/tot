@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  rm,
+  symlink,
+  readlink,
+  realpath,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -22,6 +31,9 @@ test("failed Mac host activation restores both databases and services, including
   };
   await mkdir(join(bundle, "src"), { recursive: true });
   await writeFile(join(bundle, "src/server.ts"), "export {};\n");
+  await mkdir(join(bundle, "runtime/dependencies"), { recursive: true });
+  await writeFile(join(bundle, "runtime/dependencies/package.js"), "export {};\n");
+  await symlink("dependencies/package.js", join(bundle, "runtime/dependency.js"));
   await writeFile(join(bundle, "package.json"), JSON.stringify({ version: "0.4.0-alpha.10" }));
   await writeFile(
     join(bundle, "tot-host-release.json"),
@@ -82,11 +94,19 @@ test("failed Mac host activation restores both databases and services, including
   };
   class Runtime {
     store: Store;
-    constructor(value: Store) {
+    root: string;
+    constructor(value: Store, _directory: string, root: string) {
       this.store = value;
+      this.root = root;
     }
     async updateBoundary() {}
     async install() {
+      const link = join(this.root, "runtime/dependency.js");
+      assert.equal(await readlink(link), "dependencies/package.js");
+      assert.ok(
+        (await realpath(link)).startsWith(this.root + "/"),
+        "installed runtime links must resolve inside its own release",
+      );
       assert.ok(calls.includes("stop:tot-local.service"), "inactive launchd job must be unloaded");
       this.store.set("retained-fixture", "mutated");
       const db = new DatabaseSync(nativePath);

@@ -222,7 +222,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
     }
     const staged = `${destination}.next-${process.pid}`;
     try {
-      await cp(bundle, staged, { recursive: true });
+      await cp(bundle, staged, { recursive: true, dereference: false, verbatimSymlinks: true });
       await rename(staged, destination);
     } catch (error) {
       await rm(staged, { recursive: true, force: true });

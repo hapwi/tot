@@ -119,6 +119,7 @@ const [directory] = await packager({
   appCategoryType: "public.app-category.developer-tools",
   overwrite: true,
   asar: false,
+  derefSymlinks: false,
   prune: true,
   icon,
   ignore: [/^\/verify(?:-workbench)?\.js$/],
