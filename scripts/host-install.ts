@@ -337,6 +337,9 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
     await rename(`${unitPath}.next-${process.pid}`, unitPath);
     switched = true;
     await serviceReload();
+    // A reconnecting older client may have started the previous unit during preparation.
+    // Stop it after reloading the replacement so any competing start uses the new program.
+    await serviceStop("tot-local.service");
     await serviceStart("tot-local.service");
     let state: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 40; attempt++) {
@@ -354,11 +357,17 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
     }
     if (
       !state ||
+      !state.host ||
+      typeof state.host !== "object" ||
+      !("version" in state.host) ||
+      state.host.version !== metadata.version ||
+      !("sourceCommit" in state.host) ||
+      state.host.sourceCommit !== metadata.sourceCommit ||
       (previousInstance &&
         Object.entries(previousInstance).some(([key, value]) => state![key] !== value))
     )
       throw new Error(
-        "The released host did not confirm the same instance and conversation. The previous host is being restored.",
+        "The released host did not confirm its version, source, and the same instance and conversation. The previous host is being restored.",
       );
     if (!previousInstance?.chatEnvironmentId) {
       // Initialize only the chosen host's own backend. Provider selection/login remains explicit.

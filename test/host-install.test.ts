@@ -80,16 +80,26 @@ test("failed Mac host activation restores both databases and services, including
   native.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original');");
   native.close();
   const calls: string[] = [];
+  const newHost = { version: "0.4.0-alpha.10", sourceCommit: "a".repeat(40) };
+  const oldHost = { version: "0.4.0-alpha.9", sourceCommit: "b".repeat(40) };
+  let runningHost: typeof newHost | null = null;
+  let unitReloaded = false;
+  let reconnectDuringInstall = false;
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
     serviceStatus: async (unit: string) => (unit === "tot-local.service" ? "inactive" : "active"),
     serviceStart: async (unit: string) => {
       calls.push(`start:${unit}`);
+      if (unit === "tot-local.service" && !runningHost)
+        runningHost = unitReloaded ? newHost : oldHost;
     },
     serviceStop: async (unit: string) => {
       calls.push(`stop:${unit}`);
+      if (unit === "tot-local.service") runningHost = null;
     },
-    serviceReload: async () => {},
+    serviceReload: async () => {
+      unitReloaded = (await readFile(units["tot-local.service"], "utf8")) === "new host";
+    },
     launchAgent: () => "new host",
   };
   class Runtime {
@@ -113,6 +123,8 @@ test("failed Mac host activation restores both databases and services, including
       db.exec("UPDATE fixture SET value = 'mutated'");
       db.close();
       await writeFile(units["tot-chat.service"], "new native");
+      // A desktop reconnect can start the old loaded unit before the installer replaces it.
+      if (reconnectDuringInstall) runningHost = oldHost;
     }
   }
   Reflect.set(globalThis, "__totHostFixture", { home, services, Runtime });
@@ -145,9 +157,15 @@ test("failed Mac host activation restores both databases and services, including
     await rm(home, { recursive: true, force: true });
   });
   let fetches = 0;
+  let wrongInstance = true;
+  let wrongVersion = false;
   t.mock.method(globalThis, "fetch", async () => {
     if (++fetches === 1) throw new TypeError("No listener");
-    return Response.json({ ...identity, instanceId: "wrong-instance" });
+    return Response.json({
+      ...identity,
+      instanceId: wrongInstance ? "wrong-instance" : identity.instanceId,
+      host: wrongVersion ? oldHost : runningHost,
+    });
   });
   const { installHost } = await import("../scripts/host-install.ts");
   await assert.rejects(installHost(bundle), /same instance/);
@@ -162,4 +180,21 @@ test("failed Mac host activation restores both databases and services, including
   db.close();
   assert.ok(calls.includes("stop:tot-chat.service"));
   assert.equal(calls.at(-1), "start:tot-chat.service");
+
+  wrongInstance = false;
+  wrongVersion = true;
+  fetches = 0;
+  await assert.rejects(installHost(bundle), /version, source/);
+  assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");
+  assert.equal(
+    JSON.parse(await readFile(join(base, "installation.json"), "utf8")).version,
+    oldHost.version,
+  );
+
+  wrongVersion = false;
+  reconnectDuringInstall = true;
+  fetches = 0;
+  const installed = await installHost(bundle);
+  assert.equal(installed.version, newHost.version);
+  assert.deepEqual(runningHost, newHost, "the running process must use the reloaded unit");
 });

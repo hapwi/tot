@@ -33,6 +33,7 @@ export function servicePage({
 }
 
 type ServiceOptions = {
+  manageLocal?: boolean;
   startLocal?: () => Promise<void>;
   origin?: string;
   fetchService?: typeof fetch;
@@ -47,6 +48,7 @@ type ServiceOptions = {
   retryMs?: number;
 };
 export function serviceConnection({
+  manageLocal = true,
   origin,
   fetchService = fetch,
   run = exec,
@@ -57,7 +59,8 @@ export function serviceConnection({
   startLocal,
 }: ServiceOptions = {}) {
   origin = serviceOrigin(origin ?? "");
-  const local = (platform === "linux" || Boolean(startLocal)) && origin.startsWith("http:");
+  const local =
+    manageLocal && (platform === "linux" || Boolean(startLocal)) && origin.startsWith("http:");
   const guidance = local
     ? help
     : "Connect this device to the existing private Tailscale network and check that the Linux Tot service is running. Confirm the exact HTTPS address using Connection settings. This client never starts a remote service or creates another conversation database.";

@@ -474,7 +474,7 @@ async function start() {
         message: `Tot ${state.version} is available`,
         detail:
           state.mode === "automatic"
-            ? "Download the update, then restart Tot when you are ready. Your Linux conversation service keeps running."
+            ? "Download the update, then restart Tot when you are ready. Your connected Tot host keeps running."
             : "Download this release to update your app. Connect it to your existing Tot host to keep your conversation and settings.",
         buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
         defaultId: 0,
@@ -676,6 +676,7 @@ async function start() {
   const desktopWindow = window;
   const service = serviceConnection({
     origin,
+    manageLocal: hostingHere,
     fetchService: hostFetch,
     ...(hostingHere
       ? {

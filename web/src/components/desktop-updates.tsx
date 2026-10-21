@@ -52,10 +52,10 @@ export function DesktopUpdateNotice() {
         {error ??
           state.error ??
           (state.phase === "downloading"
-            ? `Downloading Tot ${state.version} · ${state.progress ?? 0}%`
+            ? `Downloading Tot app ${state.version} · ${state.progress ?? 0}%`
             : state.phase === "ready"
-              ? `Tot ${state.version} is ready.`
-              : `Tot ${state.version} is available.`)}
+              ? `Tot app ${state.version} is ready.`
+              : `Tot app ${state.version} is available.`)}
       </span>
       <Button
         size="sm"

@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { CalendarClockIcon, GlobeIcon, MessageSquareTextIcon, Settings2Icon } from "lucide-react";
 import { probe } from "@/lib/profile-probe";
+import { useClientVersion } from "@/hooks/use-client-version";
 
 import {
   useStoreSelector,
@@ -54,6 +55,7 @@ export const AppSidebar = memo(function AppSidebar({
   const work = useAssignments();
   const runningAgents = useStoreSelector((state) => state.agents?.agents);
   const serviceVersion = useStoreSelector((state) => state.meta?.service?.version);
+  const clientVersion = useClientVersion();
   const activity = useProjectActivity(runningAgents, work);
   const current = bench.open ? activeSurface(bench) : null;
   const selectedProjectId = current?.kind === "project" ? current.projectId : undefined;
@@ -152,10 +154,13 @@ export const AppSidebar = memo(function AppSidebar({
               <span>Settings</span>
               {serviceVersion && (
                 <span
-                  className="ml-auto font-mono text-ui-2xs text-sidebar-foreground/55 tabular-nums"
-                  title={`Running Tot ${serviceVersion}`}
+                  className="ml-auto flex flex-col items-end font-mono text-ui-2xs leading-relaxed text-sidebar-foreground/55 tabular-nums"
                 >
-                  <span className="sr-only">, running Tot </span>v{serviceVersion}
+                  <span>
+                    {clientVersion.label}{" "}
+                    {clientVersion.version ? `v${clientVersion.version}` : "unknown"}
+                  </span>
+                  <span>Host v{serviceVersion}</span>
                 </span>
               )}
             </SidebarMenuButton>

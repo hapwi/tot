@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-Candidate: `0.5.0-alpha.2`.
+Candidate: `0.5.0-alpha.3`.
+
+- Show the running App (or Web app) version separately from the connected host version in the sidebar and connection settings. Connected devices can run different versions.
+- A client connected to an existing host waits for it to recover instead of starting the host itself. Only the chosen host role manages its service.
+- Stop a host restarted during upgrade preparation after reloading the replacement unit, and verify the running host's version and source commit before reporting activation complete.
+
+## 0.5.0-alpha.2 - 2026-10-21
+
+Published [GitHub prerelease v0.5.0-alpha.2](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.2) from `1f84ba4540e12c924f3dd7b1a4afe5ecc92626f6` through [PR #38](https://github.com/hapwi/tot/pull/38). [Release workflow 39613299887](https://github.com/hapwi/tot/actions/runs/39613299887) passed both packages and publication. All nine asset sizes and SHA-256 digests and both source manifests were verified.
+
+The installed Linux alpha.1 AppImage checked for this release, downloaded it to 100%, and restarted through the in-app updater into a visible alpha.2 window. Its installed AppImage matches the published digest; the conversation services kept their PIDs during the client update. The Mac client was installed from the published unsigned download, retained its pairing and reconnected to the same conversation. The user confirmed the right-panel toggle closes with the proposed header styling; the published Mac app's header geometry was also checked.
+
+Host activation exposed a reconnect race: an existing local client started the old host during installation. The unit selected alpha.2 while the process still ran alpha.1. An explicit service restart activated alpha.2; the running API version/source and unchanged instance were then confirmed. Project changes subsequently returned 200 from the Mac with six available projects and no permission error. Prevention of this activation race is tracked under Unreleased. No provider turn or browser-download Gatekeeper quarantine flow was tested.
 
 - Align the Mac traffic lights, sidebar trigger and panel controls on T3's 52px header row. Keep the sidebar trigger beside the lights when the sidebar opens.
 - Keep the Mac window drag region clear of the embedded right-panel toggle so the panel can close.
