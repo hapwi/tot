@@ -303,12 +303,20 @@ export function reconcileTaskReports(store: Store) {
     )
     .all())
     acknowledgeVisibleResult(store, row.key as `worker-report:${string}`);
-  const rows = store.db
+  const prepared = store.db
     .prepare(
-      "SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND EXISTS (SELECT 1 FROM settings reports WHERE reports.key GLOB 'worker-report:*' AND json_extract(reports.value,'$.phase')='prepared' AND json_extract(reports.value,'$.source.runId')=json_extract(settings.value,'$.runId') AND json_extract(reports.value,'$.source.sessionId')=json_extract(settings.value,'$.sessionId'))",
+      "SELECT DISTINCT json_extract(value,'$.source.runId') AS runId, json_extract(value,'$.source.sessionId') AS sessionId FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='prepared' AND json_extract(value,'$.source.runId') IS NOT NULL AND json_extract(value,'$.source.sessionId') IS NOT NULL",
     )
     .all();
-  for (const row of rows) if (typeof row.id === "string") acknowledgeTaskReports(store, row.id);
+  if (!prepared.length) return;
+  // Reconcile only runs that actually owe a report. A correlated EXISTS over every historical
+  // assistant message scanned the report inventory thousands of times on every idle poll.
+  const messages = store.db.prepare(
+    "SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND json_extract(settings.value,'$.runId')=? AND json_extract(settings.value,'$.sessionId')=?",
+  );
+  for (const source of prepared)
+    for (const row of messages.all(source.runId, source.sessionId))
+      if (typeof row.id === "string") acknowledgeTaskReports(store, row.id);
 }
 
 export function acknowledgeTaskReports(store: Store, messageId: string) {
