@@ -86,6 +86,7 @@ export async function stageHostBundle(root: string, output: string) {
     dereference: false,
     verbatimSymlinks: true,
   });
+  await mkdir(join(output, "out"), { recursive: true });
   await writeFile(
     join(output, "out/tot-chat-artifact.json"),
     JSON.stringify(
