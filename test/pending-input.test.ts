@@ -329,3 +329,17 @@ test("nullable native question metadata is retained and invalid metadata cannot 
   }
   assert.equal(f.calls.filter((call) => call.name === "t3_pending_request_respond").length, 0);
 });
+
+test("idle pending-input targets are cached and assignments and connection changes invalidate them", (t) => {
+  const { store, pending } = fixture(t);
+  const reads = t.mock.method(store, "all");
+  const initial = pending.targets();
+  assert.ok(initial.some((target) => target.threadId === "worker"));
+  const count = reads.mock.callCount();
+  assert.equal(pending.targets(), initial);
+  assert.equal(reads.mock.callCount(), count);
+  store.set("workers:work", []);
+  assert.ok(!pending.targets().some((target) => target.threadId === "worker"));
+  store.set("connection", { environmentId: "other", credentialId: "other" });
+  assert.deepEqual(pending.targets(), []);
+});

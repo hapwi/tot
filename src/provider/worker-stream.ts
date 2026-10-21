@@ -83,6 +83,11 @@ export class WorkerStream {
   autonomy: AutonomousCoordination;
   closed = false;
   recovering = false;
+  private targetCache?: {
+    revision: number;
+    environmentId: string | undefined;
+    values: Map<string, StreamTarget>;
+  };
 
   constructor(
     store: Store,
@@ -314,8 +319,14 @@ export class WorkerStream {
     };
   }
   targets() {
-    const targets = new Map<string, StreamTarget>(),
-      environmentId = this.worker.connection()?.environmentId;
+    const environmentId = this.worker.connection()?.environmentId;
+    if (
+      this.store.readRevision !== undefined &&
+      this.targetCache?.revision === this.store.readRevision &&
+      this.targetCache.environmentId === environmentId
+    )
+      return this.targetCache.values;
+    const targets = new Map<string, StreamTarget>();
     for (const work of this.store
       .all("work")
       .map((work) => retainUnassessedAssignment(this.store, work))
@@ -356,6 +367,8 @@ export class WorkerStream {
           target.runs.push({ workId: work.id, runId: accepted.runId });
         targets.set(key, target);
       }
+    if (this.store.readRevision !== undefined)
+      this.targetCache = { revision: this.store.readRevision, environmentId, values: targets };
     return targets;
   }
   async recover() {

@@ -59,7 +59,14 @@ recovery found the same nine messages in 38 ms instead of 608 ms. Local state en
 samples improved from about 2.9 seconds to 110–121 ms after the earlier changes.
 These are path-specific observations, not model-generation or whole-app guarantees.
 
-The remaining PR/timer recovery pass now shares a fresh lifecycle snapshot across
-its synchronous checks. It updates wake receipts during that pass; actual acceptance,
-holds, stops and delivery evidence keep their existing guards. A new pass takes a
-new snapshot so changed authorization and task state cannot remain cached indefinitely.
+The PR/timer recovery pass shares a lifecycle snapshot across its synchronous
+checks. Unchanged passes now reuse one generation per live Store; every actual
+store write invalidates it, including writes inside a transaction and rollback.
+Pending-question and worker-subscription targets use the same invalidation rule
+and also check their current connection identity. Ordinary read adapters without
+a revision remain uncached. Each cache retains only its latest generation.
+
+Idle execution recovery now reads active executions and terminal executions lacking
+a result, rather than decoding all historical prompts. Stop recovery reads pending
+stops, and guidance recovery reads unsent guidance only. Actual acceptance, holds,
+stops and delivery evidence keep their existing guards.

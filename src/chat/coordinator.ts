@@ -640,7 +640,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         .finally(() => {
           this.budgeting = null;
         });
-    for (const work of this.store.all("work"))
+    for (const work of this.store.all(
+      "work",
+      "EXISTS (SELECT 1 FROM settings stops WHERE stops.key='stop:' || work.id AND COALESCE(json_extract(stops.value,'$.completed'),0)=0)",
+    ))
       if (
         (this.owns(work) || this.controlFor(work.id)) &&
         this.store.get(`stop:${work.id}`) &&
