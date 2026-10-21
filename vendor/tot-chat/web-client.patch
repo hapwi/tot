@@ -280,6 +280,17 @@
                  {...(paintOnlyDisplayedTimeline || threadHistoryControls === undefined
                    ? {}
                    : { historyControls: threadHistoryControls })}
+@@ -8212,8 +8288,8 @@
+                               activeThreadModelSelection={activeThread?.modelSelection}
+                               activeProjectId={activeProject?.id ?? null}
+                               activeContextWindow={activeContextWindow}
+-                              activeTasksProgress={activeComposerTasksProgress}
+-                              activeTaskSteps={activeComposerTaskSteps}
++                              activeTasksProgress={totMainWorkArea ? null : activeComposerTasksProgress}
++                              activeTaskSteps={totMainWorkArea ? null : activeComposerTaskSteps}
+                               compactThreadUnavailable={compactThreadUnavailable}
+                               compactDisabled={compactDisabled}
+                               compactDisabledReason={compactDisabledReason}
 @@ -8290,7 +8366,7 @@
                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
                            className="relative z-0"

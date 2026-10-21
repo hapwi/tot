@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep T3's native plan checklist out of Tot's main composer so only Tot's task bar appears.
+
 ## 0.4.0-alpha.9 - 2026-10-21
 
 Delivered through [PR #30](https://github.com/hapwi/tot/pull/30) at `e0d4ac0a59cfbd8262ebf713d029063762665f3c`, including the merged changes through `6d977a573413c0a4511b3c333a62f74204719286`. The remote default branch and package version were verified before this entry was recorded. README/artwork drafts, held README and native iPhone/Mac work remain excluded. This follows the manifest/changelog source-release process; it publishes no tags or installer assets.
