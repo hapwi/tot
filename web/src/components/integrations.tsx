@@ -3,6 +3,7 @@ import { useState } from "react";
 import { ArrowUpRightIcon, RefreshCwIcon } from "lucide-react";
 
 import { post } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import type { Meta } from "@/state/tot-store";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,7 @@ import {
   ItemActions,
 } from "@/components/ui/item";
 import { Spinner } from "@/components/ui/spinner";
+import { SettingsRow } from "@/components/settings-layout";
 
 const integrations = [
   { label: "Codex", driver: "codex" },
@@ -25,6 +27,44 @@ const integrations = [
   { label: "Grok", driver: "grok" },
   { label: "Cursor", driver: "cursor" },
 ];
+
+function integrationStatus(state: Meta, driver: string) {
+  const provider = state.discovery?.providers.find((p) => p.driverKind === driver);
+  return {
+    provider,
+    badge: provider?.canRunChildTask
+      ? `${provider.models.length} models`
+      : provider
+        ? "Unavailable"
+        : "Unknown",
+  };
+}
+
+/** Settings rows for the same readiness the welcome list shows. */
+export function IntegrationRows({ state }: { state: Meta }) {
+  return integrations.map(({ label, driver }) => {
+    const { provider, badge } = integrationStatus(state, driver);
+    return (
+      <SettingsRow
+        key={driver}
+        title={label}
+        description={
+          provider ? provider.constraints?.join(" ") || undefined : "Not available in T3 Code"
+        }
+        control={
+          <span
+            className={cn(
+              "text-xs tabular-nums",
+              provider?.canRunChildTask ? "text-muted-foreground" : "text-muted-foreground/60",
+            )}
+          >
+            {badge}
+          </span>
+        }
+      />
+    );
+  });
+}
 
 // Readiness comes from T3's catalog; a local executable alone is not "ready".
 export function IntegrationList({ state }: { state: Meta }) {

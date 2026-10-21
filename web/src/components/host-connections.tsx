@@ -1,14 +1,23 @@
-import { useEffect, useEffectEvent, useState } from "react";
-import { CopyIcon, RefreshCwIcon } from "lucide-react";
-import { getJson, post } from "@/lib/api";
+import { useEffect, useState } from "react";
+import {
+  CheckIcon,
+  CopyIcon,
+  MonitorIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  ServerIcon,
+  SmartphoneIcon,
+} from "lucide-react";
+import { post } from "@/lib/api";
+import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { pairingLink } from "../../../desktop/pairing-link";
 import type { PairingInvitation } from "../../../src/shared/pairing";
 import type { PrivateNetworkStatus } from "../../../src/private-network";
 import { MachineControls } from "@/components/machines";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
@@ -33,34 +42,21 @@ type Host = {
 };
 
 export function HostConnections({ onError }: { onError: (message: string) => void }) {
-  const [data, setData] = useState<Host | null>(null);
+  const data = useSetting<Host>(settingsSources.machines, (error) => onError(error.message));
   const [label, setLabel] = useState("My device");
   const [access, setAccess] = useState("control");
   const [clientOrigin, setClientOrigin] = useState("");
-  const [port, setPort] = useState("8443");
+  const [portDraft, setPort] = useState<string | null>(null);
+  const port = portDraft ?? String(data?.host.network?.port ?? 8443);
   const [busy, setBusy] = useState(false);
   const [invitation, setInvitation] = useState<PairingInvitation | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [pairing, setPairing] = useState(false);
   const [now, setNow] = useState(Date.now);
   const load = async () => {
-    const value = await getJson<Host>("/api/machines");
-    setData(value);
-    if (value.host.network) setPort(String(value.host.network.port));
+    await loadSetting<Host>(settingsSources.machines);
+    setPort(null);
   };
-  const loadFailed = useEffectEvent((error: Error) => onError(error.message));
-  useEffect(() => {
-    let active = true;
-    void getJson<Host>("/api/machines")
-      .then((value) => {
-        if (!active) return;
-        setData(value);
-        if (value.host.network) setPort(String(value.host.network.port));
-      })
-      .catch(loadFailed);
-    return () => {
-      active = false;
-    };
-  }, []);
   useEffect(() => {
     if (!invitation) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -103,16 +99,24 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const link = invitation ? pairingLink(invitation) : "";
   const expired = invitation ? now >= invitation.expiresAt : false;
   const devices = data?.devices.filter((device) => !device.revokedAt) ?? [];
+  const manage = data?.host.canManageDevices ?? false;
+  const tailscaleDescription = !network
+    ? "Loading…"
+    : network.enabled
+      ? network.address && network.address !== data?.host.endpoint
+        ? `On at ${network.address}`
+        : "On. Your other Tailscale devices can reach this host."
+      : data?.host.networkManaged
+        ? "Managed by this host’s existing network configuration."
+        : !network.available
+          ? (network.error ?? "Install Tailscale and sign in on this host to pair devices.")
+          : "Private HTTPS for your other Tailscale devices. Signing in to Tailscale alone does not expose Tot.";
   return (
     <div className="flex flex-col gap-6">
-      <FieldSet className="gap-3">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <FieldLegend variant="label">Tot host</FieldLegend>
-            <p className="text-sm text-muted-foreground">
-              {data ? data.host.name : "Loading host…"}
-            </p>
-          </div>
+      <SettingsSection
+        title={data ? data.host.name : "This host"}
+        icon={<ServerIcon />}
+        action={
           <Button
             size="icon-sm"
             variant="ghost"
@@ -122,128 +126,95 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
           >
             <RefreshCwIcon />
           </Button>
-        </div>
-        <FieldDescription>
-          Your devices share this host’s conversation and T3 Code connection.
-        </FieldDescription>
-        {data && (
-          <Field>
-            <FieldLabel htmlFor="tot-host-address">Host address</FieldLabel>
-            <div className="flex gap-2">
-              <Input
-                id="tot-host-address"
-                readOnly
-                value={data.host.endpoint}
-                onFocus={(event) => event.target.select()}
-              />
+        }
+      >
+        <SettingsRow
+          title="Address"
+          description={data?.host.endpoint ?? "Loading…"}
+          control={
+            data && (
               <Button
-                size="icon"
-                variant="outline"
+                size="icon-sm"
+                variant="ghost"
                 aria-label={copied === "address" ? "Address copied" : "Copy host address"}
                 onClick={() => void copy(data.host.endpoint, "address")}
               >
-                <CopyIcon />
+                {copied === "address" ? <CheckIcon /> : <CopyIcon />}
               </Button>
-            </div>
-          </Field>
-        )}
-      </FieldSet>
-      {data?.host.canManageDevices && (
-        <FieldSet className="gap-3">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <FieldLabel htmlFor="tot-tailscale">Tailscale access</FieldLabel>
-              <FieldDescription>Private HTTPS for your other devices.</FieldDescription>
-            </div>
-            <Switch
-              id="tot-tailscale"
-              checked={network?.enabled ?? false}
-              disabled={busy || !network?.available || data.host.networkManaged}
-              onCheckedChange={(enabled) =>
-                void action(async () => {
-                  await post("/api/machines/network", { enabled, port: Number(port) });
-                  setInvitation(null);
-                  await load();
-                })
-              }
-            />
-          </div>
-          {data.host.networkManaged && (
-            <FieldDescription>
-              Managed by this host’s existing network configuration.
-            </FieldDescription>
-          )}
-          {network?.error && <p className="text-xs text-muted-foreground">{network.error}</p>}
-          {!remoteReady && !network?.enabled && (
-            <FieldDescription>
-              Enable this on the host, then create a pairing link below. Being signed in to
-              Tailscale alone does not expose Tot.
-            </FieldDescription>
-          )}
-          {network?.available && !network.enabled && (
-            <Field>
-              <FieldLabel htmlFor="tot-tailscale-port">HTTPS port</FieldLabel>
-              <Input
-                id="tot-tailscale-port"
-                type="number"
-                min={1}
-                max={65535}
-                value={port}
-                disabled={busy}
-                onChange={(event) => setPort(event.target.value)}
-                className="w-28"
-              />
-              <FieldDescription>
-                8443 keeps Tot separate from T3 Code’s HTTPS port.
-              </FieldDescription>
-            </Field>
-          )}
-        </FieldSet>
-      )}
-      <Separator />
-      <FieldSet className="gap-3">
-        <FieldLegend variant="label">Devices</FieldLegend>
-        {devices.length === 0 && <FieldDescription>No paired devices yet.</FieldDescription>}
-        {devices.map((device) => (
-          <div
-            key={device.deviceId}
-            className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-0"
-          >
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{device.deviceLabel}</p>
-              <p className="text-xs text-muted-foreground">
-                {device.expiresAt < now
-                  ? "Expired"
-                  : device.scopes.length === 1
-                    ? "Read only"
-                    : "Chat and control"}
-              </p>
-            </div>
-            {data?.host.canManageDevices && (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() =>
+            )
+          }
+        />
+        {manage ? (
+          <SettingsRow
+            title="Tailscale HTTPS"
+            description={tailscaleDescription}
+            control={
+              <Switch
+                aria-label="Enable Tailscale HTTPS"
+                checked={network?.enabled ?? false}
+                disabled={busy || !network?.available || data?.host.networkManaged}
+                onCheckedChange={(enabled) =>
                   void action(async () => {
-                    await post("/api/machines/revoke", { deviceId: device.deviceId });
+                    await post("/api/machines/network", { enabled, port: Number(port) });
+                    setInvitation(null);
                     await load();
                   })
                 }
-              >
-                Revoke
-              </Button>
+              />
+            }
+          >
+            {network?.available && !network.enabled && !data?.host.networkManaged && (
+              <div className="flex items-center gap-3">
+                <FieldLabel htmlFor="tot-tailscale-port" className="text-xs font-normal">
+                  HTTPS port
+                </FieldLabel>
+                <Input
+                  id="tot-tailscale-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={port}
+                  disabled={busy}
+                  onChange={(event) => setPort(event.target.value)}
+                  className="h-7 w-24"
+                />
+                <span className="text-xs text-muted-foreground">
+                  8443 keeps Tot apart from T3 Code.
+                </span>
+              </div>
             )}
-          </div>
-        ))}
-        {data?.host.canManageDevices ? (
-          <Collapsible>
-            <CollapsibleTrigger asChild>
-              <Button size="sm" variant="outline" disabled={!remoteReady}>
-                Pair a device
-              </Button>
-            </CollapsibleTrigger>
-            <CollapsibleContent className="flex flex-col gap-4 pt-4">
+          </SettingsRow>
+        ) : (
+          data && (
+            <SettingsRow
+              title="This device"
+              description="Paired with this host. Manage Tailscale and devices from Tot on the host computer."
+            />
+          )
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        title="Paired devices"
+        icon={<SmartphoneIcon />}
+        action={
+          manage && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!remoteReady}
+              title={remoteReady ? undefined : "Turn on Tailscale HTTPS first."}
+              onClick={() => setPairing((value) => !value)}
+            >
+              <PlusIcon data-icon="inline-start" />
+              Pair device
+            </Button>
+          )
+        }
+      >
+        {manage && pairing && (
+          <div className="flex flex-col gap-4 px-4 py-4">
+            <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="tot-device-label">Device name</FieldLabel>
                 <Input
@@ -265,93 +236,148 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                   <option value="read">Read only</option>
                 </select>
               </Field>
-              <Collapsible>
-                <CollapsibleTrigger asChild>
-                  <Button variant="ghost" size="sm">
-                    Separate web client
+            </div>
+            <Collapsible>
+              <CollapsibleTrigger asChild>
+                <Button variant="ghost" size="sm" className="-ml-2 self-start">
+                  Separate web client
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pt-2">
+                <Field>
+                  <FieldLabel htmlFor="tot-client-origin">Client website address</FieldLabel>
+                  <Input
+                    id="tot-client-origin"
+                    type="url"
+                    value={clientOrigin}
+                    onChange={(event) => setClientOrigin(event.target.value)}
+                    placeholder="https://your-tot-client.example"
+                  />
+                  <FieldDescription>
+                    Leave blank for the Tot app or a browser opening this host.
+                  </FieldDescription>
+                </Field>
+              </CollapsibleContent>
+            </Collapsible>
+            {invitation ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5">
+                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                    {link}
+                  </code>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={expired}
+                    onClick={() => void copy(link, "link")}
+                  >
+                    {copied === "link" ? "Copied" : "Copy link"}
                   </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="pt-2">
-                  <Field>
-                    <FieldLabel htmlFor="tot-client-origin">Client website address</FieldLabel>
-                    <Input
-                      id="tot-client-origin"
-                      type="url"
-                      value={clientOrigin}
-                      onChange={(event) => setClientOrigin(event.target.value)}
-                      placeholder="https://your-tot-client.example"
-                    />
-                    <FieldDescription>
-                      Leave blank for the Tot app or a browser opening this host.
-                    </FieldDescription>
-                  </Field>
-                </CollapsibleContent>
-              </Collapsible>
+                </div>
+                <p className="text-xs text-muted-foreground" role="status">
+                  {expired
+                    ? "Link expired. Create a new one."
+                    : `Open on your other device or paste into its Tot app. Works once; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    disabled={busy || !label.trim()}
+                    onClick={() => void action(invite)}
+                  >
+                    New link
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || expired}
+                    onClick={() =>
+                      void action(async () => {
+                        await post("/api/machines/revoke", { code: invitation.code });
+                        setInvitation(null);
+                      })
+                    }
+                  >
+                    Cancel link
+                  </Button>
+                </div>
+              </div>
+            ) : (
               <Button
                 size="sm"
+                className="self-start"
                 disabled={busy || !label.trim()}
                 onClick={() => void action(invite)}
               >
-                {invitation ? "Create new pairing link" : "Create pairing link"}
+                Create pairing link
               </Button>
-              {invitation && (
-                <div className="flex flex-col gap-2 rounded-lg border p-3">
-                  <p className="text-xs text-muted-foreground" role="status">
-                    {expired
-                      ? "Link expired. Create a new one."
-                      : "Open on your other device or paste into its Tot app. Works once; expires in five minutes."}
-                  </p>
-                  <Input
-                    aria-label="Pairing link"
-                    readOnly
-                    value={link}
-                    onFocus={(event) => event.target.select()}
-                  />
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={expired}
-                      onClick={() => void copy(link, "link")}
-                    >
-                      <CopyIcon />
-                      {copied === "link" ? "Copied" : "Copy pairing link"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy || expired}
-                      onClick={() =>
-                        void action(async () => {
-                          await post("/api/machines/revoke", { code: invitation.code });
-                          setInvitation(null);
-                        })
-                      }
-                    >
-                      Cancel link
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </CollapsibleContent>
-          </Collapsible>
-        ) : (
-          <FieldDescription>
-            Pair and revoke devices from Tot on the host computer.
-          </FieldDescription>
+            )}
+          </div>
         )}
-      </FieldSet>
-      <Separator />
-      <Collapsible>
-        <CollapsibleTrigger asChild>
-          <Button size="sm" variant="ghost">
-            Connect to another Tot host
-          </Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent className="pt-3">
-          <MachineControls />
-        </CollapsibleContent>
-      </Collapsible>
+        {devices.length === 0 ? (
+          <SettingsRow
+            title="No paired devices"
+            description={
+              manage
+                ? remoteReady
+                  ? "Pair your phone or another computer on your tailnet."
+                  : "Turn on Tailscale HTTPS, then pair your other devices."
+                : "Pair and revoke devices from Tot on the host computer."
+            }
+          />
+        ) : (
+          devices.map((device) => (
+            <SettingsRow
+              key={device.deviceId}
+              title={device.deviceLabel}
+              description={
+                device.expiresAt < now
+                  ? "Expired"
+                  : device.scopes.length === 1
+                    ? "Read only"
+                    : "Chat and control"
+              }
+              control={
+                manage && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      void action(async () => {
+                        await post("/api/machines/revoke", { deviceId: device.deviceId });
+                        await load();
+                      })
+                    }
+                  >
+                    Revoke
+                  </Button>
+                )
+              }
+            />
+          ))
+        )}
+      </SettingsSection>
+
+      <SettingsSection title="Other Tot hosts" icon={<MonitorIcon />}>
+        <Collapsible>
+          <SettingsRow
+            title="Connect to another host"
+            description="Paste a pairing link from another Tot host on your tailnet."
+            control={
+              <CollapsibleTrigger asChild>
+                <Button size="sm" variant="outline">
+                  Add host
+                </Button>
+              </CollapsibleTrigger>
+            }
+          >
+            <CollapsibleContent>
+              <MachineControls />
+            </CollapsibleContent>
+          </SettingsRow>
+        </Collapsible>
+      </SettingsSection>
     </div>
   );
 }

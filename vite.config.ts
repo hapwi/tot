@@ -26,16 +26,29 @@ const toBackend = {
   changeOrigin: true,
   configure: (proxy: {
     on: (
-      event: "proxyReq",
+      event: "proxyReq" | "proxyReqWs",
       handler: (req: {
         setHeader: (name: string, value: string) => void;
         getHeader: (name: string) => unknown;
+        getHeaderNames: () => string[];
+        removeHeader: (name: string) => void;
       }) => void,
     ) => void;
   }) => {
-    proxy.on("proxyReq", (req) => {
+    // Tailscale Serve's forwarding headers would make the host treat the dev page as an
+    // unpaired remote device; this dev proxy speaks for the local machine instead.
+    const sameOrigin = (req: {
+      setHeader: (name: string, value: string) => void;
+      getHeader: (name: string) => unknown;
+      getHeaderNames: () => string[];
+      removeHeader: (name: string) => void;
+    }) => {
       if (req.getHeader("origin")) req.setHeader("origin", backend);
-    });
+      for (const name of req.getHeaderNames())
+        if (/^(x-forwarded-|forwarded$|tailscale-)/i.test(name)) req.removeHeader(name);
+    };
+    proxy.on("proxyReq", sameOrigin);
+    proxy.on("proxyReqWs", sameOrigin);
   },
 };
 
@@ -144,10 +157,19 @@ export default defineConfig({
   build: { outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {
     port: 5173,
+    // Lets a Tailscale Serve HTTPS address reach the dev server; the native chat needs a secure context.
+    allowedHosts: [".ts.net"],
     proxy: {
       "/api": toBackend,
       "/auth": toBackend,
       "/theme-init.js": toBackend,
+      // The native chat (messages and composer) is the host's /code client; it also uses these
+      // T3 paths (see isNativeRequest in src/chat/web-client.ts) and the /ws socket.
+      "/code": toBackend,
+      "/.well-known": toBackend,
+      "/oauth": toBackend,
+      "/mcp": toBackend,
+      "/ws": { ...toBackend, ws: true },
     },
   },
 });

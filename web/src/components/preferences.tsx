@@ -61,8 +61,11 @@ export function PreferencesProvider({
 
   // index.html reads this before React loads, so a reload paints the saved look without a flash.
   useEffect(() => {
-    localStorage.setItem(BOOT_KEY, JSON.stringify({ theme: saved.theme, color: saved.color }));
-  }, [saved.theme, saved.color]);
+    localStorage.setItem(
+      BOOT_KEY,
+      JSON.stringify({ theme: saved.theme, color: saved.color, appearance: saved.appearance }),
+    );
+  }, [saved.theme, saved.color, saved.appearance]);
 
   useEffect(() => {
     document.documentElement.dataset.totColor = prefs.color;
