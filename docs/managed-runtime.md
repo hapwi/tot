@@ -1,6 +1,6 @@
 # Tot Chat and normal T3 Code
 
-The current candidate is `0.5.0-alpha.4`. Release delivery is recorded only after the version reaches the repository default branch. The published `0.5.0-alpha.2` and its verified installation are recorded in [the changelog](../CHANGELOG.md#050-alpha2---2026-10-21).
+The current release is `0.5.0-alpha.4`. Its verified Linux host/client and Mac client installation is recorded in [the changelog](../CHANGELOG.md#050-alpha4---2026-10-21).
 
 Releases follow the [alpha release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
