@@ -27,12 +27,13 @@ header.pointer-events-none {
   padding-top: 0;
   align-items: center;
 }
-/* The shell reserves 80px for the embedded panel controls with this margin.
-   End the drag region there too, while keeping the shell buttons in the same place. */
-header.pointer-events-none:has(> .mr-20) {
-  right: 80px;
+/* The embedded chat draws its panel controls in the last 73px. End the drag region exactly there
+   (a drag region would swallow their clicks) and keep the shell's usual 8px gap before them. */
+header.pointer-events-none:has(> [data-native-panel-controls]) {
+  right: 73px;
+  padding-right: 8px;
 }
-header.pointer-events-none > .mr-20 {
+header.pointer-events-none > [data-native-panel-controls] {
   margin-right: 0;
 }
 header.pointer-events-none,

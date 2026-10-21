@@ -1,54 +1,69 @@
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { HostConnections } from "@/components/host-connections";
-import { PushSettings } from "@/components/push-settings";
-import { TotChatSettings } from "@/components/tot-chat-settings";
-import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
-import { useEffect, useRef, useState } from "react";
-import { useMediaQuery } from "@/hooks/use-media-query";
-import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  BlocksIcon,
+  BotIcon,
+  CalendarClockIcon,
+  ChevronDownIcon,
+  CpuIcon,
+  FolderIcon,
+  MessageSquareTextIcon,
+  MonitorIcon,
+  MoonIcon,
+  NetworkIcon,
+  PaletteIcon,
+  PlugIcon,
+  ScrollTextIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  SunIcon,
+  SunMoonIcon,
+} from "lucide-react";
 
 import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
-import { useHasActiveWork, useMeta } from "@/state/selectors";
-import type { Meta } from "@/state/tot-store";
 import { appearances, colors, companionArt, companionColors } from "@/lib/companion";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { cn } from "@/lib/utils";
+import { useClientVersion } from "@/hooks/use-client-version";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { useConnected, useHasActiveWork, useMeta } from "@/state/selectors";
+import type { Meta } from "@/state/tot-store";
+import { Companion } from "@/components/companion";
+import { HostConnections } from "@/components/host-connections";
+import { ConnectForm, IntegrationRows } from "@/components/integrations";
+import { ModelPicker } from "@/components/model-picker";
+import { usePreferences } from "@/components/preferences";
+import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
+import { PushSettings } from "@/components/push-settings";
+import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { TotChatSettings } from "@/components/tot-chat-settings";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from "@/components/ui/field";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Companion } from "@/components/companion";
-import { ConnectForm, IntegrationList } from "@/components/integrations";
-import { ModelPicker } from "@/components/model-picker";
-import { usePreferences } from "@/components/preferences";
 
-export type SettingsTab = "tot" | "instructions" | "model" | "connection" | "workers";
+export type SettingsTab = "instructions" | "tot" | "model" | "connection" | "workers" | "hapstack";
+
+const settingsPages = [
+  { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
+  { tab: "tot", label: "Appearance", icon: PaletteIcon },
+  { tab: "model", label: "Model", icon: CpuIcon },
+  { tab: "connection", label: "Connections", icon: NetworkIcon },
+  { tab: "workers", label: "T3 Code", icon: PlugIcon },
+  { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
+] as const;
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
   { value: "dark", label: "Dark", icon: MoonIcon },
   { value: "system", label: "System", icon: MonitorIcon },
 ];
+
+const INSTRUCTIONS_MAX = 6000;
+const DAY = 86_400_000;
 
 type SettingsDialogProps = {
   open: boolean;
@@ -57,7 +72,42 @@ type SettingsDialogProps = {
   onTabChange: (tab: SettingsTab) => void;
   onError: (message: string) => void;
   refresh: () => Promise<void>;
+  onRoutines: () => void;
 };
+
+type SavePreferences = (next: Partial<Preferences>) => Promise<void>;
+
+/**
+ * Changes apply at once, as in T3's settings. Each save merges into the latest value sent, so quick
+ * successive changes never overwrite each other with a stale copy.
+ */
+function usePreferenceSaver(onError: (message: string) => void, refresh: () => Promise<void>) {
+  const { saved, setPreview } = usePreferences();
+  const latest = useRef(saved);
+  const inFlight = useRef(0);
+  useEffect(() => {
+    if (inFlight.current === 0) latest.current = saved;
+  }, [saved]);
+  return useCallback<SavePreferences>(
+    async (next) => {
+      const value = { ...latest.current, ...next };
+      latest.current = value;
+      setPreview(value);
+      inFlight.current += 1;
+      try {
+        await post("/api/preferences", value);
+        await refresh();
+      } catch (error) {
+        onError(error instanceof Error ? error.message : "Settings were not saved.");
+        latest.current = saved;
+      } finally {
+        inFlight.current -= 1;
+        if (inFlight.current === 0) setPreview(null);
+      }
+    },
+    [saved, setPreview, onError, refresh],
+  );
+}
 
 export function SettingsDialog({
   open,
@@ -66,289 +116,283 @@ export function SettingsDialog({
   onTabChange,
   onError,
   refresh,
+  onRoutines,
 }: SettingsDialogProps) {
   const state = useMeta();
+  const connected = useConnected();
+  const client = useClientVersion();
   const wide = useMediaQuery("(min-width: 640px)");
-  const activeWork = useHasActiveWork();
-  const { saved, setPreview } = usePreferences();
-  // The draft is captured when the dialog opens, so later saved-state refreshes
-  // never overwrite choices the user has not saved yet.
-  const [draft, setDraft] = useState<Preferences>(saved);
-  const [saving, setSaving] = useState(false);
-  const wasOpen = useRef(false);
-
-  useEffect(() => {
-    if (open && !wasOpen.current) setDraft(saved);
-    if (!open && wasOpen.current) setPreview(null);
-    wasOpen.current = open;
-  }, [open, saved, setPreview]);
-
-  function change(next: Partial<Preferences>) {
-    const value = { ...draft, ...next };
-    setDraft(value);
-    setPreview(value);
-  }
-
-  const appearanceKeys = [
-    "hapstack",
-    "appearance",
-    "color",
-    "nickname",
-    "motion",
-    "theme",
-  ] as const;
-  const dirty = appearanceKeys.some((key) => draft[key] !== saved[key]);
-  const nameValid =
-    draft.nickname === draft.nickname.trim() &&
-    draft.nickname.length >= 1 &&
-    draft.nickname.length <= 32 &&
-    ![...draft.nickname].some((character) => {
-      const code = character.charCodeAt(0);
-      return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029;
-    });
-
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    if (!nameValid) return;
-    setSaving(true);
-    try {
-      // Instructions save separately, so always send the latest saved text rather than the draft's copy.
-      await post("/api/preferences", {
-        ...draft,
-        nickname: draft.nickname,
-        customInstructions: saved.customInstructions,
-        detailedReplies: saved.detailedReplies,
-        progressUpdates: saved.progressUpdates,
-        favoriteModels: saved.favoriteModels,
-      });
-      await refresh();
-      setPreview(null);
-      setDraft((d) => ({ ...d, nickname: d.nickname.trim() }));
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Preferences were not saved.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
+  const save = usePreferenceSaver(onError, refresh);
+  // Every page stays mounted while the dialog is open, so switching tabs never refetches or re-lays out.
+  const page = (value: SettingsTab, children: ReactNode) => (
+    <TabsContent
+      value={value}
+      forceMount
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto data-[state=inactive]:hidden"
+    >
+      <div className="flex flex-col gap-7 px-6 pt-1 pb-6 sm:px-8 sm:pt-6">{children}</div>
+    </TabsContent>
+  );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
-        <DialogHeader className="px-6 pt-6 pb-4">
-          <DialogTitle>Settings</DialogTitle>
-          <DialogDescription className="sr-only">
-            Preferences, appearance, models and connected devices.
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent className="flex h-[min(42rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[52rem]">
+        <DialogDescription className="sr-only">
+          Preferences, appearance, models and connected devices.
+        </DialogDescription>
         <Tabs
           orientation={wide ? "vertical" : "horizontal"}
           value={tab}
-          onValueChange={(v) => onTabChange(v as SettingsTab)}
+          onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <TabsList className="mx-4 mb-3 h-auto shrink-0 justify-start overflow-x-auto sm:mx-0 sm:mb-0 sm:w-36 sm:flex-col sm:items-stretch sm:justify-start sm:rounded-none sm:border-r sm:bg-transparent sm:px-3 sm:py-2 [&>button]:shrink-0 sm:[&>button]:flex-none sm:[&>button]:justify-start">
-            <TabsTrigger value="instructions">General</TabsTrigger>
-            <TabsTrigger value="tot">Appearance</TabsTrigger>
-            <TabsTrigger value="model">Model</TabsTrigger>
-            <TabsTrigger value="connection">Connections</TabsTrigger>
-            <TabsTrigger value="workers">T3 Code</TabsTrigger>
-          </TabsList>
-          <TabsContent value="tot" className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <PreferencesForm
-              draft={draft}
-              change={change}
-              save={save}
-              nameValid={nameValid}
-              hapstack={state.hapstack}
-              onError={onError}
-            />
-            <DialogFooter className="m-0 items-center border-t px-6 py-3 sm:justify-between">
-              <p className="text-xs text-muted-foreground" aria-live="polite">
-                {dirty ? "Previewing unsaved changes." : "All changes saved."}
-              </p>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={!dirty || saving}
-                  onClick={() => change(saved)}
-                >
-                  Discard
-                </Button>
-                <Button
-                  type="submit"
-                  form="preferences-form"
-                  disabled={!dirty || saving || !nameValid}
-                >
-                  {saving && <Spinner data-icon="inline-start" />}
-                  Save
-                </Button>
-              </div>
-            </DialogFooter>
-          </TabsContent>
-          <TabsContent value="instructions" className="flex min-h-0 min-w-0 flex-1 flex-col">
-            <InstructionsForm
-              open={open}
-              name={saved.nickname}
-              onError={onError}
-              refresh={refresh}
-            />
-          </TabsContent>
-          <TabsContent value="model" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5">
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor="settings-model">Lead model</FieldLabel>
-                <ModelPicker
-                  id="settings-model"
-                  onError={onError}
-                  onChanged={() => void refresh()}
-                  size="default"
-                  className="w-full"
-                  locked={activeWork ? "Finish or reconcile the current work first." : null}
-                />
-                <FieldDescription>
-                  {activeWork
-                    ? "Finish or reconcile the current work before changing the model."
-                    : "Used for new requests."}
-                </FieldDescription>
-              </Field>
-              <ProviderCoordinatorSettings
-                status={state.coordinator}
-                onError={onError}
-                refresh={refresh}
+          <nav className="flex shrink-0 flex-col bg-muted/30 sm:w-52 sm:border-r">
+            <DialogTitle className="px-6 pt-5 pb-3 text-base sm:px-5 sm:pt-6 sm:pb-4">
+              Settings
+            </DialogTitle>
+            <TabsList className="mx-4 mb-3 h-auto shrink-0 sm:w-full justify-start overflow-x-auto sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5">
+              {settingsPages.map(({ tab: value, label, icon: Icon }) => (
+                <TabsTrigger key={value} value={value}>
+                  <Icon className="hidden sm:block" />
+                  {label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+            <div className="hidden flex-col gap-1 px-3 pt-3 pb-4 sm:mt-auto sm:flex">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="justify-start gap-2.5 px-2.5 font-medium text-muted-foreground hover:text-foreground"
+                disabled={!connected}
+                onClick={onRoutines}
+              >
+                <CalendarClockIcon />
+                Routines
+              </Button>
+              <VersionLine
+                app={client.version}
+                appLabel={client.label}
+                host={state.service?.version ?? null}
               />
-              <Collapsible>
-                <CollapsibleTrigger asChild>
-                  <Button variant="ghost" size="sm">
-                    Advanced chat setup
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="pt-3">
-                  <TotChatSettings onError={onError} refresh={refresh} />
-                </CollapsibleContent>
-              </Collapsible>
-            </FieldGroup>
-          </TabsContent>
-          <TabsContent
-            value="connection"
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
-          >
-            <HostConnections onError={onError} />
-          </TabsContent>
-          <TabsContent value="workers" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5">
-            <FieldGroup>
-              <FieldSet>
-                <FieldLegend variant="label">T3 Code</FieldLegend>
-                <FieldDescription>
-                  Connect your regular T3 Code instance so Tot can work in your projects. All
-                  devices use this host’s connection.
-                </FieldDescription>
-              </FieldSet>
-              <ConnectionSummary state={state} />
-              <ConnectForm state={state} onError={onError} />
-              <Separator />
-              <FieldSet>
-                <FieldLegend variant="label">Integrations</FieldLegend>
-                <FieldDescription>Available on your connected T3 Code instance.</FieldDescription>
-                <IntegrationList state={state} />
-              </FieldSet>
-              <Collapsible>
-                <CollapsibleTrigger asChild>
-                  <Button variant="ghost" size="sm">
-                    Projects ({state.discovery?.projects.length ?? 0})
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="pt-3">
-                  <FieldSet>
-                    <FieldLegend variant="label">Projects</FieldLegend>
-                    <FieldDescription>Manage these projects in T3 Code.</FieldDescription>
-                    <ul className="flex flex-col gap-1 text-sm">
-                      {(state.discovery?.projects ?? []).map((project) => (
-                        <li
-                          key={project.id}
-                          className="flex min-w-0 items-baseline justify-between gap-3 rounded-md px-1 py-0.5"
-                        >
-                          <span className="truncate font-medium">{project.title}</span>
-                          <span className="truncate font-mono text-xs text-muted-foreground">
-                            {project.workspaceRoot}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </FieldSet>
-                </CollapsibleContent>
-              </Collapsible>
-            </FieldGroup>
-          </TabsContent>
+            </div>
+          </nav>
+          {page("instructions", <GeneralPage open={open} save={save} onRoutines={onRoutines} />)}
+          {page("tot", <AppearancePage save={save} />)}
+          {page("model", <ModelPage state={state} onError={onError} refresh={refresh} />)}
+          {page("connection", <HostConnections onError={onError} />)}
+          {page("workers", <T3CodePage state={state} onError={onError} />)}
+          {page(
+            "hapstack",
+            <HapstackPage hapstack={state.hapstack} save={save} onError={onError} />,
+          )}
         </Tabs>
       </DialogContent>
     </Dialog>
   );
 }
 
-function ConnectionSummary({ state }: { state: Meta }) {
-  const c = state.connection;
-  if (!c)
-    return (
-      <Alert>
-        <AlertDescription>Connect T3 Code to work in your projects.</AlertDescription>
-      </Alert>
-    );
-  const expired = c.expiresAt < Date.now();
+/** One quiet line when app and host match; both, labelled, when they differ. */
+function VersionLine({
+  app,
+  appLabel,
+  host,
+}: {
+  app: string | null;
+  appLabel: string;
+  host: string | null;
+}) {
+  const rows =
+    app && host && app !== host
+      ? [
+          [appLabel, app],
+          ["Host", host],
+        ]
+      : [["Tot", app ?? host]];
   return (
-    <Alert variant={expired ? "destructive" : "default"}>
-      <AlertDescription>
-        {expired
-          ? "Authorization expired. Reconnect below."
-          : `Connected to ${c.label ?? c.endpoint}`}
-        {state.connectionError && <span className="block">{state.connectionError}</span>}
-      </AlertDescription>
-    </Alert>
+    <dl className="flex flex-col gap-0.5 px-2.5 text-[11px] leading-4 text-muted-foreground/70">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex min-w-0 gap-1.5">
+          <dt className="shrink-0">{label}</dt>
+          <dd className="truncate tabular-nums" title={value ?? undefined}>
+            {value ? `v${value}` : "unknown"}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
-type PreferencesFormProps = {
-  draft: Preferences;
-  change: (next: Partial<Preferences>) => void;
-  save: (event: React.FormEvent) => Promise<void>;
-  nameValid: boolean;
-};
-
-function PreferencesForm({
-  draft,
-  change,
+function GeneralPage({
+  open,
   save,
-  nameValid,
-  hapstack,
-  onError,
-}: PreferencesFormProps & { hapstack?: HapstackInfo; onError: (message: string) => void }) {
-  const { reducedMotion, saved } = usePreferences();
+  onRoutines,
+}: {
+  open: boolean;
+  save: SavePreferences;
+  onRoutines: () => void;
+}) {
+  const { prefs, saved } = usePreferences();
+  const connected = useConnected();
   return (
-    <form id="preferences-form" onSubmit={save} className="min-h-0 overflow-y-auto px-6 py-5">
-      <FieldGroup className="gap-6">
-        <div className="flex items-center gap-4 rounded-2xl border bg-gradient-to-b from-card to-muted/40 p-4">
-          <Companion className="size-20" shadow label={`Preview of ${draft.nickname || "Tot"}`} />
-          <div className="min-w-0">
-            <p className="truncate text-lg font-semibold tracking-tight">
-              {draft.nickname || "Tot"}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              {companionArt[draft.appearance].label} in{" "}
-              {companionColors[draft.color].label.toLowerCase()}
-              {draft.motion && !reducedMotion ? ", hopping now and then" : ", holding still"}
-            </p>
-          </div>
-        </div>
+    <>
+      <SettingsSection title="Conversation" icon={<MessageSquareTextIcon />}>
+        <SettingsRow
+          title={<label htmlFor="detailed-replies">Detailed replies</label>}
+          description="More explanation and context."
+          control={
+            <Switch
+              id="detailed-replies"
+              checked={prefs.detailedReplies}
+              onCheckedChange={(detailedReplies) => void save({ detailedReplies })}
+            />
+          }
+        />
+        <SettingsRow
+          title={<label htmlFor="progress-updates">Progress updates</label>}
+          description="Short updates during longer work."
+          control={
+            <Switch
+              id="progress-updates"
+              checked={prefs.progressUpdates}
+              onCheckedChange={(progressUpdates) => void save({ progressUpdates })}
+            />
+          }
+        />
+        <PushSettings />
+      </SettingsSection>
+      <InstructionsSection open={open} saved={saved.customInstructions} save={save} />
+      <SettingsSection title="Automation" icon={<CalendarClockIcon />} className="sm:hidden">
+        <SettingsRow
+          title="Routines"
+          description="Scheduled work Tot runs for you."
+          control={
+            <Button size="sm" variant="outline" disabled={!connected} onClick={onRoutines}>
+              Open
+            </Button>
+          }
+        />
+      </SettingsSection>
+    </>
+  );
+}
 
-        <FieldSet>
-          <FieldLegend variant="label">Appearance</FieldLegend>
+/** Saves when the field loses focus, so typing never sends a request per keystroke. */
+function InstructionsSection({
+  open,
+  saved,
+  save,
+}: {
+  open: boolean;
+  saved: string;
+  save: SavePreferences;
+}) {
+  const [text, setText] = useState(saved);
+  const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpen.current) setText(saved);
+    wasOpen.current = open;
+  }, [open, saved]);
+  async function commit() {
+    if (text === saved) return;
+    setStatus("saving");
+    await save({ customInstructions: text });
+    setStatus("saved");
+  }
+  return (
+    <SettingsSection
+      title="Instructions"
+      icon={<ScrollTextIcon />}
+      action={
+        <span className="text-xs text-muted-foreground" aria-live="polite">
+          {text !== saved
+            ? "Unsaved"
+            : status === "saving"
+              ? "Saving…"
+              : status === "saved"
+                ? "Saved"
+                : ""}
+        </span>
+      }
+    >
+      <div className="flex flex-col gap-1 p-2">
+        <Textarea
+          id="custom-instructions"
+          aria-label="Instructions"
+          value={text}
+          maxLength={INSTRUCTIONS_MAX}
+          onChange={(event) => {
+            setText(event.target.value);
+            setStatus("idle");
+          }}
+          onBlur={() => void commit()}
+          placeholder="Prefer small PRs, explain unfamiliar terms…"
+          className="min-h-28 resize-y border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+        />
+        {text.length > INSTRUCTIONS_MAX * 0.8 && (
+          <p className="self-end px-2 text-xs text-muted-foreground tabular-nums">
+            {text.length}/{INSTRUCTIONS_MAX}
+          </p>
+        )}
+      </div>
+    </SettingsSection>
+  );
+}
+
+function validName(name: string) {
+  return (
+    name === name.trim() &&
+    name.length >= 1 &&
+    name.length <= 32 &&
+    ![...name].some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029;
+    })
+  );
+}
+
+function AppearancePage({ save }: { save: SavePreferences }) {
+  const { prefs, saved, reducedMotion } = usePreferences();
+  const [name, setName] = useState(saved.nickname);
+  useEffect(() => setName(saved.nickname), [saved.nickname]);
+  const nameValid = validName(name.trim());
+  function commitName() {
+    const next = name.trim();
+    if (!validName(next)) return setName(saved.nickname);
+    setName(next);
+    if (next !== saved.nickname) void save({ nickname: next });
+  }
+  return (
+    <>
+      <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/40 px-5 py-4">
+        <Companion className="size-16" shadow label={`Preview of ${name || "Tot"}`} />
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor="nickname" className="text-xs text-muted-foreground">
+            Name
+          </label>
+          <Input
+            id="nickname"
+            maxLength={32}
+            value={name}
+            aria-invalid={!nameValid || undefined}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={commitName}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            className="h-9 w-56 text-base font-semibold"
+          />
+        </div>
+      </div>
+
+      <SettingsSection title="Companion" icon={<SparklesIcon />}>
+        <div className="p-3">
           <ToggleGroup
             type="single"
             variant="outline"
             spacing={2}
-            value={draft.appearance}
+            value={prefs.appearance}
             onValueChange={(value) =>
-              value && change({ appearance: value as Preferences["appearance"] })
+              value && void save({ appearance: value as Preferences["appearance"] })
             }
             className="grid w-full grid-cols-3"
           >
@@ -357,337 +401,345 @@ function PreferencesForm({
                 key={appearance}
                 value={appearance}
                 aria-label={companionArt[appearance].label}
-                className="h-auto flex-col gap-1.5 rounded-xl py-3 data-[state=on]:border-primary data-[state=on]:bg-primary/5"
+                className="h-auto flex-col gap-1.5 rounded-lg border-border/60 py-3 data-[state=on]:border-primary data-[state=on]:bg-primary/5"
               >
-                <Companion appearance={appearance} className="size-14" motion={false} />
+                <Companion appearance={appearance} className="size-12" motion={false} />
                 <span className="text-xs">{companionArt[appearance].label}</span>
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
-        </FieldSet>
+        </div>
+        <SettingsRow
+          title="Color"
+          control={
+            <ToggleGroup
+              type="single"
+              spacing={1}
+              value={prefs.color}
+              onValueChange={(value) =>
+                value && void save({ color: value as Preferences["color"] })
+              }
+            >
+              {colors.map((color) => (
+                <ToggleGroupItem
+                  key={color}
+                  value={color}
+                  aria-label={companionColors[color].label}
+                  title={companionColors[color].label}
+                  className="size-8 min-w-8 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-[var(--swatch)] data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-card"
+                  style={{ "--swatch": companionColors[color].hex } as React.CSSProperties}
+                >
+                  <span className="size-5 rounded-full bg-[var(--swatch)]" />
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          }
+        />
+        <SettingsRow
+          title={<label htmlFor="motion">Motion</label>}
+          description={
+            reducedMotion
+              ? "Off while your system reduces motion."
+              : "An occasional hop and glance."
+          }
+          control={
+            <Switch
+              id="motion"
+              checked={prefs.motion}
+              onCheckedChange={(motion) => void save({ motion })}
+            />
+          }
+        />
+      </SettingsSection>
 
-        <FieldSet>
-          <FieldLegend variant="label">Color</FieldLegend>
-          <ToggleGroup
-            type="single"
-            spacing={2}
-            value={draft.color}
-            onValueChange={(value) => value && change({ color: value as Preferences["color"] })}
-            className="justify-start"
-          >
-            {colors.map((color) => (
-              <ToggleGroupItem
-                key={color}
-                value={color}
-                aria-label={companionColors[color].label}
-                title={companionColors[color].label}
-                className="size-9 min-w-9 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-offset-2 data-[state=on]:ring-[var(--swatch)]"
-                style={{ "--swatch": companionColors[color].hex } as React.CSSProperties}
-              >
-                <span className="size-6 rounded-full bg-[var(--swatch)] shadow-inner" />
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </FieldSet>
-
-        <FieldSet>
-          <FieldLegend variant="label">Theme</FieldLegend>
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            spacing={2}
-            value={draft.theme}
-            onValueChange={(value) => value && change({ theme: value as Theme })}
-            className="grid w-full grid-cols-3"
-          >
-            {themes.map(({ value, label, icon: Icon }) => (
-              <ToggleGroupItem
-                key={value}
-                value={value}
-                className="rounded-lg data-[state=on]:border-primary data-[state=on]:bg-primary/5"
-              >
-                <Icon data-icon="inline-start" />
-                {label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </FieldSet>
-
-        <Field data-invalid={!nameValid || undefined}>
-          <FieldLabel htmlFor="nickname">Bot name</FieldLabel>
-          <FieldDescription>
-            What your assistant calls itself. Use 1–32 characters.
-          </FieldDescription>
-          <Input
-            id="nickname"
-            maxLength={32}
-            value={draft.nickname}
-            aria-invalid={!nameValid || undefined}
-            onChange={(e) => change({ nickname: e.target.value })}
-          />
-          {!nameValid && <FieldDescription>Use a name of 1 to 32 characters.</FieldDescription>}
-        </Field>
-
-        <Field orientation="horizontal">
-          <FieldContent>
-            <FieldLabel htmlFor="motion">Gentle motion</FieldLabel>
-            <FieldDescription>
-              {reducedMotion
-                ? "Your system has reduced motion turned on, so the companion stays still everywhere. This setting applies when that is off."
-                : "An occasional hop and glance. While work runs, it gathers into drifting dots."}
-            </FieldDescription>
-          </FieldContent>
-          <Switch
-            id="motion"
-            checked={draft.motion}
-            onCheckedChange={(motion) => change({ motion })}
-          />
-        </Field>
-
-        <Field orientation="horizontal">
-          <FieldContent>
-            <FieldLabel htmlFor="hapstack">Use Hapstack</FieldLabel>
-            <FieldDescription>
-              Engineering workflows kept up to date by Tot, for future requests. No global install.
-            </FieldDescription>
-          </FieldContent>
-          <Switch
-            id="hapstack"
-            checked={draft.hapstack}
-            onCheckedChange={(hapstack) => change({ hapstack })}
-          />
-        </Field>
-        {saved.hapstack !== draft.hapstack && (
-          <p className="-mt-3 text-xs text-muted-foreground">Takes effect after you save.</p>
-        )}
-        {hapstack?.version && <HapstackStatus hapstack={hapstack} onError={onError} />}
-      </FieldGroup>
-    </form>
+      <SettingsSection title="Theme" icon={<SunMoonIcon />}>
+        <SettingsRow
+          title="Mode"
+          control={
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              value={prefs.theme}
+              onValueChange={(value) => value && void save({ theme: value as Theme })}
+            >
+              {themes.map(({ value, label, icon: Icon }) => (
+                <ToggleGroupItem
+                  key={value}
+                  value={value}
+                  className="gap-1.5 px-2.5 data-[state=on]:bg-muted"
+                >
+                  <Icon data-icon="inline-start" />
+                  {label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          }
+        />
+      </SettingsSection>
+    </>
   );
 }
 
-function hapstackStatusText(update: HapstackInfo["update"], checked: string) {
+function ModelPage({
+  state,
+  onError,
+  refresh,
+}: {
+  state: Meta;
+  onError: (message: string) => void;
+  refresh: () => Promise<void>;
+}) {
+  const activeWork = useHasActiveWork();
+  return (
+    <>
+      <SettingsSection title="Model" icon={<CpuIcon />}>
+        <SettingsRow
+          title={<label htmlFor="settings-model">Lead model</label>}
+          description={activeWork ? "Locked while work is running." : "Leads new requests."}
+          control={
+            <ModelPicker
+              id="settings-model"
+              onError={onError}
+              onChanged={() => void refresh()}
+              size="default"
+              className="w-56 justify-between border border-input bg-background/40 hover:bg-muted dark:bg-input/30"
+              locked={activeWork ? "Finish or reconcile the current work first." : null}
+            />
+          }
+        />
+      </SettingsSection>
+      <ProviderCoordinatorSettings status={state.coordinator} onError={onError} refresh={refresh} />
+      <TotChatSettings onError={onError} refresh={refresh} />
+    </>
+  );
+}
+
+function T3CodePage({ state, onError }: { state: Meta; onError: (message: string) => void }) {
+  const projects = state.discovery?.projects ?? [];
+  return (
+    <>
+      <T3Connection state={state} onError={onError} />
+      <SettingsSection title="Coding agents" icon={<BotIcon />}>
+        <IntegrationRows state={state} />
+      </SettingsSection>
+      <SettingsSection title="Projects" icon={<FolderIcon />}>
+        {projects.length === 0 ? (
+          <SettingsRow title="No projects yet" description="Add projects in T3 Code." />
+        ) : (
+          <Collapsible>
+            <SettingsRow
+              title={`${projects.length} ${projects.length === 1 ? "project" : "projects"}`}
+              description="Managed in T3 Code."
+              control={
+                <CollapsibleTrigger asChild>
+                  <Button size="sm" variant="outline" className="group">
+                    Show
+                    <ChevronDownIcon
+                      data-icon="inline-end"
+                      className="transition-transform group-data-[state=open]:rotate-180"
+                    />
+                  </Button>
+                </CollapsibleTrigger>
+              }
+            >
+              <CollapsibleContent>
+                <ul className="flex flex-col gap-1.5 text-sm">
+                  {projects.map((project) => (
+                    <li
+                      key={project.id}
+                      className="flex min-w-0 items-baseline justify-between gap-3"
+                    >
+                      <span className="truncate">{project.title}</span>
+                      <span className="truncate font-mono text-xs text-muted-foreground">
+                        {project.workspaceRoot}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </CollapsibleContent>
+            </SettingsRow>
+          </Collapsible>
+        )}
+      </SettingsSection>
+    </>
+  );
+}
+
+/**
+ * The host's one T3 connection. T3 issues MCP clients a fixed-lifetime token without refresh, so
+ * the expiry is mentioned only when it is close, never as routine status.
+ */
+function T3Connection({ state, onError }: { state: Meta; onError: (message: string) => void }) {
+  const c = state.connection;
+  const now = Date.now();
+  const expired = c ? c.expiresAt <= now : false;
+  const daysLeft = c ? Math.ceil((c.expiresAt - now) / DAY) : 0;
+  const expiringSoon = c && !expired && daysLeft <= 5;
+  const healthy = c && !expired && !state.connectionError;
+  const form = <ConnectForm state={state} onError={onError} />;
+  return (
+    <SettingsSection title="T3 Code" icon={<PlugIcon />}>
+      <SettingsRow
+        title={c ? (c.label ?? "T3 Code") : "Not connected"}
+        description={
+          c ? (
+            <>
+              {[c.endpoint, c.version && `v${c.version}`].filter(Boolean).join(" · ")}
+              {(expired || expiringSoon) && (
+                <span className="block text-destructive">
+                  {expired
+                    ? "Approval expired. Reconnect to keep working."
+                    : `Approval expires in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}.`}
+                </span>
+              )}
+              {state.connectionError && (
+                <span className="block text-destructive">{state.connectionError}</span>
+              )}
+            </>
+          ) : (
+            "Connect T3 Code so Tot can work in your projects."
+          )
+        }
+        control={
+          c && (
+            <span
+              className={cn(
+                "flex items-center gap-1.5 text-xs",
+                healthy ? "text-muted-foreground" : "text-destructive",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full",
+                  healthy ? "bg-emerald-500" : "bg-destructive",
+                )}
+              />
+              {expired ? "Expired" : healthy ? "Connected" : "Error"}
+            </span>
+          )
+        }
+      >
+        {(!c || expired) && form}
+      </SettingsRow>
+      {c && !expired && (
+        <Collapsible defaultOpen={Boolean(expiringSoon)}>
+          <SettingsRow
+            title={expiringSoon ? "Reconnect" : "Change connection"}
+            description="Approve again in T3 Code or use another address."
+            control={
+              <CollapsibleTrigger asChild>
+                <Button size="sm" variant="outline" className="group">
+                  {expiringSoon ? "Reconnect" : "Change"}
+                  <ChevronDownIcon
+                    data-icon="inline-end"
+                    className="transition-transform group-data-[state=open]:rotate-180"
+                  />
+                </Button>
+              </CollapsibleTrigger>
+            }
+          >
+            <CollapsibleContent>{form}</CollapsibleContent>
+          </SettingsRow>
+        </Collapsible>
+      )}
+    </SettingsSection>
+  );
+}
+
+function hapstackStatusText(update: HapstackInfo["update"]) {
   if (!update) return null;
+  const checked = update.lastChecked ? ` · checked ${relativeTime(update.lastChecked)}` : "";
   if (update.status === "checking") return "Checking for updates…";
   if (update.status === "up_to_date") return `Up to date${checked}`;
   if (update.status === "check_failed") return `Couldn’t check for updates${checked}`;
   if (update.status === "incompatible")
-    return `${update.availableVersion ?? "A newer version"} is available but isn’t compatible with this Tot yet${checked}`;
+    return `${update.availableVersion ?? "A newer version"} needs a newer Tot${checked}`;
   return "Not checked yet";
 }
 
-function HapstackIdentity({ hapstack }: { hapstack: HapstackInfo }) {
-  const managed = hapstack.source === "app-managed" ? "Updated by Tot" : "Bundled";
-  return (
-    <span className="text-muted-foreground">
-      {hapstack.commit && (
-        <>
-          {" "}
-          ·{" "}
-          <code className="font-mono" title={hapstack.commit}>
-            {hapstack.commit.slice(0, 7)}
-          </code>
-        </>
-      )}
-      {hapstack.source && <> · {managed}</>}
-    </span>
-  );
-}
-
-/** Active bundle and its automatic update check. New requests use the active version; running work keeps its own. */
-function HapstackStatus({
+/** New requests use the active bundle; running work keeps the one it started with. */
+function HapstackPage({
   hapstack,
+  save,
   onError,
 }: {
-  hapstack: HapstackInfo;
+  hapstack?: HapstackInfo;
+  save: SavePreferences;
   onError: (message: string) => void;
 }) {
+  const { prefs } = usePreferences();
   const [requesting, setRequesting] = useState(false);
-  const update = hapstack.update;
+  const update = hapstack?.update;
   const checking = requesting || update?.status === "checking";
-  const checked = update?.lastChecked ? ` · checked ${relativeTime(update.lastChecked)}` : "";
-  const status = hapstackStatusText(update, checked);
+  const status = hapstackStatusText(update);
   async function check() {
     setRequesting(true);
     try {
       await post("/api/hapstack/check", {});
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "The update check could not start.");
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "The update check could not start.");
     } finally {
       setRequesting(false);
     }
   }
   return (
-    <div className="-mt-3 flex flex-col gap-1.5 rounded-lg border bg-muted/30 px-3 py-2.5 text-xs">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium">Hapstack {hapstack.version}</span>
-          <HapstackIdentity hapstack={hapstack} />
-        </span>
-        {update && (
-          <Button type="button" variant="ghost" size="xs" disabled={checking} onClick={check}>
-            {checking && <Spinner data-icon="inline-start" />}
-            {update.status === "check_failed" ? "Retry" : "Check now"}
-          </Button>
-        )}
-      </div>
-      {status && (
-        <p
-          role="status"
-          className={
-            update?.status === "check_failed" ? "text-destructive" : "text-muted-foreground"
+    <SettingsSection title="Hapstack" icon={<BlocksIcon />}>
+      <SettingsRow
+        title={<label htmlFor="hapstack">Use Hapstack</label>}
+        description="Engineering workflows for new requests, kept up to date by Tot."
+        control={
+          <Switch
+            id="hapstack"
+            checked={prefs.hapstack}
+            onCheckedChange={(value) => void save({ hapstack: value })}
+          />
+        }
+      />
+      {hapstack?.version && (
+        <SettingsRow
+          title={
+            <span className="flex items-baseline gap-2">
+              Version
+              <span className="font-normal text-muted-foreground tabular-nums">
+                {hapstack.version}
+                {hapstack.commit && (
+                  <code className="ml-1.5 font-mono text-xs" title={hapstack.commit}>
+                    {hapstack.commit.slice(0, 7)}
+                  </code>
+                )}
+              </span>
+            </span>
           }
-        >
-          {status}
-        </p>
+          description={
+            <>
+              <span
+                role="status"
+                className={update?.status === "check_failed" ? "text-destructive" : undefined}
+              >
+                {status ?? (hapstack.source === "app-managed" ? "Updated by Tot" : "Bundled")}
+              </span>
+              {update?.status === "check_failed" && update.error && (
+                <span className="block">{update.error}</span>
+              )}
+              {update?.automatic && (
+                <span className="block">
+                  Checks every {Math.round(update.checkIntervalMs / 3600000) || 1} hours.
+                </span>
+              )}
+            </>
+          }
+          control={
+            update && (
+              <Button size="sm" variant="outline" disabled={checking} onClick={() => void check()}>
+                {checking && <Spinner data-icon="inline-start" />}
+                {update.status === "check_failed" ? "Retry" : "Check now"}
+              </Button>
+            )
+          }
+        />
       )}
-      {update?.status === "check_failed" && update.error && (
-        <p className="break-words text-muted-foreground">{update.error}</p>
-      )}
-      {update?.automatic && (
-        <p className="text-muted-foreground">
-          Checks automatically every {Math.round(update.checkIntervalMs / 3600000) || 1} hours. New
-          requests use the active version; running work keeps the one it started with.
-        </p>
-      )}
-    </div>
-  );
-}
-
-const INSTRUCTIONS_MAX = 6000;
-
-/** Standing guidance saved on its own, so it never carries an unsaved Companion preview with it. */
-function InstructionsForm({
-  open,
-  name,
-  onError,
-  refresh,
-}: {
-  open: boolean;
-  name: string;
-  onError: (message: string) => void;
-  refresh: () => Promise<void>;
-}) {
-  const { saved } = usePreferences();
-  const [text, setText] = useState(saved.customInstructions);
-  const [detailedReplies, setDetailedReplies] = useState(saved.detailedReplies);
-  const [progressUpdates, setProgressUpdates] = useState(saved.progressUpdates);
-  const [saving, setSaving] = useState(false);
-  const wasOpen = useRef(false);
-
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      setText(saved.customInstructions);
-      setDetailedReplies(saved.detailedReplies);
-      setProgressUpdates(saved.progressUpdates);
-    }
-    wasOpen.current = open;
-  }, [open, saved.customInstructions, saved.detailedReplies, saved.progressUpdates]);
-
-  const dirty =
-    text !== saved.customInstructions ||
-    detailedReplies !== saved.detailedReplies ||
-    progressUpdates !== saved.progressUpdates;
-
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await post("/api/preferences", {
-        ...saved,
-        customInstructions: text,
-        detailedReplies,
-        progressUpdates,
-      });
-      await refresh();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Instructions were not saved.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <form onSubmit={save} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="min-h-0 overflow-y-auto px-6 py-5">
-        <FieldGroup>
-          <FieldDescription>
-            {name}'s role is built in. These preferences tailor your conversations from the next
-            request.
-          </FieldDescription>
-          <PushSettings />
-          <Separator />
-          <Field orientation="horizontal">
-            <FieldContent>
-              <FieldLabel htmlFor="detailed-replies">Detailed replies</FieldLabel>
-              <FieldDescription>
-                More explanation and context. Off keeps replies brief.
-              </FieldDescription>
-            </FieldContent>
-            <Switch
-              id="detailed-replies"
-              checked={detailedReplies}
-              onCheckedChange={setDetailedReplies}
-            />
-          </Field>
-          <Field orientation="horizontal">
-            <FieldContent>
-              <FieldLabel htmlFor="progress-updates">Progress updates</FieldLabel>
-              <FieldDescription>
-                Brief updates during longer work. Blockers and results always come through.
-              </FieldDescription>
-            </FieldContent>
-            <Switch
-              id="progress-updates"
-              checked={progressUpdates}
-              onCheckedChange={setProgressUpdates}
-            />
-          </Field>
-          <Separator />
-          <Field>
-            <FieldLabel htmlFor="custom-instructions">
-              Additional guidance{" "}
-              <span className="font-normal text-muted-foreground">(optional)</span>
-            </FieldLabel>
-            <Textarea
-              id="custom-instructions"
-              value={text}
-              maxLength={INSTRUCTIONS_MAX}
-              onChange={(e) => setText(e.target.value)}
-              placeholder="For example: prefer small PRs, or explain unfamiliar terms."
-              className="min-h-28 resize-y"
-            />
-            <FieldDescription>
-              Your preferences supplement {name}'s role and preserve repository rules and approval
-              requirements.
-            </FieldDescription>
-          </Field>
-        </FieldGroup>
-      </div>
-      <DialogFooter className="m-0 items-center border-t px-6 py-3 sm:justify-between">
-        <p className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
-          {dirty ? "Unsaved changes · " : ""}
-          {text.length}/{INSTRUCTIONS_MAX}
-        </p>
-        <div className="flex gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={!dirty || saving}
-            onClick={() => {
-              setText(saved.customInstructions);
-              setDetailedReplies(saved.detailedReplies);
-              setProgressUpdates(saved.progressUpdates);
-            }}
-          >
-            Discard
-          </Button>
-          <Button type="submit" disabled={!dirty || saving}>
-            {saving && <Spinner data-icon="inline-start" />}
-            Save
-          </Button>
-        </div>
-      </DialogFooter>
-    </form>
+    </SettingsSection>
   );
 }

@@ -59,7 +59,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { AgentThreadView } from "@/components/agent-thread";
 import { AgentsPopover, RunningAgents } from "@/components/running-agents";
 import { Companion } from "@/components/companion";
-import { SettingsMenu } from "@/components/settings-menu";
+import { SettingsButton } from "@/components/settings-menu";
+import { prefetchSettings } from "@/lib/settings-data";
 import { Composer, type ReplyTarget } from "@/components/composer";
 import { Conversation } from "@/components/conversation";
 import { excerpt } from "@/lib/excerpt";
@@ -629,6 +630,10 @@ function Shell() {
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
 
   const connected = useConnected();
+  // Settings opens with its data already loaded, never fetching in front of the user.
+  useEffect(() => {
+    if (connected) prefetchSettings();
+  }, [connected]);
   const workSignature = useWorkSignature();
   const topicFeed = useStoreSelector((state) => state.topicFeed);
   const harnessPending = useStoreSelector((state) => state.meta?.harnessPending === true);
@@ -654,11 +659,6 @@ function Shell() {
     benchRef.current = bench;
   }, [bench]);
   useShellShortcuts(nativeChat, benchRef, dispatch, composerRef, open);
-
-  function openSettings(tab: SettingsTab = "instructions") {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }
 
   const suggest = useCallback(
     (text: string) => insertIntoComposer(composerRef.current, text, true),
@@ -773,6 +773,7 @@ function Shell() {
                 name={name}
                 working={working}
                 bench={bench}
+                onOpenSettings={() => setSettingsOpen(true)}
                 onShowWorkArea={() =>
                   nativeChat
                     ? window.dispatchEvent(new Event("tot-toggle-native-panel"))
@@ -839,8 +840,6 @@ function Shell() {
               />
             )}
           </main>
-          <SettingsMenu onSettings={openSettings} onRoutines={() => open(surfaces.routines())} />
-
           <SettingsDialog
             open={settingsOpen}
             onOpenChange={setSettingsOpen}
@@ -848,6 +847,10 @@ function Shell() {
             onTabChange={setSettingsTab}
             onError={showNotice}
             refresh={store.refresh}
+            onRoutines={() => {
+              setSettingsOpen(false);
+              open(surfaces.routines());
+            }}
           />
         </div>
       </LocalNavigationContext.Provider>
@@ -917,20 +920,30 @@ function ShellHeader({
   bench,
   onShowWorkArea,
   onOpenChanges,
+  onOpenSettings,
 }: {
   nativePanelOpen: boolean;
   name: string;
   working: boolean;
   bench: WorkbenchState;
   onShowWorkArea: () => void;
+  onOpenSettings: () => void;
   onOpenChanges: (projectId: string) => void;
 }) {
   const { showWelcome, stage } = useShellFrame();
   // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
   const disconnected = stage === "connect";
+  // The Mac desktop window draws its traffic lights over the header's leading edge.
+  const macWindowControls = Boolean(desktopBridge()) && /mac/i.test(navigator.platform);
   return (
-    <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
+    <header
+      className={cn(
+        "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3",
+        macWindowControls && "pl-20",
+      )}
+    >
       <h1 className="sr-only">Conversation with {name}</h1>
+      <SettingsButton onOpen={onOpenSettings} />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
         aria-hidden
@@ -943,7 +956,16 @@ function ShellHeader({
         <Companion className="size-16" mood={working ? "working" : "idle"} />
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
-      <div className={cn("ml-auto flex items-center gap-2", nativePanelOpen && "mr-20")}>
+      {/* The embedded chat draws two panel controls in the last 73px; keep the usual 8px gap before them.
+          Mac desktop shells end their drag region there instead (desktop/window-chrome.ts); mr-20 is the
+          hook older shells use. */}
+      <div
+        data-native-panel-controls={nativePanelOpen || undefined}
+        className={cn(
+          "ml-auto flex items-center gap-2",
+          nativePanelOpen && (macWindowControls ? "mr-20" : "mr-[69px]"),
+        )}
+      >
         {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && !bench.open && !nativePanelOpen && (

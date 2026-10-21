@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Open Settings directly from a top-left header button (clear of the Mac window controls) instead of a bottom-left popover, so the composer stays centered.
+- Redesign Settings in T3 Code's grouped-row style with a fixed-size dialog, shorter copy and changes that save instantly. Hapstack has its own page; Routines and the version sit at the bottom of the navigation.
+- Show the T3 Code connection as connected rather than offering a reconnect, and mention approval expiry only when it is close.
+- Load the companion artwork as small WebP images and fetch the saved one before the app starts, so it no longer paints in slowly.
+- Load Settings data when the app connects, so pages open with final content instead of loading in place.
+- Give the agents popover a header with the running count and roomier two-line rows, and keep an even gap between header controls and the open work area's controls.
+
 ## 0.5.0-alpha.4 - 2026-10-21
 
 Published [GitHub prerelease v0.5.0-alpha.4](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.4) from `05596b352c0febf4561ea6656b010124176d451d` through [PR #40](https://github.com/hapwi/tot/pull/40) and [release preparation PR #41](https://github.com/hapwi/tot/pull/41). [Release workflow 39623101187](https://github.com/hapwi/tot/actions/runs/39623101187) passed both platform packages and publication. All nine published asset sizes/digests and both client/host source identities were verified.

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { getJson, post } from "@/lib/api";
+import { useState } from "react";
+import { post } from "@/lib/api";
+import { loadSetting, PUSH_SUBSCRIPTION, settingsSources, useSetting } from "@/lib/settings-data";
 import { currentMachine } from "@/lib/machines";
-import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldTitle } from "@/components/ui/field";
+import { SettingsRow } from "@/components/settings-layout";
+import { Switch } from "@/components/ui/switch";
 
 type PushStatus = {
   configured: boolean;
@@ -28,12 +29,11 @@ function homeScreenRequired() {
 }
 
 function statusText(homeScreen: boolean, status: PushStatus | null, enabled: boolean) {
-  if (homeScreen) return "On iPhone or iPad, add Tot to your Home Screen and open it there first.";
-  if (!supported())
-    return "Use a browser with Web Push over HTTPS. Desktop app notifications are not included.";
-  if (!status) return "Checking notification setup…";
-  if (!status.configured) return "Push is not configured on this Tot host.";
-  return enabled ? "Enabled on this device." : "Off on this device.";
+  if (homeScreen) return "Add Tot to your Home Screen first.";
+  if (!supported()) return "Not available here. Use a browser.";
+  if (!status) return "Checking…";
+  if (!status.configured) return "Not set up on this host.";
+  return enabled ? "On for this device." : "Off for this device.";
 }
 
 /** Registers the worker and reuses or creates this device's subscription. */
@@ -66,25 +66,18 @@ async function deviceSubscription(publicKey: string) {
 }
 
 export function PushSettings() {
-  const [status, setStatus] = useState<PushStatus | null>(null);
-  const [subscription, setSubscription] = useState<PushSubscription | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const status = useSetting<PushStatus>(settingsSources.push, (e) => setError(e.message)) ?? null;
+  const subscription = useSetting<PushSubscription | null>(PUSH_SUBSCRIPTION) ?? null;
+  const [busy, setBusy] = useState(false);
   const homeScreen = homeScreenRequired();
   const enabled = Boolean(
     subscription && status?.subscriptions.some((row) => row.endpoint === subscription.endpoint),
   );
 
   async function refresh() {
-    const status = await getJson<PushStatus>("/api/push");
-    setStatus(status);
-    const registration = supported() ? await navigator.serviceWorker.getRegistration("/") : null;
-    setSubscription((await registration?.pushManager.getSubscription()) ?? null);
+    await Promise.all([loadSetting(settingsSources.push), loadSetting(PUSH_SUBSCRIPTION)]);
   }
-  useEffect(() => {
-    void refresh().catch((error) => setError(error.message));
-  }, []);
-
   async function enable() {
     if (!status?.publicKey || !supported()) return;
     setBusy(true);
@@ -127,31 +120,26 @@ export function PushSettings() {
   const canManage = !currentMachine() || currentMachine()?.scopes.includes("settings:write");
   const unavailable = !status?.configured || !supported() || homeScreen;
   return (
-    <Field>
-      <FieldTitle>Notifications on this device</FieldTitle>
-      <FieldDescription>
-        Project work finishing, errors, and requests for input. Notification text keeps your chat
-        and project details private.
-      </FieldDescription>
-      <p role="status" className="text-xs text-muted-foreground">
-        {statusText(homeScreen, status, enabled)}
-      </p>
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
-      <div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
+    <SettingsRow
+      title={<label htmlFor="push-notifications">Notifications</label>}
+      description={
+        <>
+          <span role="status">{statusText(homeScreen, status, enabled)}</span>
+          {error && (
+            <span role="alert" className="block text-destructive">
+              {error}
+            </span>
+          )}
+        </>
+      }
+      control={
+        <Switch
+          id="push-notifications"
+          checked={Boolean(subscription)}
           disabled={busy || !canManage || (!subscription && unavailable)}
-          onClick={() => void (subscription ? disable() : enable())}
-        >
-          {busy ? "Updating…" : subscription ? "Disable notifications" : "Enable notifications"}
-        </Button>
-      </div>
-    </Field>
+          onCheckedChange={() => void (subscription ? disable() : enable())}
+        />
+      }
+    />
   );
 }

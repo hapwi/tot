@@ -179,10 +179,12 @@ function AgentRows({
   projects,
   onOpen,
   onChanged,
+  layout = "dock",
 }: {
   projects: Project[];
   onOpen: (agent: Agent) => void;
   onChanged: () => Promise<unknown>;
+  layout?: "dock" | "menu";
 }) {
   const agents = useStableStarts(useAgentList().filter(isAgentExecuting));
   const [pending, setPending] = useState(new Set<string>());
@@ -211,10 +213,17 @@ function AgentRows({
   return (
     <>
       {/* Two rows always fit; more scroll inside this box so the dock never grows past the composer's room. */}
-      <div className="max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.26),15rem)] overflow-y-auto overscroll-contain">
-        <ul className="flex flex-col">
+      <div
+        className={
+          layout === "dock"
+            ? "max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.26),15rem)] overflow-y-auto overscroll-contain"
+            : undefined
+        }
+      >
+        <ul className="flex flex-col gap-0.5">
           {agents.map((agent) => (
-            <DockRow
+            <AgentRow
+              layout={layout}
               key={runKey(agent)}
               agent={agent}
               projects={projects}
@@ -263,19 +272,67 @@ function dockActionTitle(resumable: boolean | undefined, title: string) {
   return resumable ? "Continue this interrupted run in the same thread" : `Stop ${title}`;
 }
 
-function DockRow({
-  agent,
-  projects,
-  busy,
-  onOpen,
-  onAct,
-}: {
+type RowProps = {
   agent: Agent;
   projects: Project[];
   busy: boolean;
   onOpen: (agent: Agent) => void;
   onAct: (agent: Agent) => void;
-}) {
+};
+
+function AgentRow({ layout, ...props }: RowProps & { layout: "dock" | "menu" }) {
+  return layout === "menu" ? <MenuRow {...props} /> : <DockRow {...props} />;
+}
+
+/** The header popover's roomier row: task over its project, provider and elapsed time. */
+function MenuRow({ agent, projects, busy, onOpen, onAct }: RowProps) {
+  const { project, general, research, scope } = dockScope(agent, projects);
+  return (
+    <li className="group/row flex items-center gap-1 rounded-lg pr-1.5 hover:bg-accent/60">
+      <button
+        type="button"
+        onClick={() => onOpen(agent)}
+        aria-label={`Open ${agent.title}, ${scope}`}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+      >
+        <span
+          className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border/60 bg-background/60"
+          aria-hidden
+        >
+          {dockScopeIcon(general, research, project)}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-sm text-foreground">{agent.title}</span>
+          <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <ProviderIcon
+              driverKind={agent.driverKind}
+              label={providerLabel(agent.driverKind)}
+              className="size-3"
+            />
+            <span className="truncate">{scope}</span>
+            <span aria-hidden>·</span>
+            <span className="shrink-0 tabular-nums">
+              <AgentElapsed status={agent.status} startedAt={agent.startedAt} />
+            </span>
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        disabled={!agent.runId || busy}
+        onClick={() => onAct(agent)}
+        aria-label={dockActionLabel(busy, agent.resumable, agent.title)}
+        aria-busy={busy}
+        title={dockActionTitle(agent.resumable, agent.title)}
+        className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50 [@media(pointer:coarse)]:size-11"
+      >
+        {dockActionIcon(busy, agent.resumable)}
+      </button>
+    </li>
+  );
+}
+
+function DockRow({ agent, projects, busy, onOpen, onAct }: RowProps) {
   const { project, general, research, scope } = dockScope(agent, projects);
   return (
     <li className="group/row grid min-h-8 grid-cols-[minmax(0,1fr)_1.75rem] [@media(pointer:coarse)]:grid-cols-[minmax(0,1fr)_2.75rem] items-center rounded-md hover:bg-accent/50">
@@ -370,12 +427,19 @@ export function AgentsPopover() {
       <PopoverContent
         align="end"
         sideOffset={8}
-        className="max-h-[min(32rem,70dvh)] w-[min(27rem,calc(100vw-2rem))] overflow-y-auto text-xs"
+        className="max-h-[min(32rem,70dvh)] w-[min(24rem,calc(100vw-2rem))] gap-1 overflow-y-auto p-1.5 text-xs"
         onOpenAutoFocus={(event) => event.preventDefault()}
       >
-        <h2 className="px-2 py-1 font-medium">Agents</h2>
+        <div className="flex items-baseline justify-between px-2.5 pt-1.5 pb-1">
+          <h2 className="text-sm font-medium">Agents</h2>
+          <span className="text-muted-foreground tabular-nums">
+            {summary.live} running
+            {requests.length > 0 && ` · ${requests.length} waiting`}
+          </span>
+        </div>
         <PendingInputPanel requests={requests} onChanged={store.refresh} />
         <AgentRows
+          layout="menu"
           projects={projects}
           onOpen={(agent) => {
             navigation?.thread(agent.threadId);
