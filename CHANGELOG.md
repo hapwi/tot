@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the coordinator's applied instruction identity without regenerating its prompt while displaying status.
+
 - Keep streaming bookkeeping from rebuilding the whole task and connection view, and avoid rewriting unchanged coordinator sessions.
 
 - Reduce repeated task-history scans when showing connection status and generating instructions. Keep worker briefs readable, preserve read-only scopes, explain how workers find their reporting identity, and have Tot summarize results in plain language.
