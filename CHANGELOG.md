@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync Stash across desktop, browser and phone through shared instance storage, preserving existing saved drafts and keeping offline or rejected entries on their original device.
+
 - Release continuation checkout locks from workers whose native thread is settled, even after a failed or interrupted run or a removed worktree, while active, queued, pending-input and unverified writers stay protected. Let Tot audit a retained cleanup release for a task the user names in the current request without a new owner worker.
 
 - Verify already-absent cleanup for exact idle failed or interrupted historical owners, and reconcile retained completion from original and later completed results without changing acceptance.
