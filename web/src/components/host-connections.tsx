@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { getJson, post } from "@/lib/api";
 import { MachineControls } from "@/components/machines";
+import { useClientVersion } from "@/hooks/use-client-version";
+import { useStoreSelector } from "@/state/selectors";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -8,7 +10,13 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 
 type Host = {
   instanceId: string;
-  host: { name: string; platform: string; endpoint: string; canManageDevices: boolean };
+  host: {
+    name: string;
+    platform: string;
+    endpoint: string;
+    canManageDevices: boolean;
+    version?: string;
+  };
   devices: {
     deviceId: string;
     label: string;
@@ -20,6 +28,8 @@ type Host = {
 };
 
 export function HostConnections({ onError }: { onError: (message: string) => void }) {
+  const clientVersion = useClientVersion();
+  const hostVersion = useStoreSelector((state) => state.meta?.service?.version);
   const [data, setData] = useState<Host | null>(null);
   const [targetOrigin, setTargetOrigin] = useState(location.origin);
   const [label, setLabel] = useState("My computer");
@@ -82,6 +92,12 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
           <p className="text-sm font-medium">
             {data.host.name} · {data.host.platform}
           </p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt className="text-muted-foreground">{clientVersion.label} version</dt>
+            <dd className="font-mono">{clientVersion.version ?? "Unavailable"}</dd>
+            <dt className="text-muted-foreground">Connected host version</dt>
+            <dd className="font-mono">{hostVersion ?? data.host.version ?? "Unavailable"}</dd>
+          </dl>
           <Field>
             <FieldLabel>Remote address</FieldLabel>
             <Input readOnly value={data.host.endpoint} onFocus={(event) => event.target.select()} />

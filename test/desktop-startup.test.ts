@@ -99,6 +99,23 @@ test("concurrent cold opens start only the existing managed unit and wait for re
   assert.equal(commands.length, 1);
 });
 
+test("an existing-host client waits through an outage without starting the host", async (t) => {
+  const managed = await managedFixture(t);
+  let starts = 0;
+  const service = connection(t, {
+    origin: managed.origin,
+    manageLocal: false,
+    run: async () => {
+      starts++;
+    },
+  });
+  await assert.rejects(service.connect(), /did not become ready/);
+  assert.equal(starts, 0);
+  await managed.start();
+  await service.connect();
+  assert.equal(await service.probe(), "ready");
+});
+
 test("a service lost after first connection can recover through the same managed unit", async (t) => {
   let starts = 0;
   const managed = await managedFixture(t);

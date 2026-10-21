@@ -131,7 +131,12 @@ function companionAssets(): Plugin {
 }
 
 export default defineConfig({
-  define: { __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === "1" },
+  define: {
+    __TOT_HOSTED__: process.env.VITE_TOT_HOSTED === "1",
+    __TOT_CLIENT_VERSION__: JSON.stringify(
+      JSON.parse(readFileSync(`${root}package.json`, "utf8")).version,
+    ),
+  },
   root: "web",
   publicDir: false,
   plugins: [react(), tailwindcss(), companionAssets()],
