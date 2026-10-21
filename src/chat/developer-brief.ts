@@ -49,29 +49,54 @@ export function prepareDeveloperBrief(
   )
     throw new Error("Brief feedback must belong to this exact accepted Tot turn.");
   const peerHandoff = input.peerHandoff;
-  if (
-    peerHandoff &&
-    (![
-      peerHandoff.workId,
-      peerHandoff.threadId,
-      peerHandoff.anchorRunId,
-      peerHandoff.latestRunId,
-      peerHandoff.originalTerminalItemId,
-      peerHandoff.scopeEvidence,
-    ].every((value) => bounded(value, 2400)) ||
-      !source.request.includes(peerHandoff.scopeEvidence) ||
-      !peerHandoff.scopeEvidence.includes(peerHandoff.threadId) ||
+  if (peerHandoff) {
+    const original = store.all("work", "id=?", peerHandoff.workId)[0];
+    const acceptedOriginal = store.get(`workers:${peerHandoff.workId}`, []).some((worker) => {
+      if (
+        worker.threadId !== peerHandoff.threadId ||
+        worker.runId !== peerHandoff.anchorRunId ||
+        worker.environmentId !== store.get("connection")?.environmentId
+      )
+        return false;
+      const receipt = worker.routingReceipt?.startsWith("native-mcp:")
+        ? store.get(worker.routingReceipt as `native-mcp:${string}`)
+        : worker.routingReceipt?.startsWith("project-route:")
+          ? store.get(worker.routingReceipt as `project-route:${string}`)
+          : null;
+      return (
+        receipt?.phase === "accepted" &&
+        receipt.assignmentWorkId === peerHandoff.workId &&
+        receipt.environmentId === worker.environmentId &&
+        receipt.accepted?.threadId === peerHandoff.threadId &&
+        receipt.accepted.runId === peerHandoff.anchorRunId
+      );
+    });
+    const scopeRequests = feedback
+      .filter((work) => ids.includes(work.id))
+      .map((work) => work.request);
+    if (acceptedOriginal && original) scopeRequests.push(original.request);
+    if (
+      ![
+        peerHandoff.workId,
+        peerHandoff.threadId,
+        peerHandoff.anchorRunId,
+        peerHandoff.latestRunId,
+        peerHandoff.originalTerminalItemId,
+        peerHandoff.scopeEvidence,
+      ].every((value) => bounded(value, 2400)) ||
+      !scopeRequests.some((request) => request.includes(peerHandoff.scopeEvidence)) ||
       !Array.isArray(peerHandoff.links) ||
       !peerHandoff.links.length ||
       peerHandoff.links.length > 16 ||
       peerHandoff.links.some(
         (link) =>
           ![link.runId, link.itemId, link.senderThreadId].every((value) => bounded(value, 400)),
-      ))
-  )
-    throw new Error(
-      "Peer handoff inspection needs exact run/message/sender identities and current user scope naming this thread.",
-    );
+      )
+    )
+      throw new Error(
+        "Peer handoff inspection needs exact run/message/sender identities and scope from selected accepted feedback or the verified original task.",
+      );
+  }
   const selectedIds = new Set(ids);
   const assignmentWorkId = ids[0];
   const projectId =

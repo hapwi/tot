@@ -146,7 +146,7 @@ async function fixture(t: test.TestContext) {
   });
   const originalWorker = store.get("workers:original", [])[0]!;
   const originalReceipt = store.get(originalWorker.routingReceipt! as `native-mcp:${string}`);
-  const scope = "Finish remaining UI acceptance in thread owner after inspected peer handoffs.";
+  const scope = "Finish the remaining UI acceptance after inspected peer handoffs.";
   input("current", scope);
   const selection: PeerHandoffSelection = {
     workId: "original",
@@ -279,3 +279,25 @@ for (const invalid of [
     );
   });
 }
+
+test("original accepted task scope authorizes peer recovery without new user IDs or scope", async (t) => {
+  const f = await fixture(t);
+  f.selection.scopeEvidence = "Finish UI acceptance, then await integration.";
+  await f.dispatch();
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.store.get("workers:original", [])[0]?.runId, "r4");
+  assert.deepEqual(
+    f.store.get(f.originalWorker.routingReceipt! as `native-mcp:${string}`),
+    f.originalReceipt,
+  );
+});
+
+test("an unverified original task cannot supply scope evidence", async (t) => {
+  const f = await fixture(t);
+  f.selection.scopeEvidence = "Finish UI acceptance, then await integration.";
+  // Isolated fixture: a foreign receipt is not proof of this task's acceptance.
+  const key = f.originalWorker.routingReceipt! as `native-mcp:${string}`;
+  f.store.set(key, { ...f.originalReceipt!, assignmentWorkId: "another-task" });
+  await assert.rejects(async () => f.dispatch(), /verified original task/);
+  assert.equal(f.sends.length, 0);
+});

@@ -5,6 +5,7 @@
 - Copy displayed images through their existing cached asset URL when access is confirmed, with an authorized fresh-link fallback; retain the original PNG bytes and original-download behavior.
 - Keep queued project-icon requests with their original machine when switching paired machines, so another machine's icon cannot enter the original cache.
 - Close the Agents popover with Escape while focus is inside the conversation iframe, respecting keys already handled by the conversation.
+- Reuse verified original task scope for peer-handoff recovery without asking the user to restate authorization or type internal thread IDs.
 - Allow an unfinished worker to continue after explicitly inspected peer handoffs, retaining the original accepted run and verifying every peer message, scope, stop, pending-decision and permission gate before a new native send.
 - Keep a prepared worker brief bound to its accepted request and focused track when unrelated inputs arrive before dispatch or acceptance; reject stale or ambiguous prepared sources instead of assigning their work to the newest message.
 - Initialize Hapstack at the worker boundary once per accepted configuration, keeping follow-up briefs free of the full workflow block and carrying a pinned recovery reference for fresh provider contexts.
