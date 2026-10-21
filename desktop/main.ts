@@ -25,6 +25,7 @@ import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
 import { setupLocalHost } from "./local-host.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
+import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
@@ -568,6 +569,7 @@ async function start() {
     autoHideMenuBar: true,
     backgroundColor: "#141517",
     icon: join(directory, "icon.png"),
+    ...windowChrome(process.platform),
     webPreferences: {
       preload: join(directory, "preload.cjs"),
       contextIsolation: true,
@@ -577,6 +579,10 @@ async function start() {
     },
   });
   lifecycle.mainWindowOpened();
+  if (process.platform === "darwin")
+    window.webContents.on("dom-ready", () => {
+      void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
+    });
   window.webContents.setWindowOpenHandler(({ url }) => {
     try {
       void shell.openExternal(browserUrl(url));
