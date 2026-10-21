@@ -1,7 +1,7 @@
 import type { T3 } from "./t3.ts";
 import { verifyFocusedReadiness } from "./autonomous-coordination.ts";
 import { workerEnvironment } from "./connections.ts";
-import { createHash } from "node:crypto";
+import { shipmentId, closeoutAttempt } from "./shipment-closeout.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { localWorkerConnection } from "./provider/host-source.ts";
@@ -14,7 +14,7 @@ const execute = promisify(execFile);
 const shortText = (value: string, limit: number) =>
   typeof value === "string" && value.trim() && value.length <= limit;
 
-export async function recordRelease(
+async function verifyRelease(
   store: Store,
   t3: T3,
   input: TotToolArguments["tot_record_shipment"],
@@ -50,7 +50,6 @@ export async function recordRelease(
     store.get(`stop:${work.id}`)
   )
     throw new Error("The release assignment is unavailable or belongs to another environment.");
-  const readiness = await verifyFocusedReadiness(store, t3, work.id);
   const worker = store
     .get(`workers:${work.id}`, [])
     .find(
@@ -81,6 +80,39 @@ export async function recordRelease(
     )
   )
     throw new Error("Provide concise release changes and actual check summaries.");
+  const id = shipmentId(environmentId, project.id, input.repository, input.commit, input.version);
+  if (!closeoutAttempt(store, id))
+    store.transaction(() => {
+      store.set("shipment-closeouts", [
+        ...store.get("shipment-closeouts", []),
+        {
+          delivery: {
+            id,
+            workId: work.id,
+            projectId: project.id,
+            projectTitle: project.title,
+            status: "unverified",
+            version: input.version,
+            commit: input.commit,
+            summary: input.summary.trim(),
+            changes: input.changes,
+            checks: input.checks,
+            shippedAt: "",
+            repositoryUrl: `https://github.com/${input.repository}`,
+            commitUrl: `https://github.com/${input.repository}/commit/${input.commit}`,
+          },
+          source: {
+            environmentId,
+            threadId: worker.threadId,
+            runId: input.runId,
+            itemId: input.itemId,
+          },
+          registeredAt: new Date().toISOString(),
+        },
+      ]);
+      store.set(`shipment-cleanup:${id}`, cleanupReceipt(store, { id }));
+    });
+  const readiness = await verifyFocusedReadiness(store, t3, work.id);
   const data = await t3.call("t3_thread_read", {
     threadId: worker.threadId,
     itemId: input.itemId,
@@ -145,10 +177,6 @@ export async function recordRelease(
   } catch {}
   if (version !== input.version)
     throw new Error("The shipped package version does not match the receipt.");
-  const id = `release:${createHash("sha256")
-    .update(JSON.stringify([environmentId, project.id, repository, input.commit, input.version]))
-    .digest("hex")
-    .slice(0, 32)}`;
   const [repositoryOwner, repositoryName] = repo.full_name.split("/");
   const repositoryUrl = new URL(
     `${encodeURIComponent(repositoryOwner)}/${encodeURIComponent(repositoryName)}`,
@@ -196,6 +224,35 @@ export async function recordRelease(
   const recorded = store.get("release-events", []).find((event) => event.id === id);
   if (!recorded) throw new Error("The verified release receipt could not be read back.");
   return recorded;
+}
+
+export async function recordRelease(...args: Parameters<typeof verifyRelease>) {
+  try {
+    return await verifyRelease(...args);
+  } catch (error) {
+    const [store, t3, input] = args;
+    const environmentId = t3.connection()?.environmentId;
+    const id = environmentId
+      ? shipmentId(environmentId, input.projectId, input.repository, input.commit, input.version)
+      : undefined;
+    if (id && closeoutAttempt(store, id))
+      store.set(
+        "shipment-closeouts",
+        store
+          .get("shipment-closeouts", [])
+          .map((entry) =>
+            entry.delivery.id === id
+              ? { ...entry, error: error instanceof Error ? error.message : String(error) }
+              : entry,
+          ),
+      );
+    if (id && closeoutAttempt(store, id))
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)} Closeout remains required: ${id}. Inspect tot_cleanup and finish independent checks.`,
+        { cause: error },
+      );
+    throw error;
+  }
 }
 
 export function releaseEvents(store: Pick<Store, "get">, environmentId: string | undefined) {

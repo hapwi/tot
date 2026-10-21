@@ -1,3 +1,9 @@
+import {
+  closeoutSubjects,
+  closeoutAttempt,
+  shipmentId,
+  verifiedCloseoutDelivery,
+} from "../shipment-closeout.ts";
 import { updateTaskActivity } from "../task-activity.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { PendingInput } from "../../web/src/lib/api.ts";
@@ -348,19 +354,29 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     if (name === "tot_record_shipment") {
       if (args.workId !== binding.workId)
         throw new Error("Record shipment only for this exact accepted assignment.");
-      const release = await recordRelease(this.store, this.worker, args);
-      if (!release) throw new Error("The verified release receipt is unavailable.");
       this.source(binding).assertCurrent();
-      const settlement = this.shipmentSettlement
-        ? await this.shipmentSettlement.reconcile(release.id)
-        : [];
-      const cleanup = this.shipmentCleanup ? await this.shipmentCleanup.reconcile(release.id) : [];
-      return { ...release, settlement, cleanup };
+      const environmentId = this.worker.connection()?.environmentId;
+      const id = environmentId
+        ? shipmentId(environmentId, args.projectId, args.repository, args.commit, args.version)
+        : undefined;
+      let release;
+      let checks: PromiseSettledResult<unknown>[] = [];
+      try {
+        release = await recordRelease(this.store, this.worker, args);
+        this.source(binding).assertCurrent();
+      } finally {
+        // Recording failure must not prevent independent cleanup/settlement progress.
+        if (id && closeoutAttempt(this.store, id))
+          checks = await Promise.allSettled([
+            this.shipmentSettlement?.reconcile(id),
+            this.shipmentCleanup?.reconcile(id),
+          ]);
+      }
+      return { ...release, closeoutId: release.id, settlement: checks[0], cleanup: checks[1] };
     }
+
     if (name === "tot_cleanup") {
-      const release = this.store
-        .get("release-events", [])
-        .find((release) => release.id === args.releaseId);
+      const release = closeoutSubjects(this.store).find((release) => release.id === args.releaseId);
       if (!release || !this.shipmentCleanup)
         throw new Error(
           "Select an exact verified release belonging to the current accepted assignment.",
@@ -389,7 +405,17 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           throw new Error("Register only exact accepted owners of the release's own task.");
       }
       if (args.workers) this.shipmentCleanup.register(release.id, args.workers);
-      return this.shipmentCleanup.reconcile(release.id);
+      const [cleanup, settlement] = await Promise.all([
+        this.shipmentCleanup.reconcile(release.id),
+        this.shipmentSettlement?.reconcile(release.id),
+      ]);
+      return {
+        closeoutId: release.id,
+        delivery: verifiedCloseoutDelivery(this.store, release.id) ? "verified" : "unverified",
+        recordingError: closeoutAttempt(this.store, release.id)?.error,
+        cleanup,
+        settlement,
+      };
     }
     if (name === "tot_route") {
       assertOrderedContinuation(this.store, binding.sourceWorkId ?? binding.workId);

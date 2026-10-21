@@ -390,3 +390,26 @@ for (const status of ["failed", "interrupted"]) {
     });
   }
 }
+
+test("failed recording still audits exact owned cleanup and can verify removal independently", async (t) => {
+  const f = fixture(t);
+  f.store.set("shipment-closeouts", [
+    {
+      delivery: { ...f.release, status: "unverified" },
+      source: { environmentId: "environment", threadId: "worker", runId: "run", itemId: "result" },
+      registeredAt: new Date().toISOString(),
+      error: "Tracking rejected",
+    },
+  ]);
+  f.store.set("release-events", []);
+  f.store.set("release-source:release", null);
+  const service = new ShipmentCleanup(f.store, f.t3, () => {}, {
+    inspect: async () => ({ status: "absent" }),
+    inspectRemoved: async () => true,
+  });
+  const [receipt] = await service.reconcile("release");
+  assert.equal(receipt.status, "completed");
+  assert.equal(receipt.inventoryComplete, true);
+  assert.equal(releaseEvents(f.store, "environment").length, 0);
+  assert.ok(f.calls.some((call) => call.name === "t3_thread_read"));
+});

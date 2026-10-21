@@ -459,3 +459,62 @@ test("a release-stage assessment cannot complete before its verified durable rec
   finishQueuedWork(f.store, "ship-request", "completed", outcome);
   assert.equal(f.store.get("queue", [])[0].status, "completed");
 });
+
+test("rejected shipment recording durably retains closeout without inventing a verified release", async (t) => {
+  const f = fixture(t);
+  await registerWorkerReference(f.store, f.t3, reference);
+  f.done();
+  await assert.rejects(
+    recordRelease(f.store, f.t3, receipt, {
+      readRepository: async () => "https://github.com/hapwi/tot.git",
+      readGithub: async () => {
+        throw new Error("Tracking unavailable");
+      },
+    }),
+    /Tracking unavailable.*Closeout remains required/,
+  );
+  f.reopen();
+  assert.equal(releaseEvents(f.store, "env").length, 0);
+  const [closeout] = f.store.get("shipment-closeouts", []);
+  assert.ok(closeout);
+  assert.equal(closeout.delivery.status, "unverified");
+  assert.equal(closeout.source.threadId, reference.threadId);
+  assert.match(closeout.error!, /Tracking unavailable/);
+  assert.equal(f.store.get(`shipment-cleanup:${closeout.delivery.id}`)?.required, true);
+  await recordRelease(f.store, f.t3, receipt, {
+    readRepository: async () => "https://github.com/hapwi/tot.git",
+    readGithub: github,
+  });
+  assert.equal(f.store.get("shipment-closeouts", []).length, 1);
+  assert.equal(releaseEvents(f.store, "env").length, 1);
+});
+
+test("a corrected verified receipt repairs tracking for the exact same accepted run", async (t) => {
+  const { closeoutSubjects, verifiedCloseoutDelivery } =
+    await import("../src/shipment-closeout.ts");
+  const f = fixture(t);
+  await registerWorkerReference(f.store, f.t3, reference);
+  f.done();
+  await assert.rejects(
+    recordRelease(
+      f.store,
+      f.t3,
+      { ...receipt, version: "incorrect" },
+      { readRepository: async () => "https://github.com/hapwi/tot.git", readGithub: github },
+    ),
+    /version/,
+  );
+  const [failed] = f.store.get("shipment-closeouts", []);
+  assert.equal(verifiedCloseoutDelivery(f.store, failed.delivery.id), false);
+  await recordRelease(f.store, f.t3, receipt, {
+    readRepository: async () => "https://github.com/hapwi/tot.git",
+    readGithub: github,
+  });
+  assert.equal(verifiedCloseoutDelivery(f.store, failed.delivery.id), true);
+  assert.equal(
+    closeoutSubjects(f.store).find((item) => item.id === failed.delivery.id)?.version,
+    receipt.version,
+  );
+  assert.ok(f.store.get(`shipment-cleanup:${failed.delivery.id}`)?.required);
+  assert.equal(f.store.get("release-events", []).length, 1);
+});
