@@ -125,6 +125,15 @@ const tools = [
     ),
   },
   {
+    name: "tot_attach_image",
+    description:
+      "Show images you made yourself, such as a generated teaser or mockup, in this chat as normal native assistant attachments. paths are 1 to 4 absolute PNG, JPEG, WebP or GIF files inside your own neutral Tot workspace, up to 10 MiB each. This belongs to no task, worker or pull request and is never worker proof; use tot_attach_proof for an accepted worker's result. Never wrap an image in HTML or a custom card, and never upload it as a user message. Posting the same bytes and caption again is recorded once.",
+    inputSchema: schema(
+      { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
+      ["paths"],
+    ),
+  },
+  {
     name: "tot_task_pr",
     description:
       "Associate a pull request with exactly one canonical task so that task, and only that task, wakes when its checks or review change. Tot Chat's thread is shared by every task, so a link on it never says whose pull request it is. link also records the pull request on Tot Chat's own thread through T3. A pull request shared by several tasks needs one link per task. unlink removes only that task's link. read lists the links and the pull requests still unassigned. Observation only: never authority to merge, ship or take an external action.",

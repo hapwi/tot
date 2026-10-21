@@ -14,6 +14,7 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -357,6 +358,185 @@ it.layer(layerTest)("Tot facts", (it) => {
       );
       assert.strictEqual(projection.messages.length, 1);
       assert.strictEqual(projection.visibleTurnItems.length, 1);
+    }),
+  );
+
+  it.effect("a fact with an image sorts after sparse provider items and stays in the window", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("tot-fact-sparse");
+      const runId = RunId.make("tot-fact-sparse-run");
+      const rootNodeId = NodeId.make("tot-fact-sparse-root");
+      const providerThreadId = ProviderThreadId.make("provider-thread:tot-fact-sparse");
+      yield* seedThread(threadId, ProjectId.make("tot-fact-sparse-project"));
+      yield* sink.write({
+        commandId: CommandId.make("command:seed-sparse"),
+        events: [
+          {
+            id: EventId.make("event:sparse-provider-thread"),
+            type: "provider-thread.updated",
+            threadId,
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              id: providerThreadId,
+              driver,
+              providerInstanceId: modelSelection.instanceId,
+              providerSessionId: null,
+              appThreadId: threadId,
+              ownerNodeId: rootNodeId,
+              nativeThreadRef: { driver, nativeId: "native:tot-fact-sparse", strength: "strong" },
+              nativeConversationHeadRef: null,
+              status: "active",
+              firstRunOrdinal: 584,
+              lastRunOrdinal: 584,
+              handoffIds: [],
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("event:sparse-run"),
+            type: "run.updated",
+            threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              id: runId,
+              threadId,
+              ordinal: 584,
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              providerThreadId,
+              userMessageId: MessageId.make("message:sparse-user"),
+              rootNodeId,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+          {
+            id: EventId.make("event:sparse-provider-message"),
+            type: "message.updated",
+            threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              createdBy: "agent",
+              creationSource: "server",
+              id: MessageId.make("message:sparse-provider"),
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              role: "assistant",
+              text: "Provider answer.",
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            id: EventId.make("event:sparse-provider-item"),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            nodeId: rootNodeId,
+            providerInstanceId: modelSelection.instanceId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:sparse-provider"),
+              threadId,
+              runId,
+              nodeId: rootNodeId,
+              providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 584_000_001,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "assistant_message",
+              messageId: MessageId.make("message:sparse-provider"),
+              text: "Provider answer.",
+              streaming: false,
+            },
+          },
+        ],
+      });
+      const attachments = [
+        {
+          type: "image" as const,
+          id: "tot-fact-sparse-0123456789abcdef0123456789abcdef",
+          name: "teaser.png",
+          mimeType: "image/png",
+          sizeBytes: 1767178,
+        },
+      ];
+      const image = {
+        type: "tot.fact.record" as const,
+        commandId: CommandId.make("command:fact:sparse-image"),
+        threadId,
+        messageId: MessageId.make("message:fact:sparse-image"),
+        text: "The teaser image.",
+        attachments,
+        proof: totFactProof(
+          {
+            threadId,
+            messageId: "message:fact:sparse-image",
+            text: "The teaser image.",
+            attachments,
+          },
+          secret,
+        ),
+      };
+      yield* orchestrator.dispatch(image);
+      yield* orchestrator.dispatch({
+        ...image,
+        commandId: CommandId.make("command:fact:sparse-image:replay"),
+      });
+      const snapshot = yield* orchestrator.getThreadSnapshotWindow(threadId, {
+        rowLimit: 77,
+        userTurnLimit: 10,
+      });
+      const factItems = snapshot.projection.visibleTurnItems.filter(
+        (row) => row.item.type === "assistant_message" && row.item.runId === null,
+      );
+      assert.strictEqual(factItems.length, 1);
+      assert.ok(factItems[0]!.item.ordinal > 584_000_000);
+      assert.deepStrictEqual(
+        snapshot.projection.visibleTurnItems.map((row) => row.item.id),
+        [TurnItemId.make("item:sparse-provider"), factItems[0]!.item.id],
+      );
+      const stored = snapshot.projection.messages.find((m) => m.id === image.messageId);
+      assert.deepStrictEqual(
+        stored?.attachments.map((a) => a.id),
+        [attachments[0]!.id],
+      );
+      const full = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepStrictEqual(
+        full.runs.map((run) => run.id),
+        [runId],
+      );
+      assert.strictEqual(
+        full.turnItems.filter((item) => item.type === "user_message").length,
+        0,
+      );
     }),
   );
 });

@@ -20,6 +20,7 @@ import { taskRows } from "../task-lifecycle.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { taskPullRequest, type OwnPullRequests } from "../task-pull-requests.ts";
 import { syncPullRequests } from "../pull-requests.ts";
+import { attachGeneratedImages } from "../generated-images.ts";
 import { attachProof, type ProofPost } from "../proof-attachments.ts";
 
 import { prepareDeveloperBrief } from "../chat/developer-brief.ts";
@@ -263,6 +264,19 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       )
         throw new Error("A worker notification can attach proof only for its own assignment.");
       return attachProof(this.store, this.worker, args, post, join(this.workspace, "proof"));
+    }
+    if (name === "tot_attach_image") {
+      const post = this.proofPost?.();
+      if (!post) throw new Error("Native image attachments are unavailable here.");
+      // A worker notification is not Tot's own turn, so it cannot publish Tot's images.
+      if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+        throw new Error("Only Tot's own turn can attach its images.");
+      return attachGeneratedImages(
+        args,
+        post,
+        join(this.dataDir, "chat", "workspace"),
+        join(this.workspace, "images"),
+      );
     }
     if (name === "tot_task_pr") {
       const own = this.ownPullRequests?.();
