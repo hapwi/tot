@@ -2432,3 +2432,27 @@ test("a no-change assessment acknowledges an exact visible result silently and d
   assert.equal(reopened.get(key)!.phase, "dismissed");
   assert.equal(f.deliveries.length, 1);
 });
+
+test("idle worker targets are cached and accepted-run and environment changes invalidate them", (t) => {
+  const { store, stream } = fixture(t);
+  const reads = t.mock.method(store, "all");
+  const initial = stream.targets();
+  assert.equal(initial.size, 1);
+  const count = reads.mock.callCount();
+  assert.equal(stream.targets(), initial);
+  assert.equal(reads.mock.callCount(), count);
+  store.set("workers:owner", [
+    {
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "run2",
+      projectId: "project",
+      status: "running",
+    },
+  ]);
+  const next = stream.targets();
+  assert.notEqual(next, initial);
+  assert.ok([...next.values()].some((target) => target.runs.some((run) => run.runId === "run2")));
+  store.set("connection", { environmentId: "other", endpoint: "http://127.0.0.1:3773" });
+  assert.equal(stream.targets().size, 0);
+});

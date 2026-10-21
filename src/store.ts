@@ -15,6 +15,7 @@ type WritableRows = {
 };
 export type ReadStore = Pick<Store, "db" | "get" | "all">;
 export class Store {
+  readRevision = 0;
   readonly db: DatabaseSync;
   private statements: Map<string, StatementSync>;
   private listeners: Set<ChangeListener>;
@@ -65,6 +66,9 @@ export class Store {
     return () => this.listeners.delete(listener);
   }
   changed(table: string, key?: string) {
+    // Advance before deferred transaction notifications so reads within a transaction
+    // cannot reuse state from before its writes. Rollbacks safely invalidate it too.
+    this.readRevision++;
     if (this.pendingChanges) {
       this.pendingChanges.push([table, key]);
       return;
@@ -130,6 +134,7 @@ export class Store {
     } catch (error) {
       this.pendingChanges = null;
       this.db.exec("ROLLBACK");
+      this.readRevision++;
       throw error;
     }
   }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse unchanged task and worker observation views, invalidate them on writes and rollback, and limit idle recovery reads to unfinished work, missing results, pending stops and unsent guidance.
+
 - Share one task-lifecycle read across each PR and timer recovery pass instead of reloading task history for every saved item.
 
 - Bound queued browser events to 8 MiB per connection, close stalled streams for snapshot recovery, and release client references on response closure.

@@ -1994,7 +1994,10 @@ ${request}`;
     this.provider?.recover();
     // The provider recovered all of its own work just above; watching each of those rows would rerun
     // that full recovery once per row and stall the service for seconds on every tick.
-    for (const w of this.store.all("work", "1 ORDER BY created_at,rowid"))
+    for (const w of this.store.all(
+      "work",
+      "status IN ('saved','sending','preparing','queued','starting','running','waiting','waiting_for_workers','recovering') OR (status IN ('completed','failed','interrupted','cancelled','rolled_back','blocked') AND (result IS NULL OR result='')) ORDER BY created_at,rowid",
+    ))
       if (
         (active.has(w.status) || (terminal.has(w.status) && !w.result)) &&
         !this.provider?.owns(w)
@@ -2002,7 +2005,7 @@ ${request}`;
         this.watch(w.id);
     for (const message of this.store.all(
       "messages",
-      "role='user' AND work_id IS NOT NULL AND id != work_id ORDER BY created_at,rowid",
+      "role='user' AND work_id IS NOT NULL AND id != work_id AND EXISTS (SELECT 1 FROM settings guidance WHERE guidance.key='guidance:' || messages.id AND COALESCE(json_extract(guidance.value,'$.sent'),0)=0) ORDER BY created_at,rowid",
     )) {
       const guidance = this.store.get(`guidance:${message.id}`);
       if (

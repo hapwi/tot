@@ -100,6 +100,12 @@ export class PendingInputs {
   >();
   verified: boolean;
   checked = new Map<string, number>();
+  private targetCache?: {
+    revision: number;
+    environmentId: string;
+    credentialId: string | undefined;
+    values: QuestionTarget[];
+  };
 
   constructor(store: Store, t3: T3, notify = () => {}) {
     this.store = store;
@@ -116,6 +122,14 @@ export class PendingInputs {
   targets() {
     const connection = this.t3.connection();
     if (!connection) return [];
+    const revision = this.store.readRevision;
+    if (
+      revision !== undefined &&
+      this.targetCache?.revision === revision &&
+      this.targetCache.environmentId === connection.environmentId &&
+      this.targetCache.credentialId === connection.credentialId
+    )
+      return this.targetCache.values;
     const messages = this.store.all("messages");
     const coordinators = new Map<string, CoordinatorRow>();
     for (const coordinator of this.store.all("coordinators"))
@@ -152,7 +166,15 @@ export class PendingInputs {
             workId: work.id,
           });
     }
-    return [...targets.values()];
+    const values = [...targets.values()];
+    if (revision !== undefined)
+      this.targetCache = {
+        revision,
+        environmentId: connection.environmentId,
+        credentialId: connection.credentialId,
+        values,
+      };
+    return values;
   }
   records() {
     return this.store.get("pending-input-records", []);

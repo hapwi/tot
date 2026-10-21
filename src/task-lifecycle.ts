@@ -89,8 +89,14 @@ const reportsOf = (store: LifecycleRead, rows: WorkRow[]) =>
       ),
     );
 
-// One immutable read pass avoids repeatedly decoding the same large execution history.
+const snapshots = new WeakMap<ReadStore, { revision: number; value: LifecycleRead }>();
+
+// Keep one read generation per live store. A write, including one inside an uncommitted
+// transaction, invalidates it; plain ReadStore adapters without a revision stay uncached.
 export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
+  const revision = (store as ReadStore & { readRevision?: number }).readRevision;
+  const previous = snapshots.get(store);
+  if (revision !== undefined && previous?.revision === revision) return previous.value;
   const values = new Map<string, unknown>(),
     rows = store.all("work", "1 ORDER BY created_at ASC");
   const get = ((key: string, fallback: unknown = null) => {
@@ -106,7 +112,7 @@ export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
     group.push(row);
     lifecycleRows.set(taskId, group);
   }
-  return {
+  const snapshot: LifecycleRead = {
     db: store.db,
     lifecycleReports: readReports(store),
     lifecycleRows,
@@ -132,6 +138,8 @@ export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
         : store.all(table, where, ...args);
     },
   };
+  if (revision !== undefined) snapshots.set(store, { revision, value: snapshot });
+  return snapshot;
 }
 
 // Receipts supplement execution history. A new run, assessment, part or gate reopens its scope.

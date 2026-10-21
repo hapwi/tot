@@ -37,6 +37,29 @@ test("task snapshots share one history read and refresh task membership on the n
   assert.equal(taskRows(lifecycleSnapshot(store), "first").length, 1);
 });
 
+test("idle lifecycle reads are reused and transaction writes and rollback invalidate them", (t) => {
+  const { store } = coordinatorFixture(t, T3ChatCoordinator);
+  store.set("ordered-work", { version: 1, items: [] });
+  const initial = lifecycleSnapshot(store);
+  assert.equal(initial.get("ordered-work")?.version, 1);
+  assert.equal(lifecycleSnapshot(store), initial);
+  let during: ReturnType<typeof lifecycleSnapshot> | undefined;
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.set("ordered-work", { version: 2, items: [] });
+        during = lifecycleSnapshot(store);
+        assert.notEqual(during, initial);
+        assert.equal(during.get("ordered-work")?.version, 2);
+        throw new Error("rollback fixture");
+      }),
+    /rollback fixture/,
+  );
+  const after = lifecycleSnapshot(store);
+  assert.notEqual(after, during);
+  assert.equal(after.get("ordered-work")?.version, 1);
+});
+
 test("instruction summaries stop after the first two unfinished scopes", (t) => {
   const { store } = coordinatorFixture(t, T3ChatCoordinator);
   store.set("ordered-work", {
