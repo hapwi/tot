@@ -1194,7 +1194,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,127 @@
+@@ -2367,3 +2367,123 @@
      }
    }
  }
@@ -1256,10 +1256,6 @@
 +    content: ""; position: absolute; min-width: 44px; min-height: 44px;
 +    left: 50%; top: 50%; transform: translate(-50%, -50%);
 +  }
-+}
-+/* Leave the bottom-left settings control beside the composer on smaller windows. */
-+@media (max-width: 899px) {
-+  [data-tot-composer-stack="true"] { margin-left: 2.75rem; width: calc(100% - 2.75rem); }
 +}
 +[data-tot-main-composer] [data-chat-composer-body] > div:has(> [data-chat-composer-expanded-image]) {
 +  max-height: min(9.5rem, 25dvh);
