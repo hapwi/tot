@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep T3 workers focused on implementation and checks, with exact source handoffs. Tot owns task tracking, commits, PRs, merges, app updates/releases and guarded local/remote cleanup under user authority.
+
+- Reconcile retained task completion from exact native results without transferring execution ownership, release finished checkout writers independently of task assessment, and verify coordinator-performed cleanup without deleting paths or refs.
+
 - Track direct Tot work on its exact task independently of Agents, retain canonical task titles, and preserve held-task history when an explicitly resumed task receives a fresh worker.
 - Keep verified implementation delivery separate from canonical shipment cleanup, with exact terminal evidence for reconciled owners that completed later turns.
 

@@ -2,6 +2,7 @@ import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import { taskLifecycle } from "./task-lifecycle.ts";
+import type { T3 } from "./t3.ts";
 
 const lifecycleStatus = (store: Store, id: string): string | null => {
   const receipt = taskLifecycle(store, id);
@@ -78,7 +79,7 @@ interface Reservation {
 }
 interface Receipt {
   phase?: string;
-  accepted?: { threadId: string };
+  accepted?: { threadId: string; runId?: string | null };
   assignmentWorkId?: string;
 }
 export function focusedScope(value: FocusedScope, workId: string): FocusedScope {
@@ -114,7 +115,11 @@ const sameCheckout = (a: WorkspaceBinding, b: WorkspaceBinding) =>
         (a.type === "existing_worktree" &&
           b.type === "existing_worktree" &&
           a.worktreePath === b.worktreePath));
-export function reserveFocusedScope(store: Store, input: Omit<Reservation, "recordedAt">): void {
+export function reserveFocusedScope(
+  store: Store,
+  input: Omit<Reservation, "recordedAt">,
+  idleReceipts: Set<string> = new Set(),
+): void {
   const scope = focusedScope(input.scope, input.workId),
     id = canonicalTaskId(store, input.workId);
   const gate = continuationGate(store, input.workId);
@@ -200,8 +205,12 @@ export function reserveFocusedScope(store: Store, input: Omit<Reservation, "reco
       continue;
     const receipt = store.get<Receipt>(previous.receiptKey);
     if (receipt?.phase === "rejected") continue;
-    const finished = lifecycleStatus(store, previous.workId);
-    if (["done", "shipped", "superseded"].includes(finished ?? "")) continue;
+    const idle = idleReceipts.has(previous.receiptKey);
+    if (
+      idle &&
+      ["done", "shipped", "superseded"].includes(lifecycleStatus(store, previous.workId) ?? "")
+    )
+      continue;
     if (
       canonicalTaskId(store, previous.workId) === id &&
       previous.scope.integrationOwnerWorkId !== scope.integrationOwnerWorkId
@@ -211,7 +220,11 @@ export function reserveFocusedScope(store: Store, input: Omit<Reservation, "reco
       throw new Error(
         "This unfinished focused scope already has an owner. Continue its accepted thread.",
       );
-    if (previous.projectId === input.projectId && sameCheckout(previous.workspace, input.workspace))
+    if (
+      !idle &&
+      previous.projectId === input.projectId &&
+      sameCheckout(previous.workspace, input.workspace)
+    )
       throw new Error(
         "Another unfinished writer owns this checkout. Use authorized native isolation or sequence the work.",
       );
@@ -240,7 +253,119 @@ export function reserveFocusedScope(store: Store, input: Omit<Reservation, "reco
   });
 }
 
-export function assertWriterAvailable(store: Store, workId: string, threadId: string): void {
+// Checkout ownership is an execution fact, separate from outcome assessment or shipment.
+// Recheck it for every dispatch; never turn a saved task status into a permanent lease release.
+async function completedWriter(
+  t3: T3,
+  owner: AcceptedOwner,
+  acceptedRunId = owner.runId,
+): Promise<boolean> {
+  const page = await t3.call("t3_thread_read", {
+    threadId: owner.threadId,
+    limit: 1,
+    runLimit: 50,
+    maxCharsPerItem: 1,
+  });
+  const run = page.recentRuns?.find((candidate) => candidate.runId === owner.runId);
+  const latest = page.recentRuns?.find((candidate) => candidate.runId === page.thread.latestRunId);
+  const accepted = page.recentRuns?.find((candidate) => candidate.runId === acceptedRunId);
+  const ordered = (from: typeof run, to: typeof run) =>
+    from &&
+    to &&
+    (from.runId === to.runId ||
+      (Number.isSafeInteger(from.ordinal) &&
+        Number.isSafeInteger(to.ordinal) &&
+        from.ordinal < to.ordinal));
+  if (
+    page.thread.threadId !== owner.threadId ||
+    page.thread.projectId !== owner.projectId ||
+    page.thread.activeRunId ||
+    page.thread.pendingRequestCount !== 0 ||
+    !accepted ||
+    !["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(accepted.status) ||
+    run?.status !== "completed" ||
+    latest?.status !== "completed" ||
+    !ordered(accepted, run) ||
+    !ordered(run, latest)
+  )
+    return false;
+  const [pending, queue] = await Promise.all([
+    t3.call("t3_pending_request_list", { threadId: owner.threadId }),
+    t3.call("t3_queue_list", { threadId: owner.threadId, limit: 1 }),
+  ]);
+  return (
+    Array.isArray(pending.requestIds) &&
+    !pending.requestIds.length &&
+    Array.isArray(queue.items) &&
+    !queue.items.length &&
+    queue.nextCursor == null
+  );
+}
+
+export async function reserveAvailableScope(
+  store: Store,
+  t3: T3,
+  input: Omit<Reservation, "recordedAt">,
+): Promise<void> {
+  const before = digest(
+    store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key GLOB 'focused-scope:*' OR key GLOB 'workers:*'",
+      )
+      .all(),
+  );
+  const idle = new Set<string>();
+  for (const row of store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+    .all()) {
+    const reservation = objectJson(String(row.value)) as unknown as Reservation;
+    if (
+      reservation.environmentId !== input.environmentId ||
+      reservation.projectId !== input.projectId ||
+      !reservation.workspace ||
+      !sameCheckout(reservation.workspace, input.workspace)
+    )
+      continue;
+    const receipt = store.get<Receipt>(reservation.receiptKey);
+    if (receipt?.phase !== "accepted" || !receipt.accepted?.threadId) continue;
+    const owners = store
+      .all("work")
+      .flatMap((work) => store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? [])
+      .filter(
+        (owner) =>
+          owner.environmentId === input.environmentId &&
+          owner.threadId === receipt.accepted!.threadId,
+      );
+    if (
+      !owners.length ||
+      !owners[0].runId ||
+      owners.some((owner) => owner.projectId !== input.projectId || owner.runId !== owners[0].runId)
+    )
+      continue;
+    if (await completedWriter(t3, owners[0], receipt.accepted.runId ?? owners[0].runId))
+      idle.add(reservation.receiptKey);
+  }
+  if (
+    t3.connection()?.environmentId !== input.environmentId ||
+    before !==
+      digest(
+        store.db
+          .prepare(
+            "SELECT key,value FROM settings WHERE key GLOB 'focused-scope:*' OR key GLOB 'workers:*'",
+          )
+          .all(),
+      )
+  )
+    throw new Error("Checkout ownership changed during native completion verification.");
+  reserveFocusedScope(store, input, idle);
+}
+
+export async function assertWriterAvailable(
+  store: Store,
+  workId: string,
+  threadId: string,
+  t3: T3,
+): Promise<void> {
   const owners = store.get<AcceptedOwner[]>(`workers:${workId}`, []) ?? [];
   const target = owners.find((owner) => owner.threadId === threadId);
   if (!target) throw new Error("No exact accepted writer belongs to this task.");
@@ -258,7 +383,9 @@ export function assertWriterAvailable(store: Store, workId: string, threadId: st
         worker.delegatedFrom ||
         worker.environmentId !== target.environmentId ||
         worker.projectId !== target.projectId ||
-        !["preparing", "queued", "starting", "running", "waiting"].includes(worker.status)
+        !["preparing", "queued", "starting", "running", "waiting", "completed"].includes(
+          worker.status,
+        )
       )
         continue;
       const other = reservations.find(
@@ -267,10 +394,18 @@ export function assertWriterAvailable(store: Store, workId: string, threadId: st
       );
       if (
         sameCheckout(binding?.workspace ?? { type: "root" }, other?.workspace ?? { type: "root" })
-      )
+      ) {
+        const before = digest(store.get(`workers:${work.id}`));
+        if (
+          (await completedWriter(t3, worker)) &&
+          t3.connection()?.environmentId === target.environmentId &&
+          before === digest(store.get(`workers:${work.id}`))
+        )
+          continue;
         throw new Error(
           "Another accepted worker is writing in this checkout. Wait for its result or use authorized native isolation.",
         );
+      }
     }
 }
 

@@ -33,6 +33,7 @@ import type {
   CleanupReceipt,
   WorkerReport,
   ShipmentSettlementRecord,
+  TerminalProof,
 } from "./task-records.ts";
 
 export interface ConnectionRecord {
@@ -686,6 +687,7 @@ export interface Settings {
     review?: { kind: string; needs: string } | null;
     source?: WorkSource | null;
     assessedAt?: string;
+    results?: TerminalProof[];
   };
   [key: `chat-session:${string}`]: ChatProviderSession;
   [key: `provider-session:${string}`]: NativeProviderSession;

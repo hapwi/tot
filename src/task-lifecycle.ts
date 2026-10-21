@@ -224,7 +224,7 @@ function openParts(store: LifecycleRead, id: string) {
     .get(`goal:${root(store, id)}`)
     ?.parts?.some((part: { state: string }) => part.state !== "done");
 }
-function canComplete(store: LifecycleRead, id: string) {
+function canComplete(store: LifecycleRead, id: string, cleanupVerified = false) {
   const rows = taskRows(store, id),
     workers = workersOf(store, rows);
   return (
@@ -237,7 +237,7 @@ function canComplete(store: LifecycleRead, id: string) {
     workers.every((worker) =>
       rows.some(
         (row) =>
-          outcome(store, row)?.status === "completed" &&
+          (cleanupVerified || outcome(store, row)?.status === "completed") &&
           store
             .get(`workers:${row.id}`, [])
             .some(
@@ -370,15 +370,19 @@ export class TaskLifecycle {
     const rows = taskRows(this.store, id),
       workers = workersOf(this.store, rows),
       environmentId = this.t3.connection()?.environmentId;
+    const before = basis(this.store, id);
     if (!workers.length) throw new Error("Select an accepted task owner.");
+    if (successful && held(this.store, rows)) throw new Error("Retain task holds and stops.");
     const current = [
       ...new Map(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
       ).values(),
     ];
     const checked = [];
+    if (results.some((proof) => !workers.some((worker) => worker.threadId === proof.threadId)))
+      throw new Error("Supply only exact accepted terminal results.");
     for (const worker of current) {
-      if (worker.environmentId !== environmentId)
+      if (worker.environmentId !== environmentId || this.store.get(`stopped-run:${worker.runId}`))
         throw new Error("The accepted worker environment changed.");
       const page = await this.t3.call("t3_thread_read", {
         threadId: worker.threadId,
@@ -470,6 +474,11 @@ export class TaskLifecycle {
           result.thread.activeRunId ||
           result.thread.latestRunId !== (advancedCleanup ? latest.runId : worker.runId) ||
           result.thread.pendingRequestCount !== 0 ||
+          !result.recentRuns?.some(
+            (candidate) =>
+              candidate.runId === proof.runId &&
+              candidate.status === (proof.runId === run.runId ? run.status : latest.status),
+          ) ||
           !item?.text?.trim() ||
           item.textTruncated ||
           item.nextTextOffset != null
@@ -480,6 +489,7 @@ export class TaskLifecycle {
     }
     if (
       environmentId !== this.t3.connection()?.environmentId ||
+      basis(this.store, id) !== before ||
       this.store
         .get("pending-input-records", [])
         .some(
@@ -733,7 +743,22 @@ export class TaskLifecycle {
     );
     let result: LifecycleResult;
     if (input.action === "complete") {
-      if (!canComplete(store, id))
+      const cleanupReleases = store
+        .get("release-events", [])
+        .filter(
+          (release) =>
+            root(store, store.get(`task-cleanup-owner:${release.id}`)?.workId ?? release.workId) ===
+              id && store.get(`shipment-cleanup:${release.id}`)?.required,
+        );
+      const cleanupVerified =
+        cleanupReleases.length > 0 &&
+        cleanupReleases.every((release) => {
+          const receipt = store.get(`shipment-cleanup:${release.id}`);
+          return (
+            receipt?.status === "completed" && receipt.inventoryComplete && !!receipt.checkedAt
+          );
+        });
+      if (!canComplete(store, id, cleanupVerified))
         throw new Error("The assessment or remaining scope does not support completion.");
       const releases = verifiedShipments(store, rows).filter((release) => !release.partial);
       if (

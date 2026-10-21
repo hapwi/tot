@@ -18,7 +18,7 @@ import { ensureGoal, goalView } from "./goal-progress.ts";
 import {
   assertWriterAvailable,
   continuationGate,
-  reserveFocusedScope,
+  reserveAvailableScope,
 } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
 
@@ -913,7 +913,7 @@ export class ProjectRouter {
       }
       const gate = continuationGate(store, assignmentWorkId);
       if (gate && intent !== "reopen") throw new Error(gate);
-      if (intent !== "reopen") assertWriterAvailable(store, assignmentWorkId, threadId);
+      if (intent !== "reopen") await assertWriterAvailable(store, assignmentWorkId, threadId, t3);
       candidate = await projectOwner(store, t3, assignmentWorkId, threadId, {
         reopen: intent === "reopen",
         shipment: input.purpose === "shipment" && /\b(?:ship|release|merge)\b/i.test(work.request),
@@ -1031,7 +1031,7 @@ export class ProjectRouter {
     if (freshResume && !taskResumeCurrent(store, workId, correction!))
       throw new Error("The task resumption changed before dispatch.");
     if (intent === "new")
-      reserveFocusedScope(store, {
+      await reserveAvailableScope(store, t3, {
         workId,
         projectId,
         environmentId,

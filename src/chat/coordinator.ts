@@ -1,6 +1,6 @@
 import { firstBy } from "../shared/first-by.ts";
 import type { WorkRow } from "../shared/records.ts";
-import { CoordinatorBase } from "../provider/coordinator-base.ts";
+import { CoordinatorBase, completionReconciliation } from "../provider/coordinator-base.ts";
 import type { ChatProviderSession, InputReceipt, WorkSource } from "../shared/settings.ts";
 import type {
   ChatCatalog,
@@ -1766,6 +1766,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     coordinatorRunId,
     sourceWorkId = workId,
     completedOutcome = false,
+    [completionReconciliation]: reconcileOutcome = false,
   }: CoordinatorBinding) {
     const source = this.work(sourceWorkId),
       target = this.work(workId),
@@ -1836,6 +1837,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 worker.threadId === event.threadId &&
                 worker.runId === event.runId,
             );
+        // A current user can reconcile an old result without taking over its execution.
+        // The caller must verify the exact native terminal items before saving an assessment.
+        const retainedAssessment =
+          reconcileOutcome &&
+          currentInput?.nativeClient &&
+          currentInput.kind === "user" &&
+          currentInput.phase === "accepted" &&
+          currentInput.runId === coordinatorRunId &&
+          accepted?.nativeClient &&
+          accepted.phase === "terminal" &&
+          accepted.status === "completed" &&
+          original?.backend === "tot-t3" &&
+          original.sessionId === session.id &&
+          original.epoch === session.epoch &&
+          original.environmentId === binding.environmentId &&
+          original.threadId === binding.threadId &&
+          this.store.get(`workers:${workId}`, []).length > 0 &&
+          !["cancelled", "interrupted", "rolled_back"].includes(currentTarget.status);
         const assessment = this.store.get(`assessment-source:${workId}`),
           outcome = this.store.get(`provider-outcome:${workId}`);
         const completedBySource =
@@ -1849,13 +1868,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (
           (!sameTurnRequest &&
             !sameSessionControl &&
+            !retainedAssessment &&
             (transfer?.phase !== "active" ||
               transfer.to?.sessionId !== session.id ||
               !transfer.workIds.includes(workId))) ||
           (["completed", "cancelled", "interrupted", "rolled_back"].includes(
             currentTarget.status,
           ) &&
-            !completedBySource)
+            !completedBySource &&
+            !retainedAssessment)
         )
           throw new Error("This retained outcome has no current Tot Chat ownership transfer.");
       }

@@ -5,6 +5,7 @@ import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-pr
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
+import { isRecord } from "../src/shared/json.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 
 function fixture(t: test.TestContext) {
@@ -136,6 +137,19 @@ test("prepare A, new input B, async inputs C/D: accepted worker and track stay w
   assert.equal(receipt.coordination?.key, "hapstack-context");
   assert.equal(receipt.coordination?.integrationOwnerWorkId, "A");
   assert.equal(receipt.phase, "accepted");
+  const call = f.calls[0];
+  assert.ok(isRecord(call) && isRecord(call.arguments));
+  const message = call.arguments.message;
+  assert.ok(typeof message === "string");
+  assert.match(message, /stop at an exact source\/check handoff/);
+  assert.match(
+    message,
+    /checkout, branch, base HEAD, changed files and diff or patch, check results/,
+  );
+  assert.match(message, /Do not commit, push, create or merge PRs, update\/restart apps/);
+  assert.match(message, /release, settle threads or clean up local\/remote branches or worktrees/);
+  assert.equal(message.split("Worker handoff\n").length - 1, 1);
+  assert.ok(Buffer.byteLength(f.brief.content) < 2000);
   assert.deepEqual(receipt.workflow, { enabled: true, bundle: pin });
   assert.equal(f.store.get("goal:A")?.ownerWorkId, "A");
   for (const id of ["B", "C", "D"]) {

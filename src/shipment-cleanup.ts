@@ -9,7 +9,7 @@ import { errorMessage } from "./shared/json.ts";
 import type { T3 } from "./t3.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { realpath } from "node:fs/promises";
+import { realpath, lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import type { Store } from "./store.ts";
@@ -34,6 +34,65 @@ export function cleanupReceipt(
         "Reconcile this release with tot_cleanup. Delivery and thread settlement do not complete cleanup.",
     }
   );
+}
+
+// Observe cleanup performed by the coordinator or user. This never removes a path or ref.
+export async function inspectRemovedCleanupCandidate(
+  root: string,
+  candidate: CleanupCandidate,
+): Promise<boolean> {
+  if (resolve(candidate.path) === resolve(root) || !/^refs\/heads\/.+/.test(candidate.branchRef))
+    return false;
+  try {
+    await lstat(candidate.path);
+    return false;
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+  }
+  const git = async (...args: string[]) =>
+    (await execute("git", ["-C", root, ...args], { timeout: 15000, maxBuffer: 1024 * 1024 }))
+      .stdout;
+  const inventory = await git("worktree", "list", "--porcelain", "-z");
+  if (
+    inventory
+      .split("\0")
+      .some(
+        (field) =>
+          field.startsWith("worktree ") && resolve(field.slice(9)) === resolve(candidate.path),
+      )
+  )
+    return false;
+  const local = await git("for-each-ref", "--format=%(refname)", candidate.branchRef);
+  if (local.trim()) return false;
+  // Query the actual remote, not a potentially stale remote-tracking ref.
+  return !(await git("ls-remote", "--heads", "origin", candidate.branchRef)).trim();
+}
+
+export async function inspectRootCleanupBranch(
+  root: string,
+  branch: string | null | undefined,
+): Promise<boolean> {
+  if (branch === undefined) return false;
+  const ref = branch ? (branch.startsWith("refs/heads/") ? branch : `refs/heads/${branch}`) : null;
+  const remote = (
+    await execute(
+      "git",
+      ["-C", root, "ls-remote", "--symref", "origin", "HEAD", ...(ref ? [ref] : [])],
+      {
+        timeout: 15000,
+      },
+    )
+  ).stdout;
+  if (!remote.split("\n").some((line) => /^ref: refs\/heads\/.+\tHEAD$/.test(line))) return false;
+  // A cleared native binding has no branch obligation; an omitted field is unverified.
+  if (ref === null) return true;
+  if (remote.split("\n").includes(`ref: ${ref}\tHEAD`)) return true;
+  if (remote.split("\n").some((line) => line.endsWith(`\t${ref}`))) return false;
+  return !(
+    await execute("git", ["-C", root, "for-each-ref", "--format=%(refname)", ref], {
+      timeout: 15000,
+    })
+  ).stdout.trim();
 }
 
 export async function inspectCleanupCandidate(
@@ -160,18 +219,26 @@ export class ShipmentCleanup {
   t3: T3;
   notify: (topics?: string[]) => void;
   inspect: typeof inspectCleanupCandidate;
+  inspectRemoved: typeof inspectRemovedCleanupCandidate;
+  inspectRootBranch: typeof inspectRootCleanupBranch;
   inflight = new Map<string, Promise<CleanupReceipt>>();
 
   constructor(
     store: Store,
     t3: T3,
     notify: (topics?: string[]) => void = () => {},
-    { inspect = inspectCleanupCandidate } = {},
+    {
+      inspect = inspectCleanupCandidate,
+      inspectRemoved = inspectRemovedCleanupCandidate,
+      inspectRootBranch = inspectRootCleanupBranch,
+    } = {},
   ) {
     this.store = store;
     this.t3 = t3;
     this.notify = notify;
     this.inspect = inspect;
+    this.inspectRemoved = inspectRemoved;
+    this.inspectRootBranch = inspectRootBranch;
     this.inflight = new Map();
   }
   register(releaseId: string, scope: CleanupOwner[]) {
@@ -293,6 +360,8 @@ export class ShipmentCleanup {
         nextAction: "Restore authorized project discovery.",
       });
     try {
+      const verified = new Set<string>();
+      const removed = new Set<CleanupCandidate>();
       const workers = store
         .get(`workers:${release.workId}`, [])
         .filter(
@@ -318,6 +387,18 @@ export class ShipmentCleanup {
       }
       if (!workers.length)
         throw new Error("No exact accepted workers are available for cleanup inventory.");
+      const ownership = () =>
+        JSON.stringify([
+          workers.map((worker) => [
+            store.get(`workers:${worker.workId}`),
+            store.get(`stop:${worker.workId}`),
+            store.get(`stopped-run:${worker.runId}`),
+          ]),
+          store.get("ordered-work"),
+          store.get(`release-source:${release.id}`),
+          store.get(`task-cleanup-owner:${release.id}`),
+        ]);
+      const before = ownership();
       for (const worker of workers) {
         const page = await t3.call("t3_thread_read", {
           threadId: worker.threadId,
@@ -331,7 +412,40 @@ export class ShipmentCleanup {
         const thread = page.thread;
         if (thread.worktreePath === undefined)
           throw new Error("Native thread inspection omitted the worktree binding.");
-        if (!thread.worktreePath) continue;
+        const [pending, queued] = await Promise.all([
+          t3.call("t3_pending_request_list", { threadId: worker.threadId }),
+          t3.call("t3_queue_list", { threadId: worker.threadId, limit: 1 }),
+        ]);
+        const accepted = page.recentRuns?.find((run) => run.runId === worker.runId);
+        const latest = page.recentRuns?.find((run) => run.runId === thread.latestRunId);
+        const idle =
+          !thread.activeRunId &&
+          thread.pendingRequestCount === 0 &&
+          accepted?.status === "completed" &&
+          latest?.status === "completed" &&
+          (accepted.runId === latest.runId ||
+            (Number.isSafeInteger(accepted.ordinal) &&
+              Number.isSafeInteger(latest.ordinal) &&
+              latest.ordinal > accepted.ordinal)) &&
+          Array.isArray(pending.requestIds) &&
+          !pending.requestIds.length &&
+          Array.isArray(queued.items) &&
+          !queued.items.length &&
+          queued.nextCursor == null &&
+          !store.get(`stop:${worker.workId}`) &&
+          !store.get(`stopped-run:${worker.runId}`);
+        if (idle) verified.add(`${worker.workId}:${worker.threadId}:${worker.runId}`);
+        if (!thread.worktreePath) {
+          if (
+            !idle ||
+            !localWorkerConnection(t3.connection()) ||
+            !(await this.inspectRootBranch(project.workspaceRoot, thread.branch))
+          )
+            throw new Error(
+              "Root-checkout cleanup still has an active owner or unverified branch refs.",
+            );
+          continue;
+        }
         const branchRef = thread.branch?.startsWith("refs/heads/")
           ? thread.branch
           : thread.branch && `refs/heads/${thread.branch}`;
@@ -370,12 +484,7 @@ export class ShipmentCleanup {
             runId: worker.runId,
             ...(worker.taskId ? { taskId: worker.taskId } : {}),
           });
-        if (
-          thread.activeRunId ||
-          thread.pendingRequestCount ||
-          thread.latestRunId !== worker.runId ||
-          !page.recentRuns?.some((run) => run.runId === worker.runId && run.status === "completed")
-        ) {
+        if (!idle) {
           retained.add(candidate.path);
           candidate.worktree = {
             status: "retained",
@@ -407,8 +516,46 @@ export class ShipmentCleanup {
           candidate.worktree = observed;
         }
       }
-      if (t3.connection()?.environmentId !== environmentId)
-        throw new Error("The worker environment changed during cleanup inspection.");
+      for (const candidate of candidates) {
+        if (
+          !candidate.owners.length ||
+          !candidate.owners.every((owner) =>
+            verified.has(`${owner.workId}:${owner.threadId}:${owner.runId}`),
+          ) ||
+          !localWorkerConnection(t3.connection())
+        )
+          continue;
+        if (await this.inspectRemoved(project.workspaceRoot, candidate)) {
+          const absent = {
+            status: "completed",
+            reason:
+              "Verified absent from the filesystem, Git worktree inventory and exact local and remote branch refs.",
+          };
+          candidate.worktree = absent;
+          candidate.localBranch = absent;
+          candidate.remoteBranch = absent;
+          removed.add(candidate);
+        }
+      }
+      if (t3.connection()?.environmentId !== environmentId || ownership() !== before)
+        throw new Error("The worker environment or ownership changed during cleanup inspection.");
+      if (
+        verified.size &&
+        candidates.every(
+          (candidate) =>
+            removed.has(candidate) &&
+            [candidate.worktree, candidate.localBranch, candidate.remoteBranch].every(
+              (part) => part.status === "completed",
+            ),
+        )
+      )
+        return save({
+          status: "completed",
+          inventoryComplete: true,
+          reason:
+            "Verified coordinator-performed cleanup of every scoped candidate; held and unrelated work is preserved.",
+          nextAction: "No remaining cleanup for these exact candidates.",
+        });
       return save({
         status: "blocked",
         reason:

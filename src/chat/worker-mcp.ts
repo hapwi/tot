@@ -53,7 +53,7 @@ import {
   assertWriterAvailable,
   canonicalTaskId,
   continuationGate,
-  reserveFocusedScope,
+  reserveAvailableScope,
 } from "../autonomous-coordination.ts";
 import { taskLifecycle } from "../task-lifecycle.ts";
 import { projectOwner } from "../project-routing.ts";
@@ -228,7 +228,7 @@ export class WorkerMcp {
       if (owner) {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);
-        assertWriterAvailable(store, owner.id, threadId!);
+        await assertWriterAvailable(store, owner.id, threadId!, chat.worker);
         const selection = selectedBrief?.peerHandoff;
         const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
         const inspected = await projectOwner(
@@ -341,7 +341,7 @@ export class WorkerMcp {
           "Select the independent accepted request for this project before launching.",
         );
       if (launch)
-        reserveFocusedScope(store, {
+        await reserveAvailableScope(store, chat.worker, {
           workId: requestWorkId,
           projectId: projectId!,
           environmentId,
@@ -390,10 +390,12 @@ export class WorkerMcp {
       if (send && owner) {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);
-        assertWriterAvailable(store, owner.id, threadId!);
+        await assertWriterAvailable(store, owner.id, threadId!, chat.worker);
       }
       if (freshResume && !taskResumeCurrent(store, requestWorkId, referencedTask!))
         throw new Error("The task resumption changed before dispatch.");
+      authority.assertCurrent();
+      assertPrepared();
       dispatchAttempted = true;
       const result = await worker.rpc("tools/call", { name, arguments: args });
       if (name === "list_thread_pull_requests")

@@ -169,6 +169,7 @@ type ChatRecord15 = {
   status: "completed" | "blocked" | "failed";
   evidence: string;
   workId?: string;
+  results?: Array<{ threadId: string; runId: string; itemId: string }>;
   review?: { kind: "device" | "decision" | "user-test"; needs: string } | null;
 };
 export type TotToolArguments = {
