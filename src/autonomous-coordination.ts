@@ -1,11 +1,11 @@
 import { isExplicitLink } from "./task-pull-requests.ts";
 import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
-import type { Store } from "./store.ts";
-import { taskLifecycle } from "./task-lifecycle.ts";
+import type { Store, ReadStore } from "./store.ts";
+import { lifecycleSnapshot, taskLifecycle } from "./task-lifecycle.ts";
 import type { T3 } from "./t3.ts";
 
-const lifecycleStatus = (store: Store, id: string): string | null => {
+const lifecycleStatus = (store: ReadStore, id: string): string | null => {
   const receipt = taskLifecycle(store, id);
   return receipt &&
     typeof receipt === "object" &&
@@ -579,7 +579,7 @@ export class AutonomousCoordination {
     this.store.set(key, wake);
     return wake;
   }
-  private pullRequestEvents(): void {
+  private pullRequestEvents(snapshot: ReadStore): void {
     const cards =
       this.store.get<
         {
@@ -611,7 +611,7 @@ export class AutonomousCoordination {
         if (
           !link.workId ||
           !link.threadId ||
-          ["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, link.workId) ?? "")
+          ["done", "shipped", "superseded"].includes(lifecycleStatus(snapshot, link.workId) ?? "")
         )
           continue;
         const owner = (this.store.get<AcceptedOwner[]>(`workers:${link.workId}`, []) ?? []).find(
@@ -654,7 +654,10 @@ export class AutonomousCoordination {
     }
   }
   pump(): void {
-    this.pullRequestEvents();
+    // This synchronous pass changes wake receipts, not task acceptance or completion.
+    // Share its lifecycle read instead of loading every historical task once per PR/wake.
+    const snapshot = lifecycleSnapshot(this.store);
+    this.pullRequestEvents(snapshot);
     for (const row of this.store.db
       .prepare(
         "SELECT key,value FROM settings WHERE key GLOB 'task-wake:*' AND json_extract(value,'$.phase') NOT IN ('accepted','obsolete')",
@@ -673,7 +676,7 @@ export class AutonomousCoordination {
           );
       if (
         !owner ||
-        ["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, wake.workId) ?? "")
+        ["done", "shipped", "superseded"].includes(lifecycleStatus(snapshot, wake.workId) ?? "")
       ) {
         this.store.set(wake.key, { ...wake, phase: "obsolete" });
         continue;
@@ -692,7 +695,7 @@ export class AutonomousCoordination {
       if (
         Date.parse(wake.at) > this.clock() ||
         wake.dependsOn?.some(
-          (id) => !["done", "shipped"].includes(lifecycleStatus(this.store, id) ?? ""),
+          (id) => !["done", "shipped"].includes(lifecycleStatus(snapshot, id) ?? ""),
         )
       )
         continue;
