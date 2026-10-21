@@ -91,8 +91,9 @@ try {
   if (!response.ok || (await response.json()).display !== "standalone")
     throw new Error("The release has no usable phone/PWA manifest.");
   if (process.platform === "darwin") {
-    // Only the disposable Mac runner uses these separate state and LaunchAgent files.
-    const home = join(temporary, "host-home");
+    // Only the disposable Mac runner uses these separate state and LaunchAgent files. The home stays
+    // short because the host's private Unix sockets must fit macOS's 104-byte socket path limit.
+    const home = await mkdtemp("/tmp/tot-host-");
     const env = { ...environment, HOME: home, PATH: process.env.PATH };
     const cleanup = `const {serviceStop}=await import(${JSON.stringify(new URL("../src/host-service.ts", import.meta.url).href)}); await serviceStop('tot-local.service'); await serviceStop('tot-chat.service');`;
     try {
@@ -116,8 +117,20 @@ try {
       console.log(
         "Mac LaunchAgent installation and reopening retained the same isolated host instance.",
       );
+    } catch (error) {
+      // The isolated home is deleted below, so its service logs are the only startup evidence.
+      const state = join(home, "Library/Application Support/tot-host");
+      for (const log of [join(state, "host.log"), join(state, "state/chat/backend.log")]) {
+        const text = await readFile(log, "utf8").catch(() => null);
+        console.error(`--- ${log} ---\n${text === null ? "(absent)" : text.slice(-8000)}`);
+      }
+      throw error;
     } finally {
-      await exec(node, ["--input-type=module", "-e", cleanup], { env, timeout: 30000 });
+      try {
+        await exec(node, ["--input-type=module", "-e", cleanup], { env, timeout: 30000 });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
     }
   }
   console.log(
