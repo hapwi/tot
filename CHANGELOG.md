@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-Candidate: `0.4.0-alpha.11`. This fixes adoption of an existing native host; the published alpha.10 remains unchanged.
+Candidate: `0.4.0-alpha.11`. This fixes existing-host adoption and first-time desktop connection startup; the published alpha.10 remains unchanged.
 
 - Preserve the running backend's ownership lock while backing up and restoring durable conversation databases during existing-host adoption.
+- Keep the desktop app open after onboarding connects to an existing Tot host. Previously, closing the connection window could quit Tot before its main window opened.
 
 ## 0.4.0-alpha.10 - 2026-10-21
 
