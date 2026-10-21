@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { importFramedDraft, chatDraftKeys, nativeDraftPhotos } from "../web/src/lib/chat/draft.ts";
+import { attachTaskReference } from "../web/src/lib/task-context.ts";
+import {
+  publishedHtmlReference,
+  readHtmlRenderImageRequest,
+  readHtmlRenderContentHeight,
+} from "../web/src/lib/chat/visual.ts";
+
+function storage() {
+  const values = new Map<string, string>();
+  return {
+    values,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+}
+const file = {
+  id: "file",
+  name: "notes.txt",
+  mimeType: "text/plain",
+  sizeBytes: 12,
+  attachmentId: "saved",
+  environmentId: "env",
+};
+test("draft import selects the exact conversation once and retains its original record", () => {
+  const saved = storage();
+  const reference = {
+    taskId: "task",
+    title: "Task",
+    workIds: ["work"],
+    threadIds: ["worker"],
+    projectId: "project",
+    project: "Project",
+  };
+  const original = JSON.stringify({
+    state: {
+      draftsByThreadKey: {
+        "env:thread": { prompt: attachTaskReference("My draft", reference), files: [file] },
+        "other:thread": { prompt: "Other environment" },
+      },
+    },
+    version: 9,
+  });
+  saved.setItem("t3code:composer-drafts:v1", original);
+  importFramedDraft(saved, "env", "thread");
+  const keys = chatDraftKeys("env", "thread");
+  assert.equal(saved.getItem(keys.text), "My draft");
+  assert.equal(JSON.parse(saved.getItem(keys.task)!).taskId, "task");
+  assert.equal(JSON.parse(saved.getItem(keys.photos)!)[0].nativeAttachmentId, "saved");
+  saved.setItem(keys.text, "Edited locally");
+  importFramedDraft(saved, "env", "thread");
+  assert.equal(saved.getItem(keys.text), "Edited locally");
+  assert.equal(saved.getItem("t3code:composer-drafts:v1"), original);
+  assert.equal(saved.getItem(chatDraftKeys("other", "thread").text), null);
+});
+test("draft import respects machine-scoped storage and existing replacement drafts", () => {
+  const saved = storage();
+  const keys = chatDraftKeys("env", "thread");
+  saved.setItem(
+    "t3code:composer-drafts:v1",
+    JSON.stringify({
+      state: { draftsByThreadKey: { "env:thread": { prompt: "Saved", files: [file] } } },
+    }),
+  );
+  saved.setItem(`machine:${keys.text}`, "Current");
+  importFramedDraft(saved, "env", "thread", (key) => `machine:${key}`);
+  assert.equal(saved.getItem(`machine:${keys.text}`), "Current");
+  assert.equal(saved.getItem(keys.text), null);
+  assert.ok(saved.getItem(`machine:${keys.photos}`));
+});
+test("missing file bytes require reattachment; same-environment native IDs and images remain usable", () => {
+  const photos = nativeDraftPhotos(
+    {
+      files: [
+        file,
+        { ...file, id: "remote", environmentId: "other" },
+        { ...file, id: "missing", attachmentId: undefined },
+      ],
+      attachments: [
+        {
+          id: "image",
+          name: "image.png",
+          mimeType: "image/png",
+          sizeBytes: 4,
+          dataUrl: "data:image/png;base64,aGVsbG8=",
+        },
+      ],
+    },
+    "env",
+  );
+  assert.equal(photos[0].type, "image");
+  assert.equal(photos[1].needsReattach, undefined);
+  assert.equal(photos[2].needsReattach, true);
+  assert.equal(photos[3].needsReattach, true);
+});
+test("storage exhaustion retains the original draft and reports a recoverable import warning", () => {
+  const saved = storage();
+  const original = JSON.stringify({
+    state: { draftsByThreadKey: { "env:thread": { prompt: "Retain me", files: [file] } } },
+  });
+  saved.setItem("t3code:composer-drafts:v1", original);
+  assert.match(
+    importFramedDraft(
+      {
+        getItem: saved.getItem,
+        setItem() {
+          throw Error("Quota exceeded");
+        },
+      },
+      "env",
+      "thread",
+    )!,
+    /retained/,
+  );
+  assert.equal(saved.getItem("t3code:composer-drafts:v1"), original);
+});
+test("published visuals accept only their structured envelope and bound dimensions", () => {
+  assert.equal(
+    publishedHtmlReference({ attachmentId: "arbitrary", title: "Unpublished", height: 100 }),
+    undefined,
+  );
+  const reference = publishedHtmlReference({
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          htmlRender: {
+            attachmentId: "published",
+            title: "Diagram",
+            height: 99999,
+            heights: [[320, 500]],
+            outline: "t1,1,1,1,1",
+          },
+        }),
+      },
+    ],
+  });
+  assert.equal(reference?.attachmentId, "published");
+  assert.equal(reference?.height, 2000);
+  assert.equal(
+    readHtmlRenderImageRequest({
+      jsonrpc: "2.0",
+      method: "t3/notifications/open-image",
+      params: { src: "javascript:alert(1)" },
+    }),
+    undefined,
+  );
+  assert.equal(
+    readHtmlRenderContentHeight({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { height: -10 },
+    }),
+    undefined,
+  );
+});

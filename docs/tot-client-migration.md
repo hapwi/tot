@@ -103,6 +103,8 @@ Read-only inspection of the existing dev UI after restarting its stopped Vite pr
 
 The `t3-tot-checker` checkout was also consulted for current subscription and composer structure. Its newer HEAD is a reference; the implemented wire contract remains pinned to Tot's running backend.
 
+The second implementation adds a direct React timeline, lazy native activity/output details, an exact-ID composer and queue controls, approvals, attachment upload, published HTML themes/resize/expansion, task references, originating-window link recovery, result cards and shared prompt stash. The development switch is `?chat-client=tot`; the framed application remains the default until the packaging cutover. Drafts are scoped by environment/conversation, imported once from the old native store, and retained when bytes or acceptance are unavailable. Acknowledged optimistic messages cannot overwrite another pending receipt. Browser inspection found equal composer margins at 1280, 500 and 390 pixels, with no whole-chat iframe or page errors. Focused checks cover durable acceptance, draft import, history merge, visual envelopes and stash synchronization. Targeted compilation reports existing backend/desktop import errors outside the new chat modules; it is not a clean full-project typecheck.
+
 ## Activation boundary
 
 The user has approved starting the migration. Preserve existing gates for installed-host activation and deployment; merging source changes does not install them. Settings PR #43 is independent and has already merged after both packaging checks passed.

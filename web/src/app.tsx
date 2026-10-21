@@ -6,6 +6,11 @@ import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
 import { NativeConversation } from "@/components/native-conversation";
+import { DirectChatProvider, directChatDevelopment } from "@/components/chat/chat-context";
+import { DirectTimeline } from "@/components/chat/timeline";
+import { DirectComposer } from "@/components/chat/composer";
+import { ChatApprovals } from "@/components/chat/requests";
+import { WorkSummary } from "@/components/work-summary";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
   useCallback,
@@ -606,11 +611,29 @@ function useWorkbenchFrame(nativeChat: boolean, narrow: boolean) {
 }
 
 function Shell() {
+  const ownsChat = useStoreSelector(
+    (state) =>
+      state.meta?.coordinator?.backend === "tot-t3" &&
+      Boolean(
+        state.meta.coordinator.session?.environmentId && state.meta.coordinator.session.threadId,
+      ),
+  );
+  const directChat = directChatDevelopment() && canUseNativeClient() && ownsChat;
+  return (
+    <DirectChatProvider enabled={directChat}>
+      <ShellContent directChat={directChat} />
+    </DirectChatProvider>
+  );
+}
+
+function ShellContent({ directChat }: { directChat: boolean }) {
   const store = useTotStore();
   const nativeChat =
     useStoreSelector((state) =>
       Boolean(state.meta?.coordinator?.nativeClient && state.meta.coordinator.session?.threadId),
-    ) && canUseNativeClient();
+    ) &&
+    canUseNativeClient() &&
+    !directChat;
   useVisualViewport();
   const { prefs } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
@@ -659,6 +682,12 @@ function Shell() {
     benchRef.current = bench;
   }, [bench]);
   useShellShortcuts(nativeChat, benchRef, dispatch, composerRef, open);
+  useEffect(() => {
+    if (!directChat) return;
+    const close = () => dispatch({ type: "hide" });
+    window.addEventListener("tot-close-native-panel", close);
+    return () => window.removeEventListener("tot-close-native-panel", close);
+  }, [directChat, dispatch]);
 
   const suggest = useCallback(
     (text: string) => insertIntoComposer(composerRef.current, text, true),
@@ -784,6 +813,7 @@ function Shell() {
               />
               <DesktopUpdateNotice />
               <ShellStage
+                directChat={directChat}
                 nativeChat={nativeChat}
                 covered={overlay}
                 name={name}
@@ -798,6 +828,7 @@ function Shell() {
               />
               {!nativeChat && (
                 <ShellComposerDock
+                  directChat={directChat}
                   composerOverlay={composerOverlay}
                   notice={notice}
                   onDismissNotice={() => setNotice(null)}
@@ -992,6 +1023,7 @@ function ShellHeader({
 }
 
 function ShellStage({
+  directChat,
   nativeChat,
   covered,
   name,
@@ -1004,6 +1036,7 @@ function ShellStage({
   suggest,
   onOpenWork,
 }: {
+  directChat: boolean;
   nativeChat: boolean;
   covered: boolean;
   name: string;
@@ -1025,7 +1058,13 @@ function ShellStage({
       aria-hidden={covered || undefined}
       inert={covered}
     >
-      {nativeChat && stage !== "connect" ? (
+      {directChat ? (
+        <DirectTimeline
+          composerInset={composerInset}
+          scrollToEndRef={scrollToEndRef}
+          onError={showNotice}
+        />
+      ) : nativeChat && stage !== "connect" ? (
         <NativeConversation />
       ) : showWelcome ? (
         // Reserve the dock's measured footprint so the centered welcome never sits under it.
@@ -1058,6 +1097,7 @@ function ShellStage({
 }
 
 function ShellComposerDock({
+  directChat,
   composerOverlay,
   notice,
   onDismissNotice,
@@ -1070,6 +1110,7 @@ function ShellComposerDock({
   replyTo,
   onClearReply,
 }: {
+  directChat: boolean;
   composerOverlay: RefObject<HTMLDivElement | null>;
   notice: string | null;
   onDismissNotice: () => void;
@@ -1106,6 +1147,7 @@ function ShellComposerDock({
         className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
+        {directChat && <ChatApprovals onError={showNotice} />}
         {notice && (
           <Alert
             variant="destructive"
@@ -1122,19 +1164,31 @@ function ShellComposerDock({
         )}
         {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
             Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
-        <div className={cn("flex shrink-0 flex-col", stage === "connect" && "hidden")}>
+        <div
+          className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
+        >
           <RunningAgents projects={projects} onOpen={onOpenAgent} onChanged={onAgentsChanged} />
-          <Composer
-            ref={composerRef}
-            attachRef={attachRef}
-            name={name}
-            onError={showNotice}
-            onSent={onSent}
-            sendMessage={store.send}
-            onSubmitted={onSubmitted}
-            replyTo={replyTo}
-            onClearReply={onClearReply}
-          />
+          {directChat && <WorkSummary />}
+          {directChat ? (
+            <DirectComposer
+              editorRef={composerRef}
+              attachRef={attachRef}
+              onSubmitted={onSubmitted}
+              onError={showNotice}
+            />
+          ) : (
+            <Composer
+              ref={composerRef}
+              attachRef={attachRef}
+              name={name}
+              onError={showNotice}
+              onSent={onSent}
+              sendMessage={store.send}
+              onSubmitted={onSubmitted}
+              replyTo={replyTo}
+              onClearReply={onClearReply}
+            />
+          )}
         </div>
       </div>
     </div>

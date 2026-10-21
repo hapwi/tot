@@ -8,7 +8,7 @@ import { PromptStash } from "../src/prompt-stash.ts";
 import {
   createPromptStashSync,
   type PromptStashSyncEntry,
-} from "../vendor/tot-chat/web/promptStashSync.ts";
+} from "../web/src/lib/chat/stash-sync.ts";
 
 type Entry = PromptStashSyncEntry & { prompt: string; attachments: []; droppedImageNames: [] };
 const entry = (id: string, minute: number, extra: Partial<Entry> = {}): Entry => ({
@@ -211,7 +211,14 @@ for (const status of [400, 413]) {
     other.stash(entry("after-reload", 8));
     await other.sync.sync();
     await reloaded.sync.sync();
-    assert.deepEqual(reloaded.ids(), ["after-reload", "other-later", "later", "remote", "good", "bad"]);
+    assert.deepEqual(reloaded.ids(), [
+      "after-reload",
+      "other-later",
+      "later",
+      "remote",
+      "good",
+      "bad",
+    ]);
     assert.deepEqual(posted, []);
 
     // Deleting a rejected entry removes it for good; re-saving it tries again.
@@ -220,7 +227,10 @@ for (const status of [400, 413]) {
     assert.ok(!reloaded.ids().includes("bad"));
     reloaded.stash(entry("bad", 1));
     await reloaded.sync.sync();
-    assert.deepEqual(posted.filter((id) => id === "bad"), ["bad"]);
+    assert.deepEqual(
+      posted.filter((id) => id === "bad"),
+      ["bad"],
+    );
     assert.ok(reloaded.ids().includes("bad"));
   });
 }

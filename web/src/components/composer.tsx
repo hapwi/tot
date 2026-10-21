@@ -11,11 +11,12 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type RefObject,
+  type ReactNode,
 } from "react";
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "lucide-react";
 
 import { post, type ReplyScope, type Photo } from "@/lib/api";
-import { useComposerGate, useMeta, useStoreSelector } from "@/state/selectors";
+import { useComposerGate, useMeta, useChatModelMeta, useStoreSelector } from "@/state/selectors";
 import { useTotStore } from "@/state/tot-store";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { cn } from "@/lib/utils";
@@ -172,7 +173,7 @@ function ComposerReply({
   );
 }
 
-function ComposerAttachments({
+export function ComposerAttachments({
   photos,
   sending,
   onRemove,
@@ -289,7 +290,7 @@ function ComposerSendButton({
   );
 }
 
-function ComposerToolbar({
+export function ComposerToolbar({
   locked,
   canReconcile,
   onError,
@@ -305,6 +306,7 @@ function ComposerToolbar({
   onStop,
   label,
   editorRef,
+  extra,
 }: {
   locked: string | null;
   canReconcile: boolean;
@@ -321,8 +323,9 @@ function ComposerToolbar({
   onStop: () => void;
   label: string;
   editorRef: RefObject<HTMLTextAreaElement | null>;
+  extra?: ReactNode;
 }) {
-  const meta = useMeta();
+  const meta = useChatModelMeta();
   const selection = meta.selection;
   const coordinator = meta.coordinator?.backend === "tot-provider" ? meta.coordinator : null;
   const coordinatorModel = coordinator?.catalog?.models.find(
@@ -367,6 +370,7 @@ function ComposerToolbar({
         />
       </div>
       <div data-tot-composer-actions="" className="ml-auto flex shrink-0 items-center gap-2">
+        {extra}
         <Tooltip>
           <TooltipTrigger asChild>
             <InputGroupButton
@@ -395,16 +399,17 @@ function ComposerToolbar({
   );
 }
 
-function useAttachmentDraft(
+export function useAttachmentDraft(
   modelId: string | undefined,
   sending: boolean,
   onError: (message: string) => void,
+  storageKey = "tot:draftPhotos",
 ) {
   const modelIdRef = useRef(modelId);
   useEffect(() => {
     modelIdRef.current = modelId;
   }, [modelId]);
-  const PHOTOS_KEY = machineStorageKey("tot:draftPhotos");
+  const PHOTOS_KEY = machineStorageKey(storageKey);
   const [photos, setPhotos] = useState<DraftPhoto[]>(() => {
     try {
       return JSON.parse(localStorage.getItem(PHOTOS_KEY) ?? "[]").map((photo: Photo) => ({
@@ -433,7 +438,7 @@ function useAttachmentDraft(
     const item = photoRef.current.find((item) => item.id === id);
     transfers.current.get(id)?.();
     if (item?.url.startsWith("blob:")) URL.revokeObjectURL(item.url);
-    if (item?.photo)
+    if (item?.photo?.url.startsWith("/api/photo?"))
       void post("/api/photo/discard", { id: item.photo.id }).catch((error) =>
         onError(
           error instanceof Error ? error.message : "The unused upload could not be released.",
@@ -646,8 +651,8 @@ function useAttachmentDraft(
   };
 }
 
-function useDurableDraft() {
-  const DRAFT_KEY = machineStorageKey("tot:draft");
+export function useDurableDraft(storageKey = "tot:draft") {
+  const DRAFT_KEY = machineStorageKey(storageKey);
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? "");
   // The draft is durable on the same key as before, but written when typing pauses, on blur, on
   // hide and on unmount rather than on every keystroke. Clearing writes at once.
@@ -689,7 +694,7 @@ function useDurableDraft() {
   return { draft, update, flushDraft };
 }
 
-function useComposerSize(ref: RefObject<HTMLTextAreaElement | null>, draft: string) {
+export function useComposerSize(ref: RefObject<HTMLTextAreaElement | null>, draft: string) {
   // Without field-sizing support a textarea stays one row; size it to its content within the CSS bounds.
   useLayoutEffect(() => {
     const input = ref.current;

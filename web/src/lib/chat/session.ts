@@ -1,0 +1,172 @@
+import type { ChatCommand, ChatProjection } from "../../../../src/chat/contracts.ts";
+import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
+import { ChatThreadStore, type ChatThreadState } from "./thread.ts";
+
+export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
+export type PendingMessage = {
+  command: MessageCommand;
+  phase: "sending" | "unconfirmed" | "accepted";
+  draft?: { text: string; photoIds: string[]; taskId?: string };
+};
+export type ChatSessionState = ChatThreadState & {
+  pending: PendingMessage | null;
+  accepted: MessageCommand | null;
+  acceptedDraft?: PendingMessage["draft"];
+};
+type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
+
+export function activeChatRun(projection: ChatThreadState["projection"]) {
+  return (
+    projection?.runs.findLast((run) =>
+      ["preparing", "starting", "running", "waiting"].includes(run.status),
+    ) ?? null
+  );
+}
+
+export function chatMessageCommand(input: {
+  thread: ChatProjection["thread"];
+  text: string;
+  attachments: MessageCommand["attachments"];
+  activeRunId?: string | null;
+  queue?: boolean;
+}): MessageCommand {
+  return {
+    type: "message.dispatch",
+    commandId: crypto.randomUUID(),
+    messageId: crypto.randomUUID(),
+    threadId: input.thread.id,
+    text: input.text,
+    attachments: input.attachments,
+    createdBy: "user",
+    creationSource: "web",
+    modelSelection: input.thread.modelSelection,
+    dispatchMode: input.activeRunId
+      ? input.queue
+        ? { type: "queue_after_active" }
+        : { type: "steer_active", targetRunId: input.activeRunId }
+      : { type: "start_immediately" },
+  };
+}
+
+/** A durable browser receipt; reconnect only observes acceptance and never resubmits a command. */
+export class ChatSession {
+  draftImportWarning?: string;
+  readonly environmentId: string;
+  readonly thread: ChatThreadStore;
+  private storage: Storage;
+  private key: string;
+  private listeners = new Set<() => void>();
+  private state: ChatSessionState;
+  private release: () => void;
+
+  constructor(environmentId: string, threadId: string, rpc: ChatRpc, storage: Storage) {
+    this.environmentId = environmentId;
+    this.thread = new ChatThreadStore(threadId, rpc);
+    this.storage = storage;
+    this.key = `tot:chat-pending:${environmentId}:${threadId}`;
+    let pending: PendingMessage | null = null;
+    try {
+      const saved = JSON.parse(storage.getItem(this.key) ?? "null");
+      if (
+        saved?.command?.type === "message.dispatch" &&
+        saved.command.threadId === threadId &&
+        typeof saved.command.commandId === "string" &&
+        typeof saved.command.messageId === "string" &&
+        typeof saved.command.text === "string" &&
+        Array.isArray(saved.command.attachments)
+      )
+        pending = {
+          command: saved.command,
+          draft: saved.draft,
+          phase: saved.phase === "accepted" ? "accepted" : "unconfirmed",
+        };
+    } catch {
+      /* Invalid local receipts never create a command. */
+    }
+    this.state = { ...this.thread.getState(), pending, accepted: null };
+    this.release = this.thread.subscribe(() => {
+      const projection = this.thread.getState().projection;
+      const command = this.state.pending?.command;
+      const found =
+        command &&
+        (projection?.messages.some((message) => message.id === command.messageId) ||
+          projection?.visibleTurnItems.some(
+            (row) => row.item.type === "user_message" && row.item.messageId === command.messageId,
+          ));
+      if (found) this.storage.removeItem(this.key);
+      this.set({
+        ...this.thread.getState(),
+        pending: found ? null : this.state.pending,
+        accepted: found ? command : this.state.accepted,
+        acceptedDraft: found ? this.state.pending?.draft : this.state.acceptedDraft,
+      });
+    });
+  }
+
+  getState = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  private set(state: ChatSessionState) {
+    this.state = state;
+    for (const listener of this.listeners) listener();
+  }
+  private save(pending: PendingMessage) {
+    // Persist before dispatch: a storage failure must not leave an untraceable send.
+    this.storage.setItem(this.key, JSON.stringify(pending));
+    this.set({ ...this.state, pending });
+  }
+
+  async send(command: MessageCommand, draft?: PendingMessage["draft"]) {
+    if (this.state.pending)
+      throw new Error("Check the previous message's acceptance before sending again.");
+    if (this.thread.getState().status !== "live")
+      throw new Error("Wait for Tot to reconnect before sending.");
+    this.save({ command, phase: "sending", draft });
+    try {
+      await this.thread.dispatch(command);
+      if (this.getState().pending?.command.commandId === command.commandId)
+        this.save({ command, phase: "accepted", draft });
+      this.set({ ...this.state, accepted: command, acceptedDraft: draft });
+    } catch (error) {
+      if (this.state.accepted?.messageId === command.messageId) return;
+      if (error instanceof ChatAcceptanceUnknown)
+        this.save({ command, phase: "unconfirmed", draft });
+      else {
+        this.storage.removeItem(this.key);
+        this.set({ ...this.state, pending: null });
+      }
+      throw error;
+    }
+  }
+
+  async reconcile() {
+    const pending = this.state.pending;
+    if (!pending) return;
+    const projection = await this.thread.rpc.request("orchestration.getThreadProjection", {
+      threadId: this.thread.threadId,
+    });
+    if (projection.thread.id !== this.thread.threadId)
+      throw new Error("The conversation identity changed.");
+    if (!projection.messages.some((message) => message.id === pending.command.messageId))
+      throw new Error(
+        "Acceptance is still unconfirmed. Your message and its original identifier are saved; nothing was sent again.",
+      );
+    this.storage.removeItem(this.key);
+    this.set({
+      ...this.state,
+      pending: null,
+      accepted: pending.command,
+      acceptedDraft: pending.draft,
+    });
+  }
+
+  close() {
+    this.thread.stop();
+    this.thread.rpc.close();
+    this.release();
+  }
+}

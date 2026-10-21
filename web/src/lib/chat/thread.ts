@@ -1,5 +1,6 @@
 import type { ChatCommand, ChatThreadEvent } from "../../../../src/chat/contracts.ts";
 import { applyOrchestrationV2ProjectionEvent, type Projection } from "./projection.ts";
+import { mergeOlderHistoryIntoProjection } from "./history.ts";
 import { ChatRpc } from "./rpc.ts";
 
 export type ChatThreadState = {
@@ -91,6 +92,17 @@ export class ChatThreadStore {
     if (sequence <= state.sequence) return;
     if (!state.projection) throw new Error("Tot sent conversation updates before its snapshot.");
     const event = item.event;
+    if (event.type === "thread.deleted") {
+      this.stop();
+      this.set({
+        ...state,
+        sequence,
+        projection: null,
+        status: "closed",
+        error: "This conversation was deleted.",
+      });
+      return;
+    }
     if (typeof event.threadId === "string" && event.threadId !== this.threadId)
       throw new Error("Tot returned another conversation's event.");
     const partial = state.history.hasMore || state.history.cursor !== null;
@@ -172,6 +184,23 @@ export class ChatThreadStore {
     if (command.threadId !== this.threadId)
       return Promise.reject(new Error("The command belongs to another conversation."));
     return this.rpc.request("orchestration.dispatchCommand", command, { mutation: true });
+  }
+
+  prependHistory(
+    cursor: string,
+    page: {
+      items: Projection["visibleTurnItems"];
+      nextCursor: string | null;
+      hasMoreHistory: boolean;
+    },
+  ) {
+    const state = this.state;
+    if (!state.projection || state.history.cursor !== cursor) return;
+    this.set({
+      ...state,
+      projection: mergeOlderHistoryIntoProjection(state.projection, page.items),
+      history: { ...state.history, cursor: page.nextCursor, hasMore: page.hasMoreHistory },
+    });
   }
 
   stop() {

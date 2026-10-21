@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add Tot’s own conversation, composer, native queue controls, attachments, task/result links and published visuals behind an internal development switch. Preserve scoped drafts and shared saved prompts without loading a second chat application.
+
 - Keep shipment closeout open even when delivery recording fails. Reconcile cleanup and thread settlement independently, and prevent task completion while delivery, cleanup or settlement remains unresolved.
 
 - Remove the embedded composer's leftover space for the former bottom-left Settings button, restoring equal margins on phones and narrow windows.

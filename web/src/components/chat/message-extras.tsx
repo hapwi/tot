@@ -1,0 +1,61 @@
+import { useContext } from "react";
+import type { TurnItem } from "@/lib/chat/projection";
+import { taskMessage } from "@/lib/task-context";
+import { useStoreSelector, usePullRequests, useReleases } from "@/state/selectors";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import { PullRequestCard } from "@/components/pull-request-card";
+import { ReleaseCard } from "@/components/release-card";
+import { ResultPreviewEntry } from "@/components/result-preview-entry";
+
+export function MessageTask({ text }: { text: string }) {
+  const { reference } = taskMessage(text);
+  const navigation = useContext(LocalNavigationContext);
+  const task = useStoreSelector((state) =>
+    state.meta?.workSummary?.items.find((item) => item.id === reference?.taskId),
+  );
+  if (!reference) return null;
+  return (
+    <button
+      type="button"
+      className="mb-1 flex max-w-full items-center gap-2 rounded-md px-1 py-1 text-xs text-muted-foreground hover:bg-muted"
+      onClick={() => navigation?.work(reference.taskId)}
+    >
+      <span className="truncate">{reference.title}</span>
+      {task && <span className="shrink-0">{task.label}</span>}
+    </button>
+  );
+}
+
+export function MessageResults({ item }: { item: TurnItem }) {
+  const workId = useStoreSelector((state) => {
+    const environmentId = state.meta?.coordinator?.session?.environmentId;
+    const messageId = "messageId" in item ? item.messageId : null;
+    return messageId
+      ? state.messageById.get(`tot-chat-message:${environmentId}:${messageId}`)?.work_id
+      : undefined;
+  });
+  const displays = useStoreSelector((state) => state.meta?.coordinator?.resultCardDisplays);
+  const previews = useStoreSelector((state) => state.meta?.coordinator?.resultPreviews);
+  const prs = usePullRequests();
+  const releases = useReleases();
+  const display = displays?.find((entry) => entry.workId === workId);
+  return (
+    <div className="space-y-2">
+      {prs
+        .filter((pr) => display?.pullRequests.includes(pr.id))
+        .map((pr) => (
+          <PullRequestCard key={pr.id} pr={pr} />
+        ))}
+      {releases
+        .filter((release) => display?.releases.includes(release.id))
+        .map((release) => (
+          <ReleaseCard key={release.id} release={release} />
+        ))}
+      {previews
+        ?.filter((preview) => preview.displayWorkId === workId)
+        .map((preview) => (
+          <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />
+        ))}
+    </div>
+  );
+}
