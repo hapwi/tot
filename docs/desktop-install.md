@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-Tot `0.4.0-alpha.9` is delivered to the repository default branch; exact source evidence is recorded in [the changelog](../CHANGELOG.md#040-alpha9---2026-10-21).
+The current candidate is `0.4.0-alpha.10`. Release delivery is recorded only after the version reaches the repository default branch. The previous source release is recorded in [the changelog](../CHANGELOG.md#040-alpha9---2026-10-21).
 
 Releases follow the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
@@ -22,7 +22,7 @@ sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0-alpha.7 \
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.9`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.10`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It runs no app tests, frontend builds, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
