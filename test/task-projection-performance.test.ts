@@ -4,6 +4,7 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { lifecycleSnapshot, taskRows } from "../src/task-lifecycle.ts";
 import { orderedWorkSummary } from "../src/ordered-work.ts";
+import { reconcileTaskReports } from "../src/task-reports.ts";
 import { changeTopics } from "../src/state-feed.ts";
 
 test("task snapshots share one history read and refresh task membership on the next pass", (t) => {
@@ -132,4 +133,24 @@ test("status shows applied instructions without evaluating unfinished task histo
   const status = coordinator.view();
   assert.equal(status.policy.hash, "applied-hash");
   assert.equal(status.policy.version, 18);
+});
+
+test("unchanged report recovery skips historical reads and a persisted message invalidates it", (t) => {
+  const { store } = coordinatorFixture(t, T3ChatCoordinator);
+  const reads = t.mock.method(store.db, "prepare");
+  reconcileTaskReports(store);
+  const initial = reads.mock.callCount();
+  assert.ok(initial > 0);
+  reconcileTaskReports(store);
+  assert.equal(reads.mock.callCount(), initial);
+  store.put("messages", {
+    id: "new",
+    project_id: "project",
+    role: "assistant",
+    text: "Result",
+    created_at: "2026-10-21",
+  });
+  const before = reads.mock.callCount();
+  reconcileTaskReports(store);
+  assert.ok(reads.mock.callCount() > before);
 });

@@ -243,7 +243,8 @@ export function orderedWorkSummary(store: Store, maxBytes = Infinity) {
 }
 
 function nextTask(store: ReadStore, plan: OrderedPlan) {
-  return plan.items.find((item) => item.gate !== "cancelled" && !assessed(store, item));
+  const snapshot = lifecycleSnapshot(store);
+  return plan.items.find((item) => item.gate !== "cancelled" && !assessed(snapshot, item));
 }
 
 async function verifyFinished(store: ReadStore, worker: T3, item: OrderedItem) {
@@ -338,10 +339,12 @@ export function bindOrderedContinuation(store: Store, sourceWorkId: string, work
 }
 
 function userCursor(store: ReadStore) {
-  return store
-    .all("work", "1 ORDER BY created_at,rowid")
-    .filter((work) => !store.get(`work-kind:${work.id}`)?.endsWith("control") && work.request)
-    .at(-1)?.id;
+  const row = store.db
+    .prepare(
+      "SELECT work.id FROM work LEFT JOIN settings kind ON kind.key='work-kind:' || work.id WHERE work.request!='' AND COALESCE(substr(json_extract(kind.value,'$'),-7),'')!='control' ORDER BY work.created_at DESC,work.rowid DESC LIMIT 1",
+    )
+    .get();
+  return typeof row?.id === "string" ? row.id : undefined;
 }
 
 export function stopOrderedWork(store: Store, workId: string) {
@@ -411,11 +414,9 @@ export class OrderedFollowThrough {
     const cursor = userCursor(store);
     if (
       store
-        .all("work")
-        .some(
-          (work) =>
-            work.id === cursor &&
-            ["queued", "sending", "running", "waiting", "recovering"].includes(work.status),
+        .all("work", "id=?", cursor ?? null)
+        .some((work) =>
+          ["queued", "sending", "running", "waiting", "recovering"].includes(work.status),
         )
     )
       return;
