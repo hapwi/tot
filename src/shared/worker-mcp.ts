@@ -1,4 +1,4 @@
-import type { WorkflowPin } from "./settings.ts";
+import type { WorkflowPin, WorkSource } from "./settings.ts";
 import type { T3 } from "../t3.ts";
 import type { FocusedScope } from "../autonomous-coordination.ts";
 import type { WorkspaceBinding } from "../autonomous-coordination.ts";
@@ -6,6 +6,7 @@ export type McpResult = Awaited<ReturnType<T3["rpc"]>>;
 export type McpTool = NonNullable<McpResult["tools"]>[number];
 export interface DeveloperBrief {
   sourceWorkId: string;
+  source?: WorkSource;
   assignmentWorkId: string;
   projectId?: string;
   coordination: FocusedScope | null;

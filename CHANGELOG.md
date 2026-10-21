@@ -5,6 +5,7 @@
 - Copy displayed images through their existing cached asset URL when access is confirmed, with an authorized fresh-link fallback; retain the original PNG bytes and original-download behavior.
 - Keep queued project-icon requests with their original machine when switching paired machines, so another machine's icon cannot enter the original cache.
 - Close the Agents popover with Escape while focus is inside the conversation iframe, respecting keys already handled by the conversation.
+- Keep a prepared worker brief bound to its accepted request and focused track when unrelated inputs arrive before dispatch or acceptance; reject stale or ambiguous prepared sources instead of assigning their work to the newest message.
 - Initialize Hapstack at the worker boundary once per accepted configuration, keeping follow-up briefs free of the full workflow block and carrying a pinned recovery reference for fresh provider contexts.
 - Recover Tot's guarded controls after replaying a task-linked steering message, preserving its exact accepted content and active conversation identity.
 - Attach a task to the current draft when selecting it; keep details on the task attachment. Move saved drafts into the existing composer toolbar without a separate Stash row.
