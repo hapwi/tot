@@ -296,7 +296,10 @@ export function acknowledgeVisibleResult(store: Store, key: `worker-report:${str
   return true;
 }
 
+const reconciled = new WeakMap<Store, number>();
+
 export function reconcileTaskReports(store: Store) {
+  if (store.readRevision !== undefined && reconciled.get(store) === store.readRevision) return;
   for (const row of store.db
     .prepare(
       "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase') NOT IN ('delivered','dismissed') AND json_extract(value,'$.fact.phase')='visible'",
@@ -308,7 +311,10 @@ export function reconcileTaskReports(store: Store) {
       "SELECT DISTINCT json_extract(value,'$.source.runId') AS runId, json_extract(value,'$.source.sessionId') AS sessionId FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='prepared' AND json_extract(value,'$.source.runId') IS NOT NULL AND json_extract(value,'$.source.sessionId') IS NOT NULL",
     )
     .all();
-  if (!prepared.length) return;
+  if (!prepared.length) {
+    if (store.readRevision !== undefined) reconciled.set(store, store.readRevision);
+    return;
+  }
   // Reconcile only runs that actually owe a report. A correlated EXISTS over every historical
   // assistant message scanned the report inventory thousands of times on every idle poll.
   const messages = store.db.prepare(
@@ -317,6 +323,7 @@ export function reconcileTaskReports(store: Store) {
   for (const source of prepared)
     for (const row of messages.all(source.runId, source.sessionId))
       if (typeof row.id === "string") acknowledgeTaskReports(store, row.id);
+  if (store.readRevision !== undefined) reconciled.set(store, store.readRevision);
 }
 
 export function acknowledgeTaskReports(store: Store, messageId: string) {
