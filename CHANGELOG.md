@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognize T3's verified native usage-limit auto-resume as the same unfinished assignment, keeping its original acceptance and stop guards so Tot can observe and continue the resumed worker.
+
 - Sync Stash across desktop, browser and phone through shared instance storage, preserving existing saved drafts and keeping offline or rejected entries on their original device.
 
 - Release continuation checkout locks from workers whose native thread is settled, even after a failed or interrupted run or a removed worktree, while active, queued, pending-input and unverified writers stay protected. Let Tot audit a retained cleanup release for a task the user names in the current request without a new owner worker.

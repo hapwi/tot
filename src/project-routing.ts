@@ -349,7 +349,7 @@ export async function userContinuedOwner(
       view: "messages",
       limit: 100,
       runLimit: 1,
-      maxCharsPerItem: 1,
+      maxCharsPerItem: 64,
       ...(afterPosition == null ? {} : { afterPosition }),
     });
     if (
@@ -361,19 +361,35 @@ export async function userContinuedOwner(
       return null;
     for (const item of read.items ?? []) {
       const run = item.runId ? needed.get(item.runId) : null;
+      if (!run) continue;
+      const previous = predecessors.get(run.ordinal - 1);
+      if (!previous) return null;
+      const resumePrefix = `limit-resume:${owner.threadId}:${previous.runId}:`;
+      const resetAt = item.messageId?.startsWith(resumePrefix)
+        ? Number(item.messageId.slice(resumePrefix.length).split(":")[0])
+        : NaN;
+      // T3 emits this server-authored input only for an armed native budget recovery.
+      // Bind it to the failed predecessor and its reset window, not merely the thread.
+      const nativeBudgetResume =
+        item.creationSource === "server" &&
+        previous.status === "failed" &&
+        previous.providerInstanceId === run.providerInstanceId &&
+        previous.model === run.model &&
+        Number.isSafeInteger(resetAt) &&
+        resetAt > Date.parse(previous.completedAt ?? "") &&
+        resetAt <= Date.parse(run.requestedAt) &&
+        item.text === "Continue where you left off." &&
+        item.itemId === `turn-item:message:${encodeURIComponent(item.messageId!)}`;
       if (
-        !run ||
         item.type !== "user_message" ||
         item.createdBy !== "user" ||
-        !["web", "mobile"].includes(item.creationSource ?? "") ||
+        (!["web", "mobile"].includes(item.creationSource ?? "") && !nativeBudgetResume) ||
         item.visibility !== "local" ||
         item.sourceThreadId !== owner.threadId ||
         !item.messageId ||
         item.updatedAt !== run.requestedAt
       )
         continue;
-      const previous = predecessors.get(run.ordinal - 1);
-      if (!previous) return null;
       evidence.push({
         from: previous.runId,
         to: run.runId,

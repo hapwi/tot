@@ -91,6 +91,84 @@ function fixture(t: test.TestContext) {
 const mutations = (f: ReturnType<typeof fixture>) =>
   f.calls.filter((call: { name: string }) => call.name !== "t3_thread_read");
 
+for (const invalid of [
+  null,
+  "client-forged",
+  "wrong-run",
+  "early-reset",
+  "future-reset",
+  "changed-text",
+  "provider-switch",
+  "stopped",
+])
+  test(`native usage-reset continuation retains ownership (${invalid ?? "valid"})`, async (t) => {
+    const f = fixture(t);
+    const { projectOwner } = await import("../src/project-routing.ts");
+    const thread = f.threads.get("owner")!;
+    const original = {
+      runId: "owner-run",
+      ordinal: 1,
+      status: "failed",
+      providerInstanceId: "claudeAgent",
+      model: "claude-sonnet-5-5",
+      completedAt: "2026-10-21T04:36:36.683Z",
+    };
+    const resumed = {
+      ...original,
+      runId: "resumed-run",
+      ordinal: 2,
+      status: "completed",
+      requestedAt: "2026-10-21T04:40:04.088Z",
+      ...(invalid === "provider-switch" ? { providerInstanceId: "codex" } : {}),
+    };
+    Object.assign(thread, {
+      latestRunId: resumed.runId,
+      activeRunId: null,
+      status: "completed",
+      providerInstanceId: resumed.providerInstanceId,
+      recentRuns: [resumed, original],
+    });
+    const resetAt =
+      invalid === "early-reset"
+        ? 1792557000000
+        : invalid === "future-reset"
+          ? 1792557900000
+          : 1792557600000;
+    const messageId = `limit-resume:owner:${invalid === "wrong-run" ? "other-run" : original.runId}:${resetAt}:request-1`;
+    const item = {
+      itemId: `turn-item:message:${encodeURIComponent(messageId)}`,
+      runId: resumed.runId,
+      messageId,
+      visibility: "local",
+      sourceThreadId: "owner",
+      type: "user_message",
+      createdBy: "user",
+      creationSource: invalid === "client-forged" ? "mcp" : "server",
+      text:
+        invalid === "changed-text" ? "Start another assignment." : "Continue where you left off.",
+      updatedAt: resumed.requestedAt,
+    };
+    if (invalid === "stopped") f.store.set("stop:prior", { reason: "User stop" });
+    f.setCall(async (_, args) => ({
+      thread,
+      recentRuns: thread.recentRuns,
+      items: args.view === "messages" ? [item] : [],
+      hasMore: false,
+    }));
+    if (invalid) {
+      await assert.rejects(projectOwner(f.store, f.t3, "prior", "owner"));
+    } else {
+      const result = await projectOwner(f.store, f.t3, "prior", "owner");
+      assert.equal(result.owner.runId, resumed.runId);
+      assert.equal(result.owner.userContinuations?.[0].itemId, item.itemId);
+    }
+    assert.equal(
+      f.store.get("workers:prior", [])[0].runId,
+      invalid ? original.runId : resumed.runId,
+    );
+    assert.equal(mutations(f).length, 0);
+  });
+
 for (const invalid of [null, "missing-restart", "wrong-project", "stopped-run"])
   test(`restart then user continuation preserves exact ownership (${invalid ?? "valid"})`, async (t) => {
     const f = fixture(t);
