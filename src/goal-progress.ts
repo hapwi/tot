@@ -418,12 +418,12 @@ export function goalView(store: Pick<Store, "get" | "all">, work: WorkRow | null
       ? { ...part, state: "done", evidence: owner.evidence, blocker: null, next: null }
       : part;
   });
-  const routed = [goal.ownerWorkId, goal.workId, current?.workId].flatMap((id) =>
-    id ? store.get(`workers:${id}`, []) : [],
-  );
   return {
     ...goal,
-    title: taskTitle(goal, routed, goal.revisions[0]?.request ?? goal.title),
+    title:
+      store.get(`task-title:${goal.workId}`)?.title ??
+      store.get(`task-identity:${goal.workId}`)?.title ??
+      taskTitle(goal, [], goal.revisions[0]?.request ?? goal.title),
     parts,
     stage,
     canRefine:

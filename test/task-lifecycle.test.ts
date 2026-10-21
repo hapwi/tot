@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { TaskLifecycle, taskLifecycle } from "../src/task-lifecycle.ts";
 import { workSummary } from "../src/work-summary.ts";
-import { ensureGoal } from "../src/goal-progress.ts";
+import { ensureGoal, goalView } from "../src/goal-progress.ts";
 import { syncPullRequests } from "../src/pull-requests.ts";
 import { recordReleaseCoverage } from "../src/release-coverage.ts";
 import { selectShipmentTarget } from "../src/task-target.ts";
@@ -646,4 +646,17 @@ test("supersession keeps original and later terminal proofs without adopting lat
   assert.equal(receipt.status, "superseded");
   assert.deepEqual(f.store.get("workers:old"), original);
   assert.equal(receipt.results?.length, 2);
+});
+
+test("goal details retain their canonical title after a native thread rename", (t) => {
+  const f = fixture(t);
+  f.accepted("task");
+  ensureGoal(f.store, "task", "tot");
+  const work = f.store.all("work", "id=?", "task")[0];
+  const before = goalView(f.store, work)?.title;
+  f.store.set("workers:task", [
+    { ...f.store.get("workers:task")![0], title: "Changed thread name" },
+  ]);
+  assert.equal(goalView(f.store, work)?.title, before);
+  assert.equal(before, "task");
 });

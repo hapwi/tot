@@ -35,7 +35,11 @@ function reportContext(
     workId: work.id,
     projectId: worker.projectId,
     project: clean(project?.title ?? worker.projectId),
-    title: clean(taskTitle(goal, [worker], work.request)),
+    title: clean(
+      store.get(`task-title:${goal?.workId ?? work.id}`)?.title ??
+        store.get(`task-identity:${goal?.workId ?? work.id}`)?.title ??
+        taskTitle(goal, [], work.request),
+    ),
     request: excerpt(work.request),
     messageId: source?.messageId ?? work.message_id ?? work.id,
     source,
