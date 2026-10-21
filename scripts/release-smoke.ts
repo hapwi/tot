@@ -2,8 +2,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { promisify } from "node:util";
+const exec = promisify(execFile);
 
 const target = process.argv[2];
 const root = resolve(import.meta.dirname, "..");
@@ -88,6 +90,36 @@ try {
   const response = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
   if (!response.ok || (await response.json()).display !== "standalone")
     throw new Error("The release has no usable phone/PWA manifest.");
+  if (process.platform === "darwin") {
+    // Only the disposable Mac runner uses these separate state and LaunchAgent files.
+    const home = join(temporary, "host-home");
+    const env = { ...environment, HOME: home, PATH: process.env.PATH };
+    const cleanup = `const {serviceStop}=await import(${JSON.stringify(new URL("../src/host-service.ts", import.meta.url).href)}); await serviceStop('tot-local.service'); await serviceStop('tot-chat.service');`;
+    try {
+      const first = await exec(node, [join(host, "scripts/host-install.ts")], {
+        env,
+        timeout: 180000,
+        maxBuffer: 1024 * 1024,
+      });
+      const installed = JSON.parse(first.stdout.trim().split("\n").at(-1)!);
+      if (installed.version !== artifact.version || !installed.instanceId || installed.reusedState)
+        throw new Error("Fresh Mac host installation did not initialize its own instance.");
+      const second = await exec(node, [join(host, "scripts/host-install.ts")], {
+        env,
+        timeout: 30000,
+        maxBuffer: 1024 * 1024,
+      });
+      const reused = JSON.parse(second.stdout.trim().split("\n").at(-1)!);
+      const live = await (await fetch(`${reused.origin}/api/machines`)).json();
+      if (!reused.reusedState || live.instanceId !== installed.instanceId)
+        throw new Error("Mac host reopening did not retain the existing instance.");
+      console.log(
+        "Mac LaunchAgent installation and reopening retained the same isolated host instance.",
+      );
+    } finally {
+      await exec(node, ["--input-type=module", "-e", cleanup], { env, timeout: 30000 });
+    }
+  }
   console.log(
     `Packaged ${target} host and native backend started with isolated state; no provider turn or external connection was created.`,
   );
