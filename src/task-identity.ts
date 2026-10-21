@@ -13,6 +13,7 @@ export function retainTaskIdentity(store: Store, id: string) {
   const work = workById(store, id);
   if (!work) return;
   const goal = store.get(`goal:${id}`);
+  if (!goal && !store.get(`workers:${id}`, []).length) return;
   const rows = store
     .all("work")
     .filter((row) => (store.get(`work-goal:${row.id}`) ?? row.id) === id);
