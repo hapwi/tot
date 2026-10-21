@@ -1,6 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, readFile, writeFile, chmod } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import {
+  cp,
+  mkdir,
+  readFile,
+  writeFile,
+  chmod,
+  readdir,
+  readlink,
+  lstat,
+  rm,
+  symlink,
+} from "node:fs/promises";
+import { join, dirname, relative } from "node:path";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { chatRuntimeArtifact, nativeWebArtifact } from "../src/shared/runtime-artifact.ts";
 
@@ -109,4 +120,17 @@ export async function stageHostBundle(root: string, output: string) {
       2,
     ) + "\n",
   );
+}
+
+/** Restore staged links verbatim; fs.cp without verbatimSymlinks makes relative links absolute. */
+export async function restoreSymlinks(source: string, output: string) {
+  for (const entry of await readdir(source, { recursive: true, withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) continue;
+    const name = relative(source, join(entry.parentPath, entry.name));
+    const copied = join(output, name);
+    // Links the packager filtered out stay absent.
+    if (!(await lstat(copied).catch(() => null))?.isSymbolicLink()) continue;
+    await rm(copied);
+    await symlink(await readlink(join(source, name)), copied);
+  }
 }

@@ -1,7 +1,7 @@
 import { stageDesktopSource } from "./source-build.ts";
 import { stageDesktopClient } from "./desktop-client.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
-import { stageHostBundle } from "./host-bundle.ts";
+import { stageHostBundle, restoreSymlinks } from "./host-bundle.ts";
 import { packager } from "@electron/packager";
 import { mkdir, mkdtemp, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
@@ -120,6 +120,8 @@ const [directory] = await packager({
   overwrite: true,
   asar: false,
   derefSymlinks: false,
+  // The packager's fs.cp rewrites relative links to absolute staging paths.
+  afterCopy: [({ buildPath }) => restoreSymlinks(desktopSource, buildPath)],
   prune: true,
   icon,
   ignore: [/^\/verify(?:-workbench)?\.js$/],

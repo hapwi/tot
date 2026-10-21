@@ -88,8 +88,18 @@ const themeInit = Buffer.from(
 );
 const icon = await readFile(join(root, "public/assets/pwa/tot-v2-180.png"));
 const surfacePolicy = await readFile(join(root, "src/shared/persistent-conversation.ts"));
+// The vendored archive omits upstream's root .gitignore, so Tailwind's automatic source
+// detection would otherwise scan every linked dependency and exhaust CI runner memory.
+const tailwindIgnores = Buffer.from('@source not "../node_modules";\n@source not "../dist";\n');
 const revision = hash(
-  Buffer.concat([patch, ...extensions.map(({ bytes }) => bytes), themeInit, icon, surfacePolicy]),
+  Buffer.concat([
+    patch,
+    ...extensions.map(({ bytes }) => bytes),
+    themeInit,
+    icon,
+    surfacePolicy,
+    tailwindIgnores,
+  ]),
 );
 const directory = join(root, "out/tot-web-source", `${pin.commit}-${revision.slice(0, 16)}`);
 await mkdir(directory, { recursive: true });
@@ -112,7 +122,7 @@ if (!(await readdir(directory)).length) {
   const cssPath = join(directory, "apps/web/src/index.css");
   await writeFile(
     cssPath,
-    (await readFile(cssPath, "utf8")) + `\n@source "${join(root, "web/src")}";\n`,
+    (await readFile(cssPath, "utf8")) + `\n@source "${join(root, "web/src")}";\n${tailwindIgnores}`,
   );
   const htmlPath = join(directory, "apps/web/index.html");
   const html = await readFile(htmlPath, "utf8");
