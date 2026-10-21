@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -72,6 +72,10 @@ test("Linux rollback tolerates a missing native unit and restores state before t
   const native = new DatabaseSync(nativePath);
   native.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original');");
   native.close();
+  // The running native server holds its data-less ownership lock like upstream T3.
+  const ownerPath = join(backend, "userdata/server-owner.sqlite");
+  let owner: DatabaseSync | null = new DatabaseSync(ownerPath);
+  owner.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;");
   const calls: string[] = [];
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
@@ -101,6 +105,8 @@ test("Linux rollback tolerates a missing native unit and restores state before t
     }
     async install() {
       assert.ok(calls.includes("stop:tot-local.service"), "inactive launchd job must be unloaded");
+      owner?.close();
+      owner = null;
       this.store.set("retained-fixture", "mutated");
       const db = new DatabaseSync(nativePath);
       db.exec("UPDATE fixture SET value = 'mutated'");
@@ -133,6 +139,7 @@ test("Linux rollback tolerates a missing native unit and restores state before t
   });
   t.after(async () => {
     hook.deregister();
+    owner?.close();
     Reflect.deleteProperty(globalThis, "__totHostFixture");
     Object.defineProperty(process, "platform", platform);
     if (oldXdg === undefined) delete process.env.XDG_DATA_HOME;
@@ -155,6 +162,7 @@ test("Linux rollback tolerates a missing native unit and restores state before t
   const db = new DatabaseSync(nativePath);
   assert.equal(db.prepare("SELECT value FROM fixture").get()?.value, "original");
   db.close();
+  assert.ok((await lstat(ownerPath)).isFile(), "the ownership lock must never be unlinked");
   assert.ok(calls.includes("stop:tot-chat.service"));
   assert.equal(calls.includes("start:tot-chat.service"), false);
   const stoppedNative = calls.filter((value) => value === "stop:tot-chat.service").length;

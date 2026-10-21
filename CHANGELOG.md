@@ -2,7 +2,18 @@
 
 ## Unreleased
 
-Candidate: `0.4.0-alpha.10`. Release delivery is recorded only after the version reaches the repository default branch.
+Candidate: `0.5.0-alpha.1`. This fixes existing-host adoption and first-time desktop connection startup; the published alpha.10 remains unchanged.
+
+- Preserve the running backend's ownership lock while backing up and restoring durable conversation databases during existing-host adoption.
+- Keep the desktop app open after onboarding connects to an existing Tot host. Previously, closing the connection window could quit Tot before its main window opened.
+- Align the resting composer’s attachment and send buttons with the input text, while retaining the expanded footer spacing and touch targets.
+- Remove the gray macOS title bar from Tot's main window. The traffic lights now sit in the floating header row, as in T3; the header controls and sidebar move clear of them, and the header strip drags the window. Linux, browser and PWA styling are unchanged.
+
+## 0.4.0-alpha.10 - 2026-10-21
+
+Published [GitHub prerelease v0.4.0-alpha.10](https://github.com/hapwi/tot/releases/tag/v0.4.0-alpha.10) from `d5877e68b2f44eca7be4021c9017d5be07ccb15e` through [PR #35](https://github.com/hapwi/tot/pull/35). The annotated tag, published release and all nine asset sizes/SHA-256 digests were verified. [Release workflow 39600501221](https://github.com/hapwi/tot/actions/runs/39600501221) passed both platform packages, isolated host/backend startup and Mac LaunchAgent installation/reopening.
+
+The Linux AppImage client was installed from these published assets. Existing-host activation then failed while backing up the native ownership lock; rollback restored the original conversation service and retained the same instance, chat and worker IDs. The 0.5.0-alpha.1 candidate addresses this adoption failure. User Mac Gatekeeper acceptance is not established by CI or checksum verification.
 
 - Publish exact-version Linux AppImage and Apple Silicon Mac Electron downloads through GitHub Releases. Linux AppImage clients can check, download and restart to update; unsigned Mac clients show release downloads for manual installation.
 - Choose Host on this computer or Connect to existing Tot on Linux and Mac. Package clean host program files separately from private state, retain existing host/pairing choices across app updates, and preserve the current Linux instance through a guarded host installation with private backups.

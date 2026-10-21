@@ -24,6 +24,8 @@ import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
 import { setupLocalHost } from "./local-host.ts";
+import { desktopLifecycle } from "./lifecycle.ts";
+import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
@@ -35,6 +37,7 @@ const userData = join(app.getPath("appData"), "tot-desktop");
 mkdirSync(userData, { recursive: true, mode: 0o700 });
 app.setPath("userData", userData);
 const locked = app.requestSingleInstanceLock();
+const lifecycle = desktopLifecycle(app);
 let window: BrowserWindow | null;
 const tabs = new Map<string, NativePreview>();
 let activeTabId: string | null = null;
@@ -566,6 +569,7 @@ async function start() {
     autoHideMenuBar: true,
     backgroundColor: "#141517",
     icon: join(directory, "icon.png"),
+    ...windowChrome(process.platform),
     webPreferences: {
       preload: join(directory, "preload.cjs"),
       contextIsolation: true,
@@ -574,6 +578,11 @@ async function start() {
       webSecurity: true,
     },
   });
+  lifecycle.mainWindowOpened();
+  if (process.platform === "darwin")
+    window.webContents.on("dom-ready", () => {
+      void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
+    });
   window.webContents.setWindowOpenHandler(({ url }) => {
     try {
       void shell.openExternal(browserUrl(url));
@@ -797,7 +806,4 @@ else {
       dialog.showErrorBox("Tot could not open", error.message);
       app.quit();
     });
-  app.on("window-all-closed", () => {
-    if (origin) app.quit();
-  });
 }

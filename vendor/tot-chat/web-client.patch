@@ -1246,10 +1246,10 @@
 +}
 +[data-tot-main-composer] [data-chat-composer-body] { padding-top: 0.5rem; }
 +/* The actions sit one inset from the right edge and from the bottom, as in T3's footer
-+   (px-3 pb-3, sm:px-4 sm:pb-4), so the send button clears the rounded corner evenly. */
-+[data-tot-main-composer] [data-chat-composer-footer] { padding-bottom: 0.75rem; }
-+@media (min-width: 640px) { [data-tot-main-composer] [data-chat-composer-footer] { padding-bottom: 1rem; } }
-+[data-tot-main-composer] [data-chat-composer-footer] .h-12 { height: 2.5rem; }
++   (px-3 pb-3, sm:px-4 sm:pb-4), so the send button clears the rounded corner evenly.
++   T3's resting footer (absolute, h-12, py-0) centers the actions on the one-line input. */
++[data-tot-main-composer] [data-chat-composer-footer]:not(.h-12) { padding-bottom: 0.75rem; }
++@media (min-width: 640px) { [data-tot-main-composer] [data-chat-composer-footer]:not(.h-12) { padding-bottom: 1rem; } }
 +[data-tot-main-composer] [data-chat-composer-body] > div:has(> [data-chat-composer-expanded-image]) {
 +  max-height: min(9.5rem, 25dvh);
 +  overflow-y: auto;
