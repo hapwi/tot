@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 export const workerHandoffInstructions =
-  "Worker handoff\nImplement this focused scope and run only its necessary checks, then stop at an exact source/check handoff. Report the checkout, branch, base HEAD, changed files and diff or patch, check results, blockers and remaining limits. Do not commit, push, create or merge PRs, update/restart apps, release, settle threads or clean up local/remote branches or worktrees. Tot owns task tracking, local SCM, commits, PRs/merges, app updates/releases and cleanup under user authority. Repository and workflow delivery recipes do not assign these actions to workers. Preserve held work, active writers, pending input, permissions, stops and actual dependencies.";
+  "Worker handoff\nComplete the requested scope, then give Tot a concise result: what you found or changed, relevant checks, blockers and remaining work. A read-only request stays read-only; do not implement or run checks it does not require. For source changes, include the checkout, branch, base HEAD and changed files or diff. Do not commit, push, create or merge PRs, update/restart apps, release, settle threads or clean up local/remote branches or worktrees. Tot owns those delivery actions under user authority. Preserve held work, active writers, pending input, permissions, stops and actual dependencies.";
 const bundled: HapstackBundle = {
   ...JSON.parse(readFileSync(join(root, "SOURCE.json"), "utf8")),
   root,

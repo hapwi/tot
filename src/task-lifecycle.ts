@@ -20,15 +20,23 @@ import type { SQLInputValue } from "node:sqlite";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 import type { ChatProjection } from "./chat/contracts.ts";
 import type { AutonomousCoordination } from "./autonomous-coordination.ts";
-type LifecycleRead = ReadStore & { lifecycleReports?: WorkerReport[] };
+type LifecycleRead = ReadStore & {
+  lifecycleReports?: WorkerReport[];
+  lifecycleRows?: Map<string, WorkRow[]>;
+};
 type TaskOutcome = Partial<Settings[`provider-outcome:${string}`]> & { status: string };
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const stamp = () => new Date().toISOString();
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
 const root = (store: LifecycleRead, id: string) => store.get(`work-goal:${id}`) ?? id;
-export const taskRows = (store: LifecycleRead, id: string) =>
-  store.all("work").filter((work) => root(store, work.id) === root(store, id));
+export const taskRows = (store: LifecycleRead, id: string) => {
+  const taskId = root(store, id);
+  return (
+    store.lifecycleRows?.get(taskId) ??
+    (store.lifecycleRows ? [] : store.all("work").filter((work) => root(store, work.id) === taskId))
+  );
+};
 const workersOf = (store: LifecycleRead, rows: WorkRow[]) => [
   ...new Map(
     rows
@@ -89,13 +97,36 @@ export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
     if (!values.has(key)) values.set(key, store.get<unknown>(key));
     return values.get(key) ?? fallback;
   }) as Store["get"];
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const queries = new Map<string, WorkRow[]>();
+  const lifecycleRows = new Map<string, WorkRow[]>();
+  for (const row of rows) {
+    const taskId = get(`work-goal:${row.id}`) ?? row.id;
+    const group = lifecycleRows.get(taskId) ?? [];
+    group.push(row);
+    lifecycleRows.set(taskId, group);
+  }
   return {
     db: store.db,
     lifecycleReports: readReports(store),
+    lifecycleRows,
     get,
     all<K extends keyof Tables>(table: K, where = "1", ...args: SQLInputValue[]): Tables[K][] {
+      if (table === "work" && where === "id=?" && args.length === 1) {
+        const row = byId.get(String(args[0]));
+        return (row ? [row] : []) as Tables[K][];
+      }
+      if (table === "work" && where === "run_id=?" && args.length === 1) {
+        const key = String(args[0]);
+        if (!queries.has(key))
+          queries.set(
+            key,
+            rows.filter((row) => row.run_id === args[0]),
+          );
+        return queries.get(key)! as Tables[K][];
+      }
       return table === "work" &&
-        ["1", "1=1 ORDER BY created_at ASC"].includes(where) &&
+        ["1", "1 ORDER BY created_at ASC", "1=1 ORDER BY created_at ASC"].includes(where) &&
         !args.length
         ? (rows as Tables[K][])
         : store.all(table, where, ...args);

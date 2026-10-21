@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce repeated task-history scans when showing connection status and generating instructions. Keep worker briefs readable, preserve read-only scopes, explain how workers find their reporting identity, and have Tot summarize results in plain language.
+
 - Silently acknowledge exact worker results already shown and assessed, keeping unseen reports and questions pending. Attribute native results plainly, reuse local image copies on retries, and support opt-in handoff phase/RPC timing.
 
 - Receive worker reports and handoffs through a private Tot interface, with durable receipts, native completion confirmation and recovery after interruptions.

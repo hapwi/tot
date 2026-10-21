@@ -142,11 +142,8 @@ test("prepare A, new input B, async inputs C/D: accepted worker and track stay w
   assert.ok(isRecord(call) && isRecord(call.arguments));
   const message = call.arguments.message;
   assert.ok(typeof message === "string");
-  assert.match(message, /stop at an exact source\/check handoff/);
-  assert.match(
-    message,
-    /checkout, branch, base HEAD, changed files and diff or patch, check results/,
-  );
+  assert.match(message, /A read-only request stays read-only/);
+  assert.match(message, /For source changes, include the checkout, branch, base HEAD/);
   assert.match(message, /Do not commit, push, create or merge PRs, update\/restart apps/);
   assert.match(message, /release, settle threads or clean up local\/remote branches or worktrees/);
   assert.equal(message.split("Worker handoff\n").length - 1, 1);
@@ -294,17 +291,15 @@ test("a brief offers typed reporting where it can be used, with a capability for
   for (const message of [mcp.message, local.message]) {
     assert.match(
       message,
-      /answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task/,
+      /answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task/,
     );
-    assert.match(
-      message,
-      /put the same handoff in your final message; Tot detects completion from T3's own run status/,
-    );
+    assert.match(message, /put the result and reporting error in your final message/);
     assert.match(
       message,
       /Do not commit, push, create or merge PRs/,
       "the original authority gates stay",
     );
+    assert.match(message, /t3_thread_list with limit 1 and use its currentThreadId/);
     assert.equal(message.split("Worker handoff\n").length - 1, 1);
   }
   assert.equal(
