@@ -27,7 +27,7 @@ function fixture(t: test.TestContext) {
       | "pendingRequestCount"
       | "pullRequests"
     >;
-    recentRuns: { runId: string; status: string }[];
+    recentRuns: { runId: string; status: string; ordinal?: number }[];
     items: {
       itemId: string;
       runId: string;
@@ -580,4 +580,70 @@ test("recommended version selection requires an authorized shipment and never fo
     ],
     ["0.4.0-alpha.7", null],
   );
+});
+
+test("cleanup assignment accepts only inspected later completion and preserves original acceptance", async (t) => {
+  const f = fixture(t);
+  f.accepted("ship");
+  f.accepted("cleanup");
+  f.release("ship");
+  const original = f.store.get("workers:cleanup");
+  const page = f.pages.get("cleanup")!;
+  Object.assign(page.recentRuns[0], { ordinal: 4 });
+  page.recentRuns.push({ runId: "later", status: "completed", ordinal: 9 });
+  page.thread.latestRunId = "later";
+  page.items[0] = { ...page.items[0], runId: "later", itemId: "later-final" };
+  const input = f.command("cleanup", {
+    action: "assign-cleanup",
+    releaseIds: ["release"],
+    results: [{ threadId: "cleanup", runId: "later", itemId: "later-final" }],
+  });
+  await assert.rejects(f.service.command({ ...input, results: [] }), /inspected latest/);
+  await assert.rejects(
+    f.service.command({
+      ...input,
+      results: [{ threadId: "cleanup", runId: "foreign", itemId: "later-final" }],
+    }),
+    /inspected latest/,
+  );
+  page.thread.activeRunId = "active";
+  await assert.rejects(f.service.command(input), /exact accepted owner/);
+  page.thread.activeRunId = null;
+  f.store.set("stop:cleanup", { reason: "User stop" });
+  await assert.rejects(f.service.command(input), /holds and stops/);
+  f.store.set("stop:cleanup", null);
+  const receipt = await f.service.command(input);
+  assert.equal(receipt.status, "cleanup-required");
+  assert.deepEqual(f.store.get("workers:cleanup"), original);
+  assert.deepEqual(await f.service.command(input), receipt);
+  assert.equal(page.thread.latestRunId, "later");
+});
+
+test("supersession keeps original and later terminal proofs without adopting later acceptance", async (t) => {
+  const f = fixture(t);
+  f.accepted("old");
+  f.accepted("implementation");
+  f.accepted("cleanup");
+  const original = f.store.get("workers:old");
+  const page = f.pages.get("old")!;
+  Object.assign(page.recentRuns[0], { ordinal: 4 });
+  page.recentRuns.push({ runId: "later", status: "completed", ordinal: 9 });
+  page.thread.latestRunId = "later";
+  page.items.push({ ...page.items[0], runId: "later", itemId: "later-final" });
+  const input = f.command("old", {
+    action: "supersede",
+    successorWorkId: "implementation",
+    results: [
+      { threadId: "old", runId: "run-old", itemId: "item-old" },
+      { threadId: "old", runId: "later", itemId: "later-final" },
+    ],
+    transfers: [
+      { workId: "implementation", scope: "Verified finished implementation" },
+      { workId: "cleanup", scope: "Remaining managed cleanup" },
+    ],
+  });
+  const receipt = await f.service.command(input);
+  assert.equal(receipt.status, "superseded");
+  assert.deepEqual(f.store.get("workers:old"), original);
+  assert.equal(receipt.results?.length, 2);
 });

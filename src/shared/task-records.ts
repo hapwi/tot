@@ -72,6 +72,7 @@ export type LifecycleCommandReceipt =
   | ResumeAuthorization
   | {
       status: "cleanup-required";
+      results?: TerminalProof[];
       workId: string;
       releaseIds: string[];
       reason: string;

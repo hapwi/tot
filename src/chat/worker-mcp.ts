@@ -1,3 +1,4 @@
+import { verifyFreshTaskResume } from "../task-resumption.ts";
 import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -157,7 +158,12 @@ export class WorkerMcp {
       !["done", "shipped", "superseded"].includes(
         taskLifecycle(store, referencedTask)?.status ?? "",
       );
-    if (launch && unfinishedReference)
+    const freshResume = Boolean(
+      launch &&
+      unfinishedReference &&
+      (await verifyFreshTaskResume(store, worker, requestWorkId, referencedTask!)),
+    );
+    if (launch && unfinishedReference && !freshResume)
       throw new Error(
         "This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.",
       );
@@ -446,7 +452,14 @@ export class WorkerMcp {
           ]);
           store.set(`work-worker-environment:${workId}`, environmentId);
           store.set(`waiting-workers:${workId}:${binding.coordinatorRunId}`, true);
-          if (acceptedProjectId) ensureGoal(store, workId, acceptedProjectId, workId, true);
+          if (acceptedProjectId)
+            ensureGoal(
+              store,
+              workId,
+              acceptedProjectId,
+              freshResume ? referencedTask! : workId,
+              true,
+            );
           const requestGoal = store.get(
             `goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`,
           );

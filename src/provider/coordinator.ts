@@ -69,6 +69,23 @@ const focusSchema = schema(
 );
 const tools = [
   {
+    name: "tot_task_activity",
+    description:
+      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. Select the exact task being worked on, never every queued task. Read first for revision. Rename uses a concise outcome title and preserves the original request/history. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
+    inputSchema: schema(
+      {
+        taskId: string,
+        action: { enum: ["working", "idle", "rename"] },
+        requestId: string,
+        revision: { type: "integer", minimum: 0 },
+        title: string,
+        reason: string,
+        evidence: string,
+      },
+      ["taskId"],
+    ),
+  },
+  {
     name: "tot_wake",
     description:
       "Persist a one-off wake for exact already-accepted unfinished work. Absolute at includes an offset; timeZone is an IANA zone. identity dedupes retries. A wake continues existing authority only; manual holds, stops, pending decisions, prerequisites and shipment gates remain. No recurring schedule is created. Read current wakes by omitting at.",
@@ -90,7 +107,7 @@ const tools = [
   {
     name: "tot_lifecycle",
     description:
-      "Reconcile task scope durably without rewriting old outcomes. complete closes only verified assessed delivery, never user-test acceptance. supersede transfers every obsolete or remaining contribution to canonical accepted owners, retaining exact result/history links. assign-cleanup keeps verified release cleanup with one accepted owner. bind-hold links an existing deferred plan item to its verified original owner/project without resuming it. authorize-resume verifies the exact usage-limited provider/run and persists a one-off continuation wake when no manual hold/stop remains; otherwise it retains the exact native-control blocker. Requires current exact user words as evidence. Inspect exact terminal results first. Holds, stops, pending questions, unfinished parts and required shipments block closure.",
+      "Reconcile task scope durably without rewriting old outcomes. complete closes only verified assessed delivery, never user-test acceptance. supersede transfers every obsolete or remaining contribution to canonical accepted owners, retaining exact result/history links. assign-cleanup keeps verified release cleanup with one accepted owner. If that owner advanced, supply its exact latest completed result in results; its original accepted completed run remains immutable. bind-hold links an existing deferred plan item to its verified original owner/project without resuming it. authorize-resume verifies the exact usage-limited provider/run and persists a one-off continuation wake when no manual hold/stop remains; otherwise it retains the exact native-control blocker. Requires current exact user words as evidence. Inspect exact terminal results first. Holds, stops, pending questions, unfinished parts and required shipments block closure.",
     inputSchema: schema(
       {
         action: {
