@@ -13,6 +13,8 @@ import { HapstackUpdates, HAPSTACK_REPOSITORY } from "../src/hapstack-updates.ts
 import { Engine } from "../src/engine.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
+import { workerWorkflowContext } from "../src/hapstack-context.ts";
+import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 
 function files(version: string) {
@@ -164,17 +166,52 @@ test("managed workflow is injected automatically, carried by native worker calls
   assert.ok(sent[0].arguments.message.includes(originalPin.commit));
   assert.ok(sent[0].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[0].arguments.message.includes(commit));
+  const brief = prepareDeveloperBrief(store, chat.work("input")!, {
+    intendedBehavior: "Keep the fix scoped.",
+    context: "Continue the same accepted task.",
+    acceptanceCriteria: ["Retain the recorded workflow pin."],
+  });
+  assert.equal(brief.message, brief.content);
+  assert.ok(!brief.message.includes("tot-workflow-context"));
+  // Reconstructing the bridge simulates a Tot restart: only accepted receipts count.
+  await new WorkerMcp(chat).call(binding, "t3_thread_send", {
+    threadId: "worker",
+    message: brief.message,
+  });
+  assert.ok(sent[1].arguments.message.startsWith(brief.content));
+  assert.ok(!sent[1].arguments.message.includes("tot-workflow-context"));
+  assert.ok(sent[1].arguments.message.includes(originalPin.entryPath));
+  assert.ok(sent[1].arguments.message.includes(originalPin.commit));
+  assert.match(
+    sent[1].arguments.message,
+    /fresh provider context.*read that entry and references\/runtime.md/,
+  );
+  assert.ok(!sent[1].arguments.message.includes(commit));
   store.set("preferences", { hapstack: false });
   await bridge.call(binding, "t3_thread_send", {
     threadId: "worker",
     message: "Keep the fix scoped.",
   });
-  assert.match(sent[1].arguments.message, /Hapstack is OFF/);
-  assert.ok(!sent[1].arguments.message.includes(originalPin.entryPath));
-  assert.ok(!sent[1].arguments.message.includes(originalPin.commit));
+  assert.match(sent[2].arguments.message, /Hapstack is OFF/);
+  assert.ok(!sent[2].arguments.message.includes(originalPin.entryPath));
+  assert.ok(!sent[2].arguments.message.includes(originalPin.commit));
   // Accepted retries still return their original receipt after a workflow toggle.
   await bridge.call(binding, "t3_thread_launch", launch);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
+  await bridge.call(binding, "t3_thread_send", {
+    threadId: "worker",
+    message: "Another scoped follow-up while disabled.",
+  });
+  assert.match(sent[3].arguments.message, /Hapstack remains OFF/);
+  assert.ok(!sent[3].arguments.message.includes("tot-workflow-context"));
+  store.set("preferences", { hapstack: true });
+  await bridge.call(binding, "t3_thread_send", {
+    threadId: "worker",
+    message: "Resume the pinned workflow configuration.",
+  });
+  assert.match(sent[4].arguments.message, /<tot-workflow-context>/);
+  assert.ok(sent[4].arguments.message.includes(originalPin.commit));
+  store.set("preferences", { hapstack: false });
   assert.equal(readFileSync(join(dir, "instructions.txt"), "utf8"), first);
   chat.saveSession({
     ...chat.requireSession(),
@@ -206,4 +243,26 @@ test("managed workflow is injected automatically, carried by native worker calls
   assert.equal(manager.view().update.lastSuccessfulAt, success);
   assert.equal(manager.view().update.stale, true);
   assert.ok(providerInstructions(store).text.includes(commit));
+});
+
+test("fresh worker configuration and changed pins require full initialization", () => {
+  const bundle = {
+    version: "0.5.3",
+    commit: "330bc58a7f674e9456c18f24ab4e517e35c773a5",
+    root: "/managed/pin",
+    entryPath: "/managed/pin/skills/hap-mode/SKILL.md",
+    source: "app-managed" as const,
+  };
+  const pin = { enabled: true as const, bundle };
+  for (const previous of [
+    undefined,
+    { enabled: false as const },
+    { enabled: true as const, bundle: { ...bundle, commit: "other" } },
+    { enabled: true as const, bundle: { ...bundle, entryPath: "/another/entry" } },
+  ]) {
+    const message = workerWorkflowContext("Keep only this task scope.", pin, previous);
+    assert.match(message, /^Keep only this task scope\.\n\n<tot-workflow-context>/);
+    assert.ok(message.includes(bundle.commit));
+    assert.match(message, /workflows grant no extra agents, publishing or deployment authority/);
+  }
 });

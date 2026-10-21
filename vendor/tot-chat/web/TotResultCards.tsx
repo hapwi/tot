@@ -3,8 +3,23 @@ import { useEffect, useSyncExternalStore } from "react";
 import { MenuCheckboxItem } from "../components/ui/menu";
 import { nativeColorTokens } from "@tot/lib/native-theme";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
-import { ListChecksIcon, XIcon } from "lucide-react";
-import { messageTotTask, readTotTask, setTotTask, subscribeTotTask } from "./TotTaskReferences";
+import {
+  CircleAlertIcon,
+  CircleCheckIcon,
+  CircleXIcon,
+  ListChecksIcon,
+  Loader2Icon,
+  XIcon,
+} from "lucide-react";
+import {
+  liveTotTask,
+  readTotTask,
+  setTotTask,
+  setTotTaskContext,
+  subscribeTotTask,
+  totTaskVersion,
+  type TotTaskLive,
+} from "./TotTaskReferences";
 import { toastManager } from "../components/ui/toast";
 
 let harness = { hapstack: true, pending: false, error: "", agentActivity: false };
@@ -197,31 +212,78 @@ export function TotClientBridge() {
 export function TotTaskAttachment({ threadId }: { threadId: string }) {
   const reference = useSyncExternalStore(subscribeTotTask, () => readTotTask(threadId));
   if (!reference) return null;
+  const label = reference.project ? `${reference.title} · ${reference.project}` : reference.title;
   return (
-    <div data-tot-task-attachment className="flex min-w-0 items-center gap-2 px-3 pt-2 text-xs">
-      <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate" title={reference.title}>
-        {reference.project ? `${reference.project} · ` : ""}
-        {reference.title}
+    <div data-tot-task-attachment className="flex min-w-0 px-3 pt-2 text-xs">
+      <span className="relative inline-flex h-7 max-w-full min-w-0 items-center rounded-full bg-muted/60 pr-1 pl-2.5">
+        <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <button
+          type="button"
+          className="mx-1.5 min-w-0 flex-1 truncate text-left hover:underline"
+          title={label}
+          aria-label={`View task details: ${label}`}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() =>
+            window.parent.postMessage(
+              { type: "tot-open-task", taskId: reference.taskId },
+              location.origin,
+            )
+          }
+        >
+          {reference.title}
+        </button>
+        <button
+          type="button"
+          aria-label="Remove task reference"
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => setTotTask(threadId, null)}
+          className="relative flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:size-11"
+        >
+          <XIcon aria-hidden className="size-3.5" />
+        </button>
       </span>
-      <button
-        type="button"
-        aria-label="Remove task reference"
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => setTotTask(threadId, null)}
-        className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <XIcon aria-hidden className="size-3.5" />
-      </button>
     </div>
   );
 }
-export function TotMessageTask({ text, runId }: { text: string; runId?: string | null }) {
-  const reference = messageTotTask(text, runId);
-  if (!reference) return null;
+function TaskStatusMark({ live }: { live: TotTaskLive }) {
+  const icon = "size-3.5 shrink-0";
+  if (live.working)
+    return (
+      <Loader2Icon
+        aria-hidden
+        className={`${icon} animate-spin text-primary motion-reduce:animate-none`}
+      />
+    );
+  if (live.status === "failed")
+    return <CircleXIcon aria-hidden className={`${icon} text-destructive`} />;
+  if (live.status === "blocked")
+    return <CircleAlertIcon aria-hidden className={`${icon} text-(--tot-waiting)`} />;
+  if (live.status === "done" || live.status === "shipped" || live.status === "ready-to-test")
+    return <CircleCheckIcon aria-hidden className={`${icon} text-(--tot-settled)`} />;
+  return <ListChecksIcon aria-hidden className={icon} />;
+}
+export function TotMessageTask({
+  text,
+  runId,
+  messageId,
+  assistant = false,
+}: {
+  text: string;
+  runId?: string | null;
+  messageId?: string | null;
+  assistant?: boolean;
+}) {
+  "use no memo"; // reads module state the compiler cannot see change; the version below re-renders it
+  useSyncExternalStore(subscribeTotTask, totTaskVersion);
+  const task = liveTotTask(text, runId, messageId);
+  if (!task) return null;
+  const { reference, live } = task;
+  const status = assistant && live ? live : null;
   return (
     <button
       type="button"
+      data-tot-message-task
+      aria-label={`Open task ${reference.title}${status ? `, ${status.working ? "working" : status.label}` : ""}`}
       className="mb-1 flex max-w-full items-center gap-1.5 rounded-md px-1 py-1 text-left text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
       onClick={() =>
         window.parent.postMessage(
@@ -230,11 +292,29 @@ export function TotMessageTask({ text, runId }: { text: string; runId?: string |
         )
       }
     >
-      <ListChecksIcon aria-hidden className="size-3.5 shrink-0" />
+      {status ? (
+        <TaskStatusMark live={status} />
+      ) : (
+        <ListChecksIcon aria-hidden className="size-3.5 shrink-0" />
+      )}
       <span className="truncate">{reference.title}</span>
+      {status ? (
+        <span className="shrink-0">{status.working ? "Working" : status.label}</span>
+      ) : null}
     </button>
   );
 }
+if (import.meta.env.VITE_TOT_CHAT === "1")
+  window.addEventListener("message", (event) => {
+    if (
+      event.source !== window.parent ||
+      event.origin !== location.origin ||
+      event.data?.type !== "tot-task-context" ||
+      !Array.isArray(event.data.tasks)
+    )
+      return;
+    setTotTaskContext(event.data.tasks as TotTaskLive[]);
+  });
 
 if (import.meta.env.VITE_TOT_CHAT === "1")
   window.addEventListener("message", (event) => {

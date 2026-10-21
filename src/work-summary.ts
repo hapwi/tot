@@ -270,6 +270,26 @@ export function workSummary(
     .all()
     .map((row) => JSON.parse(String(row.value)) as WorkerWake);
   const reports = new Map<string, ReportSummary>();
+  // Coordinator chat runs that spoke about a work: its own accepted run, delivered reports and
+  // control inputs aimed at it. A reply in any of them belongs to that task.
+  const speakingRuns = new Map<string, Set<string>>();
+  const speaks = (workId: unknown, runId: unknown) => {
+    if (typeof workId !== "string" || typeof runId !== "string" || !runId) return;
+    const runs = speakingRuns.get(workId) ?? new Set<string>();
+    speakingRuns.set(workId, runs.add(runId));
+  };
+  for (const row of store.db
+    .prepare(
+      "SELECT json_extract(value,'$.assignmentWorkId') AS workId, json_extract(value,'$.runId') AS runId FROM settings WHERE key GLOB 'work-source:*' AND json_extract(value,'$.assignmentWorkId') IS NOT NULL",
+    )
+    .all())
+    speaks(row.workId, row.runId);
+  for (const row of store.db
+    .prepare(
+      "SELECT json_extract(control.value,'$.workId') AS workId, work.run_id AS runId FROM settings control JOIN work ON control.key = 'worker-control:' || work.id WHERE control.key GLOB 'worker-control:*'",
+    )
+    .all())
+    speaks(row.workId, row.runId);
   for (const row of store.db
     .prepare(
       "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.status') IS NOT NULL",
@@ -278,6 +298,7 @@ export function workSummary(
     const report = JSON.parse(String(row.value)) as WorkerReport & { status: string },
       at = report.deliveredAt ?? report.preparedAt ?? "";
     if (!report.event?.workId || report.phase === "dismissed") continue;
+    speaks(report.event.workId, report.source?.runId);
     if ((reports.get(report.event.workId)?.at ?? "") <= at)
       reports.set(report.event.workId, {
         status: report.status,
@@ -322,6 +343,15 @@ export function workSummary(
     const workers = group.rows.flatMap((row) => row.workers);
     if (!workers.length && !((goal?.version ?? 0) > 0)) continue;
     const workIds = new Set(group.rows.map((row) => row.id));
+    const chatRuns = new Set<string>();
+    for (const row of group.rows) {
+      for (const runId of [row.run_id, store.get(`work-source:${row.id}`)?.runId])
+        if (runId) chatRuns.add(runId);
+      for (const runId of speakingRuns.get(row.id) ?? []) chatRuns.add(runId);
+      for (const worker of row.workers)
+        for (const runId of [worker.sourceRunId, worker.originRunId])
+          if (runId) chatRuns.add(runId);
+    }
     const threads = [
       ...new Map(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
@@ -559,6 +589,7 @@ export function workSummary(
       updatedAt,
       threadId: threads.at(-1)?.threadId ?? null,
       workIds: [...workIds],
+      chatRuns: [...chatRuns],
       followUps: group.rows.filter((row) => row.id !== owner.id && row.request).length,
       projects: [...new Set(associatedWorkers.map((worker) => worker.projectId))].flatMap((id) => {
         const project = id ? projects.get(id) : null;

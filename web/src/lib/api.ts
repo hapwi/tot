@@ -431,6 +431,8 @@ export type WorkSummaryItem = {
   updatedAt: string;
   threadId: string | null;
   workIds: string[];
+  /** Tot chat runs whose replies are about this task. */
+  chatRuns?: string[];
   followUps: number;
   threads: TaskThread[];
   pullRequests: TaskPullRequest[];

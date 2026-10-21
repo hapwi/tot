@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Copy displayed images through their existing cached asset URL when access is confirmed, with an authorized fresh-link fallback; retain the original PNG bytes and original-download behavior.
+- Keep queued project-icon requests with their original machine when switching paired machines, so another machine's icon cannot enter the original cache.
+- Close the Agents popover with Escape while focus is inside the conversation iframe, respecting keys already handled by the conversation.
+- Reuse verified original task scope for peer-handoff recovery without asking the user to restate authorization or type internal thread IDs.
+- Allow an unfinished worker to continue after explicitly inspected peer handoffs, retaining the original accepted run and verifying every peer message, scope, stop, pending-decision and permission gate before a new native send.
+- Keep a prepared worker brief bound to its accepted request and focused track when unrelated inputs arrive before dispatch or acceptance; reject stale or ambiguous prepared sources instead of assigning their work to the newest message.
+- Initialize Hapstack at the worker boundary once per accepted configuration, keeping follow-up briefs free of the full workflow block and carrying a pinned recovery reference for fresh provider contexts.
+- Recover Tot's guarded controls after replaying a task-linked steering message, preserving its exact accepted content and active conversation identity.
+- Attach a task to the current draft when selecting it; keep details on the task attachment. Move saved drafts into the existing composer toolbar without a separate Stash row.
+- Remove the redundant running dot from the Agents control; its provider icons, count and popover are unchanged.
+- Show the canonical task, friendly name and truthful working status inline on assistant replies that start, update or report its work, without requiring a task attachment.
+- Make the right-panel tabs switchable and closable again: the transparent work-area header no longer intercepts their clicks.
+- Keep stashed-draft previews free of raw image context links.
+- Redesign the Tasks bar as a Tot-managed status view: title first, then status, project and provider icons on one quiet line, with a reason only where a task needs attention. It adds no task removal or dismissal.
+- Match the Agents trigger to its neighboring header controls and show the selected task reference as a compact removable chip; removing it detaches only the draft reference.
+- Stop adding colored emoji to Tot's generated task reports: they now lead with a plain **Done**, **Blocked** or similar line and leave the task name and live state to the inline task context. Older saved reports are shown with the same plain lead-in without changing their stored text, and the browser appearance menu marks its selection with a real icon.
+- Load an opened agent thread without waiting for the browser tab to be visible, and end a stalled read with a retryable message instead of an endless spinner.
+- Show project icons in the Tasks bar, sidebar and task views as soon as they are displayed: icons are prefetched once discovery lists them, cached per project and file, and keep a fixed box so nothing shifts. Missing icons fall back to the folder icon.
+- Match the right-panel expand and sidebar controls to the neighboring Agents and Changes controls in size, icon scale and alignment.
+- Close the Agents popover when clicking or tapping in the conversation, not only in the surrounding shell.
+- Keep a selected task reference with the message it was sent with: the draft chip clears when the send starts and returns if the send fails, a later plain message in the same run no longer shows or inherits the task, and the reference chip is a compact pill.
+- Let a completed successor that continued past its recorded run receive superseded scope, so an interrupted predecessor can be retired with verified successor evidence without marking its run complete.
+
 ## 0.4.0-alpha.8 - 2026-10-20
 
 Delivered through [PR #10](https://github.com/hapwi/tot/pull/10) at `d3a042eb8371a6a4bcb7ed8d72f9c88eca36771a`, preserving the integrated head `7b2f596400bcdda9c8c86c09cf43c4de24a0fea9`. README and artwork drafts, native iPhone/Mac work and the isolated development setup remain excluded. Managed cleanup and local installation are separate from this verified source delivery. This shipment publishes no tags or GitHub Release assets.

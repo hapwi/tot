@@ -1,6 +1,6 @@
 // Inset, attached utility surface adapted from T3 Code ComposerBanner/ComposerTasksBadge
 // (MIT, see vendor/t3/LICENSE): one-line header with count and chevron above the composer.
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { probe } from "@/lib/profile-probe";
 import {
   ChevronDownIcon,
@@ -22,7 +22,6 @@ import { cn } from "@/lib/utils";
 import { orderAgents } from "../../../src/agent-order";
 import { isAgentExecuting } from "../../../src/work-execution";
 import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
-import { usePreferences } from "@/components/preferences";
 import { ProviderIcon } from "@/components/provider-icon";
 import { providerLabel } from "@/lib/provider-label";
 import { isScratch } from "@/lib/scratch-project";
@@ -60,20 +59,6 @@ function barLabel(summary: AgentsSummary, open: boolean) {
     : "";
 
   return `Running agents: ${summary.count} ${summary.count === 1 ? "agent" : "agents"}${needs ? `, ${needs}` : ""}. ${open ? "Hide" : "Show"} list`;
-}
-
-function LiveDot({ live }: { live: boolean }) {
-  const { animate } = usePreferences();
-  return (
-    <span
-      aria-hidden
-      data-motion={live && animate ? "on" : "off"}
-      className={cn(
-        "tot-agent-dot size-1.5 shrink-0 rounded-full",
-        live ? "bg-primary" : "bg-muted-foreground/60",
-      )}
-    />
-  );
 }
 
 function ProviderMarks({ providers }: { providers: string[] }) {
@@ -162,7 +147,6 @@ export function RunningAgents({
           onPointerDown={preserveEditorFocus}
           className="flex h-full w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
         >
-          <LiveDot live={summary.live > 0} />
           <span className="font-medium tabular-nums">{countText}</span>
           <ProviderMarks providers={providers} />
           <ChevronDownIcon
@@ -345,17 +329,37 @@ export function AgentsPopover() {
   const navigation = useContext(LocalNavigationContext);
   const error = useAgentsError();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    // The native chat is a same-origin frame, so its pointer events never reach Radix's document listener.
+    const frames = [...document.querySelectorAll("iframe")].flatMap((frame) =>
+      frame.contentDocument ? [frame.contentDocument] : [],
+    );
+    const close = () => setOpen(false);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) close();
+    };
+    for (const frame of frames) {
+      frame.addEventListener("pointerdown", close, true);
+      frame.addEventListener("keydown", escape);
+    }
+    return () => {
+      for (const frame of frames) {
+        frame.removeEventListener("pointerdown", close, true);
+        frame.removeEventListener("keydown", escape);
+      }
+    };
+  }, [open]);
   if (!summary.count && !requests.length && !error) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
           variant="floating"
-          size="sm"
-          className="pointer-events-auto min-h-8 gap-1.5 px-2 [@media(pointer:coarse)]:min-h-11"
+          size="floating"
+          className="w-auto min-w-8 gap-1.5 px-2 sm:w-auto sm:min-w-7 sm:px-1.5"
           aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
         >
-          <LiveDot live={summary.live > 0} />
           <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} />
           <span className="tabular-nums">{summary.live}</span>
           {requests.length > 0 && (

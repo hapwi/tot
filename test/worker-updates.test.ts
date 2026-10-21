@@ -416,7 +416,7 @@ test("a report is delivered only after its complete visible output is persisted,
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "🟢 **Done** · Tot · Prepare the README locally\n\nThe local README change is ready. No release was shipped.\n\n- Not shipped",
+    "**Done**\n\nThe local README change is ready. No release was shipped.\n\n- Not shipped",
   );
   const reportKey = f.deliveries[0].events[0].reportKey;
   assert.ok(reportKey);
@@ -607,7 +607,7 @@ test("a pending native question outlives an assessed completed owner and cannot 
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "🟠 **Needs your input** · Tot · Prepare the README locally\n\nUse the already authorized documentation-only scope?",
+    "**Needs your input**\n\nUse the already authorized documentation-only scope?",
   );
 });
 
@@ -770,10 +770,7 @@ test("interleaved projects wait for the conversation and retain distinct request
     status: "failed",
     summary: "Login verification failed.",
   });
-  assert.equal(
-    prepared.text,
-    "🔴 **Failed** · Other app · Fix login\n\nLogin verification failed.",
-  );
+  assert.equal(prepared.text, "**Failed**\n\nLogin verification failed.");
   chat.receiveMessage({
     id: "login-report",
     threadId: "main",
@@ -872,7 +869,7 @@ test("a report snapshots remaining scope and held order without changing gates o
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "🟢 **Done** · Tot · README correction\n> You asked: “Prepare the README locally”\n\nThe code is ready for testing.\n\n- Still open: Physical phone testing; Phone acceptance (ready for review)\n- Up next: Mac app (on hold); Isolated dev (stopped)\n- Not shipped",
+    "**Done**\n> You asked: “Prepare the README locally”\n\nThe code is ready for testing.\n\n- Still open: Physical phone testing; Phone acceptance (ready for review)\n- Up next: Mac app (on hold); Isolated dev (stopped)\n- Not shipped",
   );
   const retry = await f.chat.tool("chat", "tot_task_update", {
     kind: "result",
@@ -1001,7 +998,7 @@ test("a visible report reads as a short reply to the original request and keeps 
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "🟡 **Review ready** · Tot · Request-linked project updates\n> You asked: “Also, I feel like we need to make you handle projects better, cause like I’m following up a lot asking…”\n\nProject tracking is ready to try.\n\n- Not shipped",
+    "**Review ready**\n> You asked: “Also, I feel like we need to make you handle projects better, cause like I’m following up a lot asking…”\n\nProject tracking is ready to try.\n\n- Not shipped",
   );
   const report = f.store.get(f.deliveries[0].events[0].reportKey!);
   assert.ok(report?.context);

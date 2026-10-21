@@ -1075,6 +1075,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       runId: message.runId,
       createdAt: work.created_at,
       nativeClient: true,
+      nativeMessageSha256: hash(message.text),
       observedAt: now(),
     });
     // The task the user attached in Tot's list; the same exact ids reached the provider as context.
@@ -1123,16 +1124,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input = workId ? this.store.get(`provider-input:${workId}`) : null;
       if (input?.delivery !== "steer" || !message.runId || !workId) return;
       const work = this.work(workId),
-        run = this.store.get(`chat-run:${session.id}:${message.runId}`);
+        run = this.store.get(`chat-run:${session.id}:${message.runId}`),
+        reference = input.nativeClient
+          ? taskReference(this.store, message.text)
+          : { text: message.text, taskId: null },
+        nativeMessageSha256 = hash(message.text);
       if (
         !this.owns(work) ||
-        work.request !== message.text ||
+        work.request !== reference.text ||
+        (input.nativeMessageSha256
+          ? input.nativeMessageSha256 !== nativeMessageSha256
+          : input.nativeClient &&
+            reference.taskId !== (this.store.get(`message-task:${workId}`)?.taskId ?? null)) ||
         (input.runId && input.runId !== message.runId)
       )
         throw new Error("The steering acknowledgement changed message or run identity.");
       const status = run?.status ?? "running";
       this.store.set(`provider-input:${workId}`, {
         ...input,
+        nativeMessageSha256,
         runId: message.runId,
         phase: terminal.has(status) ? "terminal" : "accepted",
         status,

@@ -1,7 +1,7 @@
 import type { WorkRow } from "../shared/records.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
-import { requestWorkflow, withWorkflowContext } from "../hapstack-context.ts";
+import { requestWorkflow } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
@@ -48,6 +48,55 @@ export function prepareDeveloperBrief(
     ids.some((id) => !feedback.some((work) => work.id === id))
   )
     throw new Error("Brief feedback must belong to this exact accepted Tot turn.");
+  const peerHandoff = input.peerHandoff;
+  if (peerHandoff) {
+    const original = store.all("work", "id=?", peerHandoff.workId)[0];
+    const acceptedOriginal = store.get(`workers:${peerHandoff.workId}`, []).some((worker) => {
+      if (
+        worker.threadId !== peerHandoff.threadId ||
+        worker.runId !== peerHandoff.anchorRunId ||
+        worker.environmentId !== store.get("connection")?.environmentId
+      )
+        return false;
+      const receipt = worker.routingReceipt?.startsWith("native-mcp:")
+        ? store.get(worker.routingReceipt as `native-mcp:${string}`)
+        : worker.routingReceipt?.startsWith("project-route:")
+          ? store.get(worker.routingReceipt as `project-route:${string}`)
+          : null;
+      return (
+        receipt?.phase === "accepted" &&
+        receipt.assignmentWorkId === peerHandoff.workId &&
+        receipt.environmentId === worker.environmentId &&
+        receipt.accepted?.threadId === peerHandoff.threadId &&
+        receipt.accepted.runId === peerHandoff.anchorRunId
+      );
+    });
+    const scopeRequests = feedback
+      .filter((work) => ids.includes(work.id))
+      .map((work) => work.request);
+    if (acceptedOriginal && original) scopeRequests.push(original.request);
+    if (
+      ![
+        peerHandoff.workId,
+        peerHandoff.threadId,
+        peerHandoff.anchorRunId,
+        peerHandoff.latestRunId,
+        peerHandoff.originalTerminalItemId,
+        peerHandoff.scopeEvidence,
+      ].every((value) => bounded(value, 2400)) ||
+      !scopeRequests.some((request) => request.includes(peerHandoff.scopeEvidence)) ||
+      !Array.isArray(peerHandoff.links) ||
+      !peerHandoff.links.length ||
+      peerHandoff.links.length > 16 ||
+      peerHandoff.links.some(
+        (link) =>
+          ![link.runId, link.itemId, link.senderThreadId].every((value) => bounded(value, 400)),
+      )
+    )
+      throw new Error(
+        "Peer handoff inspection needs exact run/message/sender identities and scope from selected accepted feedback or the verified original task.",
+      );
+  }
   const selectedIds = new Set(ids);
   const assignmentWorkId = ids[0];
   const projectId =
@@ -74,10 +123,16 @@ export function prepareDeveloperBrief(
         feedback.filter((work) => selectedIds.has(work.id)),
       )
     : null;
-  const content = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;
-  const message = withWorkflowContext(content, requestWorkflow(store, assignmentWorkId));
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;
+  const content = peerHandoff
+    ? `${taskContent}\n\nContinuation inspection ${createHash("sha256").update(JSON.stringify(peerHandoff)).digest("hex").slice(0, 16)}: retain accepted task ${peerHandoff.workId}, original run ${peerHandoff.anchorRunId}; peer messages inspected through ${peerHandoff.latestRunId}. No independent scope is accepted.`
+    : taskContent;
+  requestWorkflow(store, assignmentWorkId);
+  const message = content;
   const record = {
+    ...(peerHandoff ? { peerHandoff } : {}),
     sourceWorkId: source.id,
+    source: store.get(`work-source:${source.id}`),
     assignmentWorkId,
     projectId,
     coordination,
@@ -88,6 +143,34 @@ export function prepareDeveloperBrief(
     message,
     fingerprint: createHash("sha256").update(message).digest("hex"),
   };
+  // Keep every prepared identity: another tool call can prepare a different brief
+  // while an earlier result is still awaiting native dispatch.
+  store.set(
+    `developer-brief:${source.id}:${createHash("sha256").update(JSON.stringify(record)).digest("hex")}`,
+    record,
+  );
   store.set(`developer-brief:${source.id}`, record);
   return record;
+}
+
+/** Resolve exact prepared content independently of the latest composer input.
+ * Known stale/ambiguous content must never fall back to the current assignment.
+ */
+export function preparedBriefForMessage(store: Store, message: string): DeveloperBrief | null {
+  const fingerprint = createHash("sha256").update(message).digest("hex");
+  const rows = store.db
+    .prepare(
+      "SELECT key FROM settings WHERE key GLOB 'developer-brief:*' AND json_extract(value,'$.fingerprint')=? AND json_extract(value,'$.message')=?",
+    )
+    .all(fingerprint, message);
+  const matches = new Map<string, DeveloperBrief>();
+  for (const row of rows) {
+    const brief = store.get(row.key as `developer-brief:${string}`)!;
+    matches.set(JSON.stringify(brief), brief);
+  }
+  if (matches.size > 1)
+    throw new Error(
+      "Prepared content has ambiguous source or track identities. Prepare a distinct brief again.",
+    );
+  return matches.values().next().value ?? null;
 }

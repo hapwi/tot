@@ -1,3 +1,4 @@
+import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
@@ -40,7 +41,9 @@ function acceptance(value: unknown): NativeMcpAcceptance {
     ...(selection ? { modelSelection: selection } : {}),
   };
 }
-import { requestWorkflow, withWorkflowContext } from "../hapstack-context.ts";
+import { preparedBriefForMessage } from "./developer-brief.ts";
+import type { WorkflowPin } from "../shared/settings.ts";
+import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
 import { createHash } from "node:crypto";
 import { rememberNativePullRequests } from "./result-cards.ts";
@@ -115,11 +118,37 @@ export class WorkerMcp {
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
     if (send && !threadId) throw new Error("Choose an exact worker thread.");
     if (launch && !projectId) throw new Error("Choose an authorized project.");
-    const brief = store.get(`developer-brief:${sourceWorkId}`);
     const selectedBrief =
-      brief && brief.message === input.message && brief.runId === binding.coordinatorRunId
-        ? brief
+      (launch || send) && typeof args.message === "string"
+        ? preparedBriefForMessage(store, args.message)
         : null;
+    const preparedAuthorities = selectedBrief
+      ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
+          chat.source({ ...binding, workId }),
+        )
+      : [];
+    const assertPrepared = () => {
+      if (!selectedBrief) return;
+      const preparedSource = store.get(`work-source:${selectedBrief.sourceWorkId}`);
+      const preparedSession = chat.session(preparedSource?.sessionId);
+      if (
+        selectedBrief.runId !== binding.coordinatorRunId ||
+        (preparedSource?.backend === "tot-t3" &&
+          (!preparedSession ||
+            preparedSource.epoch !== preparedSession.epoch ||
+            preparedSource.environmentId !== preparedSession.environmentId ||
+            preparedSource.threadId !== preparedSession.threadId)) ||
+        (selectedBrief.source &&
+          hash(selectedBrief.source) !==
+            hash(store.get(`work-source:${selectedBrief.sourceWorkId}`))) ||
+        selectedBrief.feedbackIds.some((id) => store.get(`stop:${id}`))
+      )
+        throw new Error(
+          "The prepared brief source changed or stopped. Prepare it again from valid accepted feedback.",
+        );
+      for (const preparedAuthority of preparedAuthorities) preparedAuthority.assertCurrent();
+    };
+    assertPrepared();
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
     const reference = store.get(`message-task:${requestWorkId}`);
     const referencedTask = reference?.goalWorkId && canonicalTaskId(store, reference.goalWorkId);
@@ -138,12 +167,15 @@ export class WorkerMcp {
     if (ordered && (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name)))
       assertOrderedContinuation(store, sourceWorkId);
     const requestKey =
-      `native-mcp:${sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
+      `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
     const notification = store.get(`work-kind:${sourceWorkId}`) === "provider-control";
     if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name))
       throw new Error(
         "A worker notification cannot start independent work. Continue only its accepted assignment.",
       );
+    let peerHandoff: PeerHandoffProof | undefined;
+    if (selectedBrief?.peerHandoff && !send)
+      throw new Error("A peer handoff inspection can only continue its exact accepted worker.");
     let owner: WorkRow | null | undefined,
       target: T3ToolOutput<"t3_thread_read">["thread"] | undefined;
     if (send) {
@@ -191,8 +223,30 @@ export class WorkerMcp {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);
         assertWriterAvailable(store, owner.id, threadId!);
-        ({ thread: target } = await projectOwner(store, worker, owner.id, threadId!));
+        const selection = selectedBrief?.peerHandoff;
+        const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
+        const inspected = await projectOwner(
+          store,
+          worker,
+          owner.id,
+          threadId!,
+          selection
+            ? {
+                peerInspection: {
+                  selection,
+                  callerRuntimeMode: verified.thread.runtimeMode ?? "",
+                  workerRuntimeMode: catalog?.runtimeMode ?? "",
+                },
+              }
+            : {},
+        );
+        target = inspected.thread;
+        peerHandoff = inspected.peerHandoff;
       } else {
+        if (selectedBrief?.peerHandoff)
+          throw new Error(
+            "Peer handoff recovery requires the original accepted worker registration.",
+          );
         const result = await worker.call("t3_thread_read", {
           threadId: threadId!,
           limit: 1,
@@ -216,14 +270,6 @@ export class WorkerMcp {
     }
     if (send)
       args.clientRequestId ??= `tot-send-${hash([environmentId, requestWorkId, input]).slice(0, 40)}`;
-    if ((launch || send) && typeof args.message === "string") {
-      const content = selectedBrief?.content ?? args.message;
-      const workflowWorkId = owner?.id ?? requestWorkId;
-      args.message = withWorkflowContext(
-        content,
-        requestWorkflow(store, workflowWorkId, () => chat.engine?.bundleFor(workflowWorkId)),
-      );
-    }
     if (launch) {
       if (typeof args.title === "string")
         args.title = versionedTitle(
@@ -245,6 +291,30 @@ export class WorkerMcp {
         modes.indexOf(args.runtimeMode) > modes.indexOf(verified.thread.runtimeMode ?? "")
       )
         throw new Error("The requested runtime mode exceeds the current caller or worker grant.");
+    }
+    let dispatchWorkflow: WorkflowPin | undefined;
+    if ((launch || send) && typeof args.message === "string") {
+      const content = selectedBrief?.content ?? args.message;
+      const workflowWorkId = owner?.id ?? requestWorkId;
+      const priorWorker =
+        send && owner
+          ? store
+              .get(`workers:${owner.id}`, [])
+              .find((item) => item.threadId === threadId && item.environmentId === environmentId)
+          : undefined;
+      const priorReceipt = priorWorker?.routingReceipt?.startsWith("native-mcp:")
+        ? store.get(priorWorker.routingReceipt as `native-mcp:${string}`)
+        : undefined;
+      const initialized =
+        priorReceipt?.phase === "accepted" &&
+        priorReceipt.accepted?.threadId === threadId &&
+        priorReceipt.environmentId === environmentId
+          ? priorReceipt.workflow
+          : undefined;
+      dispatchWorkflow = requestWorkflow(store, workflowWorkId, () =>
+        chat.engine?.bundleFor(workflowWorkId),
+      );
+      args.message = workerWorkflowContext(content, dispatchWorkflow, initialized);
     }
     const key = requestKey;
     const slot =
@@ -289,11 +359,9 @@ export class WorkerMcp {
         projectId: target?.projectId ?? projectId,
         workspaceStrategy: args.workspaceStrategy ? workspaceBinding(args.workspaceStrategy) : null,
         coordination: selectedBrief?.coordination ?? null,
-        workflow:
-          store.get("preferences", {})?.hapstack === false
-            ? { enabled: false }
-            : store.get(`work-hapstack-state:${owner?.id ?? requestWorkId}`),
+        workflow: dispatchWorkflow,
         brief: selectedBrief,
+        ...(peerHandoff ? { peerHandoff } : {}),
         createdAt: new Date().toISOString(),
       });
       store.set(slot, key);
@@ -301,11 +369,18 @@ export class WorkerMcp {
     let dispatchAttempted = false;
     try {
       authority.assertCurrent();
-      if (selectedBrief && selectedBrief.feedbackIds.some((id) => store.get(`stop:${id}`)))
-        throw new Error("The selected task feedback was stopped.");
+      assertPrepared();
       if (ordered && (launch || send)) assertOrderedContinuation(store, sourceWorkId);
       if (worker.connection()?.environmentId !== environmentId)
         throw new Error("The connected worker environment changed.");
+      if (
+        peerHandoff &&
+        target &&
+        (!modes.includes(chat.requireSession().selection.runtimeMode) ||
+          modes.indexOf(target.runtimeMode) >
+            modes.indexOf(chat.requireSession().selection.runtimeMode))
+      )
+        throw new Error("The peer handoff exceeds the current caller runtime mode.");
       if (send && owner) {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);

@@ -378,18 +378,21 @@ export class TaskLifecycle {
         maxCharsPerItem: 1,
       });
       const run = page.recentRuns?.find((run) => run.runId === worker.runId);
+      const active = ["preparing", "queued", "starting", "running", "waiting"];
+      // A receiving owner may have continued past its recorded run; its newest run must still be known and settled or working.
+      const latest = receiving
+        ? page.recentRuns?.find((candidate) => candidate.runId === page.thread?.latestRunId)
+        : run;
       if (
         page.thread?.threadId !== worker.threadId ||
         page.thread.projectId !== worker.projectId ||
         (!receiving && page.thread.activeRunId) ||
-        page.thread.latestRunId !== worker.runId ||
+        (!receiving && page.thread.latestRunId !== worker.runId) ||
         page.thread.pendingRequestCount !== 0 ||
         !run ||
-        !(
-          terminal.has(run.status) ||
-          (receiving &&
-            ["preparing", "queued", "starting", "running", "waiting"].includes(run.status))
-        ) ||
+        !latest ||
+        !(terminal.has(run.status) || (receiving && active.includes(run.status))) ||
+        !(terminal.has(latest.status) || (receiving && active.includes(latest.status))) ||
         (successful && run.status !== "completed")
       )
         throw new Error(

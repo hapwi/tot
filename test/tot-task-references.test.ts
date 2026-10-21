@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+
+const lib = new URL("../web/src/lib/", import.meta.url).href;
+register(
+  `data:text/javascript,${encodeURIComponent(
+    `export async function resolve(specifier, context, next) {
+       return specifier.startsWith("@tot/lib/")
+         ? next(${JSON.stringify(lib)} + specifier.slice(9) + ".ts", context)
+         : next(specifier, context);
+     }`,
+  )}`,
+);
+const references = await import("../vendor/tot-chat/web/TotTaskReferences.ts");
+const { attachTaskReference } = await import("../web/src/lib/task-context.ts");
+
+const task = {
+  taskId: "task-1",
+  title: "Old migration",
+  projectId: null,
+  project: "",
+  workIds: [],
+  threadIds: [],
+};
+const referenced = attachTaskReference("what is the status?", task);
+const message = (id: string, runId: string, role: "user" | "assistant", text: string) => ({
+  id,
+  runId,
+  role,
+  text,
+});
+const taskOf = (m: ReturnType<typeof message>) =>
+  references.messageTotTask(m.text, m.runId, m.id)?.taskId ?? null;
+
+test("a task reference stays with its own message and the replies before a plain follow-up", () => {
+  const sent = message("u1", "run:1", "user", referenced);
+  const reply = message("a1", "run:1", "assistant", "It is blocked.");
+  const steer = message("u2", "run:1", "user", "unrelated question");
+  const laterReply = message("a2", "run:1", "assistant", "Unrelated answer.");
+  for (const entry of [sent, reply, steer, laterReply]) references.rememberTotTask(entry);
+  for (const entry of [sent, reply, steer, laterReply]) references.rememberTotTask(entry);
+
+  assert.equal(taskOf(sent), "task-1");
+  assert.equal(taskOf(reply), "task-1");
+  assert.equal(taskOf(steer), null);
+  assert.equal(taskOf(laterReply), null);
+});
+
+test("a plain message in a new run is not attributed, and a user message never inherits its run", () => {
+  const plain = message("u3", "run:2", "user", "hello");
+  const reply = message("a3", "run:2", "assistant", "hi");
+  references.rememberTotTask(plain);
+  references.rememberTotTask(reply);
+  assert.equal(taskOf(plain), null);
+  assert.equal(taskOf(reply), null);
+
+  references.setTotTaskContext([
+    { reference: task, status: "running", working: true, label: "Working", runs: ["run:2"] },
+  ]);
+  assert.equal(taskOf(reply), "task-1");
+  assert.equal(taskOf(plain), null);
+});
+
+test("the draft reference is sent once and a removed draft sends nothing", () => {
+  references.setTotTask("thread", task);
+  assert.match(references.totOutgoingTask("thread", "first"), /<tot-task-reference>/);
+  references.setTotTask("thread", null);
+  assert.equal(references.totOutgoingTask("thread", "second"), "second");
+  assert.equal(references.readTotTask("thread"), null);
+});

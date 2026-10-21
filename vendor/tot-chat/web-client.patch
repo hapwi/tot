@@ -109,9 +109,9 @@
      reportFailure: false,
    });
 +  const startThreadTurn = useCallback<typeof startNativeThreadTurn>(async (input) => {
-+    const selectedTask = import.meta.env.VITE_TOT_CHAT === "1" ? readTotTask(input.input.threadId) : null;
++    const selectedTask = import.meta.env.VITE_TOT_CHAT === "1" && input.input.message?.text.includes("<tot-task-reference>") ? readTotTask(input.input.threadId) : null; if (selectedTask) setTotTask(input.input.threadId, null);
 +    const result = await startNativeThreadTurn(input);
-+    if (result._tag !== "Failure" && selectedTask && input.input.message?.text.includes("<tot-task-reference>") && readTotTask(input.input.threadId) === selectedTask) setTotTask(input.input.threadId, null);
++    if (result._tag === "Failure" && selectedTask && !readTotTask(input.input.threadId)) setTotTask(input.input.threadId, selectedTask);
 +    const reference = nativeDispatchReference(input);
 +    if (result._tag !== "Failure" && import.meta.env.VITE_TOT_CHAT === "1" && reference) window.parent.postMessage({ type: "tot-native-input", ...reference }, location.origin);
 +    return result;
@@ -267,7 +267,7 @@
                  )
                : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-+            totMainWorkArea && "absolute inset-x-0 top-0 z-10 bg-transparent",
++            totMainWorkArea && "pointer-events-none absolute inset-x-0 top-0 z-10 bg-transparent",
            )}
          >
            {isElectron && rightPanelControlsAtRoot ? (
@@ -581,12 +581,16 @@
            canSteer: !isCompacting,
          }),
          submissionIntent,
-@@ -4801,10 +4797,11 @@
+@@ -4801,10 +4797,15 @@
      ? standaloneComposerImages.filter((image) => pendingSnapShotIdSet.has(image.id))
      : standaloneComposerImages;
    const composerControlsCollapsed = isComposerResting || isComposerCollapsedMobile;
 -  const showInlineRestingControls = composerControlsCollapsed && restingControlsHost === null;
 +  const hideTotCompactControls = import.meta.env.VITE_TOT_CHAT === "1" && activeThreadId?.startsWith("tot-chat:");
++  const totStashControl = hideTotCompactControls && !isComposerApprovalState ? (
++    <ComposerStashBadge inline count={stashQueue.length} menuOpen={isStashMenuOpen}
++      pulseKey={stashPulse.key} pulsing={stashPulse.active} onToggleMenu={toggleStashMenuStable} />
++  ) : null;
 +  const showInlineRestingControls = !hideTotCompactControls && composerControlsCollapsed && restingControlsHost === null;
    const composerControlsVisibleInStrip =
 -    composerControlsCollapsed && restingControlsHost !== null && restingControlsVisible;
@@ -596,7 +600,7 @@
    if (composerControlsHidden && isComposerModelPickerOpen) {
      setIsComposerModelPickerOpen(false);
    }
-@@ -5014,7 +5011,7 @@
+@@ -5014,7 +5015,7 @@
      setIsComposerScrollCollapsed,
    ]);
  
@@ -605,7 +609,7 @@
      ? restingControlsHiddenBlockCount
      : expandedControlsHiddenBlockCount;
    const iconOnlyBlockCount = composerControlsCollapsed
-@@ -6282,6 +6279,10 @@
+@@ -6282,6 +6283,10 @@
    );
  
    return (
@@ -616,7 +620,7 @@
      <form
        ref={composerFormRef}
        onSubmit={submitComposerStable}
-@@ -6298,8 +6299,14 @@
+@@ -6298,8 +6303,14 @@
          setIsComposerScrollCollapsed(false);
          if (isComposerResting && !target.closest('[data-testid="composer-editor"]')) {
            event.preventDefault();
@@ -633,7 +637,7 @@
          }
        }}
        onFocusCapture={(event) => {
-@@ -6352,9 +6359,10 @@
+@@ -6352,9 +6363,10 @@
        }}
        className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)"
        data-chat-composer-form="true"
@@ -645,7 +649,7 @@
          ? createPortal(
              <div
                ref={attachRestingComposerControls}
-@@ -6544,7 +6552,7 @@
+@@ -6544,7 +6556,7 @@
              </ComposerBanner.Attachment>
            ) : null}
          </ComposerBanner.Column>
@@ -654,18 +658,17 @@
            <ComposerStashBadge
              count={stashQueue.length}
              menuOpen={isStashMenuOpen}
-@@ -6575,6 +6583,10 @@
+@@ -6575,6 +6587,9 @@
                composerProviderState.composerSurfaceClassName,
              )}
            >
 +            {hideTotCompactControls && activeThreadId ? <div data-tot-composer-context className="flex min-w-0 items-center gap-2 px-2 pt-1 empty:hidden">
 +              <TotTaskAttachment threadId={activeThreadId} />
-+              {!isComposerApprovalState && <ComposerStashBadge inline count={stashQueue.length} menuOpen={isStashMenuOpen} pulseKey={stashPulse.key} pulsing={stashPulse.active} onToggleMenu={toggleStashMenuStable} />}
 +            </div> : null}
              {showCollapsedMobilePromptRow ? (
                <div className="flex items-center justify-between gap-2 px-3 py-2">
                  <button
-@@ -6599,38 +6611,39 @@
+@@ -6599,38 +6614,40 @@
                      : prompt.trim() ||
                        (showProviderUnavailable
                          ? "Enable a provider in Settings"
@@ -702,7 +705,8 @@
 -                    </svg>
 -                  )}
 -                </button>
-+                <div data-chat-composer-transition-actions="true" className="shrink-0">
++                <div data-chat-composer-transition-actions="true" className="flex shrink-0 items-center gap-2">
++                  {totStashControl}
 +                  <ComposerPrimaryActions
 +                    compact
 +                    canOperateThread={canOperateThread}
@@ -735,7 +739,7 @@
                </div>
              ) : null}
  
-@@ -7158,7 +7171,7 @@
+@@ -7158,7 +7175,7 @@
                                  ? "Enable a provider in Settings to send a message"
                                  : phase === "disconnected"
                                    ? DISCONNECTED_COMPOSER_PLACEHOLDER
@@ -744,7 +748,15 @@
                      }
                      disabled={
                        isConnecting ||
-@@ -7291,7 +7304,7 @@
+@@ -7243,6 +7260,7 @@
+                   }
+                   className="flex shrink-0 flex-nowrap items-center justify-end gap-2"
+                 >
++                  {totStashControl}
+                   {showComposerAttachAction ? (
+                     <>
+                       <input
+@@ -7291,7 +7309,7 @@
                      pendingAction={pendingPrimaryAction}
                      isRunning={phase === "running"}
                      canInterrupt={canInterrupt}
@@ -753,7 +765,7 @@
                      canSteer={!isCompacting}
                      alternateShortcutLabel={shortcutLabelForCommand(
                        keybindings,
-@@ -7365,5 +7378,6 @@
+@@ -7365,5 +7383,6 @@
          </ComposerSurface.Main>
        </div>
      </form>
@@ -835,7 +847,7 @@
        : paintedExpandedAttemptIds;
  
 +  if (import.meta.env.VITE_TOT_CHAT === "1") for (const entry of timelineEntries) {
-+    if (entry.kind === "message" && entry.message.runId) rememberTotTask(entry.message.runId, entry.message.text);
++    if (entry.kind === "message") rememberTotTask(entry.message);
 +  }
    const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
      timelineEntries,
@@ -918,7 +930,7 @@
        ) : null}
        <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-message-foreground">
          <MessageAuthorHeading>You</MessageAuthorHeading>
-+        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} />}
++        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} messageId={row.message.id} />}
          {(regularImages.length > 0 || userVideos.length > 0) && (
            <div className="mb-2 grid max-w-[210px] grid-cols-2 gap-2">
              {regularImages.map((image) => (
@@ -954,7 +966,7 @@
        <div className="relative min-w-0 px-1 py-0.5">
 -        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
 +        <MessageAuthorHeading>{import.meta.env.VITE_TOT_CHAT === "1" ? "Tot" : "T3 Code"}</MessageAuthorHeading>
-+        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} />}
++        {import.meta.env.VITE_TOT_CHAT === "1" && <TotMessageTask text={row.message.text} runId={row.message.runId} messageId={row.message.id} assistant />}
 +        {environmentId && row.message.attachments?.filter(isImageAttachment).map(image => (
 +          <ChatMarkdownAssetImage
 +            key={image.id}
@@ -1171,7 +1183,7 @@
      terminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId);
 --- a/apps/web/src/index.css
 +++ b/apps/web/src/index.css
-@@ -2367,3 +2367,115 @@
+@@ -2367,3 +2367,113 @@
      }
    }
  }
@@ -1270,14 +1282,12 @@
 +  top: calc(var(--tot-shell-safe-top, 0px) + 6rem);
 +}
 +
-+:root[data-tot-embedded] [data-workspace-titlebar-controls] { top: calc(var(--tot-shell-safe-top, 0px) + 0.25rem); }
-+:root[data-tot-embedded] [data-workspace-titlebar-controls] button { min-width: 2rem; min-height: 2rem; }
-+[data-tot-task-attachment] { flex: 0 1 auto; border-radius: 0.5rem; background: var(--muted); }
++:root[data-tot-embedded] [data-workspace-titlebar-controls] { top: var(--tot-shell-safe-top, 0px); }
++[data-tot-task-attachment] { flex: 0 1 auto; align-self: flex-start; width: fit-content; max-width: 100%; }
 +[data-tot-main-composer] [data-chat-composer-transition-prompt] { min-width: 0; }
 +@media (max-width: 639px), (pointer: coarse) {
-+  [data-tot-task-attachment] button { position: relative; min-width: 2.75rem; min-height: 2.75rem; }
++  [data-tot-task-attachment] button { position: relative; } [data-tot-task-attachment] button:first-of-type::after { content: ""; position: absolute; inset: -0.5rem -0.25rem; }
 +  [data-tot-main-composer] [data-chat-composer-expanded-image] button[aria-label^="Remove "]::after { content: ""; position: absolute; inset: -0.625rem; }
-+  :root[data-tot-embedded] [data-workspace-titlebar-controls] button { min-width: 2.75rem; min-height: 2.75rem; }
 +}
 +
 +:root[data-tot-embedded] button[aria-label="Scroll tabs left"],
@@ -1605,10 +1615,10 @@
 +        aria-expanded={props.menuOpen}
 +        onPointerDown={(event) => event.preventDefault()}
 +        onClick={props.onToggleMenu}
-+        className="ml-auto flex min-h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
++        title="Saved drafts"
++        className="flex min-h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
 +      >
 +        <BookmarkIcon aria-hidden className="size-3.5" />
-+        <span>Stash</span>
 +        {count}
 +      </button>
 +    );
@@ -1708,3 +1718,103 @@
      history,
      context: {},
      defaultPreload: "intent",
+--- a/apps/web/src/components/chat/ComposerStashMenu.tsx
++++ b/apps/web/src/components/chat/ComposerStashMenu.tsx
+@@ -14,7 +14,10 @@
+ }
+ 
+ function stashEntrySnippet(entry: PromptStashEntry): string {
+-  const trimmed = assistantCitationsToPlainText(entry.prompt).trim().replace(/\s+/g, " ");
++  const trimmed = assistantCitationsToPlainText(entry.prompt)
++    .replace(/!?\[([^\]]*)\]\(t3-context:\/\/[^)]*\)/g, "$1")
++    .trim()
++    .replace(/\s+/g, " ");
+   if (trimmed.length > 0) {
+     return trimmed.length > SNIPPET_MAX_CHARS ? `${trimmed.slice(0, SNIPPET_MAX_CHARS)}…` : trimmed;
+   }
+--- a/apps/web/src/components/media/MediaActions.tsx
++++ b/apps/web/src/components/media/MediaActions.tsx
+@@ -100,10 +100,20 @@
+         "Image copying is unavailable. Use a secure browser connection or save the image.",
+       );
+     }
++    const png = async () => {
++      if (source.asset && source.src && canReadMedia) {
++        try {
++          const blob = await readMediaPng(source.src);
++          assertCanReadMedia();
++          return blob;
++        } catch {
++          assertCanReadMedia();
++        }
++      }
++      return readMediaPng(await actionUrl());
++    };
+     // Start the clipboard write in the user gesture; fetching/decoding may finish later.
+-    await navigator.clipboard.write([
+-      new ClipboardItem({ "image/png": actionUrl().then(readMediaPng) }),
+-    ]);
++    await navigator.clipboard.write([new ClipboardItem({ "image/png": png() })]);
+   };
+   return { save, copyImage, canReadMedia, assertCanReadMedia };
+ }
+--- a/apps/web/src/components/media/MediaActions.test.tsx
++++ b/apps/web/src/components/media/MediaActions.test.tsx
+@@ -305,3 +305,57 @@
+     expect(state.download).toHaveBeenCalledWith(src, "image.png");
+   },
+ );
++
++it("copies the displayed asset URL without minting again, while saving still mints", async () => {
++  state.sessions.set(environmentId, granted);
++  const source = { ...hostSource(), src: "https://host.test/api/assets/displayed.png" };
++  await useMediaActions(source).copyImage();
++  expect(state.mint).not.toHaveBeenCalled();
++  expect(state.png).toHaveBeenCalledWith(source.src);
++  expect(state.clipboard).toHaveBeenCalledOnce();
++  await useMediaActions(source).save();
++  expect(state.mint).toHaveBeenCalledOnce();
++  expect(state.download).toHaveBeenCalledWith(
++    "https://host.test/api/assets/image.png",
++    "image.png",
++  );
++});
++
++it("refreshes an expired displayed URL through the authorized asset path", async () => {
++  state.sessions.set(environmentId, granted);
++  state.png.mockRejectedValueOnce(new Error("HTTP 403"));
++  const source = { ...hostSource(), src: "https://host.test/api/assets/expired.png" };
++  await useMediaActions(source).copyImage();
++  expect(state.mint).toHaveBeenCalledOnce();
++  expect(state.png.mock.calls.map(([url]) => url)).toEqual([
++    source.src,
++    "https://host.test/api/assets/image.png",
++  ]);
++});
++
++it("does not reuse displayed host bytes when permission is unknown or denied", async () => {
++  const source = { ...hostSource(), src: "https://host.test/api/assets/displayed.png" };
++  state.sessions.delete(environmentId);
++  await useMediaActions(source).copyImage();
++  expect(state.mint).toHaveBeenCalledOnce();
++  expect(state.png).toHaveBeenCalledWith("https://host.test/api/assets/image.png");
++  state.sessions.set(environmentId, denied);
++  state.png.mockClear();
++  await expect(useMediaActions(source).copyImage()).rejects.toThrow("cannot read host files");
++  expect(state.png).not.toHaveBeenCalled();
++});
++
++it("stops copying cached bytes if host access is revoked during the read", async () => {
++  state.sessions.set(environmentId, granted);
++  state.png.mockImplementation(async () => {
++    state.sessions.set(environmentId, denied);
++    return new Blob(["png"], { type: "image/png" });
++  });
++  await expect(
++    useMediaActions({
++      ...hostSource(),
++      src: "https://host.test/api/assets/displayed.png",
++    }).copyImage(),
++  ).rejects.toThrow("cannot read host files");
++  expect(state.mint).not.toHaveBeenCalled();
++});

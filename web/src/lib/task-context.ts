@@ -65,6 +65,12 @@ export function attachTaskReference(text: string, reference: TaskReference | nul
     : text;
 }
 
+const legacyReportLead =
+  /^\s*(?:\u{1F535}|\u{1F7E2}|\u{1F7E1}|\u{1F7E0}|\u{1F534})\s+(\*\*[^*\n]{1,40}\*\*)[^\n]*/u;
+
+/** Assistant text without its result heading or the colored marker older Tot reports led with. */
 export function publicTaskText(text: string) {
-  return taskMessage(text).text.replace(/^#{1,6}\s+(?:result|local[ -]review)\s*\n+/i, "");
+  return taskMessage(text)
+    .text.replace(/^#{1,6}\s+(?:result|local[ -]review)\s*\n+/i, "")
+    .replace(legacyReportLead, "$1");
 }

@@ -1,0 +1,185 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { ChatProjection } from "../src/chat/contracts.ts";
+
+function fixture(t: test.TestContext) {
+  const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
+  const session: ChatProviderSession = {
+    backend: "tot-t3",
+    id: "session",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "thread",
+    projectId: "project",
+    state: "idle",
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+    selection: {
+      providerId: "codex",
+      providerTitle: "Codex",
+      modelId: "model",
+      modelTitle: "Model",
+      runtimeMode: "approval-required",
+    },
+  };
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", session.id);
+  store.set("chat-session:session", session);
+  store.set("chat-native-client-since", "2026-10-20T00:00:00Z");
+  store.set("connection", { environmentId: "regular", credentialId: "credential" });
+  store.set("discovery", {
+    projects: [{ id: "project", title: "Project", workspaceRoot: "/project" }],
+  });
+  t.mock.method(chat, "recover", () => {});
+  t.mock.method(chat, "refreshInstructions", async () => {});
+  const old = nativeRun("old-run", "thread", "running", { userMessageId: "original" });
+  chat.receiveRun(old);
+  const original = nativeMessage("original", {
+    role: "user",
+    createdBy: "user",
+    creationSource: "web",
+    runId: old.id,
+    text: "Fix the task",
+    createdAt: "2026-10-20T01:00:00Z",
+  });
+  chat.adoptNativeMessage(original);
+  const steer = nativeMessage("steer", {
+    ...original,
+    id: "steer",
+    text: 'Keep this scoped\n\n<tot-task-reference>{"taskId":"original","threadIds":["worker"]}</tot-task-reference>',
+    createdAt: "2026-10-20T01:00:01Z",
+  });
+  chat.adoptNativeMessage(steer);
+  const current = nativeMessage("current", {
+    ...original,
+    id: "current",
+    runId: "current-run",
+    text: "Continue with the accepted correction",
+    createdAt: "2026-10-20T02:00:00Z",
+  });
+  const projection = nativeProjection({
+    runs: [
+      { ...old, status: "completed" },
+      nativeRun("current-run", "thread", "running", { userMessageId: current.id }),
+    ],
+    messages: [original, steer, current],
+  });
+  const read = t.mock.method(chat.rpc, "request", async () => projection);
+  const replay = () => {
+    chat.receive({ kind: "snapshot", snapshotSequence: 102, projection });
+    chat.receive({ kind: "synchronized" });
+  };
+  return { store, chat, projection, steer, current, read, replay };
+}
+
+test("a historical task-reference steer cannot disconnect current-session control on replay", async (t) => {
+  const { store, chat, current, replay } = fixture(t);
+  // Existing alpha.8 receipts predate the raw native message fingerprint.
+  const old = store.get("provider-input:steer")!;
+  const legacy = { ...old };
+  Reflect.deleteProperty(legacy, "nativeMessageSha256");
+  store.set("provider-input:steer", legacy);
+  replay();
+  replay();
+  assert.equal(chat.synchronized, true);
+  assert.equal(store.get("chat-cursor:session"), 102);
+  assert.equal(chat.work("steer").request, "Keep this scoped");
+  assert.equal(store.get("message-task:steer")?.taskId, "original");
+  assert.equal(chat.requireSession().activeInputId, current.id);
+  assert.equal(chat.requireSession().activeRunId, "current-run");
+  const context = await chat.tool("session", "tot_context", { kind: "current" });
+  assert.ok(context && "sourceWorkId" in context);
+  assert.equal(context.sourceWorkId, current.id);
+  const brief = await chat.tool("session", "tot_prepare_brief", {
+    projectId: "project",
+    intendedBehavior: "Repair the accepted task",
+    context: "Continue the same saved conversation",
+    acceptanceCriteria: ["Retain exact ownership"],
+  });
+  assert.ok(brief && "sourceWorkId" in brief && "runId" in brief);
+  assert.equal(brief.sourceWorkId, current.id);
+  assert.equal(brief.runId, "current-run");
+  await assert.rejects(
+    chat.tool("session", "tot_outcome", {
+      status: "completed",
+      evidence: "No worker was dispatched.",
+    }),
+    /No accepted project work/,
+  );
+  store.set("workers:current", [
+    {
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "worker-run",
+      projectId: "project",
+      status: "completed",
+    },
+  ]);
+  t.mock.method(chat.worker, "call", async () => ({
+    thread: {
+      threadId: "worker",
+      projectId: "project",
+      latestRunId: "worker-run",
+      activeRunId: null,
+      pendingRequestCount: 0,
+    },
+    recentRuns: [{ runId: "worker-run", status: "completed" }],
+  }));
+  const outcome = await chat.tool("session", "tot_outcome", {
+    status: "completed",
+    evidence: "The exact accepted worker delivered the correction.",
+  });
+  assert.ok(outcome && "recorded" in outcome);
+  assert.equal(outcome.recorded, true);
+});
+
+test("replayed steering still rejects changed native payloads and run identities", (t) => {
+  const { chat, steer, replay } = fixture(t);
+  replay();
+  for (const changed of [
+    { ...steer, text: "Changed request" },
+    { ...steer, text: steer.text.replace('"worker"', '"foreign-worker"') },
+    { ...steer, runId: "foreign-run" },
+  ])
+    assert.throws(() => chat.receiveMessage(changed), /steering acknowledgement changed/);
+});
+
+test("recovered control retains exact source, stop, child and synchronization gates", async (t) => {
+  const { store, chat, projection, replay, read } = fixture(t);
+  replay();
+  const binding = { workId: "current", sourceWorkId: "current", coordinatorRunId: "current-run" };
+  const source = store.get("work-source:current")!;
+  for (const patch of [
+    { environmentId: "foreign" },
+    { threadId: "foreign" },
+    { runId: "old-run" },
+  ]) {
+    store.set("work-source:current", { ...source, ...patch });
+    assert.throws(() => chat.source(binding), /exact active/);
+    store.set("work-source:current", source);
+  }
+  for (const key of ["stop:current", "stopped-run:current-run"] as const) {
+    store.set(key, true);
+    assert.throws(() => chat.source(binding), /exact active/);
+    store.set(key, false);
+  }
+  const session = chat.requireSession();
+  chat.saveSession({ ...session, nativeChildGate: true });
+  assert.throws(() => chat.source(binding), /exact active/);
+  chat.saveSession(session);
+  chat.synchronized = false;
+  assert.throws(() => chat.source(binding), /exact active/);
+  chat.synchronized = true;
+  const authority = chat.source(binding);
+  read.mock.mockImplementation(
+    async () =>
+      ({ ...projection, thread: { ...projection.thread, id: "foreign" } }) as ChatProjection,
+  );
+  await assert.rejects(authority.verify(), /source run is no longer live/);
+  store.set("work-source:current", { ...source, messageId: "changed" });
+  assert.throws(() => authority.assertCurrent(), /exact active/);
+});

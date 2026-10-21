@@ -1,8 +1,8 @@
-import { ResourceImage } from "@/hooks/use-resource-url";
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRightIcon, FolderCodeIcon, NotebookPenIcon, SearchIcon, XIcon } from "lucide-react";
 
 import { terminalStatuses, type Agent, type Project, type Work } from "@/lib/api";
+import { markProjectIconBroken, useProjectIcon } from "@/lib/project-icons";
 import { isScratch } from "@/lib/scratch-project";
 import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -45,16 +45,16 @@ export function useProjectActivity(agents: readonly Agent[] | undefined, work: r
 }
 
 function ProjectIcon({ project }: { project: Project }) {
-  const [failed, setFailed] = useState(false);
+  const icon = useProjectIcon(project);
   if (isScratch(project))
     return <NotebookPenIcon aria-hidden className="text-sidebar-foreground/60" />;
-  return project.faviconPath && !failed ? (
-    <ResourceImage
-      src={`/api/project-icon?projectId=${encodeURIComponent(project.id)}`}
+  if (icon.status === "loading") return <span aria-hidden className="size-4 shrink-0" />;
+  return icon.status === "ready" ? (
+    <img
+      src={icon.url}
       alt=""
-      loading="lazy"
       className="size-4 shrink-0 rounded-[4px] object-contain"
-      onError={() => setFailed(true)}
+      onError={() => markProjectIconBroken(project)}
     />
   ) : (
     <FolderCodeIcon aria-hidden className="text-sidebar-foreground/60" />

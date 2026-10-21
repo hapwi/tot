@@ -228,3 +228,50 @@ test("related owner handoff removes stale checking rows and routine completion h
   );
   assert.equal(item.threads.length, 1);
 });
+
+test("a task lists every chat run that spoke about it, including steering, control inputs and reports", (t) => {
+  const { store } = fixture(t);
+  store.set("work-source:control-1", {
+    backend: "tot-t3",
+    runId: "run-control",
+    assignmentWorkId: "fix",
+  });
+  store.put("work", {
+    id: "control-9",
+    project_id: "tot",
+    coordinator_id: "tot-t3:chat",
+    request: "",
+    prompt: "",
+    status: "completed",
+    thread_id: "main",
+    run_id: "run-wake",
+    activity: "[]",
+    created_at: "2026-10-20T04:30:00Z",
+    updated_at: "2026-10-20T04:30:00Z",
+  });
+  store.set("work-kind:control-9", "provider-control");
+  store.set("worker-control:control-9", { workId: "fix", threadId: "fix-thread", runId: "r1" });
+  store.set("worker-report:fix-report", {
+    key: "fix-report",
+    event: { workId: "fix", update: {} },
+    phase: "prepared",
+    status: "completed",
+    source: { sessionId: "chat", runId: "run-report" },
+  });
+  store.set("workers:fix", [
+    {
+      environmentId: "regular",
+      threadId: "fix-thread",
+      runId: "r1",
+      sourceRunId: "run-start",
+      projectId: "tot",
+      status: "running",
+      title: "Tot: Compact desktop send button",
+    },
+  ]);
+  assert.deepEqual(
+    new Set(task(store, "fix").chatRuns),
+    new Set(["run-fix", "run-fix-steer", "run-control", "run-wake", "run-report", "run-start"]),
+  );
+  assert.deepEqual(task(store, "login").chatRuns, ["run-login"]);
+});

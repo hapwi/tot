@@ -1,10 +1,14 @@
+import type { PeerHandoffSelection, PeerHandoffProof } from "./routing.ts";
+import type { WorkflowPin, WorkSource } from "./settings.ts";
 import type { T3 } from "../t3.ts";
 import type { FocusedScope } from "../autonomous-coordination.ts";
 import type { WorkspaceBinding } from "../autonomous-coordination.ts";
 export type McpResult = Awaited<ReturnType<T3["rpc"]>>;
 export type McpTool = NonNullable<McpResult["tools"]>[number];
 export interface DeveloperBrief {
+  peerHandoff?: PeerHandoffSelection;
   sourceWorkId: string;
+  source?: WorkSource;
   assignmentWorkId: string;
   projectId?: string;
   coordination: FocusedScope | null;
@@ -24,6 +28,7 @@ export interface NativeMcpAcceptance {
   modelSelection?: { instanceId: string; model: string | null; [key: string]: unknown };
 }
 export interface NativeMcpReceipt {
+  peerHandoff?: PeerHandoffProof;
   phase: string;
   environmentId: string;
   source: unknown;
@@ -33,7 +38,7 @@ export interface NativeMcpReceipt {
   projectId?: string;
   workspaceStrategy: WorkspaceBinding | null;
   coordination: FocusedScope | null;
-  workflow?: unknown;
+  workflow?: WorkflowPin;
   brief: DeveloperBrief | null;
   createdAt: string;
   accepted?: NativeMcpAcceptance;

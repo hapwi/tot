@@ -1,0 +1,223 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { WorkerMcp } from "../src/chat/worker-mcp.ts";
+import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+
+function fixture(t: test.TestContext) {
+  const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", "session");
+  store.set("chat-native-client-since", "2026-10-20T00:00:00Z");
+  store.set("chat-session:session", {
+    backend: "tot-t3",
+    id: "session",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "thread",
+    state: "idle",
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+    selection: {
+      providerId: "codex",
+      providerTitle: "Codex",
+      modelId: "model",
+      modelTitle: "Model",
+      runtimeMode: "approval-required",
+    },
+  } satisfies ChatProviderSession);
+  store.set("connection", { environmentId: "regular", credentialId: "grant" });
+  store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
+  t.mock.method(chat, "recover", () => {});
+  t.mock.method(chat, "refreshInstructions", async () => {});
+  chat.synchronized = true;
+  const run = nativeRun("run", "thread", "running", { userMessageId: "A" });
+  chat.receiveRun(run);
+  const input = (id: string) =>
+    chat.adoptNativeMessage(
+      nativeMessage(id, {
+        role: "user",
+        createdBy: "user",
+        creationSource: "web",
+        runId: "run",
+        text: `${id}: independent request`,
+        createdAt: "2026-10-20T01:00:00Z",
+      }),
+    );
+  input("A");
+  const projection = nativeProjection({ runs: [run] });
+  t.mock.method(chat.rpc, "request", async () => projection);
+  const prepare = (key = "hapstack-context") =>
+    prepareDeveloperBrief(store, chat.work("A"), {
+      feedbackIds: ["A"],
+      projectId: "project",
+      intendedBehavior: "Configure Hapstack once.",
+      context: "Keep ownership independent from photo requests.",
+      acceptanceCriteria: ["Retain task pin and exact accepted assignment."],
+      coordination: {
+        key,
+        files: ["src/hapstack-context.ts"],
+        dependsOn: [],
+        integrationOwnerWorkId: "A",
+      },
+    });
+  const brief = prepare();
+  const launch: Record<string, unknown> = {
+    projectId: "project",
+    title: "Hapstack",
+    message: brief.message,
+    workspaceStrategy: { type: "worktree", branch: "fix/hapstack", baseRef: "base" },
+  };
+  const calls: unknown[] = [];
+  let duringCatalog = () => {},
+    duringDispatch = () => {};
+  t.mock.method(chat.worker, "call", async () => {
+    duringCatalog();
+    return { runtimeMode: "approval-required" };
+  });
+  t.mock.method(chat.worker, "rpc", async (method: string, args: unknown) => {
+    if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
+    calls.push(args);
+    duringDispatch();
+    return {
+      structuredContent: {
+        threadId: "worker-A",
+        runId: "worker-run",
+        projectId: "project",
+        status: "running",
+      },
+    };
+  });
+  const bridge = new WorkerMcp(chat);
+  const dispatch = (id = "B") =>
+    bridge.call(
+      { workId: id, sourceWorkId: id, coordinatorRunId: "run" },
+      "t3_thread_launch",
+      launch,
+    );
+  input("B");
+  return {
+    store,
+    chat,
+    input,
+    prepare,
+    brief,
+    launch,
+    calls,
+    dispatch,
+    catalog: (callback: () => void) => {
+      duringCatalog = callback;
+    },
+    accepted: (callback: () => void) => {
+      duringDispatch = callback;
+    },
+  };
+}
+
+test("prepare A, new input B, async inputs C/D: accepted worker and track stay with A", async (t) => {
+  const f = fixture(t);
+  const pin = f.store.get("work-hapstack:A");
+  f.catalog(() => f.input("C"));
+  f.accepted(() => {
+    f.input("D");
+    f.store.set("preferences", { hapstack: false });
+  });
+  await f.dispatch();
+  assert.equal(f.chat.requireSession().activeInputId, "D");
+  const worker = f.store.get("workers:A", [])[0];
+  assert.equal(worker.assignmentWorkId, "A");
+  assert.equal(worker.threadId, "worker-A");
+  const receipt = f.store.get(worker.routingReceipt! as `native-mcp:${string}`)!;
+  assert.equal(receipt.assignmentWorkId, "A");
+  assert.deepEqual(receipt.brief?.feedbackIds, ["A"]);
+  assert.equal(receipt.coordination?.key, "hapstack-context");
+  assert.equal(receipt.coordination?.integrationOwnerWorkId, "A");
+  assert.equal(receipt.phase, "accepted");
+  assert.deepEqual(receipt.workflow, { enabled: true, bundle: pin });
+  assert.equal(f.store.get("goal:A")?.ownerWorkId, "A");
+  for (const id of ["B", "C", "D"]) {
+    assert.deepEqual(f.store.get(`workers:${id}`, []), []);
+    assert.equal(f.store.get(`work-goal:${id}`), null);
+  }
+  await f.dispatch("D");
+  assert.equal(f.calls.length, 1, "retry from a newer input reuses the original receipt");
+});
+
+test("another preparation does not erase an earlier pending brief identity", async (t) => {
+  const f = fixture(t);
+  prepareDeveloperBrief(f.store, f.chat.work("A"), {
+    projectId: "project",
+    intendedBehavior: "Another task.",
+    context: "Independent scope.",
+    acceptanceCriteria: ["Keep the earlier pending brief."],
+  });
+  await f.dispatch();
+  assert.equal(f.store.get("workers:A", [])[0].threadId, "worker-A");
+  assert.deepEqual(f.store.get("workers:B", []), []);
+});
+
+for (const invalid of [
+  "run",
+  "epoch",
+  "source",
+  "stop",
+  "permission",
+  "ambiguous-track",
+] as const) {
+  test(`prepared dispatch rejects ${invalid} without registering or launching unrelated work`, async (t) => {
+    const f = fixture(t);
+    if (invalid === "run") {
+      const source = f.store.get("work-source:A")!;
+      f.store.set("work-source:A", { ...source, runId: "foreign-run" });
+    } else if (invalid === "epoch") {
+      f.catalog(() => {
+        const session = f.chat.requireSession();
+        f.store.set("chat-session:session", { ...session, epoch: "replacement-epoch" });
+      });
+    } else if (invalid === "source") {
+      f.store.set("work-source:A", {
+        ...f.store.get("work-source:A")!,
+        threadId: "foreign-thread",
+      });
+    } else if (invalid === "ambiguous-track") {
+      f.prepare("another-track");
+    } else if (invalid === "permission") {
+      f.launch.runtimeMode = "full-access";
+    } else {
+      f.catalog(() => f.store.set("stop:A", { requestedAt: "2026-10-20" }));
+    }
+    await assert.rejects(f.dispatch(), /source|ownership|prepared|ambiguous|runtime mode|stopped/i);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.store.get("workers:B", []), []);
+    assert.deepEqual(f.store.get("workers:A", []), []);
+  });
+}
+
+test("native acceptance after source invalidation retains original receipt without resuming its stop", async (t) => {
+  const f = fixture(t);
+  f.accepted(() => {
+    f.store.set("stop:A", { requestedAt: "2026-10-20" });
+    f.store.set("chat-session:session", { ...f.chat.requireSession(), activeRunId: "next-run" });
+  });
+  await f.dispatch();
+  const worker = f.store.get("workers:A", [])[0];
+  assert.equal(worker.threadId, "worker-A");
+  assert.equal(f.store.get(worker.routingReceipt! as `native-mcp:${string}`)?.phase, "accepted");
+  assert.ok(f.store.get("stop:A"));
+  assert.deepEqual(f.store.get("workers:B", []), []);
+});
+
+test("workflow choice changed during awaited catalog applies to the actual dispatch and receipt", async (t) => {
+  const f = fixture(t);
+  const originalPin = f.store.get("work-hapstack:A");
+  f.catalog(() => f.store.set("preferences", { hapstack: false }));
+  await f.dispatch();
+  const worker = f.store.get("workers:A", [])[0];
+  const receipt = f.store.get(worker.routingReceipt! as `native-mcp:${string}`)!;
+  assert.deepEqual(receipt.workflow, { enabled: false });
+  assert.match(JSON.stringify(f.calls[0]), /Hapstack is OFF/);
+  assert.deepEqual(f.store.get("work-hapstack:A"), originalPin);
+});

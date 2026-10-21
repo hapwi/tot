@@ -269,9 +269,37 @@ const tools = [
   {
     name: "tot_prepare_brief",
     description:
-      "Before routing engineering work, select only the related accepted feedbackIds and explicit projectId in this active Tot turn. Earlier accepted requests can own independent project work. Supply targetVersion only from known accepted release scope. Combine the selected feedback into one concise developer brief. Returns the message to pass to normal T3 launch/send. Does not dispatch. Include intended behavior, relevant context, and concrete acceptance criteria; retain user constraints and unfinished scope.",
+      "Before routing engineering work, select only the related accepted feedbackIds and explicit projectId in this active Tot turn. Earlier accepted requests can own independent project work. Supply targetVersion only from known accepted release scope. Combine the selected feedback into one concise developer brief. Returns the message to pass to normal T3 launch/send. Does not dispatch. For an unfinished accepted owner advanced only by inspected peer handoffs, peerHandoff explicitly selects the original terminal and every subsequent peer-started run/message/sender. Quote scope from the selected accepted feedback or the verified original accepted task in scopeEvidence; do not ask the user to type thread IDs or invent fresh scope; attest these inspected messages coordinate the original assignment and introduce no independent scope. This never adopts a peer run as acceptance. Include intended behavior, relevant context, and concrete acceptance criteria; retain user constraints and unfinished scope.",
     inputSchema: schema(
       {
+        peerHandoff: schema(
+          {
+            workId: string,
+            threadId: string,
+            anchorRunId: string,
+            latestRunId: string,
+            originalTerminalItemId: string,
+            scopeEvidence: string,
+            links: {
+              type: "array",
+              maxItems: 16,
+              items: schema({ runId: string, itemId: string, senderThreadId: string }, [
+                "runId",
+                "itemId",
+                "senderThreadId",
+              ]),
+            },
+          },
+          [
+            "workId",
+            "threadId",
+            "anchorRunId",
+            "latestRunId",
+            "originalTerminalItemId",
+            "scopeEvidence",
+            "links",
+          ],
+        ),
         intendedBehavior: string,
         context: string,
         acceptanceCriteria: { type: "array", items: string },

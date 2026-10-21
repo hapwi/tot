@@ -47,6 +47,7 @@ import { useStoreSelector } from "@/state/selectors";
 
 const threadDisclosures = new Map<string, Set<string>>();
 const POLL_MS = 5000;
+const READ_TIMEOUT_MS = 30_000;
 function threadUrl(threadId: string, params: Record<string, string | number> = {}) {
   return `/api/agent?${new URLSearchParams({ threadId, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })}`;
 }
@@ -264,7 +265,9 @@ export function AgentThreadView({
           : cursor.current === null
             ? { window: "recent" }
             : { afterPosition: cursor.current };
-        const res = await getJson<AgentThreadResponse>(threadUrl(agent.threadId, params));
+        const res = await getJson<AgentThreadResponse>(threadUrl(agent.threadId, params), {
+          signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+        });
         if (disposed.current) return;
         const byKey = new Map(itemsRef.current.map((item) => [itemKey(item), item]));
         for (const item of res.items) {
@@ -311,7 +314,13 @@ export function AgentThreadView({
         setError(null);
       } catch (e) {
         if (!disposed.current) {
-          setError(e instanceof Error ? e.message : "The thread could not be read.");
+          setError(
+            e instanceof DOMException && e.name === "TimeoutError"
+              ? "Reading this thread timed out. Retry to load its recent activity."
+              : e instanceof Error
+                ? e.message
+                : "The thread could not be read.",
+          );
           setLoaded(true);
         }
       } finally {
@@ -327,17 +336,19 @@ export function AgentThreadView({
       return () => {
         disposed.current = true;
       };
-    const refresh = () => {
+    // The first read never waits for visibility, so an opened thread loads even in a background
+    // tab; only the repeating refresh pauses while hidden.
+    const poll = () => {
       if (disposed.current || document.hidden) return;
       void read();
     };
-    const timer = setInterval(refresh, POLL_MS);
-    refresh();
-    document.addEventListener("visibilitychange", refresh);
+    const timer = setInterval(poll, POLL_MS);
+    void read();
+    document.addEventListener("visibilitychange", poll);
     return () => {
       disposed.current = true;
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [read, surfaceActive]);
   // Bound mounted history only after the reader returns to the end; older content remains pageable.
