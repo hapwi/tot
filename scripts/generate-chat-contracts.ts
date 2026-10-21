@@ -31,6 +31,9 @@ const methods = [
   "orchestration.subscribeShell",
   "subscribeServerConfig",
   "attachments.createUploadUrl",
+  "assets.createUrl",
+  "orchestration.getTurnItem",
+  "orchestration.subscribeCommandOutput",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

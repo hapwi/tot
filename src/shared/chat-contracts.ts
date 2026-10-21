@@ -4840,6 +4840,277 @@ type ChatRecord288 = {
   relativeUrl: string;
   expiresAt: number | "Infinity" | "-Infinity" | "NaN";
 };
+type ChatRecord289 = {
+  [key: string]: unknown;
+  _tag: "attachment";
+  attachmentId: string;
+  fileName?: string;
+  mimeType?: string;
+  disposition?: "inline" | "attachment";
+  renderIntent?: "mcp-app";
+};
+type ChatRecord290 = {
+  [key: string]: unknown;
+  _tag: "tool-output-image";
+  threadId: string;
+  itemId: string;
+  index: number;
+};
+type ChatRecord291 = {
+  [key: string]: unknown;
+  _tag: "native-app-icon";
+  app:
+    | { [key: string]: unknown; _tag: "app-id"; appId: string }
+    | { [key: string]: unknown; _tag: "display-name"; displayName: string };
+};
+type ChatRecord292 = {
+  [key: string]: unknown;
+  resource:
+    | { [key: string]: unknown; _tag: "workspace-file"; threadId: string; path: string }
+    | { [key: string]: unknown; _tag: "media-file"; threadId: string; path: string }
+    | { [key: string]: unknown; _tag: "draft-workspace-file"; cwd: string; path: string }
+    | ChatRecord289
+    | ChatRecord290
+    | { [key: string]: unknown; _tag: "project-favicon"; cwd: string; path?: string | null }
+    | ChatRecord291
+    | { [key: string]: unknown; _tag: "github-media"; cwd: string; url: string };
+};
+type ChatRecord293 = {
+  [key: string]: unknown;
+  relativeUrl: string;
+  expiresAt: number | "Infinity" | "-Infinity" | "NaN";
+  sourcePath?: string | null;
+  imageDimensions?: { [key: string]: unknown; width: number; height: number } | null;
+};
+type ChatRecord294 = {
+  [key: string]: unknown;
+  role: string;
+  name?: string;
+  value?: string;
+  description?: string;
+  bounds: { [key: string]: unknown; x: number; y: number; width: number; height: number } | null;
+  state?: ChatRecord66;
+  actions?: Array<string>;
+  children: Array<ChatOutput11_Objects_>;
+};
+type ChatRecord295 = {
+  [key: string]: unknown;
+  format: "element-tree";
+  coordinateSpace: "captured-image";
+  imageSize: { [key: string]: unknown; width: number; height: number };
+  truncated: boolean;
+  root: ChatOutput11_Objects_;
+};
+type ChatRecord296 = {
+  [key: string]: unknown;
+  kind: "snap-shot";
+  capturedAt: string;
+  appName: string;
+  windowTitle: string;
+  accessibleText?: string | null;
+  accessibility?:
+    | (
+        | { [key: string]: unknown; format: "flat-text"; text: string; truncated: boolean }
+        | ChatRecord295
+      )
+    | null;
+  appIdentifier?: string | null;
+  appIconDataUrl?: string | null;
+};
+type ChatRecord297 = {
+  [key: string]: unknown;
+  type: "image";
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  source?: ChatRecord296 | null;
+};
+type ChatRecord298 = {
+  [key: string]: unknown;
+  toolNonExecutionKind?: string | null;
+  toolSurface?: "browser" | "computer" | null;
+  toolIcon?:
+    | (
+        | ChatRecord132
+        | ChatRecord133
+        | {
+            [key: string]: unknown;
+            _tag: "themed-logo";
+            logoUrl: string;
+            logoUrlDark?: string | null;
+          }
+      )
+    | null;
+  toolSource?: ChatRecord134 | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  nativeItemRef: ChatRecord85 | null;
+  parentItemId: string | null;
+  ordinal: number;
+  status:
+    | "idle"
+    | "pending"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
+  title: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  createdBy: "user" | "agent" | "system";
+  creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
+  type: "user_message";
+  messageId: string;
+  scheduledTaskId?: string | null;
+  senderThreadId?: string | null;
+  inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
+  text: string;
+  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  attachments: Array<ChatRecord297 | ChatRecord126 | ChatRecord127>;
+};
+type ChatRecord299 = {
+  [key: string]: unknown;
+  toolNonExecutionKind?: string | null;
+  toolSurface?: "browser" | "computer" | null;
+  toolIcon?:
+    | (
+        | ChatRecord132
+        | ChatRecord133
+        | {
+            [key: string]: unknown;
+            _tag: "themed-logo";
+            logoUrl: string;
+            logoUrlDark?: string | null;
+          }
+      )
+    | null;
+  toolSource?: ChatRecord134 | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  nativeItemRef: ChatRecord85 | null;
+  parentItemId: string | null;
+  ordinal: number;
+  status:
+    | "idle"
+    | "pending"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
+  title: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  type: "assistant_message";
+  messageId: string;
+  text: string;
+  attachments?: Array<ChatRecord297 | ChatRecord126 | ChatRecord127> | null;
+  streaming: boolean;
+};
+type ChatRecord300 = {
+  [key: string]: unknown;
+  requestId: string;
+  questionTextById?: { [key: string]: string } | null;
+  answers: { [key: string]: unknown };
+  attachmentsByQuestionId: { [key: string]: Array<ChatRecord297 | ChatRecord126> };
+};
+type ChatRecord301 = {
+  [key: string]: unknown;
+  toolNonExecutionKind?: string | null;
+  toolSurface?: "browser" | "computer" | null;
+  toolIcon?:
+    | (
+        | ChatRecord132
+        | ChatRecord133
+        | {
+            [key: string]: unknown;
+            _tag: "themed-logo";
+            logoUrl: string;
+            logoUrlDark?: string | null;
+          }
+      )
+    | null;
+  toolSource?: ChatRecord134 | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  nativeItemRef: ChatRecord85 | null;
+  parentItemId: string | null;
+  ordinal: number;
+  status:
+    | "idle"
+    | "pending"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
+  title: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  type: "user_input_request";
+  requestId: string;
+  questions: Array<ChatRecord141>;
+  questionAnswer?: ChatRecord300 | null;
+  responseMode?: "message" | null;
+};
+type ChatRecord302 = {
+  [key: string]: unknown;
+  item:
+    | (
+        | ChatRecord135
+        | ChatRecord298
+        | ChatRecord299
+        | ChatRecord138
+        | ChatRecord139
+        | ChatRecord140
+        | ChatRecord301
+        | ChatRecord145
+        | ChatRecord146
+        | ChatRecord148
+        | ChatRecord150
+        | ChatRecord152
+        | ChatRecord153
+        | ChatRecord154
+        | ChatRecord155
+        | ChatRecord156
+        | ChatRecord159
+        | ChatRecord160
+        | ChatRecord161
+        | ChatRecord162
+        | ChatRecord163
+        | ChatRecord164
+        | ChatRecord165
+        | ChatRecord166
+      )
+    | null;
+};
+type ChatRecord303 = {
+  [key: string]: unknown;
+  kind: "replace" | "append";
+  text: string;
+  truncated: boolean;
+  running: boolean;
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -4946,6 +5217,18 @@ export type ChatInput9 =
   | ChatRecord287
   | { [key: string]: unknown; type: "file"; name: string; mimeType: string; sizeBytes: number };
 export type ChatOutput9 = ChatRecord288;
+export type ChatInput10 = ChatRecord292;
+export type ChatOutput10 = ChatRecord293;
+export type ChatInput11 = {
+  [key: string]: unknown;
+  threadId: string;
+  itemId: string;
+  revision?: string | null;
+};
+type ChatOutput11_Objects_ = ChatRecord294;
+export type ChatOutput11 = ChatRecord302;
+export type ChatInput12 = { [key: string]: unknown; threadId: string; itemId: string };
+export type ChatEvent12 = ChatRecord303;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.refreshProviders": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -4957,4 +5240,7 @@ export type ChatMethods = {
   "orchestration.subscribeShell": { input: ChatInput7; output: void; event: ChatEvent7 };
   subscribeServerConfig: { input: ChatInput8; output: void; event: ChatEvent8 };
   "attachments.createUploadUrl": { input: ChatInput9; output: ChatOutput9; event: never };
+  "assets.createUrl": { input: ChatInput10; output: ChatOutput10; event: never };
+  "orchestration.getTurnItem": { input: ChatInput11; output: ChatOutput11; event: never };
+  "orchestration.subscribeCommandOutput": { input: ChatInput12; output: void; event: ChatEvent12 };
 };

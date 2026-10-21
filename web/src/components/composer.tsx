@@ -172,7 +172,7 @@ function ComposerReply({
   );
 }
 
-function ComposerAttachments({
+export function ComposerAttachments({
   photos,
   sending,
   onRemove,
@@ -289,7 +289,7 @@ function ComposerSendButton({
   );
 }
 
-function ComposerToolbar({
+export function ComposerToolbar({
   locked,
   canReconcile,
   onError,
@@ -395,7 +395,7 @@ function ComposerToolbar({
   );
 }
 
-function useAttachmentDraft(
+export function useAttachmentDraft(
   modelId: string | undefined,
   sending: boolean,
   onError: (message: string) => void,
@@ -646,7 +646,7 @@ function useAttachmentDraft(
   };
 }
 
-function useDurableDraft() {
+export function useDurableDraft() {
   const DRAFT_KEY = machineStorageKey("tot:draft");
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) ?? "");
   // The draft is durable on the same key as before, but written when typing pauses, on blur, on
@@ -689,7 +689,7 @@ function useDurableDraft() {
   return { draft, update, flushDraft };
 }
 
-function useComposerSize(ref: RefObject<HTMLTextAreaElement | null>, draft: string) {
+export function useComposerSize(ref: RefObject<HTMLTextAreaElement | null>, draft: string) {
   // Without field-sizing support a textarea stays one row; size it to its content within the CSS bounds.
   useLayoutEffect(() => {
     const input = ref.current;

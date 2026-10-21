@@ -174,6 +174,42 @@ export class ChatThreadStore {
     return this.rpc.request("orchestration.dispatchCommand", command, { mutation: true });
   }
 
+  prependHistory(
+    cursor: string,
+    page: {
+      items: Projection["visibleTurnItems"];
+      nextCursor: string | null;
+      hasMoreHistory: boolean;
+    },
+  ) {
+    const state = this.state;
+    if (!state.projection || state.history.cursor !== cursor) return;
+    const current = new Set(
+      state.projection.visibleTurnItems.map((row) => `${row.sourceThreadId}:${row.sourceItemId}`),
+    );
+    const older = page.items.filter(
+      (row) => !current.has(`${row.sourceThreadId}:${row.sourceItemId}`),
+    );
+    const known = new Set(state.projection.turnItems.map((item) => item.id));
+    this.set({
+      ...state,
+      projection: {
+        ...state.projection,
+        visibleTurnItems: [...older, ...state.projection.visibleTurnItems].map((row, position) => ({
+          ...row,
+          position,
+        })),
+        turnItems: [
+          ...older
+            .filter((row) => row.sourceThreadId === this.threadId && !known.has(row.item.id))
+            .map((row) => row.item),
+          ...state.projection.turnItems,
+        ],
+      },
+      history: { ...state.history, cursor: page.nextCursor, hasMore: page.hasMoreHistory },
+    });
+  }
+
   stop() {
     this.active = false;
     this.generation++;
