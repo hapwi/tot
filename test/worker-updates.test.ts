@@ -1058,3 +1058,56 @@ test("verified budget failure schedules a durable same-owner wake while manual h
   );
   assert.equal(f.store.get("ordered-work")!.items[0].gate, "deferred");
 });
+
+test("cleanup audits a release of the task the user selected without a new owner", async (t) => {
+  const f = fixture(t);
+  Object.assign(f.session, {
+    activeInputId: "input",
+    activeRunId: "original-tot-run",
+    state: "running",
+  });
+  f.chat.synchronized = true;
+  f.store.set("provider-input:input", { workId: "owner" });
+  f.store.set("work-source:owner", {
+    ...f.store.get("work-source:owner"),
+    threadId: f.session.threadId,
+    runId: "original-tot-run",
+  });
+  f.store.set("release-events", [{ id: "release", workId: "e680", projectId: "project" }]);
+  const reconciled: string[] = [];
+  t.mock.method(f.chat.rpc, "request", async () => ({
+    thread: { id: f.session.threadId },
+    runs: [{ id: "original-tot-run", status: "running", userMessageId: undefined }],
+  }));
+  f.chat.shipmentCleanup = {
+    register: () => reconciled.push("register"),
+    reconcile: async (id: string) => (reconciled.push(id), [{ id }]),
+  } as never;
+  const quote = "Prepare the README";
+  await assert.rejects(
+    f.chat.tool("chat", "tot_cleanup", { releaseId: "release" }),
+    /current accepted assignment/,
+  );
+  await assert.rejects(
+    f.chat.tool("chat", "tot_cleanup", {
+      releaseId: "release",
+      workId: "e680",
+      evidence: "invented",
+    }),
+    /current accepted assignment/,
+  );
+  await assert.rejects(
+    f.chat.tool("chat", "tot_cleanup", { releaseId: "release", workId: "other", evidence: quote }),
+    /current accepted assignment/,
+  );
+  assert.deepEqual(reconciled, []);
+  assert.deepEqual(
+    await f.chat.tool("chat", "tot_cleanup", {
+      releaseId: "release",
+      workId: "e680",
+      evidence: quote,
+    }),
+    [{ id: "release" }],
+  );
+  assert.deepEqual(reconciled, ["release"]);
+});

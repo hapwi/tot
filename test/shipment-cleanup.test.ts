@@ -321,6 +321,9 @@ test("absence requires the path, Git worktree, local branch and actual remote re
     false,
   );
   assert.equal(await inspectRemovedCleanupCandidate(root, { ...candidate, path: root }), false);
+  assert.equal(await inspectRemovedCleanupCandidate(root, { ...candidate, path: remote }), false);
+  git("-C", root, "remote", "set-url", "origin", join(directory, "unreachable.git"));
+  await assert.rejects(inspectRemovedCleanupCandidate(root, candidate));
   assert.equal(readFileSync(join(root, "README.md"), "utf8"), "held README\n");
 });
 
@@ -338,3 +341,52 @@ test("root-only cleanup completes after exact branch and native non-use verifica
   assert.ok(receipt.inventoryComplete);
   assert.deepEqual(receipt.candidates, []);
 });
+
+for (const status of ["failed", "interrupted"]) {
+  for (const guard of [
+    null,
+    "active",
+    "unknown",
+    "pending",
+    "queued",
+    "held",
+    "stopped",
+    "foreign",
+    "changed",
+    "present",
+    "remote-error",
+    "source-change",
+  ]) {
+    test(`absent cleanup with ${status} owner (${guard ?? "verified"})`, async (t) => {
+      const f = fixture(t);
+      await f.service().reconcile("release");
+      if (guard === "active") f.thread.activeRunId = "new";
+      if (guard === "unknown") f.thread.latestRunId = "unknown";
+      if (guard === "foreign") f.thread.projectId = "foreign";
+      if (guard === "changed") f.thread.branch = "replacement";
+      if (guard === "held")
+        f.store.set("ordered-work", { items: [{ workId: "assignment", gate: "deferred" }] });
+      if (guard === "stopped") f.store.set("stop:assignment", true);
+      t.mock.method(f.t3, "call", async (name: string) => {
+        if (name === "t3_pending_request_list")
+          return { requestIds: guard === "pending" ? ["q"] : [] };
+        if (name === "t3_queue_list")
+          return { items: guard === "queued" ? [{}] : [], nextCursor: null };
+        return { thread: { ...f.thread }, recentRuns: [{ runId: "run", status }] };
+      });
+      const service = new ShipmentCleanup(f.store, f.t3, () => {}, {
+        inspect: async () => {
+          throw new Error("Historical failure cannot authorize existing-path cleanup");
+        },
+        inspectRemoved: async () => {
+          if (guard === "remote-error") throw new Error("remote unreachable");
+          if (guard === "source-change")
+            f.store.set("workers:assignment", [{ ...f.worker, runId: "changed" }]);
+          return guard !== "present";
+        },
+      });
+      const [receipt] = await service.reconcile("release");
+      assert.equal(receipt.status, guard ? "blocked" : "completed");
+    });
+  }
+}

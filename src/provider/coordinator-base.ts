@@ -15,7 +15,7 @@ import type { T3 } from "../t3.ts";
 import type { Engine } from "../engine.ts";
 import type { ProjectRouter } from "../project-routing.ts";
 import type { WorkerStream } from "./worker-stream.ts";
-import { taskWakes } from "../autonomous-coordination.ts";
+import { canonicalTaskId, taskWakes } from "../autonomous-coordination.ts";
 import { taskRows } from "../task-lifecycle.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 
@@ -310,11 +310,34 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     if (name === "tot_cleanup") {
       const release = this.store
         .get("release-events", [])
-        .find((release) => release.id === args.releaseId && release.workId === binding.workId);
+        .find((release) => release.id === args.releaseId);
       if (!release || !this.shipmentCleanup)
         throw new Error(
           "Select an exact verified release belonging to the current accepted assignment.",
         );
+      // The release may belong to another row of this task, or to a task the user selected in the current message.
+      const releaseTask = canonicalTaskId(this.store, release.workId);
+      const sameTask = releaseTask === canonicalTaskId(this.store, binding.workId);
+      if (!sameTask) {
+        if (
+          !args.workId ||
+          canonicalTaskId(this.store, args.workId) !== releaseTask ||
+          typeof args.evidence !== "string" ||
+          !args.evidence.trim() ||
+          !work.request.includes(args.evidence) ||
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control")
+        )
+          throw new Error(
+            "Select an exact verified release belonging to the current accepted assignment, or quote the current user's request naming its task.",
+          );
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+        if (
+          args.workers?.some((owner) => canonicalTaskId(this.store, owner.workId) !== releaseTask)
+        )
+          throw new Error("Register only exact accepted owners of the release's own task.");
+      }
       if (args.workers) this.shipmentCleanup.register(release.id, args.workers);
       return this.shipmentCleanup.reconcile(release.id);
     }
@@ -384,10 +407,17 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       if (args.status === "completed" && args.results?.length) {
         if (!this.taskLifecycle) throw new Error("Task completion verification is unavailable.");
         await authority.verify();
-        verifiedResults = await this.taskLifecycle.verify(assessed.id, args.results, true);
+        verifiedResults = await this.taskLifecycle.verify(
+          assessed.id,
+          args.results,
+          true,
+          false,
+          false,
+          true,
+        );
         authority.assertCurrent();
       }
-      if (args.status === "completed")
+      if (args.status === "completed" && !verifiedResults)
         for (const worker of this.store.get(`workers:${assessed.id}`, [])) {
           if (
             worker.environmentId !== this.worker.connection()?.environmentId ||
