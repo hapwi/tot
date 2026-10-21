@@ -29,6 +29,8 @@ jobs:
             runner: macos-15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -51,10 +53,21 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm install --global pnpm@11.10.0 --ignore-scripts --no-audit --no-fund
+      - name: Reserve Linux build memory
+        if: matrix.target == 'linux-x64'
+        run: |
+          free -m
+          df -h /mnt
+          test ! -e /mnt/tot-build.swap
+          sudo fallocate -l 4G /mnt/tot-build.swap
+          sudo chmod 600 /mnt/tot-build.swap
+          sudo mkswap /mnt/tot-build.swap
+          sudo swapon /mnt/tot-build.swap
+          free -m
       - name: Build the matching interfaces
         run: |
           npm run build
-          npm run chat:web:build
+          /usr/bin/time -p npm run chat:web:build
           npm run chat:build
       - name: Package exact release client
         env:
