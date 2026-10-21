@@ -6,7 +6,6 @@ import { join } from "node:path";
 /** Only inputs to the desktop interface build; held documentation and generated fallback JS are not inputs. */
 const shellInputs = [
   "web",
-  "LICENSE.t3",
   "public/assets",
   "public/push-worker.ts",
   "src",

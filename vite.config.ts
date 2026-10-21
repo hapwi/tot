@@ -95,7 +95,7 @@ function companionAssets(): Plugin {
     },
     closeBundle() {
       if (!building || !buildSource) return;
-      cpSync(`${root}LICENSE.t3`, `${output}/LICENSE.t3`);
+      cpSync(`${root}web/src/lib/chat/LICENSE.t3`, `${output}/LICENSE.t3`);
       files.add("LICENSE.t3");
       cpSync(`${root}web/manifest.webmanifest`, `${output}/manifest.webmanifest`);
       writeFileSync(
