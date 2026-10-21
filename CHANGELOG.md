@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Bound queued browser events to 8 MiB per connection, close stalled streams for snapshot recovery, and release client references on response closure.
+- Keep worker cursor/progress traffic from launching full recovery and task projection when no result, question or status changed.
+
 - Skip historical message scans when no prepared worker report needs reconciliation, removing repeated idle CPU spikes.
 
 - Show the coordinator's applied instruction identity without regenerating its prompt while displaying status.

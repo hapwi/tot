@@ -575,6 +575,7 @@ export class WorkerStream {
       event?.type === "message.updated"
         ? event.payload
         : null;
+    let queued = false;
     this.store.transaction(() => {
       for (const run of changes)
         for (const owner of this.targets().get(target.key)?.runs ?? [])
@@ -620,6 +621,7 @@ export class WorkerStream {
               observedAt: now(),
               phase: "pending",
             });
+            queued = true;
           }
       // Public results and questions can change without a run-status transition.
       if (
@@ -643,12 +645,14 @@ export class WorkerStream {
               observedAt: now(),
               phase: "pending",
             });
+            queued = true;
           }
       }
       this.store.set(`worker-stream-cursor:${target.key}`, Math.max(sequence, cursor));
     });
-    this.notify();
-    void this.wake();
+    // Match T3's semantic stream handling: progress/cursor traffic is not a new result.
+    // Store changes invalidate visible state; only an actual queued update needs orchestration.
+    if (queued) void this.wake();
   }
   wake() {
     return (this.waking ??= this.flush().finally(() => {

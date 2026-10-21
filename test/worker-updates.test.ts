@@ -23,6 +23,7 @@ import { acceptedRun } from "../src/accepted-runs.ts";
 import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
 import { reportWorker } from "../src/worker-reporting.ts";
 import { continuationGate } from "../src/autonomous-coordination.ts";
+import { changeTopics } from "../src/state-feed.ts";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 function fixture(t: test.TestContext) {
@@ -234,6 +235,27 @@ function fixture(t: test.TestContext) {
     },
   };
 }
+
+test("worker bookkeeping retains its cursor without waking orchestration or rebuilding views", (t) => {
+  const f = fixture(t);
+  const wake = t.mock.method(f.stream, "wake", async () => {});
+  const notify = t.mock.method(f.stream, "notify");
+  const topics: string[] = [];
+  f.store.subscribe((table, key) => topics.push(...changeTopics(table, key)));
+  const target = [...f.stream.targets().values()][0];
+  f.stream.receive(target, {
+    kind: "event",
+    sequence: 1,
+    event: {
+      type: "turn-item.updated",
+      payload: { type: "reasoning", runId: "run1", status: "running" },
+    },
+  } as never);
+  assert.equal(f.store.get(`worker-stream-cursor:${target.key}`), 1);
+  assert.equal(wake.mock.callCount(), 0);
+  assert.equal(notify.mock.callCount(), 0);
+  assert.deepEqual(topics, []);
+});
 
 test("waiting to completed and duplicate events report one terminal run, using separate internal control and durable evidence", async (t) => {
   const f = fixture(t);

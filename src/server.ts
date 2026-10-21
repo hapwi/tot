@@ -1,4 +1,5 @@
 import { updateTaskActivity } from "./task-activity.ts";
+import { writeEvent } from "./event-stream.ts";
 import {
   strings,
   toolInput,
@@ -239,8 +240,8 @@ const projector = new StateProjector({
     },
 });
 stateFeed = new StateFeed(projector, (frame) => {
-  for (const response of clients)
-    response.write(`event: change\ndata: ${JSON.stringify(frame)}\n\n`);
+  const text = `event: change\ndata: ${JSON.stringify(frame)}\n\n`;
+  for (const response of clients) writeEvent(response, text);
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
 async function refreshAgents() {
@@ -1209,16 +1210,22 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/events") {
       const revision = stateFeed.snapshot().rev;
       res.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
-      res.write(`data: ${JSON.stringify({ revision, rev: revision, topics: [], scopes: [] })}\n\n`);
-      if (chatProvider.active() && !nativeView)
-        res.write(threadFrame(chatProvider.live.snapshot()));
       clients.add(res);
       if (nativeView) nativeClients.add(res);
       pairing.stream(access.device, res);
-      req.on("close", () => {
+      res.once("close", () => {
         clients.delete(res);
         nativeClients.delete(res);
       });
+      if (
+        !writeEvent(
+          res,
+          `data: ${JSON.stringify({ revision, rev: revision, topics: [], scopes: [] })}\n\n`,
+        )
+      )
+        return;
+      if (chatProvider.active() && !nativeView)
+        writeEvent(res, threadFrame(chatProvider.live.snapshot()));
       return;
     }
     if (["/auth/callback", "/auth/managed/callback"].includes(url.pathname)) {
@@ -1353,10 +1360,10 @@ const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringi
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
   const text = threadFrame(frame);
-  for (const response of clients) if (!nativeClients.has(response)) response.write(text);
+  for (const response of clients) if (!nativeClients.has(response)) writeEvent(response, text);
 });
 const heartbeat = setInterval(() => {
-  for (const response of clients) response.write(": heartbeat\n\n");
+  for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
 const recovery = setInterval(() => {
   engine.recover();
