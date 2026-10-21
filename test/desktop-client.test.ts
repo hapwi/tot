@@ -292,9 +292,13 @@ test("reloading after a host update stops serving every bundled chunk", async (t
   const { root, output } = await fixture(t);
   await stageDesktopClient(root, output);
   let changed = false;
+  let removed = false;
   let handle!: (request: Request) => Promise<Response>;
   const session = {
     protocol: {
+      unhandle() {
+        removed = true;
+      },
       handle(_scheme: string, callback: typeof handle) {
         handle = callback;
       },
@@ -315,6 +319,7 @@ test("reloading after a host update stops serving every bundled chunk", async (t
   const reload = new Request("https://linux.example.test/");
   Object.defineProperty(reload, "mode", { value: "navigate" });
   assert.equal(await (await handle(reload)).text(), "host interface");
+  assert.equal(removed, true);
   assert.equal(
     await (await handle(new Request("https://linux.example.test/static/app.js"))).text(),
     "host interface",
