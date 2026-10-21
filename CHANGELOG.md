@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: `0.4.0-alpha.10`. Release delivery is recorded only after the version reaches the repository default branch.
+
 - Bundle Tot's interface and pinned T3 client in desktop apps, with authenticated data and execution connected to the selected existing Tot host. Fall back to the host's matching interface when builds differ, preserve redirect and origin guards, and verify packaged client build provenance. Linux, Mac and phone/web access continue sharing that host's conversation; environment-owned browser tabs retain T3's remote streaming behavior.
 - Keep T3's native plan checklist out of Tot's main composer so only Tot's task bar appears.
 
