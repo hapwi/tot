@@ -1,5 +1,11 @@
 # T3 chat baseline
 
+This document records the current embedded-client implementation and its preserved
+behavior. The intended Tot-owned UI direction is in the [client migration
+plan](tot-client-migration.md); the framed client is not a permanent product
+requirement. Tot is a separate application with its own backend, built using
+T3's open-source server code, and controls normal T3 Code through MCP.
+
 Tot Code is a separate T3 instance with Tot's project-lead harness and companion
 shell. The regular T3 Code app remains the user's project environment, reached
 through its supported MCP connection. Neither instance borrows the other's
