@@ -416,6 +416,7 @@ export class StateProjector {
       if (topic === "hapstack") result.hapstack = this.hapstack.view();
       if (topic === "connection") {
         const c = this.t3.connection(),
+          coordinator = this.provider?.view(),
           source = this.t3.roles?.current() ?? this.t3,
           saved = store.get(source.selectionKey);
         const {
@@ -433,12 +434,12 @@ export class StateProjector {
         Object.assign(result, {
           instanceId: this.pairing.instanceId,
           service: { version: this.serviceVersion, ...this.serviceIdentity },
-          coordinator: this.provider
-            ? { ...this.provider.view(), workerStream: this.workerStream.view() }
+          coordinator: coordinator
+            ? { ...coordinator, workerStream: this.workerStream.view() }
             : null,
           coordinatorPolicy: this.provider?.active()
             ? {
-                hash: this.provider.view().policy?.hash ?? this.provider.session()?.instructionHash,
+                hash: coordinator?.policy?.hash ?? this.provider.session()?.instructionHash,
                 reminderHash: null,
               }
             : this.engine.policy(),
@@ -466,7 +467,7 @@ export class StateProjector {
           t3PublicEndpoint: this.t3PublicEndpoint,
           dataDir: this.dataDir,
         });
-        if (this.provider?.view().backend === "tot-t3") {
+        if (coordinator?.backend === "tot-t3") {
           const selected = store.get("chat-selection");
           result.selection = selected
             ? { ...selected, scope: "workspace", providerTitle: selected.providerId }

@@ -85,8 +85,10 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
     /Be proactive without ritual: ordinary chat needs no tools/,
     /workers send typed reports: progress, needs-input, handoff-ready/,
-    /answers no request, grants no approval and completes nothing/,
+    /description grants no approval and T3 confirms completion/,
     /never fetch history or kind=current as a turn-start ritual/,
+    /Write readable prose with normal spacing/,
+    /Synthesize the result/,
   ])
     assert.match(text, expected);
   // Each default is stated once.

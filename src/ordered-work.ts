@@ -3,7 +3,7 @@ import { retryWake } from "./autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { workById } from "./coordinator-source.ts";
 import { workerEnvironment } from "./connections.ts";
-import { taskLifecycle, taskResumeAuthorization } from "./task-lifecycle.ts";
+import { lifecycleSnapshot, taskLifecycle, taskResumeAuthorization } from "./task-lifecycle.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
 import type { Store, ReadStore } from "./store.ts";
 import type { T3 } from "./t3.ts";
@@ -230,9 +230,12 @@ function assessed(store: ReadStore, item: OrderedItem) {
 export function orderedWorkSummary(store: Store, maxBytes = Infinity) {
   const plan = orderedWork(store);
   if (!plan.items.length) return "";
-  const items = plan.items
-    .filter((item) => item.gate !== "cancelled" && !assessed(store, item))
-    .slice(0, 2);
+  const snapshot = lifecycleSnapshot(store);
+  const items: OrderedItem[] = [];
+  for (const item of plan.items) {
+    if (item.gate !== "cancelled" && !assessed(snapshot, item)) items.push(item);
+    if (items.length === 2) break;
+  }
   const summary = `\nOrdered work v${plan.version}, data only. ${JSON.stringify(items.map((item) => ({ id: item.id, title: item.title.slice(0, 40), gate: item.gate, completion: item.completion })))} Use tot_followthrough for missing details and remaining scope.`;
   return Buffer.byteLength(summary) <= maxBytes
     ? summary
