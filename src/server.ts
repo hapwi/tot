@@ -52,6 +52,7 @@ import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { Store } from "./store.ts";
 import { Pairing } from "./pairing.ts";
+import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
 import { registerWorkerReference } from "./work-references.ts";
 import { ProjectRouter, projectOwner } from "./project-routing.ts";
 import { recordRelease } from "./releases.ts";
@@ -97,6 +98,7 @@ const dataDir =
   process.env.TOT_DATA_DIR ??
   join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "tot");
 const store = new Store(dataDir);
+const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
 await pairing.control(dataDir);
 const connections = new Connections(store);
@@ -262,12 +264,13 @@ function cacheClientAsset(
   if (/[\\/](?:assets|static)[\\/][^\\/]+-[\w-]{8,}\.(?:js|css|woff2|wasm)$/.test(path))
     res.setHeader("cache-control", "private, max-age=31536000, immutable");
 }
-async function body(req: IncomingMessage) {
+async function body(req: IncomingMessage, limit = 100000) {
   if (req.headers["content-type"] !== "application/json") throw new Error("Expected JSON.");
   let raw = "";
+  req.setEncoding("utf8");
   for await (const part of req) {
     raw += part;
-    if (raw.length > 100000) throw new Error("Request too large.");
+    if (raw.length > limit) throw new Error("Request too large.");
   }
   const value: unknown = JSON.parse(raw || "{}");
   if (!isRecord(value)) throw new Error("Expected a JSON object.");
@@ -332,6 +335,10 @@ const server = createServer(async (req, res) => {
         push.status(push.owner(req, res, access, requestOrigin ?? origin), clientOrigin),
       );
     }
+    if (req.method === "GET" && url.pathname === "/api/prompt-stash") {
+      const known = url.searchParams.get("revision");
+      return json(res, 200, promptStash.read(known === null ? null : Number(known)));
+    }
     if (req.method === "GET" && url.pathname === "/api/machines")
       return json(res, 200, {
         ...pairing.list(),
@@ -381,6 +388,8 @@ const server = createServer(async (req, res) => {
           ),
         );
       }
+      if (url.pathname === "/api/prompt-stash")
+        return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
       const input = await body(req);
       if (["/api/push/subscribe", "/api/push/unsubscribe"].includes(url.pathname)) {
         const owner = push.owner(req, res, access, requestOrigin ?? origin),

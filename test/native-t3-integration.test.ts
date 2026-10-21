@@ -875,6 +875,15 @@ for (const invalid of [
   "stop",
   "changed",
   "permission",
+  "later-completed",
+  "later-failed",
+  "later-foreign",
+  "later-active",
+  "later-pending",
+  "later-queued",
+  "later-unknown",
+  "later-missing-original",
+  "later-missing-latest",
 ])
   test(`a later user reconciles retained completion only (${invalid ?? "verified"})`, async (t) => {
     const { TaskLifecycle } = await import("../src/task-lifecycle.ts");
@@ -922,23 +931,45 @@ for (const invalid of [
       store.set("ordered-work", { items: [{ workId: "user", gate: "deferred" }] });
     t.mock.method(chat.worker, "call", async (name: string) => {
       if (name === "t3_pending_request_list")
-        return { requestIds: invalid === "pending" ? ["q"] : [] };
+        return { requestIds: ["pending", "later-pending"].includes(invalid ?? "") ? ["q"] : [] };
       if (name === "t3_queue_list") {
         if (invalid === "changed")
           store.set("workers:user", [{ ...accepted![0], runId: "changed" }]);
-        return { items: [], nextCursor: null };
+        return { items: invalid === "later-queued" ? [{}] : [], nextCursor: null };
       }
       return {
         thread: {
           threadId: "worker",
           projectId: "project",
-          latestRunId: "worker-run",
-          activeRunId: invalid === "active" ? "worker-run" : null,
+          latestRunId: invalid?.startsWith("later-") ? "bootstrap-run" : "worker-run",
+          activeRunId: ["active", "later-active"].includes(invalid ?? "") ? "worker-run" : null,
           pendingRequestCount: invalid === "permission" ? 1 : 0,
           settled: true,
         },
-        recentRuns: [{ runId: "worker-run", ordinal: 1, status: "completed" }],
+        recentRuns: [
+          { runId: "worker-run", ordinal: 2, status: "completed" },
+          ...(invalid?.startsWith("later-") && invalid !== "later-unknown"
+            ? [
+                {
+                  runId: "bootstrap-run",
+                  ordinal: 3,
+                  status: invalid === "later-failed" ? "failed" : "completed",
+                },
+              ]
+            : []),
+        ],
         items: [
+          {
+            itemId: "bootstrap-result",
+            runId: "bootstrap-run",
+            sourceThreadId: invalid === "later-foreign" ? "foreign" : "worker",
+            createdBy: "agent",
+            type: "assistant_message",
+            visibility: "local",
+            text: "Completed authorized bootstrap",
+            textTruncated: false,
+            nextTextOffset: null,
+          },
           {
             itemId: "result",
             runId: "worker-run",
@@ -953,13 +984,27 @@ for (const invalid of [
         ],
       };
     });
+    if (invalid === "later-completed")
+      store.set("provider-outcome:user", {
+        status: "completed",
+        review: { kind: "decision", needs: "Old decision" },
+      });
     const args = {
       workId: "user",
       status: "completed",
       evidence: "Inspected exact accepted terminal result",
       results: [{ threadId: "worker", runId: "worker-run", itemId: "result" }],
     };
-    if (invalid) {
+    if (invalid?.startsWith("later-")) {
+      if (invalid !== "later-missing-latest")
+        args.results.push({
+          threadId: "worker",
+          runId: "bootstrap-run",
+          itemId: "bootstrap-result",
+        });
+      if (invalid === "later-missing-original") args.results.shift();
+    }
+    if (invalid && invalid !== "later-completed") {
       await assert.rejects(chat.tool("session", "tot_outcome", args));
       assert.equal(store.get("provider-outcome:user"), null);
     } else {
@@ -979,6 +1024,7 @@ for (const invalid of [
       );
       await chat.tool("session", "tot_outcome", args);
       assert.ok(store.get("provider-outcome:user")?.results?.[0].textHash);
+      assert.equal(store.get("provider-outcome:user")?.review, null);
       assert.equal(chat.work("user").status, "completed");
       assert.deepEqual(store.get("workers:user"), accepted);
       assert.deepEqual(store.get("work-source:user"), source);

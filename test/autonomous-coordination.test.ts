@@ -507,3 +507,49 @@ for (const invalid of [
       await launch();
     }
   });
+
+for (const [name, other, rejects] of [
+  ["a historical completed worker whose latest run failed", {}, false],
+  ["a removed worktree binding on a settled worker", { worktreePath: null }, false],
+  ["an active run", { activeRunId: "run-new" }, true],
+  ["pending input", { pending: ["question"] }, true],
+  ["queued input", { queued: [{}] }, true],
+  ["an unfinished worker with an unseen accepted run", { status: "running", unseen: true }, true],
+  [
+    "an unreserved active worker in a native worktree",
+    { activeRunId: "run-new", worktreePath: "/wt" },
+    false,
+  ],
+] as const)
+  test(`continuation lock follows native checkout activity (${name})`, async (t) => {
+    const { assertWriterAvailable } = await import("../src/autonomous-coordination.ts");
+    const { T3 } = await import("../src/t3.ts");
+    const f = fixture(t);
+    const status = "status" in other ? other.status : "completed";
+    f.store.set("workers:other", [{ ...f.store.get("workers:other")![0], status }]);
+    f.store.set("connection", { environmentId: "regular" });
+    const t3 = new T3(f.store);
+    t.mock.method(t3, "call", async (tool: string) => {
+      if (tool === "t3_pending_request_list")
+        return { requestIds: "pending" in other ? other.pending : [] };
+      if (tool === "t3_queue_list")
+        return { items: "queued" in other ? other.queued : [], nextCursor: null };
+      return {
+        thread: {
+          threadId: "thread-other",
+          projectId: "tot",
+          latestRunId: "run-later",
+          activeRunId: "activeRunId" in other ? other.activeRunId : null,
+          pendingRequestCount: 0,
+          worktreePath: "worktreePath" in other ? other.worktreePath : null,
+        },
+        recentRuns: [
+          ...("unseen" in other ? [] : [{ runId: "run-other", ordinal: 1, status: "completed" }]),
+          { runId: "run-later", ordinal: 2, status: "failed" },
+        ],
+      };
+    });
+    const check = assertWriterAvailable(f.store, "task", "thread-task", t3);
+    if (rejects) await assert.rejects(check, /writing in this checkout/);
+    else await check;
+  });

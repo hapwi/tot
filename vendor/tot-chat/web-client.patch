@@ -1818,3 +1818,88 @@
 +  ).rejects.toThrow("cannot read host files");
 +  expect(state.mint).not.toHaveBeenCalled();
 +});
+diff --git a/apps/web/src/promptStashStore.ts b/apps/web/src/promptStashStore.ts
+--- a/apps/web/src/promptStashStore.ts
++++ b/apps/web/src/promptStashStore.ts
+@@ -7,6 +7,7 @@
+   PersistedComposerImageAttachment,
+ } from "./composerDraftStore";
+ import { createMemoryStorage, type StateStorage } from "./lib/storage";
++import { createPromptStashSync } from "./tot/promptStashSync";
+ 
+ export const PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v2";
+ const LEGACY_PROMPT_STASH_STORAGE_KEY = "t3code:prompt-stash:v1";
+@@ -39,6 +40,7 @@
+ type PersistedPromptStashState = typeof PersistedPromptStashState.Type;
+ 
+ const decodePersistedPromptStashState = Schema.decodeUnknownSync(PersistedPromptStashState);
++const decodeStashEntry = Schema.decodeUnknownSync(StashEntrySchema);
+ 
+ /**
+  * `pendingImageCount` only has meaning within the session that wrote it: the
+@@ -141,6 +143,32 @@
+   }
+ }
+ 
++/**
++ * Mirrors the local stash to the Tot instance so every client of the same
++ * instance (desktop, browser, phone) sees one list. localStorage stays the
++ * immediate, offline-capable copy.
++ */
++const stashSync = createPromptStashSync<PromptStashEntry>({
++  endpoint: "/api/prompt-stash",
++  maxEntries: MAX_STASH_ENTRIES,
++  storageKey: "tot:prompt-stash-sync:v1",
++  storage: baseStashStorage,
++  request: (path, init) => fetch(path, init),
++  getEntries: () => usePromptStashStore.getState().entries,
++  replaceEntries: (entries) => {
++    persistEntries(entries);
++    usePromptStashStore.setState({ entries });
++  },
++  decodeEntries: (entries) =>
++    entries.flatMap((entry) => {
++      try {
++        return [decodeStashEntry(entry)];
++      } catch {
++        return [];
++      }
++    }),
++});
++
+ interface PromptStashStoreState {
+   entries: ReadonlyArray<PromptStashEntry>;
+   stashEntry: (entry: PromptStashEntry) => {
+@@ -186,6 +214,8 @@
+       return { evicted: null, written: false, durable: false };
+     }
+     set(() => ({ entries: nextEntries }));
++    if (evicted) stashSync.remove(evicted.id);
++    stashSync.put(entry.id);
+     return { evicted, written: true, durable };
+   },
+   takeEntry: (entryId) => {
+@@ -195,6 +225,7 @@
+     const nextEntries = entries.filter((candidate) => candidate.id !== entryId);
+     const { durable } = persistEntries(nextEntries);
+     set(() => ({ entries: nextEntries }));
++    stashSync.remove(entryId);
+     return { entry, durable };
+   },
+   finalizeEntryImages: (entryId, images) => {
+@@ -212,6 +243,7 @@
+     };
+     const { durable } = persistEntries(nextEntries);
+     set(() => ({ entries: nextEntries }));
++    stashSync.put(entryId);
+     return { attached: true, durable };
+   },
+ }));
+@@ -224,6 +256,7 @@
+   if (persisted) {
+     usePromptStashStore.setState({ entries: persisted });
+   }
++  stashSync.start();
+ }
+ 
+ export function writePromptStashStorageForTest(raw: string): void {

@@ -361,6 +361,7 @@ export class ShipmentCleanup {
       });
     try {
       const verified = new Set<string>();
+      const absentOwners = new Set<string>();
       const removed = new Set<CleanupCandidate>();
       const workers = store
         .get(`workers:${release.workId}`, [])
@@ -418,11 +419,15 @@ export class ShipmentCleanup {
         ]);
         const accepted = page.recentRuns?.find((run) => run.runId === worker.runId);
         const latest = page.recentRuns?.find((run) => run.runId === thread.latestRunId);
+        const terminal = (status: string | undefined) =>
+          ["completed", "failed", "interrupted"].includes(status ?? "");
         const idle =
           !thread.activeRunId &&
           thread.pendingRequestCount === 0 &&
-          accepted?.status === "completed" &&
-          latest?.status === "completed" &&
+          terminal(accepted?.status) &&
+          terminal(latest?.status) &&
+          accepted &&
+          latest &&
           (accepted.runId === latest.runId ||
             (Number.isSafeInteger(accepted.ordinal) &&
               Number.isSafeInteger(latest.ordinal) &&
@@ -433,11 +438,30 @@ export class ShipmentCleanup {
           !queued.items.length &&
           queued.nextCursor == null &&
           !store.get(`stop:${worker.workId}`) &&
-          !store.get(`stopped-run:${worker.runId}`);
-        if (idle) verified.add(`${worker.workId}:${worker.threadId}:${worker.runId}`);
+          !store.get(`stopped-run:${worker.runId}`) &&
+          !store
+            .get("ordered-work")
+            ?.items?.some(
+              (item) =>
+                item.workId === worker.workId &&
+                ["deferred", "stopped", "check"].includes(item.gate),
+            );
+        if (idle)
+          absentOwners.add(
+            JSON.stringify([
+              worker.workId,
+              worker.threadId,
+              worker.runId,
+              thread.worktreePath,
+              thread.branch?.replace(/^refs\/heads\//, ""),
+            ]),
+          );
+        const completedIdle =
+          idle && accepted?.status === "completed" && latest?.status === "completed";
+        if (completedIdle) verified.add(`${worker.workId}:${worker.threadId}:${worker.runId}`);
         if (!thread.worktreePath) {
           if (
-            !idle ||
+            !completedIdle ||
             !localWorkerConnection(t3.connection()) ||
             !(await this.inspectRootBranch(project.workspaceRoot, thread.branch))
           )
@@ -484,7 +508,7 @@ export class ShipmentCleanup {
             runId: worker.runId,
             ...(worker.taskId ? { taskId: worker.taskId } : {}),
           });
-        if (!idle) {
+        if (!completedIdle) {
           retained.add(candidate.path);
           candidate.worktree = {
             status: "retained",
@@ -520,7 +544,15 @@ export class ShipmentCleanup {
         if (
           !candidate.owners.length ||
           !candidate.owners.every((owner) =>
-            verified.has(`${owner.workId}:${owner.threadId}:${owner.runId}`),
+            absentOwners.has(
+              JSON.stringify([
+                owner.workId,
+                owner.threadId,
+                owner.runId,
+                candidate.path,
+                candidate.branchRef.replace(/^refs\/heads\//, ""),
+              ]),
+            ),
           ) ||
           !localWorkerConnection(t3.connection())
         )
@@ -540,7 +572,7 @@ export class ShipmentCleanup {
       if (t3.connection()?.environmentId !== environmentId || ownership() !== before)
         throw new Error("The worker environment or ownership changed during cleanup inspection.");
       if (
-        verified.size &&
+        (verified.size || absentOwners.size) &&
         candidates.every(
           (candidate) =>
             removed.has(candidate) &&

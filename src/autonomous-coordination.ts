@@ -255,20 +255,28 @@ export function reserveFocusedScope(
 
 // Checkout ownership is an execution fact, separate from outcome assessment or shipment.
 // Recheck it for every dispatch; never turn a saved task status into a permanent lease release.
-async function completedWriter(
+const terminalRun = ["completed", "failed", "interrupted", "cancelled", "rolled_back"];
+interface NativeWriter {
+  idle: boolean;
+  worktreePath?: string | null;
+}
+// A writer is idle only when T3 shows no active run, pending input or queued input and a settled latest run.
+// Any terminal outcome releases the checkout; a failed or interrupted history is not a write.
+// A worker still recorded as unfinished must also show its exact accepted run, so an unseen dispatch stays protected.
+async function nativeWriter(
   t3: T3,
   owner: AcceptedOwner,
   acceptedRunId = owner.runId,
-): Promise<boolean> {
+): Promise<NativeWriter> {
   const page = await t3.call("t3_thread_read", {
     threadId: owner.threadId,
     limit: 1,
     runLimit: 50,
     maxCharsPerItem: 1,
   });
-  const run = page.recentRuns?.find((candidate) => candidate.runId === owner.runId);
   const latest = page.recentRuns?.find((candidate) => candidate.runId === page.thread.latestRunId);
   const accepted = page.recentRuns?.find((candidate) => candidate.runId === acceptedRunId);
+  const run = page.recentRuns?.find((candidate) => candidate.runId === owner.runId);
   const ordered = (from: typeof run, to: typeof run) =>
     from &&
     to &&
@@ -276,30 +284,36 @@ async function completedWriter(
       (Number.isSafeInteger(from.ordinal) &&
         Number.isSafeInteger(to.ordinal) &&
         from.ordinal < to.ordinal));
+  const unknown = { idle: false, worktreePath: page.thread?.worktreePath };
   if (
     page.thread.threadId !== owner.threadId ||
     page.thread.projectId !== owner.projectId ||
     page.thread.activeRunId ||
     page.thread.pendingRequestCount !== 0 ||
-    !accepted ||
-    !["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(accepted.status) ||
-    run?.status !== "completed" ||
-    latest?.status !== "completed" ||
-    !ordered(accepted, run) ||
-    !ordered(run, latest)
+    !latest ||
+    !terminalRun.includes(latest.status) ||
+    (owner.status !== "completed" &&
+      (!accepted ||
+        !terminalRun.includes(accepted.status) ||
+        !run ||
+        !terminalRun.includes(run.status) ||
+        !ordered(accepted, run) ||
+        !ordered(run, latest)))
   )
-    return false;
+    return unknown;
   const [pending, queue] = await Promise.all([
     t3.call("t3_pending_request_list", { threadId: owner.threadId }),
     t3.call("t3_queue_list", { threadId: owner.threadId, limit: 1 }),
   ]);
-  return (
-    Array.isArray(pending.requestIds) &&
-    !pending.requestIds.length &&
-    Array.isArray(queue.items) &&
-    !queue.items.length &&
-    queue.nextCursor == null
-  );
+  return {
+    idle:
+      Array.isArray(pending.requestIds) &&
+      !pending.requestIds.length &&
+      Array.isArray(queue.items) &&
+      !queue.items.length &&
+      queue.nextCursor == null,
+    worktreePath: page.thread.worktreePath,
+  };
 }
 
 export async function reserveAvailableScope(
@@ -342,7 +356,7 @@ export async function reserveAvailableScope(
       owners.some((owner) => owner.projectId !== input.projectId || owner.runId !== owners[0].runId)
     )
       continue;
-    if (await completedWriter(t3, owners[0], receipt.accepted.runId ?? owners[0].runId))
+    if ((await nativeWriter(t3, owners[0], receipt.accepted.runId ?? owners[0].runId)).idle)
       idle.add(reservation.receiptKey);
   }
   if (
@@ -396,8 +410,12 @@ export async function assertWriterAvailable(
         sameCheckout(binding?.workspace ?? { type: "root" }, other?.workspace ?? { type: "root" })
       ) {
         const before = digest(store.get(`workers:${work.id}`));
+        const native = await nativeWriter(t3, worker);
+        // Without a recorded reservation, a native worktree is not the root checkout.
+        const isolated =
+          !other && (binding?.workspace.type ?? "root") === "root" && !!native.worktreePath;
         if (
-          (await completedWriter(t3, worker)) &&
+          (native.idle || isolated) &&
           t3.connection()?.environmentId === target.environmentId &&
           before === digest(store.get(`workers:${work.id}`))
         )

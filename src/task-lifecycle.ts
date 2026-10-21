@@ -366,7 +366,10 @@ export class TaskLifecycle {
     successful = false,
     receiving = false,
     cleanup = false,
+    retainedCompletion = false,
   ) {
+    if (retainedCompletion && !successful)
+      throw new Error("Retained reconciliation only verifies successful completion.");
     const rows = taskRows(this.store, id),
       workers = workersOf(this.store, rows),
       environmentId = this.t3.connection()?.environmentId;
@@ -394,14 +397,17 @@ export class TaskLifecycle {
       const active = ["preparing", "queued", "starting", "running", "waiting"];
       // A receiving owner may have continued past its recorded run; its newest run must still be known and settled or working.
       const latest =
-        receiving || cleanup
+        receiving || cleanup || retainedCompletion
           ? page.recentRuns?.find((candidate) => candidate.runId === page.thread?.latestRunId)
           : run;
       if (
         page.thread?.threadId !== worker.threadId ||
         page.thread.projectId !== worker.projectId ||
         (!receiving && page.thread.activeRunId) ||
-        (!receiving && !cleanup && page.thread.latestRunId !== worker.runId) ||
+        (!receiving &&
+          !cleanup &&
+          !retainedCompletion &&
+          page.thread.latestRunId !== worker.runId) ||
         page.thread.pendingRequestCount !== 0 ||
         !run ||
         !latest ||
@@ -412,7 +418,7 @@ export class TaskLifecycle {
         throw new Error(
           "The exact accepted owner is active, changed, pending input or lacks the required terminal result.",
         );
-      const advancedCleanup = cleanup && latest.runId !== run.runId;
+      const advancedCleanup = (cleanup || retainedCompletion) && latest.runId !== run.runId;
       if (
         advancedCleanup &&
         (run.status !== "completed" ||
@@ -426,8 +432,16 @@ export class TaskLifecycle {
           ))
       )
         throw new Error(
-          "Cleanup needs exact inspected latest completed owner evidence and known original acceptance.",
+          "Reconciliation needs exact inspected latest completed owner evidence and known original acceptance.",
         );
+      if (
+        retainedCompletion &&
+        !results.some(
+          (proof) =>
+            proof.threadId === worker.threadId && proof.runId === run.runId && proof.itemId,
+        )
+      )
+        throw new Error("Retained completion needs the exact original accepted completed result.");
       const [pending, queued] = await Promise.all([
         this.t3.call("t3_pending_request_list", { threadId: worker.threadId }),
         this.t3.call("t3_queue_list", { threadId: worker.threadId, limit: 1 }),
@@ -445,6 +459,11 @@ export class TaskLifecycle {
           result.threadId === worker.threadId &&
           [worker.runId, ...(advancedCleanup ? [latest.runId] : [])].includes(result.runId),
       );
+      if (
+        retainedCompletion &&
+        results.some((proof) => proof.threadId === worker.threadId && !proofs.includes(proof))
+      )
+        throw new Error("Supply only original accepted and inspected latest terminal results.");
       if (results.length && !proofs.length)
         throw new Error("Supply each accepted terminal result.");
       for (const proof of proofs) {

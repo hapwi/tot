@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Sync Stash across desktop, browser and phone through shared instance storage, preserving existing saved drafts and keeping offline or rejected entries on their original device.
+
+- Release continuation checkout locks from workers whose native thread is settled, even after a failed or interrupted run or a removed worktree, while active, queued, pending-input and unverified writers stay protected. Let Tot audit a retained cleanup release for a task the user names in the current request without a new owner worker.
+
+- Verify already-absent cleanup for exact idle failed or interrupted historical owners, and reconcile retained completion from original and later completed results without changing acceptance.
+
 - Keep T3 workers focused on implementation and checks, with exact source handoffs. Tot owns task tracking, commits, PRs, merges, app updates/releases and guarded local/remote cleanup under user authority.
 
 - Reconcile retained task completion from exact native results without transferring execution ownership, release finished checkout writers independently of task assessment, and verify coordinator-performed cleanup without deleting paths or refs.
