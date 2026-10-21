@@ -100,3 +100,68 @@ test("other forges keep their own host and cached state without borrowing GitHub
   assert.throws(() => pullRequestIdentity({ ...pr, url: "https://github.com/pete/bbp/pull/30" }));
   assert.equal(githubSnapshot({}).checks, null);
 });
+
+test("a task whose source is Tot Chat reads the shared thread but owns only its explicitly linked pull requests", async (t) => {
+  const { store, t3 } = fixture(t);
+  const prs = [31, 32, 33].map((number) => ({
+    host: "github.com",
+    repository: "owner/repo",
+    number,
+    url: `https://github.com/owner/repo/pull/${number}`,
+    state: "open",
+    title: `PR ${number}`,
+  }));
+  const calls: string[] = [];
+  t.mock.method(t3, "call", async (_name: string, input: { threadId: string }) => {
+    calls.push(input.threadId);
+    return { pullRequests: [] };
+  });
+  for (const id of ["first", "second"])
+    store.set(`work-source:${id}`, {
+      backend: "tot-t3",
+      threadId: "tot-thread",
+      environmentId: "tot-env",
+    } as never);
+  store.set("task-pr-links", [
+    { prId: "github.com/owner/repo#31", taskId: "first", url: prs[0].url, linkedAt: "2026-10-20" },
+    { prId: "github.com/owner/repo#32", taskId: "first", url: prs[1].url, linkedAt: "2026-10-20" },
+    { prId: "github.com/owner/repo#32", taskId: "second", url: prs[1].url, linkedAt: "2026-10-20" },
+  ]);
+  const options = {
+    readTotThread: async () => prs as never,
+    readGithub: async (pr: { url: string }) => ({
+      url: pr.url,
+      state: "OPEN",
+      title: "x",
+      headRefName: "fix",
+      baseRefName: "main",
+      statusCheckRollup: [{ status: "IN_PROGRESS" }],
+      reviewDecision: "APPROVED",
+    }),
+  };
+  await syncPullRequests(store, t3, work("first", "tot-thread"), options);
+  await syncPullRequests(store, t3, work("second", "tot-thread"), options);
+  assert.deepEqual(calls, [], "the worker client is never asked about Tot's own thread");
+  const cards = store.get("pull-request-cards", []);
+  assert.deepEqual(
+    cards.map((card) => [card.number, card.workId]),
+    [
+      [31, "first"],
+      [32, "first"],
+    ],
+    "two pull requests for one task",
+  );
+  assert.deepEqual(
+    cards
+      .find((card) => card.number === 32)!
+      .associations?.map((link) => link.workId)
+      .sort(),
+    ["first", "second"],
+    "one pull request for two tasks, because both were linked explicitly",
+  );
+  assert.deepEqual(
+    store.get("unassigned-pull-requests", []).map((pr) => pr.number),
+    [33],
+    "an unlinked pull request stays unassigned",
+  );
+});

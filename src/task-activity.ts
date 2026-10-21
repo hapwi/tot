@@ -7,7 +7,33 @@ import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** The accepted worker thread this task is explicitly being advanced by. It owns nothing. */
+export interface ActivityActor {
+  kind: "worker";
+  environmentId: string;
+  threadId: string;
+  runId: string;
+  projectId?: string;
+}
+const LIVE_WORKER = new Set(["starting", "running", "waiting"]);
+/** The live accepted record of one worker thread, whichever task tracks it. */
+function liveWorker(store: ReadStore, actor: ActivityActor) {
+  for (const work of store.all("work"))
+    for (const worker of store.get(`workers:${work.id}`, [])) {
+      if (
+        worker.threadId === actor.threadId &&
+        worker.environmentId === actor.environmentId &&
+        (!actor.projectId || worker.projectId === actor.projectId) &&
+        LIVE_WORKER.has(worker.status) &&
+        !store.get(`stop:${work.id}`) &&
+        !store.get(`stopped-run:${worker.runId}`)
+      )
+        return worker;
+    }
+  return null;
+}
 export interface TaskActivityReceipt {
+  actor?: ActivityActor;
   taskId: string;
   revision: number;
   state: "working" | "idle";
@@ -18,6 +44,19 @@ export interface TaskActivityReceipt {
   evidence: string;
   reason: string;
   recordedAt: string;
+}
+/** The one project a task is known to belong to, from its goal, its ordered item or its workers. */
+function taskProject(store: ReadStore, taskId: string): string | null {
+  const ordered = store.get("ordered-work")?.items.find((item) => `ordered:${item.id}` === taskId);
+  const ids = new Set<string>(ordered?.projectIds ?? []);
+  if (!ordered) {
+    const goal = store.get(`goal:${store.get(`work-goal:${taskId}`) ?? taskId}`);
+    if (goal?.projectId) ids.add(goal.projectId);
+    for (const row of taskRows(store, taskId))
+      for (const worker of store.get(`workers:${row.id}`, []))
+        if (worker.projectId) ids.add(worker.projectId);
+  }
+  return ids.size === 1 ? [...ids][0] : null;
 }
 function target(store: ReadStore, taskId: string) {
   if (taskId.startsWith("ordered:")) {
@@ -58,6 +97,14 @@ export function taskActivity(store: ReadStore, taskId: string) {
     const binding = store.get(`work-source:${receipt.sourceWorkId}`);
     const input = store.get(`provider-input:${receipt.sourceWorkId}`);
     const session = binding?.sessionId ? store.get(`chat-session:${binding.sessionId}`) : null;
+    // Activity by a worker lasts exactly as long as that worker is live. Tot's own turn is not needed.
+    if (receipt.actor)
+      return !scope.held &&
+        !scope.finished &&
+        scope.basis === receipt.targetBasis &&
+        liveWorker(store, receipt.actor)
+        ? receipt
+        : null;
     if (
       scope.held ||
       scope.finished ||
@@ -135,6 +182,33 @@ export async function updateTaskActivity(
     throw new Error("The task changed. Read its current revision first.");
   if (input.action === "working" && (scope.held || scope.finished))
     throw new Error("Holds, stops and completed scope cannot become active.");
+  let actor: ActivityActor | undefined;
+  if (input.workerThreadId !== undefined) {
+    const environmentId = t3.connection()?.environmentId;
+    const candidate = environmentId
+      ? { kind: "worker" as const, environmentId, threadId: input.workerThreadId, runId: "" }
+      : null;
+    const worker = candidate && liveWorker(store, candidate);
+    if (input.action !== "working" || !candidate || !worker)
+      throw new Error("Name a live accepted worker thread to show it advancing this task.");
+    // The worker must be an accepted continuation in an authorized project, and that project must
+    // be the task's own. A thread that advanced without verified continuation is not accepted.
+    const project = taskProject(store, input.taskId);
+    if (
+      !worker.projectId ||
+      !store.get("discovery")?.projects.some((item) => item.id === worker.projectId) ||
+      (project && project !== worker.projectId) ||
+      (worker.previousRunId &&
+        !(
+          worker.continuations?.length ||
+          worker.userContinuations?.length ||
+          worker.acceptedContinuationObservedAt ||
+          worker.manualSourceItemId
+        ))
+    )
+      throw new Error("That worker is not an accepted continuation in this task's project.");
+    actor = { ...candidate, runId: worker.runId ?? "", projectId: worker.projectId };
+  }
   if (!["working", "idle", "rename"].includes(input.action))
     throw new Error("Unknown task activity action.");
   if (
@@ -146,6 +220,11 @@ export async function updateTaskActivity(
   )
     throw new Error("Use a concise single-line outcome title.");
   const receipt: TaskActivityReceipt = {
+    ...(actor
+      ? { actor }
+      : input.action === "rename" && current?.actor
+        ? { actor: current.actor }
+        : {}),
     taskId: input.taskId,
     revision: (current?.revision ?? 0) + 1,
     state:
@@ -175,4 +254,25 @@ export async function updateTaskActivity(
     store.set(key, { fingerprint, receipt });
   });
   return receipt;
+}
+
+/**
+ * The live coordinator turn is a monitoring control for exactly this task: a wake or a PR change
+ * that Tot is acting on now. It is activity for that task alone, never for queued goals in general.
+ */
+export function taskControlActivity(store: ReadStore, taskId: string): boolean {
+  const sessionId = store.get("chat-current-session"),
+    session = sessionId ? store.get(`chat-session:${sessionId}`) : null;
+  if (session?.state !== "running" || !session.activeRunId || session.nativeChildGate) return false;
+  return store.all("work", "run_id=?", session.activeRunId).some((work) => {
+    const proof = store.get(`worker-control:${work.id}`);
+    return (
+      store.get(`work-kind:${work.id}`) === "provider-control" &&
+      ["running", "waiting", "sending"].includes(work.status) &&
+      !store.get(`stop:${work.id}`) &&
+      !!proof &&
+      (store.get(`work-goal:${proof.workId}`) ?? proof.workId) === taskId &&
+      !store.get(`stop:${proof.workId}`)
+    );
+  });
 }

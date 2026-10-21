@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
@@ -234,4 +235,82 @@ test("workflow choice changed during awaited catalog applies to the actual dispa
   assert.deepEqual(receipt.workflow, { enabled: false });
   assert.match(JSON.stringify(f.calls[0]), /Hapstack is OFF/);
   assert.deepEqual(f.store.get("work-hapstack:A"), originalPin);
+});
+
+test("a brief offers typed reporting where it can be used, with a capability for that brief alone and the native fallback", (t) => {
+  const f = fixture(t);
+  assert.ok(
+    !f.brief.message.includes("totcap_"),
+    "no brief offers a channel that cannot be reached",
+  );
+  const prepare = (context = "Keep ownership independent from photo requests.") =>
+    prepareDeveloperBrief(f.store, f.chat.work("A"), {
+      feedbackIds: ["A"],
+      projectId: "project",
+      intendedBehavior: "Configure Hapstack once.",
+      context,
+      acceptanceCriteria: ["Retain task pin and exact accepted assignment."],
+    });
+  // Over MCP once a worker host has reached Tot's tool server.
+  f.store.set("worker-gateway-seen", { at: "2026-10-20T00:00:00Z" });
+  const mcp = prepare();
+  const token = mcp.message.match(/capability (totcap_[\w-]+)/)?.[1];
+  assert.ok(token);
+  assert.match(mcp.message, /kind "progress"[\s\S]*"needs-input"[\s\S]*"handoff-ready"/);
+  assert.match(mcp.message, /Use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/);
+  assert.ok(
+    !mcp.message.includes("/worker/report"),
+    "no local route is offered to a remote worker",
+  );
+  assert.equal(
+    prepare().message,
+    mcp.message,
+    "the same brief prepared again gets the same capability",
+  );
+  assert.notEqual(
+    prepare("A different brief.").message.match(/totcap_[\w-]+/)?.[0],
+    token,
+    "another brief gets its own capability",
+  );
+  // Over local HTTP when the worker runs on this machine, with no registration at all.
+  f.store.set("worker-gateway-seen", null);
+  f.store.set("connection", { environmentId: "regular", endpoint: "http://127.0.0.1:3773" });
+  assert.ok(
+    !prepare("No transport yet.").message.includes("POST JSON"),
+    "no brief names a route that is not listening",
+  );
+  f.store.set("worker-transport", {
+    phase: "listening",
+    host: "127.0.0.1",
+    port: 43210,
+    mcpUrl: "http://127.0.0.1:43210/mcp",
+    reportUrl: "http://127.0.0.1:43210/report",
+    pid: 1,
+    startedAt: "2026-10-20T00:00:00Z",
+  } as never);
+  const local = prepare("A local brief.");
+  assert.match(local.message, /Use POST JSON to http:\/\/127\.0\.0\.1:43210\/report/);
+  assert.ok(!local.message.includes("tot_report"));
+  for (const message of [mcp.message, local.message]) {
+    assert.match(
+      message,
+      /answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task/,
+    );
+    assert.match(
+      message,
+      /put the same handoff in your final message; Tot detects completion from T3's own run status/,
+    );
+    assert.match(
+      message,
+      /Do not commit, push, create or merge PRs/,
+      "the original authority gates stay",
+    );
+    assert.equal(message.split("Worker handoff\n").length - 1, 1);
+  }
+  assert.equal(
+    f.store.get<{ workId: string }>(
+      `worker-capability:${createHash("sha256").update(token).digest("hex")}`,
+    )?.workId,
+    "A",
+  );
 });

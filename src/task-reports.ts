@@ -5,6 +5,9 @@ import type { Store } from "./store.ts";
 import type { WorkRow } from "./shared/records.ts";
 import type { WorkerRecord, GoalRecord } from "./shared/settings.ts";
 import type { WorkerReport } from "./shared/task-records.ts";
+import type { TerminalReport } from "./shared/worker-events.ts";
+import { terminalNotes } from "./worker-facts.ts";
+import { acceptedRun } from "./accepted-runs.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 import { isRecord } from "./shared/json.ts";
 type ReportInput = TotToolArguments["tot_task_update"];
@@ -86,7 +89,19 @@ const GATES: Record<string, string> = {
   stopped: "stopped",
   deferred: "on hold",
 };
-function contextText(context: ReportContext, input: ReportInput) {
+const VISIBLE_TERMINAL_CHARS = 8000;
+function terminalLines(terminal: TerminalReport) {
+  const text = terminal.text.trimEnd(),
+    shown = text.slice(0, VISIBLE_TERMINAL_CHARS).trimEnd();
+  const notes = terminalNotes(terminal, shown.length);
+  return [
+    "**Worker's final report**",
+    ...shown.split(/\r?\n/).map((line) => (line ? `> ${line}` : ">")),
+    ...(notes.length ? ["", `_${notes.join(" ")}_`] : []),
+  ];
+}
+// Once the worker's own report is visible in the chat, this text carries only the assessment.
+function contextText(context: ReportContext, input: ReportInput, terminal?: TerminalReport) {
   const project = plain(context.project),
     title = withoutProject(plain(context.title), project);
   const label =
@@ -97,6 +112,7 @@ function contextText(context: ReportContext, input: ReportInput) {
   const asked = brief(context.request);
   if (asked && !sameText(asked, title)) lines.push(`> You asked: “${asked}”`);
   lines.push("", input.summary.trim());
+  if (terminal?.text.trim()) lines.push("", ...terminalLines(terminal));
   const facts = [];
   const open = [
     ...context.next.map((item) => brief(item)),
@@ -135,14 +151,11 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
   if (
     store.get(`stop:${proof.workId}`) ||
     store.get(`stopped-run:${proof.runId}`) ||
-    !store
-      .get(`workers:${proof.workId}`, [])
-      .some(
-        (worker) =>
-          worker.threadId === proof.threadId &&
-          worker.runId === proof.runId &&
-          worker.environmentId === report.event.environmentId,
-      )
+    !acceptedRun(store, proof.workId, {
+      environmentId: report.event.environmentId,
+      threadId: proof.threadId,
+      runId: proof.runId,
+    })
   )
     throw new Error("This report no longer belongs to the exact accepted worker.");
   if (report.phase === "delivered") return { delivered: true, messageId: report.messageId };
@@ -169,20 +182,25 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
       store.get(`provider-outcome:${proof.workId}`)?.status !== "completed"
     )
       throw new Error("Assess the exact accepted result before reporting completion.");
-    if (input.kind === "input" && report.event.update.kind !== "question")
+    if (
+      input.kind === "input" &&
+      !["question", "worker-needs-input"].includes(report.event.update.kind)
+    )
       throw new Error("Input updates need an actual pending worker question.");
-    const work = workById(store, proof.workId),
-      workers = store.get(`workers:${work.id}`, []);
-    const worker = workers.find(
-      (worker) =>
-        worker.environmentId === report.event.environmentId &&
-        worker.threadId === proof.threadId &&
-        worker.runId === proof.runId,
-    );
+    const work = workById(store, proof.workId);
+    const worker = acceptedRun(store, work.id, {
+      environmentId: report.event.environmentId,
+      threadId: proof.threadId,
+      runId: proof.runId,
+    });
     if (!worker) throw new Error("The exact accepted worker is no longer available.");
     const goal = store.get(`goal:${store.get(`work-goal:${work.id}`) ?? work.id}`);
     report.context = reportContext(store, work, worker, goal);
-    report.text = contextText(report.context, input);
+    report.text = contextText(
+      report.context,
+      input,
+      report.fact?.phase === "visible" ? undefined : report.terminal,
+    );
     report.kind = input.kind;
     report.status = input.status;
   }
@@ -242,6 +260,16 @@ export function acknowledgeTaskReports(store: Store, messageId: string) {
         ...report.context,
         kind: report.kind,
         status: report.status,
+        ...(report.terminal
+          ? {
+              terminal: {
+                itemId: report.terminal.itemId,
+                textHash: report.terminal.textHash,
+                length: report.terminal.length,
+                truncated: report.terminal.truncated,
+              },
+            }
+          : {}),
       });
       store.set(`message-reply:${messageId}`, report.context.messageId);
     }

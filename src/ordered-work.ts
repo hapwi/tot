@@ -498,6 +498,7 @@ export class OrderedFollowThrough {
     const retry = store.get<WakeRetry>(wakeKey);
     if (
       retry?.phase === "retry-blocked" ||
+      retry?.phase === "historical" ||
       (retry?.nextAttemptAt && Date.parse(retry.nextAttemptAt) > Date.now())
     )
       return;

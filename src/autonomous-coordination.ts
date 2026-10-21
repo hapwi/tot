@@ -1,3 +1,4 @@
+import { isExplicitLink } from "./task-pull-requests.ts";
 import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
@@ -430,8 +431,9 @@ export async function assertWriterAvailable(
 export type WakeKind = "timer" | "usage-reset" | "pr-checks" | "prerequisite" | "result";
 export interface WakeRequest {
   workId: string;
-  threadId: string;
-  runId: string;
+  /** Both absent: the task itself owns the wake, through the verified Tot Chat session. */
+  threadId?: string;
+  runId?: string;
   kind: WakeKind;
   reason: string;
   at: string;
@@ -444,6 +446,8 @@ export interface DurableWake extends WakeRequest {
   environmentId: string;
   projectId: string;
   phase: "waiting" | "queued" | "accepted" | "held" | "obsolete";
+  owner?: "task";
+  sessionId?: string;
   blockedReason?: string;
   recordedAt: string;
   inboxKey?: string;
@@ -474,12 +478,23 @@ export class AutonomousCoordination {
     this.environment = environment;
     this.clock = clock;
   }
+  // The verified current Tot Chat conversation. A task-owned wake outlives any worker.
+  coordinatorSession() {
+    const id = this.store.get("chat-current-session"),
+      session = id ? this.store.get(`chat-session:${id}`) : null;
+    if (!session || session.backend !== "tot-t3")
+      throw new Error("A task-owned wake needs the verified current Tot Chat session.");
+    return session;
+  }
   schedule(value: unknown): DurableWake {
+    const taskOwned = isRecord(value) && value.threadId === undefined && value.runId === undefined;
     if (
       !isRecord(value) ||
-      !["workId", "threadId", "runId", "kind", "identity", "reason", "at", "timeZone"].every(
+      !["workId", "kind", "identity", "reason", "at", "timeZone"].every(
         (key) => typeof value[key] === "string" && value[key],
       ) ||
+      (!taskOwned &&
+        !["threadId", "runId"].every((key) => typeof value[key] === "string" && value[key])) ||
       (value.dependsOn !== undefined &&
         (!Array.isArray(value.dependsOn) || !value.dependsOn.every((id) => typeof id === "string")))
     )
@@ -501,16 +516,36 @@ export class AutonomousCoordination {
       );
     // eslint-disable-next-line react-doctor/js-hoist-intl -- constructing the formatter validates this request's time zone
     new Intl.DateTimeFormat("en", { timeZone: input.timeZone }).format();
-    const owner = (this.store.get<AcceptedOwner[]>(`workers:${input.workId}`, []) ?? []).find(
-      (worker) =>
-        worker.threadId === input.threadId &&
-        worker.runId === input.runId &&
-        worker.environmentId === this.environment(),
-    );
-    if (!owner)
-      throw new Error("A wake must retain an exact accepted owner in the connected environment.");
-    const key =
-      `task-wake:${digest([canonicalTaskId(this.store, input.workId), owner.environmentId, input.threadId, input.runId, input.kind, input.identity])}` as const;
+    const work = this.store.all("work", "id=?", input.workId)[0];
+    let ownerEnvironment: string | undefined, projectId: string | undefined, session;
+    if (taskOwned) {
+      if (!work) throw new Error("A task-owned wake needs an existing task.");
+      if (
+        ["cancelled", "interrupted", "rolled_back"].includes(work.status) ||
+        this.store.get(`stop:${work.id}`) ||
+        ["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, work.id) ?? "")
+      )
+        throw new Error("A task-owned wake needs unfinished, unstopped work.");
+      session = this.coordinatorSession();
+      ownerEnvironment = session.environmentId;
+      projectId = work.project_id;
+    } else {
+      const owner = (this.store.get<AcceptedOwner[]>(`workers:${input.workId}`, []) ?? []).find(
+        (worker) =>
+          worker.threadId === input.threadId &&
+          worker.runId === input.runId &&
+          worker.environmentId === this.environment(),
+      );
+      if (!owner)
+        throw new Error("A wake must retain an exact accepted owner in the connected environment.");
+      ownerEnvironment = owner.environmentId;
+      projectId = owner.projectId;
+    }
+    const key = (
+      taskOwned
+        ? `task-wake:${digest([canonicalTaskId(this.store, input.workId), "task", input.kind, input.identity])}`
+        : `task-wake:${digest([canonicalTaskId(this.store, input.workId), ownerEnvironment, input.threadId, input.runId, input.kind, input.identity])}`
+    ) as `task-wake:${string}`;
     const prior = this.store.get<DurableWake>(key);
     if (prior) {
       if (
@@ -525,10 +560,18 @@ export class AutonomousCoordination {
     const gate = continuationGate(this.store, input.workId);
     const wake: DurableWake = {
       ...input,
+      ...(taskOwned
+        ? {
+            owner: "task" as const,
+            threadId: session!.threadId,
+            runId: session!.activeRunId ?? "",
+            sessionId: session!.id,
+          }
+        : {}),
       key,
       at: new Date(input.at).toISOString(),
-      environmentId: owner.environmentId,
-      projectId: owner.projectId,
+      environmentId: ownerEnvironment!,
+      projectId: projectId!,
       phase: gate ? "held" : "waiting",
       ...(gate ? { blockedReason: gate } : {}),
       recordedAt: new Date(this.clock()).toISOString(),
@@ -544,17 +587,27 @@ export class AutonomousCoordination {
           title?: string;
           state?: string;
           checks?: unknown;
+          review?: string | null;
+          mergeState?: string | null;
           workId?: string;
           linkedThreadId?: string;
-          associations?: { workId: string; threadId: string }[];
+          linkedEnvironmentId?: string;
+          associations?: { workId: string; threadId: string; environmentId?: string }[];
         }[]
       >("pull-request-cards", []) ?? [];
     for (const card of cards) {
-      const identity = digest([card.id, card.state, card.checks]);
-      for (const link of [
+      // A review decision or a conflict is news too. Cards with neither keep their earlier identity.
+      const conflict = card.mergeState === "DIRTY";
+      const identity = digest(
+        card.review || conflict
+          ? [card.id, card.state, card.checks, card.review ?? null, conflict]
+          : [card.id, card.state, card.checks],
+      );
+      const links: { workId?: string; threadId?: string; environmentId?: string }[] = [
         { workId: card.workId, threadId: card.linkedThreadId },
         ...(card.associations ?? []),
-      ]) {
+      ];
+      for (const link of links) {
         if (
           !link.workId ||
           !link.threadId ||
@@ -565,22 +618,37 @@ export class AutonomousCoordination {
           (worker) =>
             worker.threadId === link.threadId && worker.environmentId === this.environment(),
         );
-        if (!owner || !["completed", "failed"].includes(owner.status)) continue;
         const key =
           `task-pr-event:${digest([canonicalTaskId(this.store, link.workId), card.id])}` as const;
         const prior = this.store.get<{ identity: string; revision: number } | string>(key);
         if ((typeof prior === "string" ? prior : prior?.identity) === identity) continue;
         const revision = (prior && typeof prior === "object" ? prior.revision : 0) + 1;
-        this.schedule({
+        const request = {
           workId: link.workId,
-          threadId: owner.threadId,
-          runId: owner.runId,
           kind: "pr-checks",
           identity: digest([identity, revision]),
           reason: `Pull request ${card.title?.slice(0, 180) || "checks"} changed. Inspect the current result and continue authorized scope.`,
           at: new Date(this.clock()).toISOString(),
           timeZone: "UTC",
-        });
+        };
+        if (owner) {
+          if (!["completed", "failed"].includes(owner.status)) continue;
+          this.schedule({ ...request, threadId: owner.threadId, runId: owner.runId });
+        } else {
+          // Tot Chat's own thread is shared by every task: only an explicit link names the task.
+          if (!isExplicitLink(this.store, card.id, link.workId)) continue;
+          try {
+            const session = this.coordinatorSession();
+            if (
+              link.threadId !== session.threadId ||
+              (link.environmentId ?? card.linkedEnvironmentId) !== session.environmentId
+            )
+              continue;
+            this.schedule(request);
+          } catch {
+            continue;
+          }
+        }
         this.store.set(key, { identity, revision });
       }
     }
@@ -593,13 +661,16 @@ export class AutonomousCoordination {
       )
       .all()) {
       const wake = JSON.parse(String(row.value)) as DurableWake;
-      if (wake.environmentId !== this.environment()) continue;
-      const owner = (this.store.get<AcceptedOwner[]>(`workers:${wake.workId}`, []) ?? []).find(
-        (worker) =>
-          worker.threadId === wake.threadId &&
-          worker.runId === wake.runId &&
-          worker.environmentId === wake.environmentId,
-      );
+      const taskOwned = wake.owner === "task";
+      if (!taskOwned && wake.environmentId !== this.environment()) continue;
+      const owner = taskOwned
+        ? this.store.all("work", "id=?", wake.workId)[0]
+        : (this.store.get<AcceptedOwner[]>(`workers:${wake.workId}`, []) ?? []).find(
+            (worker) =>
+              worker.threadId === wake.threadId &&
+              worker.runId === wake.runId &&
+              worker.environmentId === wake.environmentId,
+          );
       if (
         !owner ||
         ["done", "shipped", "superseded"].includes(lifecycleStatus(this.store, wake.workId) ?? "")
@@ -625,12 +696,22 @@ export class AutonomousCoordination {
         )
       )
         continue;
+      // A task-owned wake waits, saved, until a verified current Tot Chat session can take it.
+      let session;
+      if (taskOwned)
+        try {
+          session = this.coordinatorSession();
+        } catch {
+          continue;
+        }
       const inboxKey = wake.inboxKey ?? `worker-wake:scheduled-${digest(wake.key)}`;
       const inbox = this.store.get<InboxReceipt>(inboxKey);
       if (inbox) {
         const phase = ["accepted", "delivered", "observed", "coalesced"].includes(inbox.phase)
           ? "accepted"
-          : "queued";
+          : inbox.phase === "historical"
+            ? "obsolete"
+            : "queued";
         if (
           wake.phase !== phase ||
           (inbox.phase === "retry-blocked" && wake.blockedReason !== inbox.error)
@@ -648,20 +729,28 @@ export class AutonomousCoordination {
       const event = {
         key: inboxKey,
         workId: wake.workId,
-        environmentId: wake.environmentId,
+        environmentId: session?.environmentId ?? wake.environmentId,
         projectId: wake.projectId,
-        threadId: wake.threadId,
+        threadId: session?.threadId ?? wake.threadId,
         runId: wake.runId,
         status: "activity",
         observedAt: new Date(this.clock()).toISOString(),
         wakeKey: wake.key,
+        ...(session ? { taskOwned: true, sessionId: session.id, epoch: session.epoch } : {}),
         update: {
           kind: "wake",
           state: wake.identity,
           reason: wake.reason,
           wakeKind: wake.kind,
-          guidance:
-            "Inspect this exact accepted owner and prerequisite evidence. Continue only its already-authorized unfinished scope using supported T3 controls. Preserve manual holds, stops, pending decisions, writer isolation and separate shipment/external authority. Do not launch a replacement.",
+          guidance: `${
+            taskOwned
+              ? "Inspect this task's current state and the news below. Continue only its already-authorized unfinished scope. "
+              : "Inspect this exact accepted owner and prerequisite evidence. Continue only its already-authorized unfinished scope using supported T3 controls. "
+          }Preserve manual holds, stops, pending decisions, writer isolation and separate shipment/external authority. Do not launch a replacement.${
+            wake.kind === "pr-checks"
+              ? " A pull request observation is news, never authority to merge, ship or take any external action."
+              : ""
+          }`,
         },
       };
       this.store.transaction(() => {
@@ -672,16 +761,47 @@ export class AutonomousCoordination {
   }
 }
 
-export function retryWake(store: Store, key: string, error: unknown, now = Date.now()): void {
+export type WakeFailure = "transient" | "historical" | "needs-user";
+export const WAKE_RETRY_CEILING_MS = 300000;
+// Anything not positively identified keeps retrying: an unreported result must never be dropped.
+const HISTORICAL_WAKE =
+  /no longer matches its accepted source|remains historical|no live acknowledged Tot Chat ownership transfer|No exact accepted writer|retain an exact accepted owner/i;
+const NEEDS_USER_WAKE =
+  /Connect (?:normal )?T3|authorization expired|Reconnect in settings|different T3 environment|pairing/i;
+export function classifyWakeFailure(error: unknown): WakeFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  if (HISTORICAL_WAKE.test(message)) return "historical";
+  if (NEEDS_USER_WAKE.test(message)) return "needs-user";
+  return "transient";
+}
+export const wakeBackoffMs = (attempts: number, ceiling = WAKE_RETRY_CEILING_MS) =>
+  Math.min(ceiling, 5000 * 2 ** Math.min(Math.max(attempts, 1) - 1, 12));
+
+export function retryWake(
+  store: Store,
+  key: string,
+  error: unknown,
+  now = Date.now(),
+  fingerprint?: string,
+): void {
   const saved = store.get<Record<string, unknown>>(key) ?? {};
   const attempts = typeof saved.attempts === "number" ? saved.attempts + 1 : 1;
-  store.set(key, {
+  const failure = classifyWakeFailure(error);
+  const next = {
     ...saved,
     attempts,
-    phase: attempts >= 5 ? "retry-blocked" : "pending",
-    nextAttemptAt: new Date(now + Math.min(300000, 5000 * 2 ** (attempts - 1))).toISOString(),
+    failure,
     error: error instanceof Error ? error.message : String(error),
-  });
+  };
+  if (failure === "historical") store.set(key, { ...next, phase: "historical" });
+  else if (failure === "needs-user")
+    store.set(key, { ...next, phase: "retry-blocked", blockedBy: fingerprint ?? null });
+  else
+    store.set(key, {
+      ...next,
+      phase: "pending",
+      nextAttemptAt: new Date(now + wakeBackoffMs(attempts)).toISOString(),
+    });
 }
 
 export function taskReference(store: Store, text: string): { text: string; taskId: string | null } {

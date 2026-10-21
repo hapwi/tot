@@ -1,5 +1,11 @@
 import { firstBy } from "../shared/first-by.ts";
-import type { WorkerEvent, WorkerUpdate } from "../shared/worker-events.ts";
+import type {
+  TerminalReport,
+  TerminalScan,
+  WorkerEvent,
+  WorkerUpdate,
+  WorkerWake,
+} from "../shared/worker-events.ts";
 import type { ChatThreadEvent, ChatRun, ChatProjection } from "../chat/contracts.ts";
 import { coordinatorEvent, coordinatorTurnItem } from "../chat/contracts.ts";
 import { isRecord, errorMessage } from "../shared/json.ts";
@@ -14,6 +20,7 @@ type StreamTarget = {
   runs: { workId: string; runId: string }[];
 };
 import type { T3 } from "../t3.ts";
+import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 type PublicRead = "server.getConfig" | "orchestration.getThreadProjection";
 import {
@@ -22,19 +29,34 @@ import {
   canonicalTaskId,
   continuationGate,
   retryWake,
+  wakeBackoffMs,
+  WAKE_RETRY_CEILING_MS,
 } from "../autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { localProviderDirectory } from "./host-source.ts";
+import { projectOwner } from "../project-routing.ts";
 import { retainUnassessedAssignment } from "../coordinator-source.ts";
 import { reconcileTaskReports } from "../task-reports.ts";
+import { FACT_MAX_AGE_MS, factMessageId, workerFactText } from "../worker-facts.ts";
+import { handoffForRun } from "../worker-handoff.ts";
+import { latestProgress } from "../worker-reporting.ts";
 import type { Coordinators } from "../chat/coordinators.ts";
 import type { Store } from "../store.ts";
 type WorkerCoordinator = Pick<
   Coordinators,
   "active" | "pending" | "canRetryReport" | "work" | "retainedEventWork" | "session" | "dispatch"
->;
+> &
+  Partial<Pick<Coordinators, "recordFact">>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const now = () => new Date().toISOString();
+const COORDINATOR_RETRY_CEILING_MS = 30 * 60 * 1000;
+const MAX_COORDINATOR_ATTEMPTS = 10;
+const BUDGET_PROBE_MINUTES = [15, 30, 60, 120, 240];
+const RESUME_CHECK_MS = 30000;
+const TERMINAL_PAGE_CHARS = 20000;
+const TERMINAL_SEARCH_PAGES = 10;
+const TERMINAL_SCAN_ITEMS = 1000;
+const TERMINAL_MAX_CHARS = 40000;
 const workerStatuses = new Set([
   "preparing",
   "queued",
@@ -624,7 +646,116 @@ export class WorkerStream {
       this.waking = null;
     }));
   }
-  async inspect(event: WorkerEvent): Promise<WorkerUpdate | { defer: true } | null> {
+  // The worker's own final message for this exact run, validated once and saved with its report so
+  // retries and restarts deliver the same facts without rereading the worker thread.
+  async terminalReport(
+    event: WorkerEvent,
+    status: string,
+    itemCount: number,
+    resume?: TerminalScan,
+  ): Promise<{ terminal?: TerminalReport; scan?: TerminalScan }> {
+    const exact = (item: { runId: string | null; sourceThreadId: string; visibility: string }) =>
+      item.runId === event.runId &&
+      item.sourceThreadId === event.threadId &&
+      item.visibility === "local";
+    // The run's final message can sit far back when later runs followed it, so page backward.
+    let item: T3ToolOutput<"t3_thread_read">["items"][number] | undefined;
+    const floor = resume?.floor ?? Math.max(0, itemCount - TERMINAL_SCAN_ITEMS);
+    let end = resume?.end ?? itemCount;
+    for (let pages = 0; !item && end > floor && pages < TERMINAL_SEARCH_PAGES; pages++) {
+      const start = Math.max(floor, end - 20);
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- each earlier page is read only when the later one lacked the run's final message
+      const recent = await this.worker.call("t3_thread_read", {
+        threadId: event.threadId,
+        view: "messages",
+        afterPosition: start - 1,
+        limit: end - start,
+        maxCharsPerItem: TERMINAL_PAGE_CHARS,
+        runLimit: 1,
+      });
+      item = recent.items
+        ?.filter(
+          (item) =>
+            exact(item) &&
+            item.type === "assistant_message" &&
+            item.status === "completed" &&
+            item.text?.trim(),
+        )
+        .at(-1);
+      end = start;
+    }
+    if (!item?.text)
+      return {
+        scan: { end, floor, scanned: resume?.scanned ?? itemCount - floor, complete: end <= floor },
+      };
+    let text = item.text,
+      offset = item.nextTextOffset ?? null;
+    while (offset != null && text.length < TERMINAL_MAX_CHARS) {
+      // eslint-disable-next-line react-doctor/async-await-in-loop -- each page continues from the offset the previous page returned
+      const more = await this.worker.call("t3_thread_read", {
+        threadId: event.threadId,
+        view: "messages",
+        itemId: item.itemId,
+        textOffset: offset,
+        maxCharsPerItem: TERMINAL_PAGE_CHARS,
+      });
+      const part = more.items?.find((part) => part.itemId === item.itemId && exact(part));
+      if (!part?.text) break;
+      text += part.text;
+      offset = part.nextTextOffset ?? null;
+    }
+    const truncated = offset != null || text.length > TERMINAL_MAX_CHARS;
+    text = text.slice(0, TERMINAL_MAX_CHARS);
+    return {
+      terminal: {
+        environmentId: event.environmentId,
+        threadId: event.threadId,
+        runId: event.runId,
+        itemId: item.itemId,
+        status,
+        text,
+        textHash: hash(text),
+        length: text.length,
+        truncated,
+        capturedAt: now(),
+      },
+    };
+  }
+  // A long thread is searched in bounded passes. Each pass saves where it stopped.
+  async continueTerminalSearch(coordinator: WorkerCoordinator) {
+    for (const row of this.store.db
+      .prepare(
+        "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.terminalScan.complete')=0 AND json_extract(value,'$.phase') IN ('pending','prepared') LIMIT 8",
+      )
+      .all()) {
+      const key = row.key as `worker-report:${string}`,
+        report = this.store.get(key);
+      if (!report?.terminalScan || report.terminalScan.complete || !coordinator.active()) continue;
+      try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each report resumes from its own saved position
+        const found = await this.terminalReport(
+          report.event,
+          report.event.update.kind,
+          report.terminalScan.floor,
+          report.terminalScan,
+        );
+        const { terminalScan: _scan, ...rest } = this.store.get(key)!;
+        this.store.set(key, {
+          ...rest,
+          ...(found.terminal ? { terminal: found.terminal } : { terminalScan: found.scan }),
+        });
+      } catch {
+        continue;
+      }
+    }
+  }
+  async inspect(
+    event: WorkerEvent,
+  ): Promise<
+    | (WorkerUpdate & { terminal?: TerminalReport; terminalScan?: TerminalScan })
+    | { defer: true }
+    | null
+  > {
     if (["preparing", "queued", "starting", "running"].includes(event.status)) return null;
     const page = await this.worker.call("t3_thread_read", {
       threadId: event.threadId,
@@ -691,51 +822,15 @@ export class WorkerStream {
         };
       }
     }
-    if (
-      run.status === "failed" &&
-      this.view().authenticated &&
-      !continuationGate(this.store, event.workId)
-    ) {
-      let projection: ChatProjection | undefined;
-      try {
-        projection = await this.threadControls(event.threadId);
-      } catch (error) {
-        this.store.set(`budget-inspection:${event.workId}`, {
-          reason: errorMessage(error),
-          observedAt: now(),
-        });
-      }
-      const failureItem = projection?.turnItems
-        .map(coordinatorTurnItem)
-        .filter((item) => item?.runId === event.runId && item.type === "error")
-        .at(-1);
-      const failure = failureItem?.type === "error" ? failureItem.failure : null;
-      if (
-        projection &&
-        failure?.class === "usage_limit" &&
-        typeof failure.resetAt === "string" &&
-        Number.isFinite(Date.parse(failure.resetAt)) &&
-        projection.thread?.id === event.threadId &&
-        projection.thread.latestRunId === event.runId
-      ) {
-        const wake = this.autonomy.schedule({
-          workId: event.workId,
-          threadId: event.threadId,
-          runId: event.runId,
-          kind: "usage-reset",
-          at: failure.resetAt,
-          timeZone: "UTC",
-          identity: `usage-reset:${failure.resetAt}`,
-          reason: "Provider budget reached. Continue the same authorized scope after its reset.",
-        });
-        this.store.set(`task-budget-wait:${canonicalTaskId(this.store, event.workId)}`, {
-          ...wake,
-          providerInstanceId: projection.thread.providerInstanceId,
-        });
-      }
+    if (run.status === "failed") await this.inspectBudget(event);
+    if (["completed", "failed"].includes(run.status)) {
+      const found = await this.terminalReport(event, run.status, page.thread.itemCount);
+      return {
+        kind: run.status,
+        state: run.status,
+        ...(found.terminal ? { terminal: found.terminal } : { terminalScan: found.scan }),
+      };
     }
-    if (["completed", "failed"].includes(run.status))
-      return { kind: run.status, state: run.status };
     // Waiting alone is neither completion nor a question. Do not spend a model
     // turn (or reserve a timer row) to rediscover that nothing needs reporting.
     if (run.status === "waiting" || event.status !== "activity") return null;
@@ -774,10 +869,403 @@ export class WorkerStream {
         return value ? [{ key, value }] : [];
       });
   }
+  parkWake(key: `worker-wake:${string}`, error: unknown, event?: WorkerEvent) {
+    retryWake(this.store, key, error, Date.now(), this.grantFingerprint());
+    const saved = this.store.get(key);
+    if (event?.reportKey && saved && !saved.event) this.store.set(key, { ...saved, event });
+  }
+  eventOf(saved: WorkerWake): WorkerEvent {
+    const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
+    return (
+      saved.event ?? {
+        key,
+        environmentId: environmentId!,
+        threadId: threadId!,
+        runId: runId!,
+        workId,
+        sequence,
+        status: status!,
+        observedAt,
+        ...(saved.terminalRecheck ? { terminalRecheck: true } : {}),
+      }
+    );
+  }
+  // Reads a failed run's native budget state. A failed read, a missing pairing or a limit with no
+  // reset time yet stays saved and is retried, so the first failure never drops the wait.
+  async inspectBudget(event: Pick<WorkerEvent, "workId" | "environmentId" | "threadId" | "runId">) {
+    const id = canonicalTaskId(this.store, event.workId),
+      key = `budget-inspection:${id}:${event.runId}` as const;
+    const saved = this.store.get(key) ?? {
+      workId: event.workId,
+      environmentId: event.environmentId,
+      threadId: event.threadId,
+      runId: event.runId,
+      phase: "pending" as const,
+      attempts: 0,
+      observedAt: now(),
+    };
+    if (!["pending", "probing"].includes(saved.phase)) return;
+    if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) return;
+    // A manual hold or stop is never answered with a resume; look again once it is lifted.
+    if (continuationGate(this.store, event.workId)) return;
+    const save = (next: Partial<typeof saved>) => this.store.set(key, { ...saved, ...next });
+    if (!this.view().authenticated)
+      return save({
+        error: "Reading public T3 state needs the separate orchestration:read pairing.",
+        nextAttemptAt: new Date(Date.now() + WAKE_RETRY_CEILING_MS).toISOString(),
+      });
+    let projection: ChatProjection;
+    try {
+      projection = await this.threadControls(event.threadId);
+    } catch (error) {
+      const attempts = saved.attempts + 1;
+      return save({
+        attempts,
+        error: errorMessage(error),
+        nextAttemptAt: new Date(Date.now() + wakeBackoffMs(attempts)).toISOString(),
+      });
+    }
+    const failureItem = projection.turnItems
+      .map(coordinatorTurnItem)
+      .filter((item) => item?.runId === event.runId && item.type === "error")
+      .at(-1);
+    const failure =
+      failureItem?.type === "error" && isRecord(failureItem.failure) ? failureItem.failure : null;
+    if (
+      failure?.class !== "usage_limit" ||
+      projection.thread?.id !== event.threadId ||
+      projection.thread.latestRunId !== event.runId
+    )
+      return save({ phase: "none" });
+    const taskKey = `task-budget-wait:${id}` as const;
+    if (typeof failure.resetAt === "string" && Number.isFinite(Date.parse(failure.resetAt))) {
+      const wake = this.autonomy.schedule({
+        workId: event.workId,
+        threadId: event.threadId,
+        runId: event.runId,
+        kind: "usage-reset",
+        at: failure.resetAt,
+        timeZone: "UTC",
+        identity: `usage-reset:${failure.resetAt}`,
+        reason: "Provider budget reached. Continue the same authorized scope after its reset.",
+      });
+      this.store.set(taskKey, {
+        ...wake,
+        providerInstanceId: projection.thread.providerInstanceId,
+      });
+      return save({ phase: "armed", resetAt: failure.resetAt, error: undefined });
+    }
+    // No reset time yet: show the wait, and ask the provider again a bounded number of times.
+    const probes = saved.probes ?? 0,
+      delay = BUDGET_PROBE_MINUTES[probes];
+    const next = delay === undefined ? null : new Date(Date.now() + delay * 60000).toISOString();
+    this.store.set(taskKey, {
+      key: `budget-probe:${id}:${event.runId}`,
+      workId: event.workId,
+      environmentId: event.environmentId,
+      projectId: projection.thread.projectId,
+      threadId: event.threadId,
+      runId: event.runId,
+      kind: "usage-reset",
+      identity: `usage-probe:${event.runId}`,
+      reason: next
+        ? "Provider budget reached and its reset time is not reported yet. Checking again later."
+        : "Provider budget reached and no reset time was reported. Resume this work manually.",
+      at: next ?? now(),
+      timeZone: "UTC",
+      phase: "waiting",
+      recordedAt: now(),
+      providerInstanceId: projection.thread.providerInstanceId,
+      probes: probes + 1,
+    });
+    return save(
+      next
+        ? { phase: "probing", probes: probes + 1, nextAttemptAt: next, error: undefined }
+        : { phase: "unknown", probes: probes + 1 },
+    );
+  }
+  // A usage-limited worker the user (or T3) resumed natively starts a new run on the same thread.
+  // The stream only follows live runs, so this checks the armed or probing ones and, once the exact
+  // native continuation is verified, advances the accepted owner so completion is observed.
+  async observeNativeResumes() {
+    for (const row of this.store.db
+      .prepare(
+        "SELECT key FROM settings WHERE key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase') IN ('armed','probing','unknown') LIMIT 16",
+      )
+      .all()) {
+      const key = row.key as `budget-inspection:${string}`,
+        saved = this.store.get(key);
+      if (!saved || (saved.resumeCheckAt && Date.parse(saved.resumeCheckAt) > Date.now())) continue;
+      const later = { resumeCheckAt: new Date(Date.now() + RESUME_CHECK_MS).toISOString() };
+      const tracked = this.store
+        .get(`workers:${saved.workId}`, [])
+        .find((worker) => worker.threadId === saved.threadId && worker.runId === saved.runId);
+      if (
+        !tracked ||
+        this.store.get(`stop:${saved.workId}`) ||
+        this.store.get(`stopped-run:${saved.runId}`)
+      ) {
+        this.store.set(key, { ...saved, ...later });
+        continue;
+      }
+      try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each saved budget wait is checked and recorded before the next
+        const latest = await this.worker.call("t3_thread_read", {
+          threadId: saved.threadId,
+          limit: 1,
+          runLimit: 1,
+          maxCharsPerItem: 1,
+        });
+        if (latest.thread?.latestRunId === saved.runId) {
+          this.store.set(key, { ...saved, ...later });
+          continue;
+        }
+        // projectOwner verifies the exact native continuation before it advances the owner.
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- as above
+        const { owner } = await projectOwner(this.store, this.worker, saved.workId, saved.threadId);
+        this.store.set(key, { ...saved, ...later, phase: "resumed", resumedRunId: owner.runId });
+        void this.recover();
+      } catch {
+        this.store.set(key, { ...saved, ...later });
+      }
+    }
+  }
+  async retryBudgetInspections() {
+    for (const row of this.store.db
+      .prepare(
+        "SELECT key FROM settings WHERE key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase') IN ('pending','probing') LIMIT 32",
+      )
+      .all()) {
+      const saved = this.store.get(row.key as `budget-inspection:${string}`);
+      if (!saved) continue;
+      try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each saved inspection is read and recorded before the next
+        await this.inspectBudget(saved);
+      } catch {
+        continue;
+      }
+    }
+  }
+  // Validates a finished run once and saves its exact report before anything asks the coordinator
+  // to act on it. Later retries, restarts and busy coordinators reuse this saved record.
+  async captureReport(
+    rowKey: `worker-wake:${string}`,
+    saved: WorkerWake,
+    event: WorkerEvent,
+  ): Promise<WorkerEvent | null> {
+    const { key, environmentId, threadId, runId, workId } = event;
+    const inspected = await this.inspect(event);
+    if (inspected && "defer" in inspected && inspected.defer) return null;
+    if (!inspected || "defer" in inspected) {
+      this.store.set(rowKey, { ...saved, phase: "observed" });
+      return null;
+    }
+    const { terminal, terminalScan, ...update } = inspected;
+    const legacyKey =
+      `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}` as const;
+    const reportKey: `worker-report:${string}` =
+      this.store.get(legacyKey)?.event.workId === workId
+        ? legacyKey
+        : `worker-report:${hash([workId, environmentId, threadId, runId, update.kind, update.state])}`;
+    const earlier = this.store.get(reportKey);
+    if (earlier && earlier.key !== key) {
+      this.store.set(rowKey, {
+        ...saved,
+        phase: "coalesced",
+        reportKey,
+        coalescedInto: earlier.key,
+      });
+      return null;
+    }
+    const next = { ...event, update, reportKey };
+    const handoff = handoffForRun(this.store, {
+      ...event,
+      workId: canonicalTaskId(this.store, event.workId),
+    });
+    this.store.transaction(() => {
+      this.store.set(reportKey, {
+        ...earlier,
+        key,
+        event: next,
+        phase: earlier?.phase ?? "pending",
+        observedAt: earlier?.observedAt ?? now(),
+        ...(terminal && !earlier?.terminal ? { terminal } : {}),
+        ...(!terminal && terminalScan && !earlier?.terminal ? { terminalScan } : {}),
+        ...(handoff && !earlier?.handoffReceiptId ? { handoffReceiptId: handoff.receiptId } : {}),
+      });
+      this.store.set(rowKey, { ...saved, event: next, phase: "pending" });
+    });
+    return next;
+  }
+  // Runs whether or not the coordinator can take a turn. The worker's facts become visible in
+  // the chat without a model turn; assessment and any actions stay queued for the coordinator.
+  async settleResults(coordinator: WorkerCoordinator) {
+    const rows = this.wakeRows(
+      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%' AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event') IS NULL AND json_extract(value,'$.status') IN ('completed','failed') LIMIT 32",
+    );
+    for (const { key, value: saved } of rows) {
+      if (!saved.environmentId || !saved.threadId || !saved.runId || !saved.status) continue;
+      if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) continue;
+      const event = this.eventOf(saved);
+      if (
+        !coordinator.work(event.workId) ||
+        this.store.get(`stop:${event.workId}`) ||
+        this.store.get(`stopped-run:${event.runId}`)
+      )
+        continue;
+      try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each result is saved before the next is examined
+        await this.captureReport(key, saved, event);
+      } catch (error) {
+        this.parkWake(key, error);
+      }
+    }
+    this.reviveAdoptedResults(coordinator);
+    await this.retryBudgetInspections();
+    await this.observeNativeResumes();
+    await this.continueTerminalSearch(coordinator);
+    await this.deliverFacts(coordinator);
+  }
+  // A result parked as history becomes deliverable the moment a new adoption gives it a live owner.
+  reviveAdoptedResults(coordinator: WorkerCoordinator) {
+    for (const { key, value } of this.wakeRows(
+      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='historical' AND json_extract(value,'$.event.reportKey') IS NOT NULL LIMIT 32",
+    )) {
+      const event = value.event!;
+      const report = this.store.get(event.reportKey!);
+      if (!report || ["delivered", "dismissed"].includes(report.phase)) continue;
+      try {
+        coordinator.retainedEventWork({
+          ...event,
+          ...(coordinator.work(event.workId)?.status === "completed" ? { reportOnly: true } : {}),
+        });
+      } catch {
+        continue;
+      }
+      const { error: _error, failure: _failure, ...wake } = value;
+      this.store.set(key, { ...wake, phase: "pending" });
+    }
+  }
+  async deliverFacts(coordinator: WorkerCoordinator) {
+    const rows = this.store.db
+      .prepare(
+        "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event.update.kind') IN ('completed','failed') AND json_extract(value,'$.fact.phase') IS NOT 'visible' LIMIT 32",
+      )
+      .all();
+    for (const row of rows) {
+      const key = row.key as `worker-report:${string}`,
+        report = this.store.get(key);
+      if (!report?.event) continue;
+      const { event } = report;
+      if (report.fact?.nextAttemptAt && Date.parse(report.fact.nextAttemptAt) > Date.now())
+        continue;
+      // The search for the final report is still running; a fact is posted once, so it waits.
+      if (report.terminalScan && !report.terminalScan.complete) continue;
+      if (
+        this.store.get(`stop:${event.workId}`) ||
+        this.store.get(`stopped-run:${event.runId}`) ||
+        Date.now() - Date.parse(report.observedAt ?? "") > FACT_MAX_AGE_MS ||
+        !this.store
+          .get(`workers:${event.workId}`, [])
+          .some(
+            (worker) =>
+              worker.environmentId === event.environmentId &&
+              worker.threadId === event.threadId &&
+              worker.runId === event.runId,
+          )
+      )
+        continue;
+      // A handoff saved after the report was captured still belongs in the fact, which is posted once.
+      const handoff = report.handoffReceiptId
+        ? null
+        : handoffForRun(this.store, {
+            ...event,
+            workId: canonicalTaskId(this.store, event.workId),
+          });
+      if (handoff && !report.fact) report.handoffReceiptId = handoff.receiptId;
+      const fact = report.fact ?? {
+        phase: "pending" as const,
+        messageId: factMessageId(key),
+        text: workerFactText(this.store, report),
+        attempts: 0,
+      };
+      if (!report.fact) this.store.set(key, { ...report, fact });
+      try {
+        // eslint-disable-next-line react-doctor/async-await-in-loop -- each fact is recorded and saved before the next
+        const recorded = await coordinator.recordFact?.({
+          messageId: fact.messageId,
+          text: fact.text,
+          attempt: fact.attempts + 1,
+        });
+        if (recorded)
+          this.store.set(key, {
+            ...this.store.get(key)!,
+            fact: { ...fact, phase: "visible", visibleAt: now() },
+          });
+      } catch (error) {
+        const attempts = fact.attempts + 1;
+        this.store.set(key, {
+          ...this.store.get(key)!,
+          fact: {
+            ...fact,
+            attempts,
+            error: errorMessage(error),
+            nextAttemptAt: new Date(Date.now() + wakeBackoffMs(attempts)).toISOString(),
+          },
+        });
+      }
+    }
+  }
+  coordinatorFingerprint() {
+    const session = this.coordinator?.session() as
+      | { id?: string; epoch?: string; selection?: unknown }
+      | null
+      | undefined;
+    return hash([session?.id, session?.epoch, session?.selection]);
+  }
+  // A wake blocked on the user's connection or pairing resumes once that grant actually changes.
+  grantFingerprint() {
+    const connection = this.worker.connection();
+    return hash([
+      connection?.environmentId,
+      connection?.credentialId,
+      this.store.get("worker-stream-auth")?.grantId,
+      this.view().authenticated,
+    ]);
+  }
+  rearmBlockedWakes() {
+    const grant = this.grantFingerprint(),
+      coordinator = this.coordinatorFingerprint();
+    for (const { key, value } of this.wakeRows(
+      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
+    ))
+      if (value.blockedBy !== (value.blockedOn === "coordinator" ? coordinator : grant)) {
+        const { nextAttemptAt: _due, blockedBy: _by, blockedOn: _on, ...wake } = value;
+        this.store.set(key, {
+          ...wake,
+          phase: "pending",
+          ...(value.blockedOn === "coordinator"
+            ? { attemptBase: value.event?.deliveryAttempt ?? 0 }
+            : {}),
+        });
+      }
+  }
+  blockOnCoordinator(key: `worker-wake:${string}`, wake: WorkerWake) {
+    this.store.set(key, {
+      ...wake,
+      phase: "retry-blocked",
+      failure: "needs-user",
+      blockedOn: "coordinator",
+      blockedBy: this.coordinatorFingerprint(),
+      error: `The coordinator could not take this result after ${MAX_COORDINATOR_ATTEMPTS} attempts. The result is saved. Change the coordinator model or reconcile its failed input.`,
+    });
+  }
   async flush() {
     this.autonomy.pump();
+    this.rearmBlockedWakes();
     reconcileTaskReports(this.store);
     const coordinator = this.coordinator;
+    if (coordinator?.active()) await this.settleResults(coordinator);
     const session = coordinator?.session();
     if (
       !coordinator?.active() ||
@@ -848,13 +1336,8 @@ export class WorkerStream {
         report = wake.event?.reportKey && this.store.get(wake.event.reportKey);
       if (wake.event?.wakeKey && input?.phase === "terminal" && input.status === "failed") {
         const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
-        if (attempt > 4) {
-          this.store.set(row.key, {
-            ...wake,
-            phase: "retry-blocked",
-            error:
-              "The coordinator could not continue this wake. Reconcile its saved failed input.",
-          });
+        if (attempt - (wake.attemptBase ?? 0) > MAX_COORDINATOR_ATTEMPTS) {
+          this.blockOnCoordinator(row.key, wake);
           continue;
         }
         const event = {
@@ -867,7 +1350,8 @@ export class WorkerStream {
           event,
           phase: "pending",
           nextAttemptAt: new Date(
-            Date.now() + Math.min(300000, 5000 * 2 ** (attempt - 1)),
+            Date.now() +
+              wakeBackoffMs(attempt - (wake.attemptBase ?? 0), COORDINATOR_RETRY_CEILING_MS),
           ).toISOString(),
         });
         continue;
@@ -890,16 +1374,11 @@ export class WorkerStream {
       }
       if (this.store.get(wake.event.reportKey)?.phase === "delivered") continue;
       const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
-      if (attempt > 4) {
-        this.store.set(row.key, {
-          ...wake,
-          phase: "retry-blocked",
-          error:
-            "The result could not be visibly delivered after bounded retries. Reconcile its saved provider input.",
-        });
+      if (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now()) continue;
+      if (attempt - (wake.attemptBase ?? 0) > MAX_COORDINATOR_ATTEMPTS) {
+        this.blockOnCoordinator(row.key, wake);
         continue;
       }
-      if (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now()) continue;
       const event = {
         ...wake.event,
         key: `${row.key}:report-${attempt}`,
@@ -912,7 +1391,8 @@ export class WorkerStream {
         event,
         phase: "pending",
         nextAttemptAt: new Date(
-          Date.now() + Math.min(300000, 5000 * 2 ** (attempt - 1)),
+          Date.now() +
+            wakeBackoffMs(attempt - (wake.attemptBase ?? 0), COORDINATOR_RETRY_CEILING_MS),
         ).toISOString(),
       });
     }
@@ -921,20 +1401,16 @@ export class WorkerStream {
     );
     for (const row of rows) {
       const saved = row.value;
-      if (!saved.environmentId || !saved.threadId || !saved.runId || !saved.status) continue;
+      if (
+        !saved.environmentId ||
+        !saved.threadId ||
+        (!saved.runId && !saved.event?.taskOwned) ||
+        !saved.status
+      )
+        continue;
       if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) continue;
-      const { key, environmentId, threadId, runId, workId, sequence, status, observedAt } = saved;
-      let event: WorkerEvent = saved.event ?? {
-          key,
-          environmentId,
-          threadId,
-          runId,
-          workId,
-          sequence,
-          status,
-          observedAt,
-          ...(saved.terminalRecheck ? { terminalRecheck: true } : {}),
-        },
+      const { key, threadId, runId } = saved;
+      let event = this.eventOf(saved),
         work = coordinator.work(event.workId);
       if (
         !work ||
@@ -955,68 +1431,49 @@ export class WorkerStream {
             });
             continue;
           }
-          const page = await this.worker.call("t3_thread_read", {
-            threadId,
-            limit: 1,
-            runLimit: 50,
-            maxCharsPerItem: 1,
-          });
-          if (
-            page.thread?.latestRunId !== runId ||
-            page.thread.projectId !== event.projectId ||
-            page.thread.archived ||
-            page.thread.settled
-          ) {
-            this.store.set(row.key, { ...saved, phase: "observed" });
-            continue;
+          if (!event.taskOwned) {
+            const page = await this.worker.call("t3_thread_read", {
+              threadId,
+              limit: 1,
+              runLimit: 50,
+              maxCharsPerItem: 1,
+            });
+            if (
+              page.thread?.latestRunId !== runId ||
+              page.thread.projectId !== event.projectId ||
+              page.thread.archived ||
+              page.thread.settled
+            ) {
+              this.store.set(row.key, { ...saved, phase: "observed" });
+              continue;
+            }
+            if (page.thread.activeRunId || page.thread.pendingRequestCount) continue;
+            await assertWriterAvailable(this.store, work.id, threadId, this.worker);
+            const [pending, queued] = await Promise.all([
+              this.worker.call("t3_pending_request_list", { threadId }),
+              this.worker.call("t3_queue_list", { threadId, limit: 1 }),
+            ]);
+            if (
+              !Array.isArray(pending.requestIds) ||
+              pending.requestIds.length ||
+              !Array.isArray(queued.items) ||
+              queued.items.length ||
+              queued.nextCursor != null
+            )
+              continue;
           }
-          if (page.thread.activeRunId || page.thread.pendingRequestCount) continue;
-          await assertWriterAvailable(this.store, work.id, threadId, this.worker);
-          const [pending, queued] = await Promise.all([
-            this.worker.call("t3_pending_request_list", { threadId }),
-            this.worker.call("t3_queue_list", { threadId, limit: 1 }),
-          ]);
-          if (
-            !Array.isArray(pending.requestIds) ||
-            pending.requestIds.length ||
-            !Array.isArray(queued.items) ||
-            queued.items.length ||
-            queued.nextCursor != null
-          )
-            continue;
         }
         if (!saved.event) {
-          const update = await this.inspect(event);
-          if (update && "defer" in update && update.defer) continue;
-          if (!update || "defer" in update) {
-            this.store.set(row.key, { ...saved, phase: "observed" });
-            continue;
-          }
-          const legacyKey =
-            `worker-report:${hash([environmentId, threadId, runId, update.kind, update.state])}` as const;
-          const reportKey: `worker-report:${string}` =
-            this.store.get(legacyKey)?.event.workId === workId
-              ? legacyKey
-              : `worker-report:${hash([workId, environmentId, threadId, runId, update.kind, update.state])}`;
-          const earlier = this.store.get(reportKey);
-          if (earlier && earlier.key !== key) {
-            this.store.set(row.key, {
-              ...saved,
-              phase: "coalesced",
-              reportKey,
-              coalescedInto: earlier.key,
-            });
-            continue;
-          }
-          event = { ...event, update, reportKey };
-          this.store.set(reportKey, { key, event, phase: "pending", observedAt: now() });
+          const captured = await this.captureReport(row.key, saved, event);
+          if (!captured) continue;
+          event = captured;
         }
         // Every wake has a separate system control, including same-session work.
         // A monitoring turn must not overwrite the original user request/run.
         if (coordinator.work(event.workId)?.status === "completed") event.reportOnly = true;
         work = coordinator.retainedEventWork(event);
       } catch (error) {
-        retryWake(this.store, row.key, error);
+        this.parkWake(row.key, error, event);
         continue;
       }
       const source = this.store.get(`work-source:${work.id}`);
@@ -1028,6 +1485,10 @@ export class WorkerStream {
           .some((request) => !("blocking" in request) || request.blocking !== false)
       )
         return;
+      // Progress that arrived while this wake waited is folded in, so one delivery carries the latest.
+      const latest = latestProgress(this.store, event);
+      if (latest && latest !== event.update?.text)
+        event = { ...event, update: { ...event.update!, text: latest } };
       const inputId = `worker:${hash([event])}`;
       this.store.transaction(() => {
         this.store.set(row.key, { ...saved, ...event, event, inputId, phase: "dispatching" });
@@ -1053,7 +1514,7 @@ export class WorkerStream {
         });
       } catch (error) {
         if ((isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`))
-          retryWake(this.store, row.key, error);
+          retryWake(this.store, row.key, error, Date.now(), this.grantFingerprint());
         else
           this.store.set(row.key, {
             ...this.store.get(row.key),

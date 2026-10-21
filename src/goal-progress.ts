@@ -1,3 +1,4 @@
+import { acceptedRun } from "./accepted-runs.ts";
 import { retainTaskIdentity } from "./task-identity.ts";
 import { firstBy } from "./shared/first-by.ts";
 import type { GoalRecord, WorkerRecord, SourceLink } from "./shared/settings.ts";
@@ -189,14 +190,14 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
     const worker =
       e &&
       [...new Set([input.workId, ...previous.revisions.map((r) => r.workId)])]
-        .flatMap((workId) => store.get(`workers:${workId}`, []))
-        .find(
-          (w) =>
-            w.threadId === e.threadId &&
-            w.runId === e.runId &&
-            w.projectId === input.projectId &&
-            w.environmentId === t3.connection()?.environmentId,
-        );
+        .map((workId) =>
+          acceptedRun(store, workId, {
+            environmentId: t3.connection()?.environmentId,
+            threadId: e.threadId,
+            runId: e.runId,
+          }),
+        )
+        .find((w) => w && w.projectId === input.projectId);
     if (!text(entry.text, 300) || !worker || !text(e.itemId, 1000))
       throw new Error(
         "Each done summary needs an exact accepted worker item/run evidence reference.",

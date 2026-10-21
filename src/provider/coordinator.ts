@@ -71,7 +71,7 @@ const tools = [
   {
     name: "tot_task_activity",
     description:
-      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. Select the exact task being worked on, never every queued task. Read first for revision. Rename uses a concise outcome title and preserves the original request/history. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
+      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. With workerThreadId, working instead follows that live accepted worker thread: use it when one worker is advancing several tasks. The association owns nothing, transfers no ownership and ends when the worker stops being live. Select the exact task being worked on, never every queued task. Read first for revision. Rename uses a concise outcome title and preserves the original request/history. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
     inputSchema: schema(
       {
         taskId: string,
@@ -81,6 +81,7 @@ const tools = [
         title: string,
         reason: string,
         evidence: string,
+        workerThreadId: string,
       },
       ["taskId"],
     ),
@@ -88,7 +89,7 @@ const tools = [
   {
     name: "tot_wake",
     description:
-      "Persist a one-off wake for exact already-accepted unfinished work. Absolute at includes an offset; timeZone is an IANA zone. identity dedupes retries. A wake continues existing authority only; manual holds, stops, pending decisions, prerequisites and shipment gates remain. No recurring schedule is created. Read current wakes by omitting at.",
+      "Persist a one-off wake for unfinished work. With threadId and runId it belongs to that exact accepted worker run. Without them the task itself owns it through the verified current Tot Chat session, so it needs no worker and survives restart. Absolute at includes an offset; timeZone is an IANA zone. identity dedupes retries. A wake continues existing authority only; manual holds, stops, pending decisions, prerequisites and shipment gates remain. No recurring schedule is created. Read current wakes by omitting at.",
     inputSchema: schema(
       {
         workId: string,
@@ -102,6 +103,38 @@ const tools = [
         dependsOn: { type: "array", items: string },
       },
       ["workId"],
+    ),
+  },
+  {
+    name: "tot_attach_proof",
+    description:
+      "Show proof of an accepted worker's result in this chat as normal native attachments: screenshots (PNG, JPEG, WebP, GIF), video (MP4, WebM, MOV), PDFs, and text or log files. Name the exact task and the exact accepted result (threadId, runId, itemId). paths are 1 to 4 absolute files inside that worker thread's own checkout or its authorized project, within T3's size limits (images 10 MiB, other files 50 MiB). prUrl is shown only for a pull request already linked to this task with tot_task_pr. Never wrap an image in HTML or a custom card. This records evidence only and grants no authority to merge, ship or act externally.",
+    inputSchema: schema(
+      {
+        taskId: string,
+        paths: { type: "array", items: string, minItems: 1, maxItems: 4 },
+        result: schema({ threadId: string, runId: string, itemId: string }, [
+          "threadId",
+          "runId",
+          "itemId",
+        ]),
+        prUrl: string,
+        caption: string,
+      },
+      ["taskId", "paths", "result"],
+    ),
+  },
+  {
+    name: "tot_task_pr",
+    description:
+      "Associate a pull request with exactly one canonical task so that task, and only that task, wakes when its checks or review change. Tot Chat's thread is shared by every task, so a link on it never says whose pull request it is. link also records the pull request on Tot Chat's own thread through T3. A pull request shared by several tasks needs one link per task. unlink removes only that task's link. read lists the links and the pull requests still unassigned. Observation only: never authority to merge, ship or take an external action.",
+    inputSchema: schema(
+      {
+        action: { enum: ["link", "unlink", "read"] },
+        taskId: string,
+        url: string,
+      },
+      ["action"],
     ),
   },
   {

@@ -70,6 +70,8 @@ import { readThreadWindow } from "./thread-window.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
 import { syncPullRequests } from "./pull-requests.ts";
+import { WorkerGateway } from "./worker-gateway.ts";
+import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { nativeAssetPath } from "./native-assets.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
@@ -129,6 +131,9 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
+// Workers report to this private loopback transport, never to the browser-facing listener below.
+const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider;
@@ -391,6 +396,14 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/prompt-stash")
         return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
       const input = await body(req);
+      if (url.pathname === "/api/push/focus")
+        return json(
+          res,
+          200,
+          push.focus(push.owner(req, res, access, requestOrigin ?? origin), {
+            focused: input.focused,
+          }),
+        );
       if (["/api/push/subscribe", "/api/push/unsubscribe"].includes(url.pathname)) {
         const owner = push.owner(req, res, access, requestOrigin ?? origin),
           clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
@@ -1313,6 +1326,7 @@ server.on("upgrade", (req, socket, head) => {
   nativeWeb.upgrade(req, socket, head);
 });
 try {
+  await workerTransport.start();
   await chatRuntime.start();
   if (store.get("chat-t3-runtime")?.phase === "ready")
     await chatProvider.rpc.provisionAuthorization();
@@ -1348,6 +1362,7 @@ const recovery = setInterval(() => {
   engine.recover();
   chatHandoff.recover();
   void workerStream.recover();
+  workerTransport.recover();
   void workerStream.wake();
   void pendingInputs.refresh();
   void push.poll().catch(() => {});
@@ -1358,6 +1373,8 @@ const hapstackRefresh = setInterval(() => {
   void hapstackUpdates.check();
 }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
+// Tot Chat's own thread lists its linked pull requests through its backend, like any T3 thread.
+const readTotThread = async () => (await chatProvider.ownPullRequests()?.list()) ?? [];
 let refreshingPullRequests = false;
 const pullRequestRefresh = setInterval(async () => {
   if (refreshingPullRequests || engine.stopped) return;
@@ -1373,7 +1390,7 @@ const pullRequestRefresh = setInterval(async () => {
       const work = engine.work(id);
       if (!work) continue;
       // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request refresh shares one card store across works
-      await syncPullRequests(store, t3, work);
+      await syncPullRequests(store, t3, work, { readTotThread });
     }
     if (ids.size) notify();
   } finally {
@@ -1389,6 +1406,7 @@ function close() {
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();
+  void workerTransport.close();
   provider.close();
   pairing.close();
   clearInterval(heartbeat);

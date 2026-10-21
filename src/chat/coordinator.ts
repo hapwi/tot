@@ -1,7 +1,17 @@
+import { totFactProof, type FactAttachment } from "../worker-facts.ts";
+import { acceptedRun } from "../accepted-runs.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
+import type { OwnPullRequests } from "../task-pull-requests.ts";
+import type { ProofPost } from "../proof-attachments.ts";
 import { firstBy } from "../shared/first-by.ts";
 import type { WorkRow } from "../shared/records.ts";
 import { CoordinatorBase, completionReconciliation } from "../provider/coordinator-base.ts";
-import type { ChatProviderSession, InputReceipt, WorkSource } from "../shared/settings.ts";
+import type {
+  ChatProviderSession,
+  InputReceipt,
+  StoredPhoto,
+  WorkSource,
+} from "../shared/settings.ts";
 import type {
   ChatCatalog,
   ChatCommand,
@@ -57,6 +67,8 @@ const failureMessage = (value: unknown) =>
       : "The provider reported a run failure.",
   ).slice(0, 2000);
 const actor = { createdBy: "user", creationSource: "web" } as const;
+const BUDGET_PROBE_MINUTES = [15, 30, 60, 120, 240];
+const BUDGET_ARM_ATTEMPTS = 5;
 type WorkerEventReference = {
   workId: string;
   environmentId: string;
@@ -65,6 +77,9 @@ type WorkerEventReference = {
   key: string;
   reportOnly?: boolean;
   reportKey?: string;
+  taskOwned?: boolean;
+  sessionId?: string;
+  epoch?: string;
 };
 type WorkerReportIdentity = { phase: string; event: WorkerEventReference };
 type RouteReceiptIdentity = { phase: string; source: WorkSource & { workId: string } };
@@ -72,6 +87,7 @@ type RouteReceiptIdentity = { phase: string; source: WorkSource & { workId: stri
 export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   discovery: Promise<ChatCatalog> | null = null;
   instructionRefresh: Promise<void> | null = null;
+  budgeting: Promise<void> | null = null;
   synchronized = false;
   subscription = false;
   catalogSubscription = false;
@@ -614,6 +630,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.catalogSubscription = false;
         });
     }
+    if (!this.budgeting)
+      this.budgeting = this.pumpBudget()
+        .catch(() => {})
+        .finally(() => {
+          this.budgeting = null;
+        });
     for (const work of this.store.all("work"))
       if (
         (this.owns(work) || this.controlFor(work.id)) &&
@@ -1165,6 +1187,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     }
     if (message.role !== "assistant") return;
+    if (!message.runId) return this.mirrorFact(message, session);
     const oldId = `tot-chat-message:${session.environmentId}:${message.id}`,
       saved = this.store.all("messages", "id=?", oldId)[0];
     const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
@@ -1214,6 +1237,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       item.failure?.message &&
       item.threadId === this.requireSession()?.threadId
     ) {
+      if (item.failure.class === "usage_limit") this.recordBudget(item.runId, item.failure);
       for (const work of this.store.all("work", "run_id=?", item.runId))
         if (this.owns(work))
           this.update(work.id, { error: String(item.failure.message).slice(0, 2000) });
@@ -1553,6 +1577,228 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
   }
+  proofPost(): ProofPost | null {
+    const session = this.session();
+    if (!session || !this.active()) return null;
+    return {
+      post: async ({ messageId, text, files }) => {
+        // T3's own upload path stores each file; the message then references the stored attachment.
+        const attachments: FactAttachment[] = [];
+        for (const file of files)
+          // eslint-disable-next-line react-doctor/async-await-in-loop -- uploads run in order so a failure leaves earlier ones reusable
+          attachments.push(
+            (await this.rpc.upload(
+              {
+                id: file.sha256,
+                type: file.type,
+                name: file.name,
+                mimeType: file.mimeType,
+                sizeBytes: file.sizeBytes,
+                path: file.path,
+                uploadedAt: Date.now(),
+              } as StoredPhoto,
+              session.id,
+            )) as FactAttachment,
+          );
+        const recorded = await this.recordFact({
+          messageId,
+          text,
+          attempt: Date.now(),
+          attachments,
+        });
+        if (!recorded) throw new Error("Tot Chat is not available to show this proof.");
+      },
+    };
+  }
+  ownPullRequests(): OwnPullRequests | null {
+    const session = this.session();
+    if (!session || !this.active()) return null;
+    const { threadId, environmentId } = session;
+    return {
+      threadId,
+      environmentId,
+      list: async () => {
+        const { thread } = await this.rpc.request("orchestration.getThreadProjection", {
+          threadId,
+        });
+        return (thread.pullRequests ?? []).map((pr) => ({
+          host: pr.host,
+          repository: pr.repository,
+          number: pr.number,
+          url: pr.url,
+          title: pr.snapshot?.title ?? null,
+          state: pr.snapshot?.state ?? null,
+          isDraft: pr.snapshot?.isDraft ?? null,
+          headBranch: pr.snapshot?.headBranch ?? null,
+          baseBranch: pr.snapshot?.baseBranch ?? null,
+          source: pr.source,
+          watching: Boolean(pr.watch),
+          stack: null,
+        }));
+      },
+      link: async (pr) => {
+        await this.command({
+          type: "thread.pull-request.link",
+          commandId: `tot-pr-link:${hash(pr.url)}`,
+          threadId,
+          host: pr.host,
+          repository: pr.repository,
+          number: pr.number,
+          url: pr.url,
+          source: "agent",
+        });
+      },
+    };
+  }
+  // A worker fact has no run. Clients that read Tot's own message list instead of the native thread
+  // still show it, tied to its task but never able to acknowledge a model-written report.
+  mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
+    if (!message.id.startsWith("tot-fact:") || message.streaming || !message.text.trim()) return;
+    const row = this.store.db
+      .prepare(
+        "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.messageId')=?",
+      )
+      .get(message.id);
+    const workId = row ? (JSON.parse(String(row.value)).event?.workId ?? null) : null,
+      work = workId ? this.work(workId) : null;
+    if (!work) return;
+    const id = `tot-chat-message:${session.environmentId}:${message.id}`;
+    this.store.put("messages", {
+      id,
+      project_id: work.project_id,
+      role: "assistant",
+      text: message.text,
+      work_id: work.id,
+      created_at: this.store.all("messages", "id=?", id)[0]?.created_at ?? message.createdAt,
+    });
+  }
+  // Tot's own provider ran out of budget. The reset time comes only from the provider's failure.
+  recordBudget(runId: string | null, failure: { resetAt?: string | null }) {
+    const session = this.session();
+    if (!session || !runId) return;
+    const key = `coordinator-budget:${session.id}` as const;
+    const known = this.store.get(key);
+    const resetAt =
+      typeof failure.resetAt === "string" && Number.isFinite(Date.parse(failure.resetAt))
+        ? failure.resetAt
+        : null;
+    if (known?.runId === runId && (known.resetAt || !resetAt)) return;
+    this.store.set(key, {
+      runId,
+      phase: "waiting",
+      resetAt,
+      probes: known?.runId === runId ? known.probes : 0,
+      observedAt: now(),
+    });
+  }
+  // Arms T3's own "resume at reset" control once the reset is verified in the failed run. It never
+  // arms for a stopped run, never resumes anything itself, and probes a missing reset a bounded
+  // number of times.
+  async pumpBudget() {
+    const session = this.session(),
+      key = session ? (`coordinator-budget:${session.id}` as const) : null,
+      wait = key && this.store.get(key);
+    if (!session || !key || !wait || wait.phase !== "waiting" || !this.active()) return;
+    if (wait.nextProbeAt && Date.parse(wait.nextProbeAt) > Date.now()) return;
+    const save = (next: Partial<typeof wait>) => this.store.set(key, { ...wait, ...next });
+    try {
+      const projection = await this.rpc.request("orchestration.getThreadProjection", {
+        threadId: session.threadId,
+      });
+      const latest = projection.runs
+        ?.slice()
+        .sort((a: { ordinal: number }, b: { ordinal: number }) => b.ordinal - a.ordinal)[0];
+      if (latest?.id !== wait.runId || latest.status !== "failed")
+        return save({ phase: "superseded" });
+      const raw = projection.turnItems
+        ?.filter((item) => item.runId === wait.runId && item.type === "error")
+        .at(-1)?.failure;
+      const failure = isRecord(raw) ? raw : null;
+      const resetAt =
+        failure?.class === "usage_limit" &&
+        typeof failure.resetAt === "string" &&
+        Number.isFinite(Date.parse(failure.resetAt))
+          ? failure.resetAt
+          : null;
+      if (!resetAt) {
+        const delay = BUDGET_PROBE_MINUTES[wait.probes];
+        return delay === undefined
+          ? save({ phase: "unknown", probes: wait.probes })
+          : save({
+              probes: wait.probes + 1,
+              nextProbeAt: new Date(Date.now() + delay * 60000).toISOString(),
+            });
+      }
+      // Work the user stopped or put on hold is never answered with a resume.
+      if (
+        this.store.get(`stopped-run:${wait.runId}`) ||
+        this.store
+          .all("work", "run_id=?", wait.runId)
+          .some(
+            (work) => this.store.get(`stop:${work.id}`) || continuationGate(this.store, work.id),
+          )
+      )
+        return save({ phase: "held", resetAt });
+      // T3 refuses a window that had already expired when the run failed, so that one is manual.
+      // Any other reset, including one that has since passed, is armed: T3's own recovery sweep
+      // sends the continuation as soon as the armed reset is due.
+      if (Date.parse(resetAt) <= Date.parse(latest.completedAt ?? latest.requestedAt ?? ""))
+        return save({ phase: "reset-passed", resetAt });
+      const armed = projection.thread?.limitRecovery;
+      if (armed?.runId !== wait.runId || armed.resetAt !== resetAt || !armed.autoResume)
+        await this.command({
+          type: "thread.metadata.update",
+          commandId: `tot-limit:${wait.runId}:${resetAt}`,
+          threadId: session.threadId,
+          limitRecovery: { runId: wait.runId, resetAt, autoResume: true },
+        });
+      save({ phase: "armed", resetAt });
+    } catch (error) {
+      const failures = (wait.failures ?? 0) + 1;
+      save({
+        error: errorMessage(error),
+        failures,
+        phase: failures >= BUDGET_ARM_ATTEMPTS ? "unknown" : "waiting",
+        nextProbeAt: new Date(Date.now() + 60000 * 2 ** failures).toISOString(),
+      });
+    }
+  }
+  // A signed, factual assistant message in Tot Chat's own thread. It needs no model turn, so it
+  // lands while the coordinator is busy or waiting on an unrelated question, and a repeated
+  // message ID is recorded once. The command returns only after T3 commits the message, and a
+  // forged or unsupported command throws. It never starts, steers or answers anything.
+  async recordFact(fact: {
+    messageId: string;
+    text: string;
+    attempt: number;
+    attachments?: FactAttachment[];
+  }) {
+    const session = this.session();
+    if (!this.active() || !session) return null;
+    const secret = (await readFile(this.rpc.runtime().secretFile, "utf8")).trim();
+    await this.rpc.request(
+      "orchestration.dispatchCommand",
+      {
+        type: "tot.fact.record",
+        commandId: `tot-fact:${fact.messageId}:${fact.attempt}`,
+        threadId: session.threadId,
+        messageId: fact.messageId,
+        text: fact.text,
+        ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
+        proof: totFactProof(
+          {
+            threadId: session.threadId,
+            messageId: fact.messageId,
+            text: fact.text,
+            ...(fact.attachments ? { attachments: fact.attachments } : {}),
+          },
+          secret,
+        ),
+      } as unknown as ChatCommand,
+      { mutation: true },
+    );
+    return { messageId: fact.messageId };
+  }
   async canRetryReport(input: InputReceipt) {
     const session = this.session();
     if (!session || input.sessionId !== session.id || !input.runId || !input.messageId)
@@ -1595,29 +1841,27 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       report.event.workId === original?.id &&
       report.event.threadId === event.threadId &&
       report.event.runId === event.runId;
+    // A task-owned wake belongs to the task and the verified current session, not to a worker.
+    const taskOwned =
+      event.taskOwned === true && event.sessionId === session?.id && event.epoch === session?.epoch;
     if (
       !original ||
       !session ||
       (!current &&
+        !taskOwned &&
         (transfer?.phase !== "active" ||
           transfer.epoch !== session.epoch ||
           !transfer.workIds.includes(original.id))) ||
       this.store.get(`stop:${original.id}`) ||
       this.store.get(`stopped-run:${event.runId}`) ||
       ["cancelled", "interrupted", "rolled_back"].includes(original.status) ||
-      (original.status === "completed" && !pendingReport)
+      (original.status === "completed" && !pendingReport && !taskOwned)
     )
       throw new Error("This worker event has no live acknowledged Tot Chat ownership transfer.");
     // Cutover preserves historical notifications without reviving old backlog. Only a
     // route accepted by this new source can wake a retained assignment automatically.
-    const worker = this.store
-      .get(`workers:${original.id}`, [])
-      .find(
-        (worker) =>
-          worker.environmentId === event.environmentId &&
-          worker.threadId === event.threadId &&
-          worker.runId === event.runId,
-      );
+    // The exact run it was accepted as, even after the same worker has advanced to a later run.
+    const worker = acceptedRun(this.store, original.id, event);
     const route = worker?.routingReceipt
       ? this.store.get<RouteReceiptIdentity>(worker.routingReceipt)
       : null;
@@ -1625,8 +1869,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       ? this.store.get(`work-source:${route.source.workId}`)
       : null;
     if (
-      !worker ||
+      (!worker && !taskOwned) ||
       (!current &&
+        !taskOwned &&
         (route?.phase !== "accepted" ||
           routeSource?.backend !== "tot-t3" ||
           routeSource.sessionId !== session.id ||
@@ -1667,6 +1912,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         runId: event.runId,
         eventKey: event.key,
         reportKey: event.reportKey,
+        ...(taskOwned ? { taskOwned: true, sessionId: session.id, epoch: session.epoch } : {}),
       });
       this.store.set(`work-source:${id}`, {
         backend: "tot-t3",
@@ -1829,14 +2075,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           event?.workId === workId &&
           event.environmentId === this.worker.connection()?.environmentId &&
           !this.store.get(`stopped-run:${event.runId}`) &&
-          this.store
-            .get(`workers:${workId}`, [])
-            .some(
-              (worker) =>
-                worker.environmentId === event.environmentId &&
-                worker.threadId === event.threadId &&
-                worker.runId === event.runId,
-            );
+          acceptedRun(this.store, workId, event) !== null;
+        const taskControl =
+          this.store.get(`work-kind:${sourceWorkId}`) === "provider-control" &&
+          binding.assignmentWorkId === workId &&
+          event?.taskOwned === true &&
+          event.workId === workId &&
+          event.sessionId === session.id &&
+          event.epoch === session.epoch &&
+          !this.store.get(`stopped-run:${event.runId}`);
         // A current user can reconcile an old result without taking over its execution.
         // The caller must verify the exact native terminal items before saving an assessment.
         const retainedAssessment =
@@ -1868,6 +2115,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (
           (!sameTurnRequest &&
             !sameSessionControl &&
+            !taskControl &&
             !retainedAssessment &&
             (transfer?.phase !== "active" ||
               transfer.to?.sessionId !== session.id ||
@@ -1876,6 +2124,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             currentTarget.status,
           ) &&
             !completedBySource &&
+            !taskControl &&
             !retainedAssessment)
         )
           throw new Error("This retained outcome has no current Tot Chat ownership transfer.");
@@ -2079,6 +2328,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             instructionHash: session.instructionHash,
             instructionVersion: session.instructionVersion,
             workflow: session.workflow,
+            budgetWait: this.store.get(`coordinator-budget:${session.id}`),
           }
         : null,
       pending: this.pending(),

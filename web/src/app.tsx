@@ -3,6 +3,7 @@ import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary } from "@/components/work-summary";
 import { NativeWorkAreaContext } from "@/lib/native-work-area";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
+import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
 import { NativeConversation } from "@/components/native-conversation";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
@@ -475,6 +476,7 @@ function useShellNavigation(
   const pushEnvironment = useStoreSelector((state) => state.meta?.connection?.environmentId);
   const pushInstance = useStoreSelector((state) => state.meta?.instanceId);
   usePushNavigation(pushReady, pushEnvironment, pushInstance, navigation.thread, showNotice);
+  usePushFocus(pushReady);
   return navigation;
 }
 

@@ -1,0 +1,121 @@
+import { pullRequestIdentity } from "./pull-requests.ts";
+import { workById } from "./coordinator-source.ts";
+import type { Store } from "./store.ts";
+import type { T3ToolOutput } from "./shared/t3-contracts.ts";
+import type { TotToolArguments } from "./shared/tool-contracts.ts";
+
+export interface TaskPullRequestLink {
+  prId: string;
+  taskId: string;
+  url: string;
+  linkedAt: string;
+}
+export interface UnassignedPullRequest {
+  id: string;
+  url: string;
+  repository: string;
+  number: number;
+  title: string | null;
+  state: string | null;
+  observedAt: string;
+}
+export interface OwnPullRequests {
+  threadId: string;
+  environmentId: string;
+  list(): Promise<T3ToolOutput<"list_thread_pull_requests">["pullRequests"]>;
+  link(pr: { host: string; repository: string; number: number; url: string }): Promise<void>;
+}
+const canonical = (store: Pick<Store, "get">, id: string) => store.get(`work-goal:${id}`) ?? id;
+
+export const taskPullRequestLinks = (store: Pick<Store, "get">) =>
+  store.get<TaskPullRequestLink[]>("task-pr-links", []) ?? [];
+/** A pull request belongs to a task only when the task was explicitly linked to it. */
+export const explicitTasks = (store: Pick<Store, "get">, prId: string) =>
+  taskPullRequestLinks(store)
+    .filter((link) => link.prId === prId)
+    .map((link) => link.taskId);
+export const isExplicitLink = (store: Pick<Store, "get">, prId: string, workId: string) =>
+  explicitTasks(store, prId).includes(canonical(store, workId));
+
+function parse(url: string) {
+  const parsed = new URL(url),
+    match = parsed.pathname.match(/^\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/);
+  if (
+    !["https:", "http:"].includes(parsed.protocol) ||
+    parsed.username ||
+    parsed.password ||
+    !match
+  )
+    throw new Error("Give a pull request URL such as https://github.com/owner/repo/pull/12.");
+  return { host: parsed.host, repository: match[1], number: Number(match[2]), url: parsed.href };
+}
+
+/**
+ * Associates a pull request on Tot Chat's own thread with one canonical task. All tasks share that
+ * thread, so a link alone never says which task owns it: only this explicit record does. It records
+ * observation scope only and never any authority to merge, ship or act on the pull request.
+ */
+export async function taskPullRequest(
+  store: Store,
+  input: TotToolArguments["tot_task_pr"],
+  own: OwnPullRequests,
+  sync: (workId: string) => Promise<void>,
+) {
+  if (!input.action || input.action === "read") {
+    const taskId = input.taskId ? canonical(store, input.taskId) : null;
+    return {
+      links: taskPullRequestLinks(store).filter((link) => !taskId || link.taskId === taskId),
+      unassigned: store.get<UnassignedPullRequest[]>("unassigned-pull-requests", []) ?? [],
+    };
+  }
+  const taskId = canonical(store, input.taskId ?? ""),
+    work = workById(store, taskId);
+  if (!work || !input.taskId) throw new Error("Choose an existing canonical task.");
+  if (typeof input.url !== "string") throw new Error("Give the pull request URL.");
+  const reference = parse(input.url),
+    prId = pullRequestIdentity(reference);
+  if (input.action === "unlink") {
+    const links = taskPullRequestLinks(store).filter(
+      (link) => !(link.prId === prId && link.taskId === taskId),
+    );
+    store.transaction(() => {
+      store.set("task-pr-links", links);
+      store.set(
+        "pull-request-cards",
+        store.get("pull-request-cards", []).flatMap((card) => {
+          if (card.id !== prId) return [card];
+          const remaining = links.filter((link) => link.prId === prId).map((link) => link.taskId);
+          const associations = (card.associations ?? []).filter((link) => link.workId !== taskId);
+          return remaining.length
+            ? [
+                {
+                  ...card,
+                  workId: card.workId === taskId ? remaining[0] : card.workId,
+                  associations,
+                },
+              ]
+            : [];
+        }),
+      );
+    });
+    return {
+      unlinked: prId,
+      remainingTasks: links.filter((l) => l.prId === prId).map((l) => l.taskId),
+    };
+  }
+  if (input.action !== "link") throw new Error("Use link, unlink or read.");
+  if (!(await own.list()).some((pr) => pullRequestIdentity(pr) === prId)) await own.link(reference);
+  if (!explicitTasks(store, prId).includes(taskId))
+    store.set("task-pr-links", [
+      ...taskPullRequestLinks(store),
+      { prId, taskId, url: reference.url, linkedAt: new Date().toISOString() },
+    ]);
+  store.set(`pr-check:${work.id}`, null);
+  await sync(work.id);
+  return {
+    linked: prId,
+    tasks: explicitTasks(store, prId),
+    guidance:
+      "This only tells Tot which task to wake when the pull request's checks or review change. It is never authority to merge, ship or take any external action.",
+  };
+}

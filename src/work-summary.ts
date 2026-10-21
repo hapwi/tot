@@ -1,4 +1,4 @@
-import { taskActivity } from "./task-activity.ts";
+import { taskActivity, taskControlActivity } from "./task-activity.ts";
 import { focusedTracks, taskWakes } from "./autonomous-coordination.ts";
 import { taskTitle } from "./goal-progress.ts";
 import { brief, humanText, plain, withoutProject } from "./work-labels.ts";
@@ -461,7 +461,7 @@ export function workSummary(
       state = "queued";
       label = "Queued";
     }
-    const directActivity = taskActivity(store, group.id);
+    const directActivity = taskActivity(store, group.id) ?? taskControlActivity(store, group.id);
     if (directActivity && !["needs-input", "held"].includes(state)) {
       state = "working";
       label = "Working";
