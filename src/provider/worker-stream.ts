@@ -1362,6 +1362,7 @@ export class WorkerStream {
       else if (!input && wake.phase === "dispatching")
         this.store.set(row.key, { ...wake, phase: "pending" });
     }
+    const reportReads = new Map<string, Promise<ChatProjection>>();
     for (const row of this.wakeRows(
       "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%' AND json_extract(value,'$.phase')='accepted'",
     )) {
@@ -1396,12 +1397,13 @@ export class WorkerStream {
         ["delivered", "dismissed"].includes(report.phase) ||
         input?.phase !== "terminal" ||
         ["cancelled", "interrupted"].includes(input.status ?? "") ||
-        this.store.get(`stop:${input.workId}`)
+        this.store.get(`stop:${input.workId}`) ||
+        (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now())
       )
         continue;
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each report retry is decided and recorded before the next wake is examined
-        if (!(await coordinator.canRetryReport(input))) continue;
+        if (!(await coordinator.canRetryReport(input, reportReads))) continue;
       } catch (error) {
         this.store.set(row.key, { ...wake, error: errorMessage(error) });
         continue;

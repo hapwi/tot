@@ -1807,13 +1807,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     );
     return { messageId: fact.messageId };
   }
-  async canRetryReport(input: InputReceipt) {
+  async canRetryReport(input: InputReceipt, reads = new Map<string, Promise<ChatProjection>>()) {
     const session = this.session();
     if (!session || input.sessionId !== session.id || !input.runId || !input.messageId)
       return false;
-    const projection = await this.rpc.request("orchestration.getThreadProjection", {
-      threadId: session.threadId,
-    });
+    // One recovery pass may inspect many retained reports from this conversation.
+    // Read T3 once for that pass, then check each exact run against the same evidence.
+    const key = JSON.stringify([session.id, session.epoch, session.threadId]);
+    if (!reads.has(key))
+      reads.set(
+        key,
+        this.rpc.request("orchestration.getThreadProjection", {
+          threadId: session.threadId,
+        }),
+      );
+    const projection = await reads.get(key)!;
     const run = projection.runs?.find((run) => run.id === input.runId);
     if (
       projection.thread?.id !== session.threadId ||
