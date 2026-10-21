@@ -1,4 +1,4 @@
-import { verifyFreshTaskResume } from "./task-resumption.ts";
+import { verifyFreshTaskResume, taskResumeCurrent } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
 import { firstBy } from "./shared/first-by.ts";
@@ -1028,6 +1028,8 @@ export class ProjectRouter {
     };
     current();
     ownerAvailable();
+    if (freshResume && !taskResumeCurrent(store, workId, correction!))
+      throw new Error("The task resumption changed before dispatch.");
     if (intent === "new")
       reserveFocusedScope(store, {
         workId,

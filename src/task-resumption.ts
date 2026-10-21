@@ -9,12 +9,7 @@ export interface TaskResumption {
   itemRevision: number;
   evidence: string;
 }
-export async function verifyFreshTaskResume(
-  store: Store,
-  t3: T3,
-  sourceWorkId: string,
-  taskId: string,
-) {
+export function taskResumeCurrent(store: Store, sourceWorkId: string, taskId: string) {
   const receipt = store.get(`task-resumption:${taskId}`);
   const source = workById(store, sourceWorkId);
   const item = store.get("ordered-work")?.items.find((item) => item.id === receipt?.planItemId);
@@ -30,6 +25,15 @@ export async function verifyFreshTaskResume(
     item.revision !== receipt.itemRevision
   )
     return false;
+  return true;
+}
+export async function verifyFreshTaskResume(
+  store: Store,
+  t3: T3,
+  sourceWorkId: string,
+  taskId: string,
+) {
+  if (!taskResumeCurrent(store, sourceWorkId, taskId)) return false;
   const rows = store
     .all("work")
     .filter((row) => (store.get(`work-goal:${row.id}`) ?? row.id) === taskId);
@@ -74,5 +78,7 @@ export async function verifyFreshTaskResume(
         "Keep the prior task owner until settlement, pending decisions and queued work are verified.",
       );
   }
+  if (!taskResumeCurrent(store, sourceWorkId, taskId))
+    throw new Error("The task resumption changed during owner verification.");
   return true;
 }

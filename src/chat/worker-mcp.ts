@@ -1,4 +1,4 @@
-import { verifyFreshTaskResume } from "../task-resumption.ts";
+import { verifyFreshTaskResume, taskResumeCurrent } from "../task-resumption.ts";
 import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -392,6 +392,8 @@ export class WorkerMcp {
         if (gate) throw new Error(gate);
         assertWriterAvailable(store, owner.id, threadId!);
       }
+      if (freshResume && !taskResumeCurrent(store, requestWorkId, referencedTask!))
+        throw new Error("The task resumption changed before dispatch.");
       dispatchAttempted = true;
       const result = await worker.rpc("tools/call", { name, arguments: args });
       if (name === "list_thread_pull_requests")
