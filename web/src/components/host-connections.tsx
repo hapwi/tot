@@ -28,7 +28,12 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const refresh = () => getJson<Host>("/api/machines").then(setData);
   const loadFailed = useEffectEvent((error: Error) => onError(error.message));
   useEffect(() => {
-    void getJson<Host>("/api/machines").then(setData).catch(loadFailed);
+    void getJson<Host>("/api/machines")
+      .then((value) => {
+        setData(value);
+        setTargetOrigin(value.host.endpoint);
+      })
+      .catch(loadFailed);
   }, []);
   async function invite() {
     setBusy(true);
@@ -68,9 +73,9 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
     <FieldSet>
       <FieldLegend variant="label">Your Tot host</FieldLegend>
       <FieldDescription>
-        Tot Chat runs on your configured Linux host. Project workers run in your separately
-        connected T3 instance. Your other devices share this host's conversation, provider setup and
-        T3 authorization.
+        Tot Chat runs on your selected host. Project workers run in your separately connected T3
+        instance. Your other devices share this host's conversation, provider setup and T3
+        authorization.
       </FieldDescription>
       {data && (
         <>
@@ -81,9 +86,9 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
             <FieldLabel>Remote address</FieldLabel>
             <Input readOnly value={data.host.endpoint} onFocus={(event) => event.target.select()} />
             <FieldDescription>
-              Open this address from an authorized device on the host's private network, or enter it
-              in the desktop Connection window. A loopback address requires the host owner to
-              configure private HTTPS access first.
+              Connect the other device to your private network, then import a one-time invitation in
+              its Tot app or browser. A loopback address requires private HTTPS access before
+              another device can connect. Tot does not publish this host to the internet.
             </FieldDescription>
           </Field>
           <p className="break-all text-xs text-muted-foreground">Tot instance {data.instanceId}</p>

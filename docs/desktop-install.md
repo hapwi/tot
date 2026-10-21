@@ -2,7 +2,7 @@
 
 The current candidate is `0.4.0-alpha.10`. Release delivery is recorded only after the version reaches the repository default branch. The previous source release is recorded in [the changelog](../CHANGELOG.md#040-alpha9---2026-10-21).
 
-Releases follow the [alpha release policy](release-policy.md). This source shipment supplies no new installers or GitHub Release assets. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
+Releases follow the [alpha release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching tag as a GitHub prerelease. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
 ## Install a private GitHub development snapshot
 
@@ -24,11 +24,11 @@ The installer checks the private repository, branch `feat/tot-0.4.0-local-review
 
 The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.4.0-alpha.10`.
 
-The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It runs no app tests, frontend builds, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
+The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code but runs no app tests, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
 Artifacts are retained for 14 days, subject to repository policy and deletion. A download needs repository read and Actions read access. An expired build needs a newly successful packaging run and its exact run identity. GitHub-hosted private CI consumes the account's Actions allowance. See [private runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [artifact retention](https://docs.github.com/en/actions/tutorials/store-and-share-data), [run downloads](https://cli.github.com/manual/gh_run_download), and the [artifact API](https://docs.github.com/en/rest/actions/artifacts).
 
-Development and official release are separate operations. Tot currently uses private branch artifacts only. A future alpha release requires an explicit shipping instruction and the exact user-accepted commit. This workflow does not publish releases or introduce scheduled nightlies or package publication.
+Development and official release are separate operations. Development snapshots remain restricted to the existing private branch. Official alpha tags publish through `.github/workflows/release.yml` only after both platform packages pass; ordinary pushes and pull-request validation publish no release. Cutting a release requires explicit shipping authority.
 
 These are unsigned, unnotarized development builds. Packaging and download integrity do not establish Mac launch or Gatekeeper acceptance. Application acceptance belongs to the user. The connection and remote-preview limitations below apply to GitHub builds too.
 
@@ -66,11 +66,15 @@ Alternatively, download these three files from that directory into one folder:
 
 Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of `--from-url`. You can also verify the files with `shasum -a 256 -c Tot-0.4.0-darwin-arm64.sha256`, extract the ZIP in Finder, and move `Tot.app` into Applications yourself. Preserve an unrelated existing app with the same name.
 
-## Connect the Mac to your existing Tot
+## Choose a host or connect to an existing Tot
 
-Open Tot from Finder. On first launch, enter your configured Tot host's HTTPS address from its Settings → Connections. Keep access to that host's authorized private network. The Linux service retains the same conversation, history, data, coordinator, and T3 authorization. You do not install Node, T3, or another Tot service on the Mac.
+On first launch on Linux or Mac, choose **Host on this computer** or **Connect to existing Tot**. Hosting installs clean program files into a versioned application directory and keeps private state separately. A Mac can host Tot without a Linux machine. Provider installation and supported authentication stay explicit on the selected host.
 
-New desktop builds carry both Tot's interface and its matching pinned T3 web client. The app loads those files from its installed bundle while API calls, authorization, uploads, event streams and WebSockets use the selected host's existing origin and normal security checks. No local HTTP server or second conversation is created. Changing the host connection restarts the client; reconnecting to the same host retains the loaded page and draft. Phone and regular web clients can keep opening the Linux host's private HTTPS address and share that same conversation.
+To reuse an existing host, create a one-time invitation on that host in Settings → Connections and import it in the other app. The client must be on the authorized private network. The invitation verifies the existing instance and grants revocable access; the client starts no replacement server and receives no provider credentials or conversation database. Connection settings and the device credential stay outside app files, so later app updates reconnect without repeating onboarding.
+
+Existing Linux desktop users choose **Host on this computer** once in Connection settings to adopt the existing development service. Existing Linux hosting is adopted only after verifying its exact managed service, taking a private database/configuration backup, reaching the native idle boundary and confirming the same instance and conversation after activation. Custom services are preserved. The released service runs from its versioned installation, so development checkout builds no longer change the private web address. New hosts bind loopback by default; remote access must be explicitly configured over a private HTTPS network and each remote device approved. No public listener or Tailscale Funnel is enabled.
+
+New desktop builds carry Tot's interface, its matching pinned T3 web client, and clean host program files for the target platform. The app loads those files from its installed bundle while API calls, authorization, uploads, event streams and WebSockets use the selected host's existing origin and normal security checks. When connected to an existing host, no local HTTP server or second conversation is created. Changing the host connection restarts the client; reconnecting to the same host retains the loaded page and draft. Phone and regular web clients open their chosen host's private HTTPS address, approve that device once and share the same conversation. The PWA manifest supports adding that address to the home screen.
 
 Before using its bundle, the app checks both entry documents against the host's builds. If either differs or cannot be checked, it loads the host-served interface instead. Full app reloads recheck the match. This keeps an older installed Tot usable when the Linux Tot host advances; updating your separate T3 Code installation is independent. Desktop packaging also requires an interface built from the current clean client sources and verifies its recorded output digests. Unrelated held documentation and generated fallback JavaScript are not client build inputs.
 
@@ -80,27 +84,27 @@ Bundling the client does not turn an environment-owned browser tab into a local 
 
 Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts an exact HTTPS origin without credentials, a path, query, or fragment. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.json`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
 
-A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. The client never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
+A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. A client connection never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
 
 Native project previews run on the Mac. Linux `127.0.0.1` and `::1` listeners are unavailable from this client. Discovery retains the `tot-project-previews-v1` service-host identity and disables those automatic choices for remote clients. Enter an already reachable authorized private preview URL when one exists. No address rewriting, forwarding, proxy, or port exposure is provided. Files and Changes remain views of the authorized Linux checkout.
 
 ## Signing and Mac validation limits
 
-These review and development bundles have no Tot Developer ID signature or Apple notarization. No user Mac launch, installation, or Gatekeeper acceptance has been observed. An upstream runtime signature is not a signature of the complete renamed Tot app. The Linux-produced private review bundle also lacks framework ASAR integrity-digest enforcement because `codesign` is unavailable on Linux. Packaging on a GitHub Mac runner does not establish launch or distribution-signature acceptance.
+Mac release bundles receive an ad hoc signature on the Mac runner, but have no Tot Developer ID signature or Apple notarization. Historical review and development downloads have no Tot distribution signature. No user Mac launch, installation, or Gatekeeper acceptance has been observed. An upstream runtime signature is not a signature of the complete renamed Tot app. The Linux-produced private review bundle also lacks framework ASAR integrity-digest enforcement because `codesign` is unavailable on Linux. Packaging on a GitHub Mac runner does not establish launch or distribution-signature acceptance.
 
 If macOS blocks the app, retain the exact message. Follow [Apple's app opening guidance](https://support.apple.com/en-us/102445). This build does not require or provide a security bypass. A damaged or invalid-signature error may require a Mac build/signing environment. Do not disable Gatekeeper or change system security settings to make the build run.
 
 ## Download from a private GitHub release after publication
 
-These commands become usable only after separately authorized release asset publication. They do not select development artifacts. The 0.4.0-alpha.7 source shipment does not supply these release assets. No release is created by the installer.
+The versioned workflow publishes `install.sh`, both platforms' ZIP/manifest/checksum triplets, the Linux AppImage and its alpha update feed. These commands require the exact published release; they never fall back to development artifacts. No release is created by the installer.
 
 Use GitHub CLI's existing login for an account with access to the private `hapwi/tot` repository. If login is missing, use its supported `gh auth login` flow. The installer never embeds tokens or requests credentials in chat. See [GitHub CLI login](https://cli.github.com/manual/gh_auth_login) and [release downloads](https://cli.github.com/manual/gh_release_download).
 
-The future release must contain the installer as `install.sh` alongside each target's assets. For a published version, download that installer first and run it:
+For a published version, download its installer first and run it:
 
 ```sh
-gh release download v0.4.0-alpha.7 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.4.0-alpha.7
+gh release download v0.4.0-alpha.10 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.4.0-alpha.10
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.
@@ -116,9 +120,11 @@ npm run desktop:build
 npm run desktop:install
 ```
 
-The Linux shell uses its existing Tot loopback service and managed per-user systemd setup. It requires the complete checkout and Node 24+. The installer preserves that conversation service and the current desktop process. Its Tot Chat backend is a pinned T3 fork with isolated provider sessions and streaming; normal T3 remains the separate worker environment. Settings → Connections shows the Linux host, remote address and scoped paired clients. The earlier dedicated T3 foundation service is preserved rather than activated as an ordinary coordinator thread. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for exact provider setup, separate worker event pairing and acknowledged cutover.
+The legacy source-built Linux shell uses its existing Tot loopback service and managed per-user systemd setup. That source installation requires the complete checkout and Node 24+; official AppImage releases include clean host program files and Node. The installer preserves that conversation service and the current desktop process. Its Tot Chat backend is a pinned T3 fork with isolated provider sessions and streaming; normal T3 remains the separate worker environment. Settings → Connections shows the Linux host, remote address and scoped paired clients. The earlier dedicated T3 foundation service is preserved rather than activated as an ordinary coordinator thread. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for exact provider setup, separate worker event pairing and acknowledged cutover.
 
-The prebuilt GitHub installer also supports Linux x64. Run it from a complete matching Tot checkout with its dependencies and built frontend already present. It uses the downloaded prebuilt shell with the existing managed installer. The complete checkout installer preserves the existing provider/profile and worker configuration; coordinator readiness and handoff stay explicit. The standalone desktop archive alone is not a server or a conversation database. Current Mac delivery does not publish or supply a new Linux release asset.
+The current GitHub installer supports Linux x64 without a development checkout or separately installed Node: it validates the ZIP and AppImage and uses the clean bundled installer runtime. Installing the client does not start or replace a host. Choose the role in onboarding. Legacy ZIP-only releases still require their matching built checkout. Existing provider/profile and worker configuration remain on the selected host.
+
+Linux AppImage clients check for published Tot alpha releases through their selected host, announce an available version, download it on request, and restart only when the user selects **Restart to update**. A selected local host updates at its guarded idle boundary; remote clients keep their existing pairing. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Unsigned Mac clients show a newer release and open its download; automatic Mac installation is disabled until signing is configured.
 
 ## Package assets locally
 
@@ -127,10 +133,11 @@ Use the installed packager 20.3.0 and Electron 44.4.5:
 ```sh
 npm run build
 npm run chat:web:build
+npm run chat:build
 npm run desktop:build:mac
 npm run desktop:build
 ```
 
 Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.
 
-The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies the desktop window integration, built Tot interface, pinned T3 web client, icon, licenses, and Electron runtime. Service state, environment files, profiles, and checkout contents do not belong in these assets.
+The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies the desktop window integration, built Tot interface, pinned T3 web client, clean host program files and Node, icon, licenses, and Electron runtime. Service state, environment files, profiles, and personal checkout contents do not belong in these assets.

@@ -31,6 +31,8 @@ export async function installDesktop({
   if (artifact.platform && (artifact.platform !== "linux" || artifact.arch !== "x64"))
     throw new Error("The Linux installer requires a Linux x64 artifact.");
   await access(join(artifact.path, "tot"));
+  const appImage = typeof artifact.appImage === "string" ? artifact.appImage : null;
+  if (appImage) await access(appImage);
   const data = environment.XDG_DATA_HOME ?? join(home, ".local/share");
   const base = join(data, "tot-desktop");
   const suffix = `${Date.now()}-${randomUUID()}`;
@@ -57,26 +59,41 @@ export async function installDesktop({
   }
   if (oldEntry && !oldEntry.includes("X-Tot-Managed=true"))
     throw new Error("An unrelated Tot desktop entry already exists.");
-  const service = await prepareDesktopService({
-    root,
-    home,
-    environment,
-    node,
-    run,
-    readProcess,
-    platform,
-  });
+  const service = appImage
+    ? null
+    : await prepareDesktopService({
+        root,
+        home,
+        environment,
+        node,
+        run,
+        readProcess,
+        platform,
+      });
   await mkdir(bins, { recursive: true });
   await mkdir(applications, { recursive: true });
   await mkdir(base, { recursive: true });
-  await cp(artifact.path, destination, { recursive: true });
-  const provisioned = await service.apply();
+  if (appImage) {
+    await mkdir(join(destination, "resources/app"), { recursive: true });
+    await cp(appImage, join(destination, "Tot.AppImage"));
+    await chmod(join(destination, "Tot.AppImage"), 0o755);
+    await cp(
+      join(artifact.path, "resources/app/icon.png"),
+      join(destination, "resources/app/icon.png"),
+    );
+  } else await cp(artifact.path, destination, { recursive: true });
+  const provisioned = service
+    ? await service.apply()
+    : {
+        activation:
+          "Client installed only. Choose Host on this computer or connect to an existing host in onboarding. Existing services and data are unchanged.",
+      };
   if (previous) await writeFile(`${launcher}.backup-${suffix}`, previous, { mode: 0o700 });
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   const staged = `${launcher}.next-${suffix}`;
   await writeFile(
     staged,
-    `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE TOT_DESKTOP_SERVICE="\${TOT_DESKTOP_SERVICE:-${service.origin}}" ${quote(join(destination, "tot"))} "$@"\n`,
+    `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE ${appImage ? "APPIMAGE_EXTRACT_AND_RUN=1 " : `TOT_DESKTOP_SERVICE="\${TOT_DESKTOP_SERVICE:-${service!.origin}}" `}${quote(join(destination, appImage ? "Tot.AppImage" : "tot"))} "$@"\n`,
     { mode: 0o755 },
   );
   await chmod(staged, 0o755);
@@ -99,7 +116,7 @@ export async function installDesktop({
     destination,
     launcher,
     entry,
-    service: service.origin,
+    service: service?.origin ?? null,
     serviceInstallation: provisioned,
   };
 }

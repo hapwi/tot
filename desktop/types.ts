@@ -12,6 +12,7 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
+  | { action: "updates"; input: "state" | "check" | "download" | "install" | "release" }
   | { action: "state" }
   | { action: "create"; input?: CreatePreview }
   | { action: "command"; input: DesktopCommand }
@@ -35,6 +36,7 @@ export type ConnectionSettings = {
   origin: string;
   remoteOnly: boolean;
   environmentOverride: boolean;
+  canHost: boolean;
 };
 export type ConnectionBridge = {
   read: () => Promise<ConnectionSettings>;

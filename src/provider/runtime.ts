@@ -28,7 +28,13 @@ export function installedCodex(command = "codex") {
         vendor = join(dirname(executable), "..", "vendor");
       }
       const triple =
-        process.platform === "linux" && process.arch === "x64" ? "x86_64-unknown-linux-musl" : null;
+        process.platform === "linux" && process.arch === "x64"
+          ? "x86_64-unknown-linux-musl"
+          : process.platform === "darwin" && process.arch === "arm64"
+            ? "aarch64-apple-darwin"
+            : process.platform === "darwin" && process.arch === "x64"
+              ? "x86_64-apple-darwin"
+              : null;
       if (triple && existsSync(join(vendor, triple, "bin/codex")))
         return realpathSync(join(vendor, triple, "bin/codex"));
     } catch {

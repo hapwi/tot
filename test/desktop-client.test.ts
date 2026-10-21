@@ -80,7 +80,7 @@ const matchingHost: typeof fetch = async (input) =>
       : "<html>Native T3 client</html>",
   );
 
-test("desktop packaging contains both interfaces, without a host runtime or private state", async (t) => {
+test("the client UI bundle contains both interfaces without private state", async (t) => {
   const { root, output, put } = await fixture(t);
   await put("dist/not-from-this-build.txt", "Unrelated retained file");
   await stageDesktopClient(root, output);

@@ -1,0 +1,153 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createServer } from "node:net";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { promisify } from "node:util";
+const exec = promisify(execFile);
+
+const target = process.argv[2];
+const root = resolve(import.meta.dirname, "..");
+const artifact = JSON.parse(
+  await readFile(join(root, `out/desktop-artifact-${target}.json`), "utf8"),
+);
+const host =
+  target === "darwin-arm64"
+    ? join(artifact.bundle, "Contents/Resources/app/host")
+    : join(artifact.path, "resources/app/host");
+const temporary = await mkdtemp(join(tmpdir(), "tot-release-smoke-"));
+const children: ChildProcess[] = [];
+const freePort = async () => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No smoke-test listener.");
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return address.port;
+};
+async function wait(url: string, child: ChildProcess) {
+  for (let i = 0; i < 60; i++) {
+    if (child.exitCode !== null)
+      throw new Error(`Packaged process exited before becoming ready: ${child.exitCode}`);
+    try {
+      const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(500) });
+      if (response.ok) return await response.json();
+      await response.body?.cancel();
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`Packaged host readiness timed out: ${url}`);
+}
+try {
+  const port = await freePort();
+  const backendPort = await freePort();
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) => !/^(TOT_|T3_|T3CODE_|ELECTRON_RUN_AS_NODE)/.test(key),
+    ),
+  );
+  const node = join(host, "bin/node");
+  const backend = spawn(
+    node,
+    [
+      join(host, "runtime/tot-chat/dist/bin.mjs"),
+      "serve",
+      "--base-dir",
+      join(temporary, "native"),
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(backendPort),
+    ],
+    { env: environment, stdio: ["ignore", "ignore", "inherit"] },
+  );
+  children.push(backend);
+  const descriptor = await wait(
+    `http://127.0.0.1:${backendPort}/.well-known/t3/environment`,
+    backend,
+  );
+  if (!descriptor.environmentId || descriptor.orchestrationProtocolVersion !== 2)
+    throw new Error("The packaged native backend is not usable.");
+  const server = spawn(node, [join(host, "src/server.ts")], {
+    cwd: host,
+    env: {
+      ...environment,
+      TOT_PORT: String(port),
+      TOT_DATA_DIR: join(temporary, "state"),
+      TOT_HOST_RELEASE: "1",
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  children.push(server);
+  const machine = await wait(`http://127.0.0.1:${port}/api/machines`, server);
+  if (
+    !machine.instanceId ||
+    machine.host.version !== artifact.version ||
+    machine.host.platform !== process.platform
+  )
+    throw new Error("The packaged Tot host identity is incorrect.");
+  const response = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`);
+  if (!response.ok || (await response.json()).display !== "standalone")
+    throw new Error("The release has no usable phone/PWA manifest.");
+  if (process.platform === "darwin") {
+    // Only the disposable Mac runner uses these separate state and LaunchAgent files. The home stays
+    // short because the host's private Unix sockets must fit macOS's 104-byte socket path limit.
+    const home = await mkdtemp("/tmp/tot-host-");
+    const env = { ...environment, HOME: home, PATH: process.env.PATH };
+    const cleanup = `const {serviceStop}=await import(${JSON.stringify(new URL("../src/host-service.ts", import.meta.url).href)}); await serviceStop('tot-local.service'); await serviceStop('tot-chat.service');`;
+    try {
+      const first = await exec(node, [join(host, "scripts/host-install.ts")], {
+        env,
+        timeout: 180000,
+        maxBuffer: 1024 * 1024,
+      });
+      const installed = JSON.parse(first.stdout.trim().split("\n").at(-1)!);
+      if (installed.version !== artifact.version || !installed.instanceId || installed.reusedState)
+        throw new Error("Fresh Mac host installation did not initialize its own instance.");
+      const second = await exec(node, [join(host, "scripts/host-install.ts")], {
+        env,
+        timeout: 30000,
+        maxBuffer: 1024 * 1024,
+      });
+      const reused = JSON.parse(second.stdout.trim().split("\n").at(-1)!);
+      const live = await (await fetch(`${reused.origin}/api/machines`)).json();
+      if (!reused.reusedState || live.instanceId !== installed.instanceId)
+        throw new Error("Mac host reopening did not retain the existing instance.");
+      console.log(
+        "Mac LaunchAgent installation and reopening retained the same isolated host instance.",
+      );
+    } catch (error) {
+      // The isolated home is deleted below, so its service logs are the only startup evidence.
+      const state = join(home, "Library/Application Support/tot-host");
+      for (const log of [join(state, "host.log"), join(state, "state/chat/backend.log")]) {
+        const text = await readFile(log, "utf8").catch(() => null);
+        console.error(`--- ${log} ---\n${text === null ? "(absent)" : text.slice(-8000)}`);
+      }
+      throw error;
+    } finally {
+      try {
+        await exec(node, ["--input-type=module", "-e", cleanup], { env, timeout: 30000 });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    }
+  }
+  console.log(
+    `Packaged ${target} host and native backend started with isolated state; no provider turn or external connection was created.`,
+  );
+} finally {
+  for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
+  await Promise.all(
+    children.map(async (child) => {
+      if (child.exitCode !== null) return;
+      const force = setTimeout(() => child.kill("SIGKILL"), 5000);
+      try {
+        await once(child, "exit");
+      } finally {
+        clearTimeout(force);
+      }
+    }),
+  );
+  await rm(temporary, { recursive: true, force: true });
+}

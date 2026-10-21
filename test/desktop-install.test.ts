@@ -145,6 +145,32 @@ test("repeated desktop install retains the same unit inode and existing referenc
   );
 });
 
+test("an AppImage client install preserves existing service and state until the user chooses a host role", async (t) => {
+  const f = await fixture(t);
+  const image = join(f.base, "Tot.AppImage");
+  await writeFile(image, "fixture AppImage");
+  await mkdir(join(f.artifact, "resources/app"), { recursive: true });
+  await writeFile(join(f.artifact, "resources/app/icon.png"), "icon");
+  await writeFile(
+    join(f.root, "out/desktop-artifact.json"),
+    JSON.stringify({ path: f.artifact, appImage: image, platform: "linux", arch: "x64" }),
+  );
+  const installed = await installDesktop(f.options);
+  assert.equal(f.commands.length, 0);
+  assert.equal(existsSync(f.unitPath), false);
+  const launcher = await readFile(installed.launcher, "utf8");
+  assert.match(launcher, /APPIMAGE_EXTRACT_AND_RUN=1/);
+  assert.equal(launcher.includes("TOT_DESKTOP_SERVICE="), false);
+  assert.equal(
+    await readFile(join(installed.destination, "Tot.AppImage"), "utf8"),
+    "fixture AppImage",
+  );
+  assert.equal(
+    await readFile(join(f.data, "work-reference.txt"), "utf8"),
+    "existing-work-13614567",
+  );
+});
+
 test("the exact managed JavaScript unit migrates to TypeScript with a private backup and no restart", async (t) => {
   const f = await fixture(t);
   await (await prepareDesktopService(f.options)).apply();

@@ -1,0 +1,250 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+
+const exec = promisify(execFile);
+const repository = "hapwi/tot";
+export function alphaVersion(value: unknown): number[] | null {
+  if (typeof value !== "string") return null;
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.([1-9]\d*)$/.exec(value);
+  if (!match) return null;
+  const parts = match.slice(1).map(Number);
+  return parts.every(Number.isSafeInteger) ? parts : null;
+}
+export function newerVersion(candidate: string, current: string) {
+  const a = alphaVersion(candidate),
+    b = alphaVersion(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return false;
+}
+type Asset = { id: number; name: string; size: number; digest?: string };
+export type DesktopRelease = {
+  id: number;
+  tag_name: string;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: string | null;
+  assets: Asset[];
+};
+export function publishedAlpha(releases: DesktopRelease[]) {
+  return (
+    releases
+      .filter(
+        (r) =>
+          !r.draft &&
+          r.prerelease &&
+          r.published_at &&
+          alphaVersion(r.tag_name.slice(1)) &&
+          r.tag_name.startsWith("v"),
+      )
+      .sort((a, b) =>
+        newerVersion(a.tag_name.slice(1), b.tag_name.slice(1))
+          ? -1
+          : newerVersion(b.tag_name.slice(1), a.tag_name.slice(1))
+            ? 1
+            : 0,
+      )[0] ?? null
+  );
+}
+export function releaseAsset(release: DesktopRelease, name: string) {
+  const version = release.tag_name.slice(1);
+  const allowed = [
+    "alpha-linux.yml",
+    `Tot-${version}-linux-x64.AppImage`,
+    `Tot-${version}-linux-x64.zip`,
+    `Tot-${version}-linux-x64.manifest.json`,
+    `Tot-${version}-linux-x64.sha256`,
+    `Tot-${version}-darwin-arm64.zip`,
+    `Tot-${version}-darwin-arm64.manifest.json`,
+    `Tot-${version}-darwin-arm64.sha256`,
+  ];
+  if (!allowed.includes(name)) throw new Error("Unknown Tot release asset.");
+  const asset = release.assets.find((a) => a.name === name);
+  if (
+    !asset ||
+    !Number.isSafeInteger(asset.id) ||
+    asset.id < 1 ||
+    !Number.isSafeInteger(asset.size) ||
+    asset.size < 1 ||
+    asset.size > 1024 ** 3
+  )
+    throw new Error("This Tot release does not include the requested app.");
+  return asset;
+}
+
+/** Private GitHub access stays on the host. Only published Tot alpha assets are exposed. */
+export class DesktopReleases {
+  private checked = 0;
+  private latest: DesktopRelease | null = null;
+  private checking: Promise<DesktopRelease | null> | null = null;
+  private downloads = new Map<number, Promise<string>>();
+  private directory: string;
+  constructor(directory: string) {
+    this.directory = directory;
+  }
+  private async api(path: string, slurp = false) {
+    // Open-source releases need no GitHub account. Private installs use the host's gh login.
+    try {
+      let url: string | null = `https://api.github.com/repos/${repository}/${path}`;
+      const pages: unknown[] = [];
+      while (url) {
+        const response = await fetch(url, {
+          headers: { accept: "application/vnd.github+json" },
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) throw new Error("Private or unavailable release.");
+        const data: unknown = await response.json();
+        if (!slurp) return data;
+        pages.push(data);
+        url = response.headers.get("link")?.match(/<([^>]+)>; rel="next"/)?.[1] ?? null;
+        if (url && !url.startsWith(`https://api.github.com/repos/${repository}/releases?`))
+          throw new Error("Unexpected release page.");
+      }
+      return pages;
+    } catch {
+      /* Try the host's existing private-repository authorization. */
+    }
+    try {
+      const { stdout } = await exec(
+        "gh",
+        ["api", ...(slurp ? ["--paginate", "--slurp"] : []), `repos/${repository}/${path}`],
+        { timeout: 20000, maxBuffer: 8 * 1024 * 1024 },
+      );
+      return JSON.parse(stdout);
+    } catch {
+      throw new Error(
+        "Tot could not read its private GitHub releases. Sign in with gh auth login on the Tot host using an account with repository access.",
+      );
+    }
+  }
+  async current() {
+    if (Date.now() - this.checked < 60000) return this.latest;
+    this.checking ??= this.api("releases?per_page=100", true)
+      .then((pages) => {
+        this.latest = publishedAlpha(pages.flat());
+        this.checked = Date.now();
+        return this.latest;
+      })
+      .finally(() => {
+        this.checking = null;
+      });
+    return this.checking;
+  }
+  async view(current: string) {
+    const release = await this.current();
+    if (!release) return { available: false, version: null, releaseUrl: null };
+    return {
+      available: newerVersion(release.tag_name.slice(1), current),
+      version: release.tag_name.slice(1),
+      releaseUrl: `https://github.com/${repository}/releases/tag/${release.tag_name}`,
+    };
+  }
+  async asset(tag: string, name: string) {
+    if (!tag.startsWith("v") || !alphaVersion(tag.slice(1)))
+      throw new Error("Choose an exact Tot alpha release.");
+    const release = publishedAlpha([await this.api(`releases/tags/${tag}`)]);
+    if (!release) throw new Error("This Tot release is not published.");
+    const asset = releaseAsset(release, name);
+    let download = this.downloads.get(asset.id);
+    if (!download) {
+      download = this.download(release, asset).catch((error) => {
+        this.downloads.delete(asset.id);
+        throw error;
+      });
+      this.downloads.set(asset.id, download);
+    }
+    return {
+      path: await download,
+      size: asset.size,
+      type: name.endsWith(".yml") ? "application/yaml" : "application/octet-stream",
+    };
+  }
+  private async download(release: DesktopRelease, asset: Asset) {
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    const destination = join(this.directory, String(asset.id));
+    const valid = async (path: string) => {
+      try {
+        if ((await stat(path)).size !== asset.size) return false;
+        if (asset.digest?.startsWith("sha256:")) {
+          const hash = createHash("sha256");
+          for await (const chunk of createReadStream(path)) hash.update(chunk);
+          return `sha256:${hash.digest("hex")}` === asset.digest;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    if (await valid(destination)) return destination;
+    const temporary = await mkdtemp(join(this.directory, ".download-"));
+    try {
+      const path = join(temporary, asset.name);
+      try {
+        // gh works for the existing private repo. Public downloads also work without gh/login.
+        await exec(
+          "gh",
+          [
+            "release",
+            "download",
+            release.tag_name,
+            "--repo",
+            repository,
+            "--pattern",
+            asset.name,
+            "--dir",
+            temporary,
+          ],
+          { timeout: 600000, maxBuffer: 64000 },
+        );
+      } catch {
+        const response = await fetch(
+          `https://github.com/${repository}/releases/download/${release.tag_name}/${asset.name}`,
+          { signal: AbortSignal.timeout(600000) },
+        );
+        if (!response.ok || !response.body)
+          throw new Error(
+            "The Tot release download failed. Check the host's repository access and try again.",
+          );
+        const { open } = await import("node:fs/promises");
+        const file = await open(path, "w", 0o600);
+        try {
+          let size = 0;
+          for await (const chunk of response.body) {
+            size += chunk.length;
+            if (size > asset.size)
+              throw new Error("The release download exceeds its recorded size.");
+            await file.writeFile(chunk);
+          }
+        } finally {
+          await file.close();
+        }
+      }
+      if (!(await valid(path)))
+        throw new Error("The Tot release download failed its integrity check.");
+      // Updater metadata may only point back to the exact release through this host.
+      if (asset.name === "alpha-linux.yml") {
+        const text = await readFile(path, "utf8");
+        const expected = `Tot-${release.tag_name.slice(1)}-linux-x64.AppImage`;
+        if (
+          text
+            .match(/^\s*(?:- )?url: (.+)$/gm)
+            ?.some((line) => line.trim() !== `- url: ${expected}`) ||
+          text.match(/^path: (.+)$/gm)?.some((line) => line !== `path: ${expected}`) ||
+          !text.includes(`path: ${expected}\n`) ||
+          !text.includes(`  - url: ${expected}\n`) ||
+          /https?:|\.\.\/|\\/.test(text)
+        )
+          throw new Error("Unexpected Tot update metadata.");
+      }
+      await rename(path, destination);
+      return destination;
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  }
+}

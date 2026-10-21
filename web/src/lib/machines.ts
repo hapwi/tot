@@ -108,7 +108,7 @@ export async function pairMachine(invitation: unknown, deviceLabel: string) {
   const response = await fetch(`${endpoint}/pairing/exchange`, {
     method: "POST",
     mode: "cors",
-    credentials: "omit",
+    credentials: endpoint === location.origin ? "same-origin" : "omit",
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(15000),

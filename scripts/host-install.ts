@@ -1,0 +1,454 @@
+import {
+  readFile,
+  writeFile,
+  mkdir,
+  cp,
+  rename,
+  lstat,
+  readlink,
+  rm,
+  chmod,
+} from "node:fs/promises";
+import { join, dirname, resolve } from "node:path";
+import { homedir } from "node:os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createHash } from "node:crypto";
+import { DatabaseSync, backup } from "node:sqlite";
+import { Store } from "../src/store.ts";
+import { TotChatRuntime } from "../src/chat/runtime.ts";
+import { newerVersion } from "../src/desktop-releases.ts";
+import { sourceIdentity } from "../src/source-identity.ts";
+import { prepareDesktopService } from "./desktop-service.ts";
+import {
+  serviceFile,
+  serviceStart,
+  serviceStop,
+  serviceReload,
+  serviceStatus,
+  launchAgent,
+} from "../src/host-service.ts";
+import { fileURLToPath } from "node:url";
+
+const exec = promisify(execFile);
+const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const optional = async (path: string) => {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
+      return null;
+    throw error;
+  }
+};
+const quote = (value: string, argument = false) =>
+  `"${value
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("%", "%%")
+    .replaceAll("$", () => (argument ? "$$" : "$"))}"`;
+
+/** Explicit host-role setup. Program versions and private state always have different locations. */
+export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
+  if (!((process.platform === "linux" && process.arch === "x64") || process.platform === "darwin"))
+    throw new Error("This release supports Linux x64 and Mac hosting.");
+  const metadata = JSON.parse(await readFile(join(bundle, "tot-host-release.json"), "utf8"));
+  if (
+    !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(metadata.version) ||
+    !/^[a-f0-9]{40}$/.test(metadata.sourceCommit)
+  )
+    throw new Error("Invalid host release identity.");
+  const identity = sourceIdentity(bundle);
+  if (
+    identity.sourceCommit !== metadata.sourceCommit ||
+    identity.sourceDirty !== false ||
+    metadata.platform !== process.platform ||
+    metadata.arch !== process.arch
+  )
+    throw new Error("The bundled host does not match its release identity.");
+  const home = homedir();
+  const base =
+    process.platform === "darwin"
+      ? join(home, "Library/Application Support/tot-host")
+      : join(process.env.XDG_DATA_HOME ?? join(home, ".local/share"), "tot-host");
+  await mkdir(base, { recursive: true, mode: 0o700 });
+  const receiptPath = join(base, "installation.json");
+  const receiptText = await optional(receiptPath);
+  const receipt = receiptText ? JSON.parse(receiptText) : null;
+  const unitPath = serviceFile("tot-local.service");
+  const originalUnit = await optional(unitPath);
+  const currentState = await serviceStatus("tot-local.service");
+  if (
+    receipt &&
+    (receipt.sourceCommit === metadata.sourceCommit ||
+      newerVersion(receipt.version, metadata.version)) &&
+    originalUnit &&
+    hash(originalUnit) === receipt.unitSha256
+  ) {
+    const installed = sourceIdentity(receipt.root);
+    if (installed.sourceCommit !== receipt.sourceCommit || installed.sourceDirty !== false)
+      throw new Error("The installed host program files changed. The existing state is preserved.");
+    await serviceStart("tot-local.service");
+    return { origin: receipt.origin as string, version: receipt.version, reusedState: true };
+  }
+  let dataDir =
+    receipt?.dataDir ??
+    (process.platform === "darwin"
+      ? join(base, "state")
+      : join(process.env.XDG_DATA_HOME ?? join(home, ".local/share"), "tot"));
+  let envText = "";
+  let servicePath = process.env.PATH ?? "/usr/bin:/bin";
+  let preservedEnvironment: Record<string, string> = receipt?.environment ?? {};
+  let previousInstance: {
+    instanceId: string;
+    chatEnvironmentId: string | null;
+    workerEnvironmentId: string | null;
+  } | null = null;
+  let port = receipt?.port ?? 4317;
+  if (originalUnit) {
+    if (receipt) {
+      if (hash(originalUnit) !== receipt.unitSha256)
+        throw new Error("The installed host service was customized. It has been preserved.");
+      envText = (await optional(join(base, "host.env"))) ?? "";
+      servicePath = receipt.servicePath;
+    } else if (
+      process.platform === "linux" &&
+      originalUnit.startsWith("# Tot managed user service v1\n")
+    ) {
+      // Adoption is allowed only after the existing managed installer verifies the exact unit.
+      const shown = (
+        await exec(
+          "systemctl",
+          ["--user", "show", "tot-local.service", "-p", "WorkingDirectory,MainPID"],
+          { timeout: 10000 },
+        )
+      ).stdout;
+      const fields = Object.fromEntries(
+        shown
+          .trim()
+          .split("\n")
+          .map((line) => {
+            const at = line.indexOf("=");
+            return [line.slice(0, at), line.slice(at + 1)];
+          }),
+      );
+      if (!/^[1-9]\d*$/.test(fields.MainPID))
+        throw new Error("Start the existing Tot service before adopting its state.");
+      const environment = Object.fromEntries(
+        (await readFile(`/proc/${fields.MainPID}/environ`, "utf8"))
+          .split("\0")
+          .filter(Boolean)
+          .map((line) => {
+            const at = line.indexOf("=");
+            return [line.slice(0, at), line.slice(at + 1)];
+          }),
+      );
+      const existing = await prepareDesktopService({
+        root: fields.WorkingDirectory,
+        home,
+        node: await readlink(`/proc/${fields.MainPID}/exe`),
+        environment,
+      });
+      dataDir = existing.dataDir;
+      envText = (await optional(existing.envFile)) ?? "";
+      servicePath = environment.PATH ?? servicePath;
+      port = Number(new URL(existing.origin).port);
+      preservedEnvironment = Object.fromEntries(
+        [
+          "TOT_PUBLIC_ORIGIN",
+          "TOT_ALLOWED_ORIGINS",
+          "TOT_T3_PUBLIC_ENDPOINT",
+          "NODE_ENV",
+          "NODE_OPTIONS",
+          "XDG_CONFIG_HOME",
+          "XDG_DATA_HOME",
+        ]
+          .filter((key) => environment[key] !== undefined)
+          .map((key) => [key, environment[key]]),
+      );
+    } else throw new Error("An unrelated Tot host service exists. It has been preserved.");
+  } else if (receipt || currentState === "active")
+    throw new Error(
+      "The existing host service identity could not be verified. It has been preserved.",
+    );
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535 || !resolve(dataDir).startsWith("/"))
+    throw new Error("Invalid existing host configuration.");
+  dataDir = resolve(dataDir);
+  const origin = `http://127.0.0.1:${port}`;
+  if (currentState === "active") {
+    const response = await fetch(`${origin}/api/machines`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error("The current host could not confirm its existing state.");
+    const state = await response.json();
+    previousInstance = {
+      instanceId: state.instanceId,
+      chatEnvironmentId: state.chatEnvironmentId,
+      workerEnvironmentId: state.workerEnvironmentId,
+    };
+  } else {
+    if (receipt?.instanceId)
+      previousInstance = {
+        instanceId: receipt.instanceId,
+        chatEnvironmentId: receipt.chatEnvironmentId ?? null,
+        workerEnvironmentId: receipt.workerEnvironmentId ?? null,
+      };
+    // An occupied listener must never be mistaken for a fresh host.
+    try {
+      const response = await fetch(`${origin}/api/machines`, {
+        signal: AbortSignal.timeout(1000),
+        redirect: "error",
+      });
+      await response.body?.cancel();
+      throw new Error("The local Tot port is already occupied. Choose the existing host instead.");
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  const destination = join(
+    base,
+    "releases",
+    `${metadata.version}-${metadata.sourceCommit.slice(0, 12)}`,
+  );
+  await mkdir(dirname(destination), { recursive: true });
+  if (!(await optional(join(destination, "tot-host-release.json")))) {
+    try {
+      await lstat(destination);
+      throw new Error("An incomplete host installation has been preserved.");
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT")
+        throw error;
+    }
+    const staged = `${destination}.next-${process.pid}`;
+    try {
+      await cp(bundle, staged, { recursive: true, dereference: false, verbatimSymlinks: true });
+      await rename(staged, destination);
+    } catch (error) {
+      await rm(staged, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  const installedIdentity = sourceIdentity(destination);
+  if (
+    installedIdentity.sourceCommit !== metadata.sourceCommit ||
+    installedIdentity.sourceDirty !== false
+  )
+    throw new Error("The installed host source failed its release check.");
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const config = join(base, "host.env");
+  const configBefore = await optional(config);
+  const suffix = `${metadata.version}-${Date.now()}`;
+  const backups = join(base, "backups", suffix);
+  await mkdir(backups, { recursive: true, mode: 0o700 });
+  if (originalUnit)
+    await writeFile(join(backups, "host-service"), originalUnit, { mode: 0o600, flag: "wx" });
+  if (configBefore)
+    await writeFile(join(backups, "host.env"), configBefore, { mode: 0o600, flag: "wx" });
+  const node = join(destination, "bin/node");
+  const args = [node, `--env-file-if-exists=${config}`, join(destination, "src/server.ts")];
+  const environment = {
+    ...preservedEnvironment,
+    HOME: home,
+    PATH: servicePath,
+    TOT_DATA_DIR: dataDir,
+    TOT_PORT: String(port),
+    TOT_HOST_RELEASE: "1",
+    ...Object.fromEntries(
+      ["XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+        .filter((key) => process.env[key])
+        .map((key) => [key, process.env[key]!]),
+    ),
+  };
+  const text =
+    process.platform === "darwin"
+      ? launchAgent({
+          unit: "tot-local.service",
+          args,
+          cwd: destination,
+          environment,
+          log: join(base, "host.log"),
+        })
+      : `# Tot released host service v1\n[Unit]\nDescription=Tot released host\n\n[Service]\nType=simple\nWorkingDirectory=${destination.replaceAll("%", "%%")}\n${Object.entries(
+          environment,
+        )
+          .map(([key, value]) => `Environment=${quote(`${key}=${value}`)}`)
+          .join(
+            "\n",
+          )}\nExecStart=${args.map((arg) => quote(arg, true)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
+  let store: Store | null = null;
+  let switched = false;
+  let runtimeAttempted = false;
+  const nativeUnitPath = serviceFile("tot-chat.service");
+  const nativeUnitBefore = await optional(nativeUnitPath);
+  const nativeStateBefore = await serviceStatus("tot-chat.service");
+  const snapshots: { path: string; backup: string | null }[] = [];
+  const privateFiles: { path: string; text: string | null }[] = [];
+  const snapshot = async (path: string, name: string) => {
+    const copy = join(backups, name);
+    try {
+      await lstat(path);
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        await backup(db, copy);
+        await chmod(copy, 0o600);
+      } finally {
+        db.close();
+      }
+      snapshots.push({ path, backup: copy });
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT")
+        throw error;
+      snapshots.push({ path, backup: null });
+    }
+  };
+  try {
+    if ((await optional(unitPath)) !== originalUnit)
+      throw new Error("The host service changed during preparation.");
+    if (originalUnit || currentState === "active" || process.platform === "darwin")
+      await serviceStop("tot-local.service");
+    await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
+    store = new Store(dataDir);
+    const runtime = new TotChatRuntime(store, dataDir, destination);
+    if (store.get("chat-t3-runtime") && store.get("coordinator-backend") === "tot-t3")
+      await runtime.updateBoundary(store.get("chat-t3-runtime"));
+    const savedRuntime = store.get("chat-t3-runtime");
+    const backendData = savedRuntime?.baseDir ?? join(dataDir, "chat/backend-data");
+    await snapshot(join(backendData, "userdata/statev2.sqlite"), "native-state.sqlite");
+    await snapshot(join(backendData, "userdata/server-owner.sqlite"), "native-owner.sqlite");
+    for (const path of [
+      join(dataDir, "chat/instructions.txt"),
+      ...(savedRuntime?.executable ? [savedRuntime.executable] : []),
+    ])
+      privateFiles.push({ path, text: await optional(path) });
+    if (nativeUnitBefore)
+      await writeFile(join(backups, "native-service"), nativeUnitBefore, { mode: 0o600 });
+    await writeFile(config, envText, { mode: 0o600 });
+    // Existing conversation and provider settings are retained by the guarded native installer.
+    runtimeAttempted = true;
+    await runtime.install({ update: store.get("coordinator-backend") === "tot-t3" });
+    store.db.close();
+    store = null;
+    await mkdir(dirname(unitPath), { recursive: true });
+    if ((await optional(unitPath)) !== originalUnit)
+      throw new Error("The host service changed before activation.");
+    await writeFile(`${unitPath}.next-${process.pid}`, text, { mode: 0o600, flag: "wx" });
+    await rename(`${unitPath}.next-${process.pid}`, unitPath);
+    switched = true;
+    await serviceReload();
+    await serviceStart("tot-local.service");
+    let state: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      try {
+        const response = await fetch(`${origin}/api/machines`, {
+          redirect: "error",
+          signal: AbortSignal.timeout(1000),
+        });
+        if (response.ok) {
+          state = await response.json();
+          break;
+        }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (
+      !state ||
+      (previousInstance &&
+        Object.entries(previousInstance).some(([key, value]) => state![key] !== value))
+    )
+      throw new Error(
+        "The released host did not confirm the same instance and conversation. The previous host is being restored.",
+      );
+    if (!previousInstance?.chatEnvironmentId) {
+      // Initialize only the chosen host's own backend. Provider selection/login remains explicit.
+      const response = await fetch(`${origin}/api/chat/setup`, {
+        method: "POST",
+        headers: { Origin: origin, "content-type": "application/json", "x-tot-request": "1" },
+        body: "{}",
+        redirect: "error",
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(
+          "The chosen host could not initialize Tot Chat. The previous host is being restored.",
+        );
+      }
+      await response.body?.cancel();
+    }
+    await writeFile(
+      receiptPath,
+      JSON.stringify(
+        {
+          product: "Tot",
+          version: metadata.version,
+          sourceCommit: metadata.sourceCommit,
+          root: destination,
+          unitSha256: hash(text),
+          origin,
+          port,
+          dataDir,
+          servicePath,
+          environment: preservedEnvironment,
+          backups,
+          instanceId: state.instanceId,
+          chatEnvironmentId: state.chatEnvironmentId,
+          workerEnvironmentId: state.workerEnvironmentId,
+        },
+        null,
+        2,
+      ) + "\n",
+      { mode: 0o600 },
+    );
+    return {
+      origin,
+      version: metadata.version,
+      reusedState: Boolean(previousInstance),
+      instanceId: state.instanceId,
+      backups,
+    };
+  } catch (error) {
+    store?.db.close();
+    try {
+      if (switched) await serviceStop("tot-local.service");
+      if (runtimeAttempted) {
+        await serviceStop("tot-chat.service");
+      }
+      for (const item of snapshots) {
+        if (!runtimeAttempted && item.path !== join(dataDir, "tot.sqlite")) continue;
+        await rm(`${item.path}-wal`, { force: true });
+        await rm(`${item.path}-shm`, { force: true });
+        await rm(`${item.path}-journal`, { force: true });
+        if (item.backup) await cp(item.backup, item.path);
+        else await rm(item.path, { force: true });
+      }
+      if (runtimeAttempted) {
+        for (const item of privateFiles) {
+          if (item.text !== null) await writeFile(item.path, item.text);
+          else await rm(item.path, { force: true });
+        }
+        if (nativeUnitBefore !== null)
+          await writeFile(nativeUnitPath, nativeUnitBefore, { mode: 0o600 });
+        else await rm(nativeUnitPath, { force: true });
+      }
+      if (configBefore !== null) await writeFile(config, configBefore, { mode: 0o600 });
+      else await rm(config, { force: true });
+      if (switched && originalUnit) await writeFile(unitPath, originalUnit, { mode: 0o600 });
+      else if (switched) await rm(unitPath);
+      await serviceReload();
+      if (runtimeAttempted && nativeStateBefore === "active")
+        await serviceStart("tot-chat.service");
+      if (currentState === "active") await serviceStart("tot-local.service");
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        `Host activation and automatic restoration failed. Private backups are retained at ${backups}.`,
+      );
+    }
+    throw error;
+  }
+}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const result = await installHost();
+  console.log(JSON.stringify(result));
+}

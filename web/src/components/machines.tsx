@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FileKeyIcon, MonitorIcon } from "lucide-react";
 import {
   currentMachine,
@@ -214,7 +214,34 @@ export function Machines({ children }: { children: ReactNode }) {
   const epoch = useSyncExternalStore(subscribeMachines, machineEpoch);
   const [open, setOpen] = useState(false);
   const selected = currentMachine();
-  const unpaired = hosted && !selected;
+  const [deviceAccess, setDeviceAccess] = useState<{
+    requiresPairing: boolean;
+    paired: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (hosted) return;
+    let active = true;
+    void fetch("/api/device-access", { credentials: "same-origin", redirect: "error" })
+      .then(async (response) =>
+        response.ok ? response.json() : { requiresPairing: false, paired: false },
+      )
+      .then((value) => {
+        if (active) setDeviceAccess(value);
+      })
+      .catch(() => {
+        if (active) setDeviceAccess({ requiresPairing: false, paired: false });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  if (!hosted && !deviceAccess)
+    return (
+      <p role="status" className="sr-only">
+        Checking your Tot connection
+      </p>
+    );
+  const unpaired = (hosted || deviceAccess?.requiresPairing) && !deviceAccess?.paired && !selected;
   const switcher = !unpaired && (hosted || selected);
   return (
     <>

@@ -1,0 +1,171 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { Store } from "../src/store.ts";
+import { serviceStop as realServiceStop } from "../src/host-service.ts";
+import { sourceIdentity } from "../src/source-identity.ts";
+
+test("Linux rollback tolerates a missing native unit and restores state before the native install succeeds", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "tot-host-rollback-"));
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "linux" });
+  const oldXdg = process.env.XDG_DATA_HOME;
+  const oldPath = process.env.PATH;
+  process.env.XDG_DATA_HOME = home;
+  process.env.PATH = home;
+  await writeFile(join(home, "systemctl"), "#!/bin/sh\nexit 5\n", { mode: 0o700 });
+  const base = join(home, "tot-host");
+  const dataDir = join(base, "state");
+  const bundle = join(home, "bundle");
+  const units = {
+    "tot-local.service": join(home, "host.plist"),
+    "tot-chat.service": join(home, "native.plist"),
+  };
+  await mkdir(join(bundle, "src"), { recursive: true });
+  await writeFile(join(bundle, "src/server.ts"), "export {};\n");
+  await writeFile(join(bundle, "package.json"), JSON.stringify({ version: "0.4.0-alpha.10" }));
+  await writeFile(
+    join(bundle, "tot-host-release.json"),
+    JSON.stringify({
+      product: "Tot",
+      version: "0.4.0-alpha.10",
+      sourceCommit: "a".repeat(40),
+      sourceDigest: sourceIdentity(bundle).sourceDigest,
+      platform: "linux",
+      arch: process.arch,
+    }),
+  );
+  await mkdir(base, { recursive: true });
+  await writeFile(units["tot-local.service"], "original host");
+  await writeFile(join(base, "host.env"), "PRIVATE_SETTING=preserved\n");
+  const identity = {
+    instanceId: "same-instance",
+    chatEnvironmentId: "same-chat",
+    workerEnvironmentId: "same-worker",
+  };
+  await writeFile(
+    join(base, "installation.json"),
+    JSON.stringify({
+      version: "0.4.0-alpha.9",
+      sourceCommit: "b".repeat(40),
+      root: "previous",
+      unitSha256: createHash("sha256").update("original host").digest("hex"),
+      dataDir,
+      port: 4317,
+      servicePath: "/old/path",
+      ...identity,
+    }),
+  );
+  const store = new Store(dataDir);
+  const backend = join(dataDir, "chat/backend-data");
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-t3-runtime", { baseDir: backend } as never);
+  store.set("retained-fixture", "original");
+  store.db.close();
+  await mkdir(join(backend, "userdata"), { recursive: true });
+  const nativePath = join(backend, "userdata/statev2.sqlite");
+  const native = new DatabaseSync(nativePath);
+  native.exec("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original');");
+  native.close();
+  const calls: string[] = [];
+  const services = {
+    serviceFile: (unit: keyof typeof units) => units[unit],
+    serviceStatus: async (unit: string) =>
+      unit === "tot-local.service" ? "activating" : "inactive",
+    serviceStart: async (unit: string) => {
+      calls.push(`start:${unit}`);
+    },
+    serviceStop: async (unit: string) => {
+      calls.push(`stop:${unit}`);
+      if (unit === "tot-chat.service") await realServiceStop("tot-chat.service");
+    },
+    serviceReload: async () => {},
+    launchAgent: () => "new host",
+  };
+  let refuseBoundary = false;
+  class Runtime {
+    store: Store;
+    constructor(value: Store) {
+      this.store = value;
+    }
+    async updateBoundary() {
+      if (refuseBoundary) {
+        this.store.set("retained-fixture", "migration-before-refusal");
+        throw new Error("Not at an idle boundary");
+      }
+    }
+    async install() {
+      assert.ok(calls.includes("stop:tot-local.service"), "inactive launchd job must be unloaded");
+      this.store.set("retained-fixture", "mutated");
+      const db = new DatabaseSync(nativePath);
+      db.exec("UPDATE fixture SET value = 'mutated'");
+      db.close();
+      throw new Error("Native install failed before creating its unit");
+    }
+  }
+  Reflect.set(globalThis, "__totHostFixture", { home, services, Runtime });
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.includes("/scripts/host-install.ts")) {
+        if (specifier === "node:os")
+          return next(
+            "data:text/javascript,export const homedir=()=>globalThis.__totHostFixture.home",
+            context,
+          );
+        if (specifier.endsWith("/host-service.ts"))
+          return next(
+            "data:text/javascript,export const {serviceFile,serviceStart,serviceStop,serviceReload,serviceStatus,launchAgent}=globalThis.__totHostFixture.services",
+            context,
+          );
+        if (specifier.endsWith("/chat/runtime.ts"))
+          return next(
+            "data:text/javascript,export const TotChatRuntime=globalThis.__totHostFixture.Runtime",
+            context,
+          );
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(async () => {
+    hook.deregister();
+    Reflect.deleteProperty(globalThis, "__totHostFixture");
+    Object.defineProperty(process, "platform", platform);
+    if (oldXdg === undefined) delete process.env.XDG_DATA_HOME;
+    else process.env.XDG_DATA_HOME = oldXdg;
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    await rm(home, { recursive: true, force: true });
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("No listener");
+  });
+  const { installHost } = await import("../scripts/host-install.ts");
+  await assert.rejects(installHost(bundle), /Native install failed/);
+  assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");
+  await assert.rejects(readFile(units["tot-chat.service"]), { code: "ENOENT" });
+  assert.equal(await readFile(join(base, "host.env"), "utf8"), "PRIVATE_SETTING=preserved\n");
+  const restored = new Store(dataDir);
+  assert.equal(restored.get("retained-fixture"), "original");
+  restored.db.close();
+  const db = new DatabaseSync(nativePath);
+  assert.equal(db.prepare("SELECT value FROM fixture").get()?.value, "original");
+  db.close();
+  assert.ok(calls.includes("stop:tot-chat.service"));
+  assert.equal(calls.includes("start:tot-chat.service"), false);
+  const stoppedNative = calls.filter((value) => value === "stop:tot-chat.service").length;
+  refuseBoundary = true;
+  await assert.rejects(installHost(bundle), /idle boundary/);
+  const unchanged = new Store(dataDir);
+  assert.equal(unchanged.get("retained-fixture"), "original");
+  unchanged.db.close();
+  assert.equal(
+    calls.filter((value) => value === "stop:tot-chat.service").length,
+    stoppedNative,
+    "refusing an update must preserve the running native service",
+  );
+});

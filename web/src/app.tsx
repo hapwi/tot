@@ -69,6 +69,7 @@ import { PendingInputPanel } from "@/components/pending-input";
 import { Routines } from "@/components/routines";
 import { PreferencesProvider, usePreferences } from "@/components/preferences";
 import { SettingsDialog, type SettingsTab } from "@/components/settings-dialog";
+import { DesktopUpdateNotice } from "@/components/desktop-updates";
 import { Welcome } from "@/components/welcome";
 import { BrowserSurfaceView } from "@/components/workbench/browser-surface";
 import { closePendingBrowsers } from "@/components/workbench/browser-opening";
@@ -827,6 +828,7 @@ function Shell() {
                 }
                 onSettings={onSettings}
               />
+              <DesktopUpdateNotice />
               <ShellStage
                 nativeChat={nativeChat}
                 covered={overlay}
