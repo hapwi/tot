@@ -15,13 +15,12 @@ import {
   useReducer,
   useRef,
   useState,
-  type CSSProperties,
   type Dispatch,
   type RefObject,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { PanelRightOpenIcon, Settings2Icon, XIcon } from "lucide-react";
+import { PanelRightOpenIcon, XIcon } from "lucide-react";
 
 import { getJson, type Agent, type ChatMessage, type Project } from "@/lib/api";
 import {
@@ -56,12 +55,11 @@ import { useVisualViewport } from "@/hooks/use-visual-viewport";
 import { useWorkbenchCapabilities } from "@/hooks/use-workbench-capabilities";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
 import { AgentsPopover, RunningAgents } from "@/components/running-agents";
 import { Companion } from "@/components/companion";
-import { AppSidebar } from "@/components/app-sidebar";
+import { SettingsMenu } from "@/components/settings-menu";
 import { Composer, type ReplyTarget } from "@/components/composer";
 import { Conversation } from "@/components/conversation";
 import { excerpt } from "@/lib/excerpt";
@@ -559,25 +557,11 @@ function useShellAddContext(
 }
 
 function useWorkbenchTabActions(
-  current: Surface | null,
   bench: WorkbenchState,
-  benchRef: RefObject<WorkbenchState>,
   open: ShellSurfaceContext["open"],
   dispatch: Dispatch<WorkbenchAction>,
   nativeChat: boolean,
 ) {
-  const onBrowser = useStableCallback(() => {
-    const projectId = current && "projectId" in current ? current.projectId : null;
-    const existing = [...benchRef.current.surfaces]
-      .reverse()
-      .find(
-        (surface) => surface.kind === "browser" && (!projectId || surface.projectId === projectId),
-      );
-    if (!existing) newBrowser(projectId);
-    else if (benchRef.current.open && benchRef.current.activeId === existing.id)
-      dispatch({ type: "hide" });
-    else open(existing);
-  });
   const closeSurface = useCallback(
     (surface: Surface) => {
       // Closing a browser tab closes the native tab it shows; a new-tab page owns nothing yet.
@@ -608,7 +592,7 @@ function useWorkbenchTabActions(
       desktopBridge(),
     );
   }, [bench.surfaces]);
-  return { onBrowser, closeSurface, newBrowser };
+  return { closeSurface, newBrowser };
 }
 
 function useWorkbenchFrame(nativeChat: boolean, narrow: boolean) {
@@ -632,7 +616,7 @@ function Shell() {
   const { bench, dispatch, overlay, current } = useWorkbenchFrame(nativeChat, narrow);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("tot");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("instructions");
   const composerOverlay = useRef<HTMLDivElement>(null);
   const composerInset = useComposerInset(composerOverlay);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -671,7 +655,7 @@ function Shell() {
   }, [bench]);
   useShellShortcuts(nativeChat, benchRef, dispatch, composerRef, open);
 
-  function openSettings(tab: SettingsTab = "tot") {
+  function openSettings(tab: SettingsTab = "instructions") {
     setSettingsTab(tab);
     setSettingsOpen(true);
   }
@@ -690,23 +674,7 @@ function Shell() {
     (id: string) => void store.retryMessage(id).catch((error) => showNotice(error.message)),
     [store, showNotice],
   );
-  const onConversation = useStableCallback(() => {
-    if (overlay) dispatch({ type: "hide" });
-    returnToComposer();
-  });
-  const onToggle = useStableCallback((surface: Surface) =>
-    current?.id === surface.id ? dispatch({ type: "hide" }) : open(surface),
-  );
-  const { onBrowser, closeSurface, newBrowser } = useWorkbenchTabActions(
-    current,
-    bench,
-    benchRef,
-    open,
-    dispatch,
-    nativeChat,
-  );
-  const onSettings = useCallback(() => openSettings(), []);
-  const onSidebarOpen = useCallback((surface: Surface) => open(surface), [open]);
+  const { closeSurface, newBrowser } = useWorkbenchTabActions(bench, open, dispatch, nativeChat);
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(), []);
 
   const add = useShellAddContext(
@@ -796,22 +764,8 @@ function Shell() {
   return (
     <NativeWorkAreaContext.Provider value={nativeWorkArea}>
       <LocalNavigationContext.Provider value={navigation}>
-        <SidebarProvider
-          defaultOpen={false}
-          className="tot-viewport min-h-0"
-          style={{ "--sidebar-width": "15rem" } as CSSProperties}
-        >
-          <AppSidebar
-            name={name}
-            bench={bench}
-            conversationShown={!overlay}
-            onConversation={onConversation}
-            onOpen={onSidebarOpen}
-            onToggle={onToggle}
-            onBrowser={onBrowser}
-            onSettings={onSettings}
-          />
-          <SidebarInset className="relative min-h-0 min-w-0 flex-row overflow-hidden">
+        <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
+          <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <ShellHeader
                 nativePanelOpen={nativeChat && nativePanelOpen}
@@ -826,7 +780,6 @@ function Shell() {
                       ? dispatch({ type: "show" })
                       : open(surfaces.launcher())
                 }
-                onSettings={onSettings}
               />
               <DesktopUpdateNotice />
               <ShellStage
@@ -885,7 +838,8 @@ function Shell() {
                 onReturnToComposer={returnToComposer}
               />
             )}
-          </SidebarInset>
+          </main>
+          <SettingsMenu onSettings={openSettings} onRoutines={() => open(surfaces.routines())} />
 
           <SettingsDialog
             open={settingsOpen}
@@ -895,7 +849,7 @@ function Shell() {
             onError={showNotice}
             refresh={store.refresh}
           />
-        </SidebarProvider>
+        </div>
       </LocalNavigationContext.Provider>
     </NativeWorkAreaContext.Provider>
   );
@@ -962,7 +916,6 @@ function ShellHeader({
   working,
   bench,
   onShowWorkArea,
-  onSettings,
   onOpenChanges,
 }: {
   nativePanelOpen: boolean;
@@ -971,14 +924,12 @@ function ShellHeader({
   bench: WorkbenchState;
   onShowWorkArea: () => void;
   onOpenChanges: (projectId: string) => void;
-  onSettings: () => void;
 }) {
   const { showWelcome, stage } = useShellFrame();
   // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
   const disconnected = stage === "connect";
   return (
     <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3">
-      {!disconnected && <SidebarTrigger variant="floating" size="floating" />}
       <h1 className="sr-only">Conversation with {name}</h1>
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
@@ -995,16 +946,6 @@ function ShellHeader({
       <div className={cn("ml-auto flex items-center gap-2", nativePanelOpen && "mr-20")}>
         {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
-        {disconnected && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button variant="floating" size="floating" onClick={onSettings} aria-label="Settings">
-                <Settings2Icon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Settings</TooltipContent>
-          </Tooltip>
-        )}
         {!disconnected && !bench.open && !nativePanelOpen && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1054,7 +995,7 @@ function ShellStage({
   onOpenWork: (workId: string) => void;
 }) {
   const store = useTotStore();
-  const { showWelcome } = useShellFrame();
+  const { showWelcome, stage } = useShellFrame();
   return (
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div
@@ -1062,7 +1003,7 @@ function ShellStage({
       aria-hidden={covered || undefined}
       inert={covered}
     >
-      {nativeChat ? (
+      {nativeChat && stage !== "connect" ? (
         <NativeConversation />
       ) : showWelcome ? (
         // Reserve the dock's measured footprint so the centered welcome never sits under it.

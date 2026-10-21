@@ -39,6 +39,7 @@ const writes: Record<string, string> = {
   "/api/chat/input-client": "chat:write",
   "/api/machines/invite": "settings:write",
   "/api/machines/revoke": "settings:write",
+  "/api/machines/network": "settings:write",
   "/api/chat/setup": "settings:write",
   "/api/chat/catalog": "settings:write",
   "/api/chat/selection": "settings:write",
@@ -246,6 +247,12 @@ export class Pairing {
       code,
       expiresAt,
     };
+  }
+  cancel(code: unknown) {
+    if (typeof code !== "string" || !/^[\w-]{43}$/.test(code))
+      throw new Error("Invalid pairing link.");
+    this.pending.delete(digest(code));
+    return { ok: true };
   }
   revoke(deviceId: unknown) {
     const devices = this.devices();

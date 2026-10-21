@@ -1,0 +1,110 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { isRecord } from "./shared/json.ts";
+
+const exec = promisify(execFile);
+async function tailscale(args: string[]) {
+  try {
+    return (await exec("tailscale", args, { timeout: 10000, maxBuffer: 1024 * 1024 })).stdout;
+  } catch (error) {
+    const missing = isRecord(error) && error.code === "ENOENT";
+    throw new Error(
+      missing
+        ? "Install Tailscale on this host, sign in, then refresh."
+        : "Tailscale could not complete setup. Check that it is running, HTTPS is enabled for your tailnet, and this account can use Tailscale Serve.",
+    );
+  }
+}
+type ServeConfig = {
+  TCP?: Record<string, unknown>;
+  Web?: Record<string, { Handlers?: Record<string, { Proxy?: string }> }>;
+  AllowFunnel?: Record<string, boolean>;
+};
+export type PrivateNetworkStatus = {
+  available: boolean;
+  address: string | null;
+  port: number;
+  enabled: boolean;
+  error: string | null;
+};
+
+/** Same status/Serve commands as T3's packages/tailscale; never enables Funnel. */
+export class PrivateNetwork {
+  localOrigin: string;
+  constructor(localOrigin: string) {
+    this.localOrigin = localOrigin;
+  }
+
+  private async inspect(port: number) {
+    const [rawStatus, rawServe] = await Promise.all([
+      tailscale(["status", "--json"]),
+      tailscale(["serve", "status", "--json"]),
+    ]);
+    const status = JSON.parse(rawStatus);
+    const dnsName =
+      typeof status.Self?.DNSName === "string" ? status.Self.DNSName.replace(/\.$/, "") : "";
+    if (status.BackendState !== "Running" || !/^[a-z0-9.-]+\.ts\.net$/i.test(dnsName))
+      throw new Error("Sign in to Tailscale on this host and enable MagicDNS, then refresh.");
+    const config: ServeConfig = JSON.parse(rawServe);
+    const key = `${dnsName}:${port}`;
+    const handlers = config.Web?.[key]?.Handlers;
+    const proxy = handlers?.["/"]?.Proxy;
+    const ownsPort = Boolean(
+      handlers &&
+      (proxy === this.localOrigin || proxy === `${this.localOrigin}/`) &&
+      Object.keys(handlers).length === 1 &&
+      !config.AllowFunnel?.[key],
+    );
+    return {
+      config,
+      ownsPort,
+      address: `https://${dnsName}${port === 443 ? "" : `:${port}`}`,
+    };
+  }
+
+  async status(port = 8443): Promise<PrivateNetworkStatus> {
+    try {
+      const result = await this.inspect(port);
+      return {
+        available: true,
+        address: result.address,
+        port,
+        enabled: !!result.ownsPort,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        available: false,
+        address: null,
+        port,
+        enabled: false,
+        error: error instanceof Error ? error.message : "Tailscale is unavailable.",
+      };
+    }
+  }
+
+  async configure(enabled: boolean, port: number) {
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new Error("Choose a port from 1 to 65535.");
+    const before = await this.inspect(port);
+    if (
+      !before.ownsPort &&
+      (before.config.TCP?.[String(port)] ||
+        before.config.Web?.[new URL(before.address).host + (port === 443 ? ":443" : "")])
+    )
+      throw new Error("Another app uses this Tailscale port. Choose a different port for Tot.");
+    if (!enabled && !before.ownsPort) throw new Error("Tot does not own this Tailscale listener.");
+    if (!!before.ownsPort === enabled) return before.address;
+    await tailscale(
+      enabled
+        ? ["serve", "--bg", `--https=${port}`, this.localOrigin]
+        : ["serve", `--https=${port}`, "off"],
+    );
+    const after = await this.inspect(port);
+    if (!!after.ownsPort !== enabled)
+      throw new Error(
+        "Tailscale did not confirm the requested listener. Refresh before trying again.",
+      );
+    return after.address;
+  }
+}

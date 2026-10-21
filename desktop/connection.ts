@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, dialog, session } from "electron";
+import { readPairingLink } from "./pairing-link.ts";
+import { app, BrowserWindow, ipcMain, session } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -79,19 +80,8 @@ export function chooseConnection(
           );
         let next: ServiceConnection;
         if (value === "host") next = await setupLocalHost();
-        else if (value === "invitation") {
-          const picked = await dialog.showOpenDialog(setup, {
-            title: "Choose the invitation from your Tot host",
-            properties: ["openFile"],
-            filters: [{ name: "Tot connection", extensions: ["json"] }],
-          });
-          if (picked.canceled || !picked.filePaths[0]) return { ok: false };
-          const text = await readFile(picked.filePaths[0], "utf8");
-          if (Buffer.byteLength(text) > 8192)
-            throw new Error(
-              "Choose a Tot connection invitation, not a state or configuration file.",
-            );
-          const invitation = JSON.parse(text);
+        else if (typeof value === "string" && value.includes("tot-pair=")) {
+          const invitation = readPairingLink(value);
           const endpoint = serviceOrigin(invitation.endpoint);
           if (
             invitation.protocol !== "tot-pairing-v1" ||
@@ -104,7 +94,7 @@ export function chooseConnection(
             invitation.expiresAt <= Date.now()
           )
             throw new Error(
-              "Create a new invitation for this host's HTTPS origin. Invitations expire after five minutes.",
+              "Create a new pairing link on the host. Links expire after five minutes.",
             );
           const response = await fetch(`${endpoint}/pairing/exchange`, {
             method: "POST",
@@ -119,15 +109,18 @@ export function chooseConnection(
           });
           if (!response.ok)
             throw new Error(
-              "The Tot host did not approve this invitation. Check its private network access and create a new invitation.",
+              "The host did not approve this pairing link. Connect both devices to Tailscale and create a new link.",
             );
           const device = await response.json();
           if (
             device.instanceId !== invitation.instanceId ||
             device.endpoint !== endpoint ||
+            device.origin !== endpoint ||
+            !Number.isFinite(device.expiresAt) ||
+            device.expiresAt <= Date.now() ||
             !/^[\w-]{43}$/.test(device.accessToken)
           )
-            throw new Error("The host identity does not match the invitation.");
+            throw new Error("The host identity does not match the pairing link.");
           await session.defaultSession.cookies.set({
             url: endpoint,
             name: "tot-device",
