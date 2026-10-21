@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read the native conversation once per report-recovery pass instead of once for every historical accepted report, and skip reads for retries whose backoff has not elapsed.
+
 - Reuse unchanged task and worker observation views, invalidate them on writes and rollback, and limit idle recovery reads to unfinished work, missing results, pending stops and unsent guidance.
 
 - Share one task-lifecycle read across each PR and timer recovery pass instead of reloading task history for every saved item.

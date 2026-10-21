@@ -2456,3 +2456,39 @@ test("idle worker targets are cached and accepted-run and environment changes in
   store.set("connection", { environmentId: "other", endpoint: "http://127.0.0.1:3773" });
   assert.equal(stream.targets().size, 0);
 });
+
+test("report recovery shares one native read per pass and refreshes evidence on the next pass", async (t) => {
+  const f = fixture(t);
+  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
+  let streaming = false;
+  const read = t.mock.method(f.chat.rpc, "request", async () => ({
+    thread: { id: "main" },
+    runs: [
+      { id: "first", userMessageId: "m1", status: "completed" },
+      { id: "second", userMessageId: "m2", status: "running" },
+    ],
+    messages: [{ runId: "first", streaming }],
+  }));
+  t.mock.method(f.chat, "receiveMessage", () => {});
+  const input = {
+    id: "retry",
+    kind: "worker",
+    phase: "terminal",
+    createdAt: "2026-10-21",
+    workId: "owner",
+    sessionId: "chat",
+    runId: "first",
+    messageId: "m1",
+  };
+  const reads = new Map();
+  assert.equal(await f.chat.canRetryReport(input, reads), true);
+  assert.equal(
+    await f.chat.canRetryReport({ ...input, runId: "second", messageId: "m2" }, reads),
+    false,
+  );
+  assert.equal(await f.chat.canRetryReport({ ...input, messageId: "wrong" }, reads), false);
+  assert.equal(read.mock.callCount(), 1);
+  streaming = true;
+  assert.equal(await f.chat.canRetryReport(input, new Map()), false);
+  assert.equal(read.mock.callCount(), 2);
+});
