@@ -158,3 +158,47 @@ test("published visuals accept only their structured envelope and bound dimensio
     undefined,
   );
 });
+
+test("saved native excerpts and stashed future context records keep their prompt identities", async () => {
+  const { draftContextRecords, contextId } = await import("../web/src/lib/chat/draft-context.ts");
+  const saved = storage();
+  const thread = {
+    version: 1,
+    kind: "thread",
+    contextId: "thread_ref",
+    label: "Other thread",
+    environmentId: "env",
+    threadId: "other",
+    title: "Other thread",
+  };
+  const terminal = {
+    id: "terminal-1",
+    terminalId: "shell",
+    terminalLabel: "Shell",
+    lineStart: 1,
+    lineEnd: 2,
+    text: "first\r\nsecond",
+  };
+  saved.setItem(
+    "t3code:composer-drafts:v1",
+    JSON.stringify({
+      state: {
+        draftsByThreadKey: {
+          "env:thread": {
+            prompt: "Check the attached excerpts",
+            threadContexts: [thread],
+            terminalContexts: [terminal],
+          },
+        },
+      },
+    }),
+  );
+  importFramedDraft(saved, "env", "thread");
+  const records = JSON.parse(saved.getItem(chatDraftKeys("env", "thread").context)!);
+  assert.deepEqual(records[0], thread);
+  assert.equal(records[1].contextId, "terminal_terminal-1");
+  assert.equal(records[1].text, "first\nsecond");
+  assert.equal(contextId("image", "native-photo"), "image_native-photo");
+  const future = { version: 2, kind: "future-context", contextId: "future", text: "Retained" };
+  assert.deepEqual(draftContextRecords({ records: [future] }), [future]);
+});
