@@ -23,6 +23,11 @@ jobs:
           package-manager-cache: false
       - name: Install locked packaging dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the bundled Tot and pinned T3 interfaces
+        run: |
+          npm install --global pnpm@11.10.0 --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm run chat:web:build
       - name: Package development Mac arm64 client
         id: package
         env:

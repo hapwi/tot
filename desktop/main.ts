@@ -21,6 +21,7 @@ import { capturePage } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { serviceConnection, servicePage } from "./service-startup.ts";
 import { savedConnection, chooseConnection } from "./connection.ts";
+import { installBundledClient } from "./client-assets.ts";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
@@ -423,6 +424,8 @@ function bounds(input: PreviewBounds) {
   tab.view.webContents.setAudioMuted(false);
 }
 async function start() {
+  // The UI ships with this app. Only data, authorization and execution go to the existing host.
+  await installBundledClient(session.defaultSession, join(directory, "client"), origin);
   const changeConnection = async () => {
     if (await chooseConnection(window, { origin })) {
       app.relaunch();

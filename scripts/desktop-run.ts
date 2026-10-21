@@ -2,12 +2,14 @@ import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { stageDesktopSource } from "./source-build.ts";
+import { stageDesktopClient } from "./desktop-client.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const stages = join(root, "out/desktop-source");
 await mkdir(stages, { recursive: true });
 const directory = await mkdtemp(join(stages, "development-"));
 await stageDesktopSource(join(root, "desktop"), directory);
+await stageDesktopClient(root, directory);
 const executable = join(
   root,
   "node_modules/electron/dist",

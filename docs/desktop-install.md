@@ -70,6 +70,10 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 Open Tot from Finder. On first launch, enter your configured Tot host's HTTPS address from its Settings → Connections. Keep access to that host's authorized private network. The Linux service retains the same conversation, history, data, coordinator, and T3 authorization. You do not install Node, T3, or another Tot service on the Mac.
 
+New desktop builds carry both Tot's interface and its matching pinned T3 web client. The app loads those files from its installed bundle while API calls, authorization, uploads, event streams and WebSockets use the selected host's existing origin and normal security checks. No local HTTP server or second conversation is created. Changing the host connection restarts the client; reconnecting to the same host retains the loaded page and draft. Phone and regular web clients can keep opening the Linux host's private HTTPS address and share that same conversation.
+
+Bundling the client does not turn an environment-owned browser tab into a local browser. As in T3, those tabs remain on their environment and stream to other devices so agents and users share the page. Tot's separate manual desktop previews run locally and require a preview URL reachable from that device. This client packaging change does not claim to resolve remote browser input or scrolling latency.
+
 Use **Tot → Connection…** to change the selected address. Saving a new connection restarts this client. The connection window accepts an exact HTTPS origin without credentials, a path, query, or fragment. The app retains only that address and mode in `~/Library/Application Support/tot-desktop/connection.json`. It uses its own Mac browser profile. Do not copy the Linux profile, credentials, or `.env.local`.
 
 A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. The client never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
@@ -103,6 +107,7 @@ The current checkout-based Linux commands remain:
 
 ```sh
 npm run build
+npm run chat:web:build
 npm run desktop:build
 npm run desktop:install
 ```
@@ -116,10 +121,12 @@ The prebuilt GitHub installer also supports Linux x64. Run it from a complete ma
 Use the installed packager 20.3.0 and Electron 44.4.5:
 
 ```sh
+npm run build
+npm run chat:web:build
 npm run desktop:build:mac
 npm run desktop:build
 ```
 
 Each target writes `out/install/<target>/Tot-<version>-<target>.zip`, the matching `.manifest.json`, and `.sha256`. Copy `scripts/install.sh` alongside them when preparing a private delivery or an authorized future release. `TOT_DESKTOP_OUTPUT` selects a package output directory. `TOT_DESKTOP_ARTIFACTS` selects the archive directory. Neither override changes target identity.
 
-The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies only the desktop shell, icon, licenses, and Electron runtime. Service state, environment files, profiles, and checkout contents do not belong in these assets.
+The Mac metadata is `out/desktop-artifact-darwin-arm64.json`. It never changes `out/desktop-artifact.json`, which remains the Linux installer input. Linux builds also write `out/desktop-artifact-linux-x64.json`. ZIP creation requires the host's `zip` command and preserves executable modes and bundle symlinks. Packaging copies the desktop window integration, built Tot interface, pinned T3 web client, icon, licenses, and Electron runtime. Service state, environment files, profiles, and checkout contents do not belong in these assets.
