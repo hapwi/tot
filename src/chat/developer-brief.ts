@@ -48,6 +48,30 @@ export function prepareDeveloperBrief(
     ids.some((id) => !feedback.some((work) => work.id === id))
   )
     throw new Error("Brief feedback must belong to this exact accepted Tot turn.");
+  const peerHandoff = input.peerHandoff;
+  if (
+    peerHandoff &&
+    (![
+      peerHandoff.workId,
+      peerHandoff.threadId,
+      peerHandoff.anchorRunId,
+      peerHandoff.latestRunId,
+      peerHandoff.originalTerminalItemId,
+      peerHandoff.scopeEvidence,
+    ].every((value) => bounded(value, 2400)) ||
+      !source.request.includes(peerHandoff.scopeEvidence) ||
+      !peerHandoff.scopeEvidence.includes(peerHandoff.threadId) ||
+      !Array.isArray(peerHandoff.links) ||
+      !peerHandoff.links.length ||
+      peerHandoff.links.length > 16 ||
+      peerHandoff.links.some(
+        (link) =>
+          ![link.runId, link.itemId, link.senderThreadId].every((value) => bounded(value, 400)),
+      ))
+  )
+    throw new Error(
+      "Peer handoff inspection needs exact run/message/sender identities and current user scope naming this thread.",
+    );
   const selectedIds = new Set(ids);
   const assignmentWorkId = ids[0];
   const projectId =
@@ -74,10 +98,14 @@ export function prepareDeveloperBrief(
         feedback.filter((work) => selectedIds.has(work.id)),
       )
     : null;
-  const content = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}`;
+  const content = peerHandoff
+    ? `${taskContent}\n\nContinuation inspection ${createHash("sha256").update(JSON.stringify(peerHandoff)).digest("hex").slice(0, 16)}: retain accepted task ${peerHandoff.workId}, original run ${peerHandoff.anchorRunId}; peer messages inspected through ${peerHandoff.latestRunId}. No independent scope is accepted.`
+    : taskContent;
   requestWorkflow(store, assignmentWorkId);
   const message = content;
   const record = {
+    ...(peerHandoff ? { peerHandoff } : {}),
     sourceWorkId: source.id,
     source: store.get(`work-source:${source.id}`),
     assignmentWorkId,

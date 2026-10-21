@@ -1,3 +1,5 @@
+import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
+import type { PeerHandoffProof } from "./shared/routing.ts";
 import { firstBy } from "./shared/first-by.ts";
 import type { WorkspaceBinding } from "./autonomous-coordination.ts";
 import type { T3 } from "./t3.ts";
@@ -460,11 +462,13 @@ export async function projectOwner(
     shipment = false,
     ordinaryOnly = true,
     manualContinuation = null,
+    peerInspection,
   }: {
     reopen?: boolean;
     shipment?: boolean;
     ordinaryOnly?: boolean;
     manualContinuation?: RouteInput["manualContinuation"];
+    peerInspection?: PeerHandoffInspection;
   } = {},
 ) {
   const savedWork = workById(store, workId),
@@ -490,6 +494,15 @@ export async function projectOwner(
   let owner: WorkerRecord | null | undefined = tracked.find(
     (worker) => worker.runId && worker.runId === thread.latestRunId,
   );
+  let peerHandoff: PeerHandoffProof | undefined;
+  if (peerInspection) {
+    const original = tracked.find(
+      (worker) => worker.runId === peerInspection.selection.anchorRunId,
+    );
+    if (!original) throw new Error("No accepted original anchor belongs to this peer handoff.");
+    peerHandoff = await inspectPeerHandoff(store, t3, work, original, data, peerInspection);
+    owner = original;
+  }
   if (!owner && !manualContinuation) {
     for (const previous of tracked.slice(-8).reverse()) {
       owner =
@@ -574,7 +587,7 @@ export async function projectOwner(
       owner,
     ]);
   }
-  return { work, owner, thread };
+  return { work, owner, thread, ...(peerHandoff ? { peerHandoff } : {}) };
 }
 
 export class ProjectRouter {

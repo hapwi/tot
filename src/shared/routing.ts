@@ -49,3 +49,22 @@ export interface ContinuationLink {
   routingReceipt?: string;
   providerInstanceId?: string;
 }
+
+export interface PeerHandoffSelection {
+  workId: string;
+  threadId: string;
+  anchorRunId: string;
+  latestRunId: string;
+  originalTerminalItemId: string;
+  scopeEvidence: string;
+  links: { runId: string; itemId: string; senderThreadId: string }[];
+}
+export interface PeerHandoffProof {
+  environmentId: string;
+  threadId: string;
+  anchorRunId: string;
+  latestRunId: string;
+  originalTerminalItemId: string;
+  links: { runId: string; itemId: string; senderThreadId: string }[];
+  observedAt: string;
+}

@@ -1,3 +1,4 @@
+import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
@@ -172,6 +173,9 @@ export class WorkerMcp {
       throw new Error(
         "A worker notification cannot start independent work. Continue only its accepted assignment.",
       );
+    let peerHandoff: PeerHandoffProof | undefined;
+    if (selectedBrief?.peerHandoff && !send)
+      throw new Error("A peer handoff inspection can only continue its exact accepted worker.");
     let owner: WorkRow | null | undefined,
       target: T3ToolOutput<"t3_thread_read">["thread"] | undefined;
     if (send) {
@@ -219,8 +223,30 @@ export class WorkerMcp {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);
         assertWriterAvailable(store, owner.id, threadId!);
-        ({ thread: target } = await projectOwner(store, worker, owner.id, threadId!));
+        const selection = selectedBrief?.peerHandoff;
+        const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
+        const inspected = await projectOwner(
+          store,
+          worker,
+          owner.id,
+          threadId!,
+          selection
+            ? {
+                peerInspection: {
+                  selection,
+                  callerRuntimeMode: verified.thread.runtimeMode ?? "",
+                  workerRuntimeMode: catalog?.runtimeMode ?? "",
+                },
+              }
+            : {},
+        );
+        target = inspected.thread;
+        peerHandoff = inspected.peerHandoff;
       } else {
+        if (selectedBrief?.peerHandoff)
+          throw new Error(
+            "Peer handoff recovery requires the original accepted worker registration.",
+          );
         const result = await worker.call("t3_thread_read", {
           threadId: threadId!,
           limit: 1,
@@ -335,6 +361,7 @@ export class WorkerMcp {
         coordination: selectedBrief?.coordination ?? null,
         workflow: dispatchWorkflow,
         brief: selectedBrief,
+        ...(peerHandoff ? { peerHandoff } : {}),
         createdAt: new Date().toISOString(),
       });
       store.set(slot, key);
@@ -346,6 +373,14 @@ export class WorkerMcp {
       if (ordered && (launch || send)) assertOrderedContinuation(store, sourceWorkId);
       if (worker.connection()?.environmentId !== environmentId)
         throw new Error("The connected worker environment changed.");
+      if (
+        peerHandoff &&
+        target &&
+        (!modes.includes(chat.requireSession().selection.runtimeMode) ||
+          modes.indexOf(target.runtimeMode) >
+            modes.indexOf(chat.requireSession().selection.runtimeMode))
+      )
+        throw new Error("The peer handoff exceeds the current caller runtime mode.");
       if (send && owner) {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);

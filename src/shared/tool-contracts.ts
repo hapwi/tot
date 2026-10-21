@@ -1,3 +1,4 @@
+import type { PeerHandoffSelection } from "./routing.ts";
 // Generated from Tot's public MCP tool catalog by scripts/generate-tool-contracts.ts.
 type ChatRecord0 = {
   workId: string;
@@ -77,6 +78,7 @@ type ChatRecord6 = {
   dependsOn: Array<string>;
 };
 type ChatRecord7 = {
+  peerHandoff?: PeerHandoffSelection;
   intendedBehavior: string;
   context: string;
   acceptanceCriteria: Array<string>;
