@@ -46,9 +46,10 @@ async function fixture(t: test.TestContext) {
   await put(".env.local", "PRIVATE_HOST_CONFIGURATION");
   await put("private/conversation.sqlite", "PRIVATE_CONVERSATION");
   await put("web/index.html", "client source");
+  await put("src/photo-limits.ts", "export const photoLimit = 1;");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
   git("init", "--quiet");
-  git("add", "web/index.html");
+  git("add", "web/index.html", "src/photo-limits.ts");
   git(
     "-c",
     "user.name=Tot test",
@@ -284,6 +285,11 @@ test("desktop packaging rejects stale, dirty, hosted and modified shell builds",
   await put("web/index.html", "changed source");
   await assert.rejects(stageDesktopClient(root, output), /current clean client sources/);
   await put("web/index.html", "client source");
+  await put("src/theme-init.js", "held generated fallback");
+  assert.equal(shellBuildSource(root).sourceDirty, false);
+  await put("src/photo-limits.ts", "export const photoLimit = 2;");
+  await assert.rejects(stageDesktopClient(root, output), /current clean client sources/);
+  await put("src/photo-limits.ts", "export const photoLimit = 1;");
   await put("dist/static/app.js", "changed compiled output");
   await assert.rejects(stageDesktopClient(root, output), /asset changed/);
 });
@@ -317,7 +323,6 @@ test("reloading after a host update stops serving every bundled chunk", async (t
   );
   changed = true;
   const reload = new Request("https://linux.example.test/");
-  Object.defineProperty(reload, "mode", { value: "navigate" });
   assert.equal(await (await handle(reload)).text(), "host interface");
   assert.equal(removed, true);
   assert.equal(

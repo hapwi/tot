@@ -44,7 +44,7 @@ export async function installBundledClient(
   session.protocol.handle(new URL(origin).protocol.slice(0, -1), async (request) => {
     const url = new URL(request.url);
     // Recheck on full app reloads too; a host update must not pin an old installed interface.
-    if (useBundle && url.origin === origin && url.pathname === "/" && request.mode === "navigate") {
+    if (useBundle && url.origin === origin && url.pathname === "/" && request.method === "GET") {
       useBundle = await matchesHost();
       if (!useBundle) session.protocol.unhandle(new URL(origin).protocol.slice(0, -1));
     }
