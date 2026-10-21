@@ -113,8 +113,22 @@ test("direct remote desktop access requires an approved device cookie and revoca
     (await call(`${base}/api/machines/invite`, { method: "DELETE", headers: cookie })).status,
     403,
   );
+  const changedProjects = `${base}/api/workbench/changed-projects`;
+  const bearer = {
+    ...headers,
+    authorization: `Bearer ${device.accessToken}`,
+    "x-tot-instance": pairing.instanceId,
+  };
+  assert.equal((await call(changedProjects, { headers })).status, 401);
+  for (const auth of [cookie, bearer]) {
+    assert.equal((await call(changedProjects, { headers: auth })).status, 200);
+    assert.equal((await call(changedProjects, { method: "POST", headers: auth })).status, 403);
+    assert.equal((await call(`${changedProjects}/other`, { headers: auth })).status, 403);
+  }
   pairing.revoke(device.deviceId);
   assert.equal((await call(`${base}/api/state`, { headers: cookie })).status, 401);
+  assert.equal((await call(changedProjects, { headers: cookie })).status, 401);
+  assert.equal((await call(changedProjects, { headers: bearer })).status, 401);
   // The local host retains management access; no remote grant is silently promoted.
   assert.equal(
     (await call(`${base}/api/state`, { headers: { Host: "127.0.0.1:4317" } })).status,

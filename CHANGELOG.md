@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-No pending changes.
+Candidate: `0.5.0-alpha.2`.
+
+- Align the Mac traffic lights, sidebar trigger and panel controls on T3's 52px header row. Keep the sidebar trigger beside the lights when the sidebar opens.
+- Keep the Mac window drag region clear of the embedded right-panel toggle so the panel can close.
+- Allow approved devices to read the Project changes inventory, while retaining approval and read-only method checks.
 
 ## 0.5.0-alpha.1 - 2026-10-21
 

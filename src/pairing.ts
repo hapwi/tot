@@ -97,6 +97,7 @@ const reads = new Set([
   "/api/workbench/file",
   "/api/workbench/content",
   "/api/workbench/changes",
+  "/api/workbench/changed-projects",
   "/api/state",
   "/api/events",
   "/api/pending-input",

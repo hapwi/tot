@@ -1,25 +1,40 @@
 import type { BrowserWindowConstructorOptions } from "electron";
 
-// T3's macOS treatment: no gray title bar, traffic lights centered on the floating header row.
-// Tot's header controls are 28px tall at 12px from the top, so their center is 26px;
-// native buttons are 14px tall and do not scale with page zoom.
-const HEADER_ROW_CENTER = 26;
+// T3 centers native buttons and web controls in one 52px workspace header.
+const HEADER_ROW_HEIGHT = 52;
 const WINDOW_BUTTON_RADIUS = 7;
 
 export function windowChrome(platform: NodeJS.Platform): BrowserWindowConstructorOptions {
   if (platform !== "darwin") return {};
   return {
     titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 16, y: HEADER_ROW_CENTER - WINDOW_BUTTON_RADIUS },
+    trafficLightPosition: { x: 16, y: HEADER_ROW_HEIGHT / 2 - WINDOW_BUTTON_RADIUS },
   };
 }
 
 /**
  * Injected by the desktop shell, not shipped in the web bundle, so a host-served interface that
- * predates this window style still clears the traffic lights and keeps a drag area. It relies only
- * on the shell header and the sidebar's data attributes, unchanged since 0.4.0-alpha.10.
+ * predates this window style still clears the traffic lights. Like T3, the main sidebar trigger
+ * stays beside the lights whether the sidebar is expanded or collapsed.
  */
 export const macWindowChromeCss = `
+[data-slot="sidebar-inset"] {
+  margin: 0;
+  border-radius: 0;
+}
+header.pointer-events-none {
+  height: ${HEADER_ROW_HEIGHT}px;
+  padding-top: 0;
+  align-items: center;
+}
+/* The shell reserves 80px for the embedded panel controls with this margin.
+   End the drag region there too, while keeping the shell buttons in the same place. */
+header.pointer-events-none:has(> .mr-20) {
+  right: 80px;
+}
+header.pointer-events-none > .mr-20 {
+  margin-right: 0;
+}
 header.pointer-events-none,
 [data-slot="sidebar-inner"] > [data-sidebar="header"] {
   -webkit-app-region: drag;
@@ -28,10 +43,26 @@ header.pointer-events-none :is(button, a, input, select, textarea, [role="button
 [data-slot="sidebar-inner"] > [data-sidebar="header"] :is(button, a, input, select, textarea, [role="button"], [tabindex]) {
   -webkit-app-region: no-drag;
 }
-:root:not(:has([data-slot="sidebar"][data-state="expanded"])) header.pointer-events-none {
-  padding-left: 80px;
+header.pointer-events-none > [data-slot="sidebar-trigger"] {
+  position: fixed;
+  left: 84px;
+  top: ${HEADER_ROW_HEIGHT / 2}px;
+  translate: 0 -50%;
 }
-[data-slot="sidebar-inner"] > [data-sidebar="header"],
+@media (min-width: 768px) {
+  [data-slot="sidebar-container"] {
+    padding: 0;
+  }
+  [data-slot="sidebar-inner"] > [data-sidebar="header"] {
+    padding-top: 0;
+  }
+  [data-slot="sidebar-inner"] > [data-sidebar="header"] > :first-child {
+    height: ${HEADER_ROW_HEIGHT}px;
+    flex-shrink: 0;
+    padding-left: 120px;
+    gap: 6px;
+  }
+}
 [data-slot="sidebar"][data-mobile="true"] {
   padding-top: 2.25rem;
 }
