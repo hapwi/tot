@@ -1,8 +1,8 @@
 # Tot Chat and normal T3 Code
 
-The combined local test candidate is `0.4.0-alpha.9`. It remains unreleased until source delivery is verified.
+Tot `0.4.0-alpha.9` is delivered to the repository default branch; exact source evidence is recorded in [the changelog](../CHANGELOG.md#040-alpha9---2026-10-21).
 
-Tot 0.4.0-alpha.7 is delivered to the repository default branch under the [alpha release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
+Releases follow the [alpha release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
 The same Linux Tot service and data serve web, phone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. The Mac client remains a remote client. Settings → Connections shows the Linux host and private address, paired client access and host-only invitation/revocation controls. Direct private HTTPS access uses that same host; separately hosted web clients reuse the existing one-use connection-file pairing flow.
 

@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: `0.4.0-alpha.9`. Release delivery is recorded only after the version reaches the repository default branch.
+## 0.4.0-alpha.9 - 2026-10-21
+
+Delivered through [PR #30](https://github.com/hapwi/tot/pull/30) at `e0d4ac0a59cfbd8262ebf713d029063762665f3c`, including the merged changes through `6d977a573413c0a4511b3c333a62f74204719286`. The remote default branch and package version were verified before this entry was recorded. README/artwork drafts, held README and native iPhone/Mac work remain excluded. This follows the manifest/changelog source-release process; it publishes no tags or installer assets.
+
+Focused delivery, recovery, lifecycle and follow-through checks passed during implementation. Release metadata versions match. Live browser refresh/reply checks passed; short local idle samples fell from about 24% to 8% of one CPU core, and collected heap stayed stable across 50 state-read/reconnect cycles. These samples do not establish long-term leak-free behavior. No full suite, build, lint or typecheck was rerun for release metadata.
 
 - Keep ordered follow-through from decoding historical prompts to find the latest user input, share task assessment reads, and skip report reconciliation until persisted state changes.
 
