@@ -548,7 +548,11 @@ function feedTopics(table: string, key: string) {
   if (table === "work") return ["work", "messages"];
   if (table === "knowledge" || /^memory[-:]|^profile/.test(key)) return ["knowledge"];
   // Stream bookkeeping no view reads: rebuilding state for it would run on every backend event.
-  if (/^chat-(cursor|run|message-work|message-input|intake|native-child|upload):/.test(key))
+  if (
+    /^(chat-(cursor|run|message-work|message-input|intake|native-child|upload):|worker-stream-cursor:)/.test(
+      key,
+    )
+  )
     return [];
   if (
     /^(chat-|provider-|coordinator-backend|worker-stream|connection:|discovery:|selection:|managed-runtime$|runtime-)/.test(
