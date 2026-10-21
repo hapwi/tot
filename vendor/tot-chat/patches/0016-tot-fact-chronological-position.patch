@@ -1,0 +1,15 @@
+diff --git a/apps/server/src/orchestration-v2/TurnItemPositionStore.ts b/apps/server/src/orchestration-v2/TurnItemPositionStore.ts
+--- a/apps/server/src/orchestration-v2/TurnItemPositionStore.ts
++++ b/apps/server/src/orchestration-v2/TurnItemPositionStore.ts
+@@ -64,8 +64,10 @@
+                 LIMIT 1
+               `;
+         const runOrdinal = suppliedRunOrdinal ?? runRows[0]?.ordinal ?? null;
++        // A run-less item (a Tot fact) is chronological: it follows everything already in the
++        // thread, including provider items in far higher run bands.
+         const lowerBound = runOrdinal === null ? 0 : runOrdinal * 1_000_000;
+-        const upperBound = runOrdinal === null ? 999_999 : lowerBound + 999_999;
++        const upperBound = runOrdinal === null ? Number.MAX_SAFE_INTEGER : lowerBound + 999_999;
+         yield* sql`
+           INSERT INTO orchestration_v2_turn_item_positions (thread_id, turn_item_id, ordinal)
+           SELECT

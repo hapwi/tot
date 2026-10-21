@@ -4,6 +4,7 @@
 
 - Receive worker reports and handoffs through a private Tot interface, with durable receipts, native completion confirmation and recovery after interruptions.
 - Follow task-owned timers, explicitly linked pull requests and provider budget resets while preserving manual holds and stops. Show genuine activity when Tot works directly or one worker advances several tasks.
+- Keep Tot's factual messages, including generated images, at their real place in the conversation after newer provider output, and let Tot attach images it made as native assistant attachments without worker proof.
 - Show worker proof as native attachments and deliver actionable notifications with device focus, preferences and duplicate suppression.
 - Answer questions directly, recommend useful next steps and continue already-authorized work without repeated confirmation. Align the collapsed composer's footer controls with T3's spacing.
 

@@ -1,0 +1,59 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { attachGeneratedImages } from "../src/generated-images.ts";
+import type { ProofFile, ProofPost } from "../src/proof-attachments.ts";
+
+const PNG = Buffer.concat([
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  Buffer.from("a valid signature and a body"),
+]);
+
+function fixture(t: test.TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "tot-generated-image-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "workspace");
+  mkdirSync(join(workspace, "output"), { recursive: true });
+  mkdirSync(join(directory, "elsewhere"));
+  const posts: { messageId: string; text: string; files: ProofFile[] }[] = [];
+  const post: ProofPost = { post: async (input) => void posts.push(input) };
+  const attach = (paths: string[], caption?: string) =>
+    attachGeneratedImages(
+      { paths, ...(caption ? { caption } : {}) },
+      post,
+      workspace,
+      join(directory, "copies"),
+    );
+  return { directory, workspace, posts, attach };
+}
+
+test("a workspace image posts as an untied native attachment and a retry keeps one message", async (t) => {
+  const { workspace, posts, attach } = fixture(t);
+  const path = join(workspace, "output", "teaser.png");
+  writeFileSync(path, PNG);
+  const first = await attach([path], "The teaser.");
+  const second = await attach([path], "The teaser.");
+  assert.equal(first.posted, second.posted);
+  assert.match(first.posted, /^tot-image:[0-9a-f]{40}$/);
+  assert.equal(posts[0]!.files[0]!.type, "image");
+  assert.equal(posts[0]!.files[0]!.mimeType, "image/png");
+  assert.equal(posts[0]!.files[0]!.sizeBytes, PNG.length);
+  assert.doesNotMatch(posts[0]!.text, /Proof|Pull request/);
+});
+
+test("only images inside the neutral workspace are accepted", async (t) => {
+  const { directory, workspace, posts, attach } = fixture(t);
+  const outside = join(directory, "elsewhere", "secret.png");
+  writeFileSync(outside, PNG);
+  symlinkSync(outside, join(workspace, "output", "link.png"));
+  writeFileSync(join(workspace, "output", "notes.txt"), "text");
+  writeFileSync(join(workspace, "output", "fake.png"), "not an image");
+  await assert.rejects(attach([outside]), /outside Tot's workspace/);
+  await assert.rejects(attach([join(workspace, "output", "link.png")]), /outside Tot's workspace/);
+  await assert.rejects(attach([join(workspace, "output", "notes.txt")]), /PNG, JPEG, WebP or GIF/);
+  await assert.rejects(attach([join(workspace, "output", "fake.png")]), /do not match/);
+  await assert.rejects(attach([]), /between 1 and 4/);
+  assert.equal(posts.length, 0);
+});

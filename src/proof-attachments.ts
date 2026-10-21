@@ -33,7 +33,7 @@ const KINDS: Record<string, { mimeType: string; type: "image" | "file"; max: num
   ".diff": { mimeType: "text/plain", type: "file", max: 10 * MiB },
   ".patch": { mimeType: "text/plain", type: "file", max: 10 * MiB },
 };
-const MAX_FILES = 4;
+export const MAX_FILES = 4;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export interface ProofFile {
@@ -72,6 +72,38 @@ const safeName = (value: string) =>
   Array.from(value, (c) => (c.charCodeAt(0) < 32 || c === "/" || c === "\\" ? "_" : c))
     .join("")
     .slice(0, 120);
+
+/** Validates one absolute file inside the allowed roots and keeps a private copy of its exact bytes. */
+export function stageFile(
+  path: string,
+  roots: string[],
+  directory: string,
+  outside = "That file is outside the worker's checkout.",
+): ProofFile {
+  const kind = KINDS[extname(path).toLowerCase()];
+  if (!isAbsolute(path) || !kind)
+    throw new Error("Proof must be an absolute path to an image, video, PDF, text or log file.");
+  const real = realpathSync(path);
+  if (!roots.some((root) => real.startsWith(root + sep))) throw new Error(outside);
+  const info = statSync(real);
+  if (!info.isFile() || !info.size || info.size > kind.max)
+    throw new Error(`Proof files must be non-empty and within ${kind.max / MiB} MiB.`);
+  const bytes = readFileSync(real);
+  if (kind.type === "image" && !imageBytesMatch(kind.mimeType, bytes))
+    throw new Error("The image bytes do not match their format.");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const copy = join(directory, `${sha256}${extname(real).toLowerCase()}`);
+  writeFileSync(copy, bytes, { mode: 0o600 });
+  return {
+    path: copy,
+    name: safeName(basename(real)),
+    mimeType: kind.mimeType,
+    sizeBytes: bytes.length,
+    type: kind.type,
+    sha256,
+    sourcePath: real,
+  };
+}
 
 /**
  * Puts proof from an accepted worker's checkout in Tot Chat as normal native attachments, tied to
@@ -154,32 +186,7 @@ export async function attachProof(
     });
   if (!roots.length) throw new Error("The worker's checkout is not a local directory.");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const files: ProofFile[] = paths.map((path) => {
-    const kind = KINDS[extname(path).toLowerCase()];
-    if (!isAbsolute(path) || !kind)
-      throw new Error("Proof must be an absolute path to an image, video, PDF, text or log file.");
-    const real = realpathSync(path);
-    if (!roots.some((root) => real.startsWith(root + sep)))
-      throw new Error("That file is outside the worker's checkout.");
-    const info = statSync(real);
-    if (!info.isFile() || !info.size || info.size > kind.max)
-      throw new Error(`Proof files must be non-empty and within ${kind.max / MiB} MiB.`);
-    const bytes = readFileSync(real);
-    if (kind.type === "image" && !imageBytesMatch(kind.mimeType, bytes))
-      throw new Error("The image bytes do not match their format.");
-    const sha256 = createHash("sha256").update(bytes).digest("hex");
-    const copy = join(directory, `${sha256}${extname(real).toLowerCase()}`);
-    writeFileSync(copy, bytes, { mode: 0o600 });
-    return {
-      path: copy,
-      name: safeName(basename(real)),
-      mimeType: kind.mimeType,
-      sizeBytes: bytes.length,
-      type: kind.type,
-      sha256,
-      sourcePath: real,
-    };
-  });
+  const files = paths.map((path) => stageFile(path, roots, directory));
   const messageId = `tot-proof:${hash([canonical, connection.environmentId, threadId, runId, itemId ?? null, files.map((f) => f.sha256)]).slice(0, 40)}`;
   const key = `proof-attachment:${messageId}` as const;
   const saved = store.get<ProofRecord>(key);
