@@ -93,7 +93,12 @@ export function stageFile(
     throw new Error("The image bytes do not match their format.");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const copy = join(directory, `${sha256}${extname(real).toLowerCase()}`);
-  writeFileSync(copy, bytes, { mode: 0o600 });
+  try {
+    writeFileSync(copy, bytes, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (!readFileSync(copy).equals(bytes)) writeFileSync(copy, bytes, { mode: 0o600 });
+  }
   return {
     path: copy,
     name: safeName(basename(real)),

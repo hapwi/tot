@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attachGeneratedImages } from "../src/generated-images.ts";
@@ -34,7 +42,10 @@ test("a workspace image posts as an untied native attachment and a retry keeps o
   const path = join(workspace, "output", "teaser.png");
   writeFileSync(path, PNG);
   const first = await attach([path], "The teaser.");
+  const staged = posts[0]!.files[0]!.path;
+  utimesSync(staged, 1000000000, 1000000000);
   const second = await attach([path], "The teaser.");
+  assert.equal(statSync(staged).mtimeMs, 1000000000000, "retry reuses the validated private copy");
   assert.equal(first.posted, second.posted);
   assert.match(first.posted, /^tot-image:[0-9a-f]{40}$/);
   assert.equal(posts[0]!.files[0]!.type, "image");

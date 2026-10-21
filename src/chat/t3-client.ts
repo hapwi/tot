@@ -1,3 +1,4 @@
+import { timeHandoffRpc } from "../handoff-timing.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { StoredPhoto } from "../shared/settings.ts";
 type PendingRpc = {
@@ -296,7 +297,24 @@ export class T3ChatClient {
       this.socket?.close();
     }
   }
-  async request<K extends keyof ChatMethods>(
+  request<K extends keyof ChatMethods>(
+    tag: K,
+    payload: ChatMethods[K]["input"],
+    options: RequestOptions<ChatMethods[K]["event"]> = {},
+  ): Promise<ChatMethods[K]["output"]> {
+    if (options.onItem) return this.requestUntimed(tag, payload, options);
+    const identity = payload as { threadId?: string; runId?: string };
+    return timeHandoffRpc(
+      this.store,
+      `chat-rpc.${tag}`,
+      {
+        ...(typeof identity.threadId === "string" ? { threadId: identity.threadId } : {}),
+        ...(typeof identity.runId === "string" ? { runId: identity.runId } : {}),
+      },
+      () => this.requestUntimed(tag, payload, options),
+    );
+  }
+  async requestUntimed<K extends keyof ChatMethods>(
     tag: K,
     payload: ChatMethods[K]["input"],
     { onItem, mutation = false }: RequestOptions<ChatMethods[K]["event"]> = {},

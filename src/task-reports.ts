@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { taskTitle } from "./goal-progress.ts";
 import { workById } from "./coordinator-source.ts";
 import { plain, brief, withoutProject, sameText } from "./work-labels.ts";
@@ -6,7 +7,7 @@ import type { WorkRow } from "./shared/records.ts";
 import type { WorkerRecord, GoalRecord } from "./shared/settings.ts";
 import type { WorkerReport } from "./shared/task-records.ts";
 import type { TerminalReport } from "./shared/worker-events.ts";
-import { terminalNotes } from "./worker-facts.ts";
+import { FACT_VISIBLE_CHARS, terminalNotes } from "./worker-facts.ts";
 import { acceptedRun } from "./accepted-runs.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 import { isRecord } from "./shared/json.ts";
@@ -159,7 +160,10 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
   )
     throw new Error("This report no longer belongs to the exact accepted worker.");
   if (report.phase === "delivered") return { delivered: true, messageId: report.messageId };
+  if (report.phase === "dismissed" && report.acknowledgement) return { silent: true };
   if (input.kind === "no-change") {
+    if (acknowledgeVisibleResult(store, reportKey as `worker-report:${string}`))
+      return { silent: true };
     if (report.event.update.kind !== "progress")
       throw new Error("A result or question must remain pending until visibly reported.");
     store.set(reportKey, { ...report, phase: "dismissed" });
@@ -220,7 +224,85 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
   };
 }
 
+/** A native receipt can settle transport only after this exact visible result was assessed. */
+export function acknowledgeVisibleResult(store: Store, key: `worker-report:${string}`) {
+  const report = store.get(key);
+  if (!report || ["delivered", "dismissed"].includes(report.phase)) return false;
+  const { event, terminal, fact } = report;
+  if (
+    event.update.kind !== "completed" ||
+    report.text ||
+    fact?.phase !== "visible" ||
+    !fact.messageId ||
+    !terminal?.text.trim() ||
+    terminal.truncated ||
+    terminal.length > FACT_VISIBLE_CHARS ||
+    terminal.environmentId !== event.environmentId ||
+    terminal.threadId !== event.threadId ||
+    terminal.runId !== event.runId ||
+    terminal.status !== "completed" ||
+    store.get("connection")?.environmentId !== event.environmentId ||
+    store.get(`stop:${event.workId}`) ||
+    store.get(`stopped-run:${event.runId}`) ||
+    !store
+      .get(`workers:${event.workId}`, [])
+      .some(
+        (worker) =>
+          worker.environmentId === event.environmentId && worker.threadId === event.threadId,
+      ) ||
+    !acceptedRun(store, event.workId, event)
+  )
+    return false;
+  const outcome = store.get(`provider-outcome:${event.workId}`);
+  if (outcome?.status !== "completed" || outcome.runtimeAssessment !== 2) return false;
+  const exact = outcome.results?.some(
+    (result) =>
+      result.threadId === event.threadId &&
+      result.runId === event.runId &&
+      result.itemId === terminal.itemId &&
+      result.textHash === terminal.textHash &&
+      result.status === "completed",
+  );
+  const workers = store.get(`workers:${event.workId}`, []);
+  const basis = createHash("sha256")
+    .update(
+      JSON.stringify(
+        workers.map((worker) => [worker.environmentId, worker.threadId, worker.runId]),
+      ),
+    )
+    .digest("hex");
+  const current =
+    outcome.workersBasis === basis &&
+    workers.some(
+      (worker) =>
+        worker.environmentId === event.environmentId &&
+        worker.threadId === event.threadId &&
+        worker.runId === event.runId &&
+        worker.status === "completed",
+    ) &&
+    Date.parse(outcome.assessedAt ?? "") >= Date.parse(terminal.capturedAt);
+  if (!exact && !current) return false;
+  store.set(key, {
+    ...report,
+    phase: "dismissed",
+    acknowledgement: {
+      kind: "visible-assessed-result",
+      messageId: fact.messageId,
+      acknowledgedAt: new Date().toISOString(),
+    },
+  });
+  const wake = store.get<unknown>(report.key);
+  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
+  return true;
+}
+
 export function reconcileTaskReports(store: Store) {
+  for (const row of store.db
+    .prepare(
+      "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase') NOT IN ('delivered','dismissed') AND json_extract(value,'$.fact.phase')='visible'",
+    )
+    .all())
+    acknowledgeVisibleResult(store, row.key as `worker-report:${string}`);
   const rows = store.db
     .prepare(
       "SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND EXISTS (SELECT 1 FROM settings reports WHERE reports.key GLOB 'worker-report:*' AND json_extract(reports.value,'$.phase')='prepared' AND json_extract(reports.value,'$.source.runId')=json_extract(settings.value,'$.runId') AND json_extract(reports.value,'$.source.sessionId')=json_extract(settings.value,'$.sessionId'))",

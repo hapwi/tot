@@ -1,3 +1,4 @@
+import { timeHandoffRpc, type HandoffTiming } from "../src/handoff-timing.ts";
 import { nativeThread, nativeRun, nativeProjection } from "./fixtures/native-projection.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import { T3 } from "../src/t3.ts";
@@ -15,7 +16,7 @@ import { Store } from "../src/store.ts";
 import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { PendingInputs } from "../src/pending-input.ts";
-import { prepareTaskReport } from "../src/task-reports.ts";
+import { acknowledgeVisibleResult, prepareTaskReport } from "../src/task-reports.ts";
 import { totFactProof } from "../src/worker-facts.ts";
 import { taskControlActivity } from "../src/task-activity.ts";
 import { acceptedRun } from "../src/accepted-runs.ts";
@@ -172,12 +173,15 @@ function fixture(t: test.TestContext) {
     projectId: "project",
     runs: [],
   };
-  const receive = async (next: string, sequence: number) => {
+  const receive = async (next: string, sequence: number, completedAt?: string) => {
     status = next;
     stream.receive(target, {
       kind: "event",
       sequence,
-      event: { type: "run.updated", payload: { id: runId, threadId: "worker", status } },
+      event: {
+        type: "run.updated",
+        payload: { id: runId, threadId: "worker", status, ...(completedAt ? { completedAt } : {}) },
+      },
     });
     await stream.wake();
   };
@@ -1271,7 +1275,7 @@ test("the worker's exact final report is saved once, stays out of the prompt, an
   assert.equal(f.facts.length, 1);
   assert.equal(
     f.facts[0].text,
-    "**Worker finished** · Tot: Prepare the README locally\n\n> Changed README.md.\n>\n> Checks: lint passed.\n> Limit: no browser run.\n\n_The worker's own report, not yet assessed by Tot._",
+    "**Worker update** · Run completed · Tot: Prepare the README locally\n\n> Changed README.md.\n>\n> Checks: lint passed.\n> Limit: no browser run.\n\n_Reported by the worker._",
   );
   const prepared = await f.chat.tool("chat", "tot_task_update", {
     kind: "result",
@@ -2222,4 +2226,187 @@ test("reports are bounded per run, attributed to the exact run, and a hold still
     "a report belongs to its own run",
   );
   assert.match(continuationGate(f.store, "owner") ?? "", /manual hold/, "reporting lifted no hold");
+});
+
+test("visible assessed completion is acknowledged without replay after restart and supersession", async (t) => {
+  const f = await completedControl(t, [workerMessage("The exact result.")]);
+  const key = f.deliveries[0].events[0].reportKey!;
+  const report = f.store.get(key)!;
+  f.store.set(key, {
+    ...report,
+    fact: {
+      phase: "visible",
+      messageId: "native-result",
+      text: "The exact result.",
+      attempts: 1,
+      visibleAt: new Date().toISOString(),
+    },
+  });
+  const outcome = f.store.get("provider-outcome:owner")!;
+  f.store.set("provider-outcome:owner", {
+    ...outcome,
+    results: [
+      {
+        threadId: "worker",
+        runId: "run1",
+        itemId: report.terminal!.itemId,
+        textHash: report.terminal!.textHash,
+        status: "completed",
+      },
+    ],
+  });
+  advance(f);
+  Object.assign(f.session, { activeRunId: null, activeInputId: null, state: "idle" });
+  const inputId = `worker:${hash([f.deliveries[0].events[0]])}`;
+  f.store.set(`provider-input:${inputId}`, {
+    ...f.store.get(`provider-input:${inputId}`),
+    phase: "terminal",
+    status: "completed",
+  });
+  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  await restarted.wake();
+  f.forceRetryDue();
+  await restarted.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.store.get(key)!.phase, "dismissed");
+  assert.equal(f.store.get(key)!.acknowledgement?.messageId, "native-result");
+});
+
+test("silent acknowledgement preserves unseen, prepared, failed, stopped and mismatched results", async (t) => {
+  for (const guard of [
+    "unseen",
+    "prepared",
+    "question",
+    "failed",
+    "unassessed",
+    "wrong-result",
+    "stopped",
+    "environment",
+    "worker",
+    "retained-replaced",
+    "long-result",
+  ] as const) {
+    await t.test(guard, async (t) => {
+      const f = await completedControl(t, [workerMessage("Exact visible result.")]);
+      const key = f.deliveries[0].events[0].reportKey!;
+      const report = f.store.get(key)!;
+      f.store.set("provider-outcome:owner", {
+        ...f.store.get("provider-outcome:owner")!,
+        workersBasis: undefined,
+        results: [
+          {
+            threadId: "worker",
+            runId: "run1",
+            itemId: report.terminal!.itemId,
+            textHash: report.terminal!.textHash,
+            status: "completed",
+          },
+        ],
+      });
+      if (guard === "unseen") report.fact = { ...report.fact!, phase: "pending" };
+      if (guard === "prepared") report.text = "An assessment still owed to the user.";
+      if (guard === "question") report.event.update.kind = "question";
+      if (guard === "failed") report.event.update.kind = "failed";
+      if (guard === "unassessed") f.store.set("provider-outcome:owner", null);
+      if (guard === "wrong-result") report.terminal!.textHash = "different";
+      if (guard === "stopped") f.store.set("stopped-run:run1", true);
+      if (guard === "environment") f.store.set("connection", { environmentId: "other" });
+      if (guard === "worker") advance(f, "another-worker");
+      if (guard === "retained-replaced") {
+        advance(f);
+        advance(f, "another-worker");
+      }
+      if (guard === "long-result") report.terminal!.length = 1501;
+      f.store.set(key, report);
+      assert.equal(acknowledgeVisibleResult(f.store, key), false);
+      assert.equal(f.store.get(key)!.phase, "pending");
+      assert.equal(f.store.get(key)!.acknowledgement, undefined);
+    });
+  }
+});
+
+test("native completion attribution names Sol without implying Tot assessment or shipment", async (t) => {
+  const f = fixture(t);
+  f.store.set(
+    "workers:owner",
+    f.store.get("workers:owner")!.map((worker) => ({
+      ...worker,
+      modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
+    })),
+  );
+  f.setMessages([workerMessage("The requested source is ready.")]);
+  await f.receive("completed", 1);
+  assert.equal(
+    f.facts[0].text,
+    "**Sol's update** · Run completed · Tot: Prepare the README locally\n\n> The requested source is ready.\n\n_Reported by the worker._",
+  );
+  assert.equal(f.store.get("provider-outcome:owner"), null);
+});
+
+test("handoff trace separates receipt, controlled worker reads, native visibility and wake acceptance", async (t) => {
+  const previousTrace = process.env.TOT_HANDOFF_TRACE;
+  process.env.TOT_HANDOFF_TRACE = "1";
+  t.after(() => {
+    if (previousTrace === undefined) delete process.env.TOT_HANDOFF_TRACE;
+    else process.env.TOT_HANDOFF_TRACE = previousTrace;
+  });
+  const f = fixture(t);
+  f.setMessages([workerMessage("Controlled handoff result.")]);
+  const read = f.worker.call.bind(f.worker);
+  t.mock.method(f.worker, "call", async (name: T3ToolName, input: Record<string, unknown>) =>
+    timeHandoffRpc(
+      f.store,
+      `worker-rpc.${name}`,
+      { threadId: String(input.threadId) },
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 8));
+        return read(name, input);
+      },
+    ),
+  );
+  const post = f.chat.recordFact.bind(f.chat);
+  t.mock.method(f.chat, "recordFact", (fact: Parameters<typeof post>[0]) =>
+    timeHandoffRpc(f.store, "chat-rpc.tot.fact.record", { threadId: "main" }, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 8));
+      return post(fact);
+    }),
+  );
+  const started = performance.now();
+  const sourceCompletedAt = new Date(Date.now() - 25).toISOString();
+  await f.receive("completed", 1, sourceCompletedAt);
+  const elapsedMs = performance.now() - started;
+  const trace = f.store.get<HandoffTiming[]>("handoff-timing")!;
+  assert.deepEqual(
+    trace.filter((entry) => !entry.durationMs).map((entry) => entry.phase),
+    ["completion.received", "result.visible", "wake.dispatch", "wake.accepted"],
+  );
+  assert.equal(f.facts.length, 1);
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(trace[0].sourceCompletedAt, sourceCompletedAt);
+  assert.equal(trace.filter((entry) => entry.status === "error").length, 0);
+  assert.equal(
+    trace
+      .filter((entry) => entry.durationMs !== undefined)
+      .every((entry) => entry.status === "ok" && entry.durationMs! >= 7),
+    true,
+  );
+  t.diagnostic(
+    JSON.stringify({ fixture: "controlled 8 ms RPC delays, no live T3", elapsedMs, trace }),
+  );
+});
+
+test("a no-change assessment acknowledges an exact visible result silently and durably", async (t) => {
+  const f = await completedControl(t, [workerMessage("The exact source handoff.")]);
+  assert.deepEqual(await f.chat.tool("chat", "tot_task_update", { kind: "no-change" }), {
+    silent: true,
+  });
+  assert.deepEqual(await f.chat.tool("chat", "tot_task_update", { kind: "no-change" }), {
+    silent: true,
+  });
+  const reopened = new Store(f.directory);
+  t.after(() => reopened.close());
+  const key = f.deliveries[0].events[0].reportKey!;
+  assert.equal(reopened.get(key)!.acknowledgement?.kind, "visible-assessed-result");
+  assert.equal(reopened.get(key)!.phase, "dismissed");
+  assert.equal(f.deliveries.length, 1);
 });

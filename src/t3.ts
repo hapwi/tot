@@ -1,3 +1,4 @@
+import { timeHandoffRpc } from "./handoff-timing.ts";
 import { isRecord } from "./shared/json.ts";
 import type { Connections } from "./connections.ts";
 import type { EnvironmentDescriptor, OAuthMetadata } from "./shared/settings.ts";
@@ -465,7 +466,15 @@ export class T3 {
     args: Record<string, unknown>,
     timeout?: number,
   ): Promise<unknown> {
-    const result = await this.rpc("tools/call", { name, arguments: args }, timeout);
+    const result = await timeHandoffRpc(
+      this.store,
+      `worker-rpc.${name}`,
+      {
+        ...(typeof args.threadId === "string" ? { threadId: args.threadId } : {}),
+        ...(typeof args.runId === "string" ? { runId: args.runId } : {}),
+      },
+      () => this.rpc("tools/call", { name, arguments: args }, timeout),
+    );
     const text = result.content?.find((content) => content.type === "text")?.text;
     let structured: unknown = result.structuredContent;
     if (structured === undefined && text !== undefined) {

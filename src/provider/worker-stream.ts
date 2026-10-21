@@ -1,3 +1,4 @@
+import { traceHandoff } from "../handoff-timing.ts";
 import { firstBy } from "../shared/first-by.ts";
 import type {
   TerminalReport,
@@ -36,7 +37,7 @@ import { createHash } from "node:crypto";
 import { localProviderDirectory } from "./host-source.ts";
 import { projectOwner } from "../project-routing.ts";
 import { retainUnassessedAssignment } from "../coordinator-source.ts";
-import { reconcileTaskReports } from "../task-reports.ts";
+import { acknowledgeVisibleResult, reconcileTaskReports } from "../task-reports.ts";
 import { FACT_MAX_AGE_MS, factMessageId, workerFactText } from "../worker-facts.ts";
 import { handoffForRun } from "../worker-handoff.ts";
 import { latestProgress } from "../worker-reporting.ts";
@@ -588,6 +589,14 @@ export class WorkerStream {
                 worker.runId === owner.runId,
             );
             if (previous?.status === status) continue;
+            if (["completed", "failed"].includes(status))
+              traceHandoff(this.store, {
+                phase: "completion.received",
+                at: now(),
+                threadId: target.threadId,
+                runId: owner.runId,
+                ...(run.completedAt ? { sourceCompletedAt: run.completedAt } : {}),
+              });
             this.store.set(
               `workers:${owner.workId}`,
               workers.map((worker) =>
@@ -1125,6 +1134,7 @@ export class WorkerStream {
     await this.observeNativeResumes();
     await this.continueTerminalSearch(coordinator);
     await this.deliverFacts(coordinator);
+    reconcileTaskReports(this.store);
   }
   // A result parked as history becomes deliverable the moment a new adoption gives it a live owner.
   reviveAdoptedResults(coordinator: WorkerCoordinator) {
@@ -1197,11 +1207,18 @@ export class WorkerStream {
           text: fact.text,
           attempt: fact.attempts + 1,
         });
-        if (recorded)
+        if (recorded) {
+          traceHandoff(this.store, {
+            phase: "result.visible",
+            at: now(),
+            threadId: event.threadId,
+            runId: event.runId,
+          });
           this.store.set(key, {
             ...this.store.get(key)!,
             fact: { ...fact, phase: "visible", visibleAt: now() },
           });
+        }
       } catch (error) {
         const attempts = fact.attempts + 1;
         this.store.set(key, {
@@ -1372,7 +1389,11 @@ export class WorkerStream {
         this.store.set(row.key, { ...wake, error: errorMessage(error) });
         continue;
       }
-      if (this.store.get(wake.event.reportKey)?.phase === "delivered") continue;
+      if (
+        acknowledgeVisibleResult(this.store, wake.event.reportKey) ||
+        ["delivered", "dismissed"].includes(this.store.get(wake.event.reportKey)?.phase ?? "")
+      )
+        continue;
       const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
       if (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now()) continue;
       if (attempt - (wake.attemptBase ?? 0) > MAX_COORDINATOR_ATTEMPTS) {
@@ -1468,6 +1489,13 @@ export class WorkerStream {
           if (!captured) continue;
           event = captured;
         }
+        if (
+          event.reportKey &&
+          ["delivered", "dismissed"].includes(this.store.get(event.reportKey)?.phase ?? "")
+        ) {
+          this.store.set(row.key, { ...saved, phase: "delivered" });
+          continue;
+        }
         // Every wake has a separate system control, including same-session work.
         // A monitoring turn must not overwrite the original user request/run.
         if (coordinator.work(event.workId)?.status === "completed") event.reportOnly = true;
@@ -1502,7 +1530,19 @@ export class WorkerStream {
           });
       });
       try {
+        traceHandoff(this.store, {
+          phase: "wake.dispatch",
+          at: now(),
+          threadId: event.threadId,
+          runId: event.runId,
+        });
         await coordinator.dispatch(work, [event]);
+        traceHandoff(this.store, {
+          phase: "wake.accepted",
+          at: now(),
+          threadId: event.threadId,
+          runId: event.runId,
+        });
         this.store.set(row.key, {
           ...event,
           event,
