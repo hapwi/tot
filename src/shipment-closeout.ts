@@ -1,0 +1,77 @@
+import { createHash } from "node:crypto";
+import type { Store } from "./store.ts";
+import type { ReleaseEvent } from "../web/src/lib/api.ts";
+import type { Settings } from "./shared/settings.ts";
+
+// A proposed delivery is never a verified release. Register its closing obligations
+// before network verification so a recording failure cannot make them disappear.
+export interface ShipmentCloseout {
+  delivery: ReleaseEvent;
+  source: { environmentId: string; threadId: string; runId: string; itemId: string };
+  registeredAt: string;
+  error?: string;
+}
+type Read = Pick<Store, "get">;
+export function shipmentId(
+  environmentId: string,
+  projectId: string,
+  repository: string,
+  commit: string,
+  version: string,
+) {
+  return `release:${createHash("sha256")
+    .update(JSON.stringify([environmentId, projectId, repository.toLowerCase(), commit, version]))
+    .digest("hex")
+    .slice(0, 32)}`;
+}
+export function closeoutAttempt(store: Read, id: string) {
+  return store.get("shipment-closeouts", []).find((entry) => entry.delivery.id === id);
+}
+// A corrected receipt for the same exact accepted run can repair tracking.
+// Keep every attempt's cleanup inventory and identity; never infer a release.
+function verifiedRelease(store: Read, id: string) {
+  const attempt = closeoutAttempt(store, id);
+  return store.get("release-events", []).find((release) => {
+    const source = store.get(`release-source:${release.id}`);
+    return (
+      release.status === "shipped" &&
+      source?.verification === "github_default_branch_and_package_version" &&
+      (release.id === id ||
+        (attempt &&
+          release.workId === attempt.delivery.workId &&
+          release.projectId === attempt.delivery.projectId &&
+          source.environmentId === attempt.source.environmentId &&
+          source.threadId === attempt.source.threadId &&
+          source.runId === attempt.source.runId))
+    );
+  });
+}
+export function closeoutSubjects(store: Read, environmentId?: string) {
+  const subjects = new Map(
+    store
+      .get("shipment-closeouts", [])
+      .map((entry) => [
+        entry.delivery.id,
+        { ...(verifiedRelease(store, entry.delivery.id) ?? entry.delivery), id: entry.delivery.id },
+      ]),
+  );
+  for (const release of store.get("release-events", [])) subjects.set(release.id, release);
+  return [...subjects.values()].filter(
+    (subject) =>
+      !environmentId || closeoutSource(store, subject.id)?.environmentId === environmentId,
+  );
+}
+export function closeoutSource(
+  store: Read,
+  id: string,
+): Settings[`release-source:${string}`] | ShipmentCloseout["source"] | undefined {
+  const verified = verifiedRelease(store, id);
+  return (
+    (verified && store.get(`release-source:${verified.id}`)) ??
+    store.get(`release-source:${id}`) ??
+    closeoutAttempt(store, id)?.source
+  );
+}
+export function verifiedCloseoutDelivery(store: Read, id: string) {
+  return !!verifiedRelease(store, id);
+}
