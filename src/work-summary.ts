@@ -1,3 +1,4 @@
+import { taskActivity } from "./task-activity.ts";
 import { focusedTracks, taskWakes } from "./autonomous-coordination.ts";
 import { taskTitle } from "./goal-progress.ts";
 import { brief, humanText, plain, withoutProject } from "./work-labels.ts";
@@ -186,13 +187,13 @@ function taskState({
   budgetWait: ReturnType<typeof taskResumeAuthorization> | DurableWake;
 }): { state: WorkSummaryState; label: string } {
   if (questions) return { state: "needs-input", label: "Needs your input" };
-  if (live.some((status: string) => ["starting", "running", "waiting"].includes(status)))
-    return { state: "working", label: "Working" };
-  if (live.length) return { state: "queued", label: "Starting" };
   if (stopped || ordered.some((entry: { gate: string }) => entry.gate === "stopped"))
     return { state: "held", label: "Stopped" };
   // An explicit later hold outranks any earlier result: the remaining scope is waiting on the user.
   if (holds.length) return { state: "held", label: "On hold" };
+  if (live.some((status: string) => ["starting", "running", "waiting"].includes(status)))
+    return { state: "working", label: "Working" };
+  if (live.length) return { state: "queued", label: "Starting" };
   if (budgetWait) return { state: "budget-wait", label: "Waiting for budget reset" };
   if (cleanup)
     return {
@@ -341,7 +342,8 @@ export function workSummary(
     const owner = group.rows.find((row) => row.id === group.id) ?? group.rows[0];
     const goal = store.get(`goal:${group.id}`);
     const workers = group.rows.flatMap((row) => row.workers);
-    if (!workers.length && !((goal?.version ?? 0) > 0)) continue;
+    if (!workers.length && !store.get(`task-identity:${group.id}`) && !((goal?.version ?? 0) > 0))
+      continue;
     const workIds = new Set(group.rows.map((row) => row.id));
     const chatRuns = new Set<string>();
     for (const row of group.rows) {
@@ -455,7 +457,18 @@ export function workSummary(
     const blockedPart = (goal?.parts ?? []).find(
       (part: { state: string }) => part.state === "blocked",
     );
-    const isWorking = threads.some((worker) => ACTIVE_WORKER.has(worker.status));
+    if (!workers.length && !["held", "needs-input"].includes(state)) {
+      state = "queued";
+      label = "Queued";
+    }
+    const directActivity = taskActivity(store, group.id);
+    if (directActivity && !["needs-input", "held"].includes(state)) {
+      state = "working";
+      label = "Working";
+    }
+    const isWorking =
+      state !== "held" &&
+      (Boolean(directActivity) || threads.some((worker) => ACTIVE_WORKER.has(worker.status)));
     const blocker =
       cleanup?.reason ??
       blockedPart?.reason ??
@@ -550,12 +563,14 @@ export function workSummary(
     )
       continue;
     const title = withoutProject(
-      plain(taskTitle(goal, workers, owner.request)).replace(/\s*\[tot:[^\]]*\]/g, ""),
+      plain(
+        store.get(`task-identity:${group.id}`)?.title ?? taskTitle(goal, [], owner.request),
+      ).replace(/\s*\[tot:[^\]]*\]/g, ""),
       project,
     ).replace(VERSION_PREFIX, "");
     items.push({
       id: group.id,
-      title: title || brief(owner.request, 80),
+      title: store.get(`task-title:${group.id}`)?.title ?? (title || brief(owner.request, 80)),
       project,
       projectId: projectId && projectId !== "__workspace__" ? projectId : null,
       state,
@@ -687,31 +702,33 @@ export function workSummary(
   for (const entry of ordered) {
     if (entry.workId || entry.gate === "cancelled") continue;
     const projectId = entry.projectIds?.[0] ?? null;
+    const directActivity = taskActivity(store, `ordered:${entry.id}`);
     items.push({
       id: `ordered:${entry.id}`,
-      title: plain(entry.title),
+      title: store.get(`task-title:ordered:${entry.id}`)?.title ?? plain(entry.title),
       project: plain(projectId ? (projects.get(projectId)?.title ?? "") : ""),
       projectId,
-      state: entry.gate === "continue" ? "queued" : "held",
-      label:
-        {
-          continue: "Queued",
-          check: "Asks before starting",
-          stopped: "Stopped",
-          deferred: "On hold",
-        }[entry.gate] ?? "Queued",
-      isWorking: false,
+      state: directActivity ? "working" : entry.gate === "continue" ? "queued" : "held",
+      label: directActivity
+        ? "Working"
+        : ({
+            continue: "Queued",
+            check: "Asks before starting",
+            stopped: "Stopped",
+            deferred: "On hold",
+          }[entry.gate] ?? "Queued"),
+      isWorking: Boolean(directActivity),
       blocked: false,
       nextWake: null,
       nextWakeAt: null,
       finishedAt: null,
-      activity: null,
+      activity: directActivity?.reason ?? null,
       result: null,
       reason: null,
       next: entry.gate === "deferred" ? "Waiting for you to resume it" : null,
       progress: null,
       asked: "",
-      updatedAt: "",
+      updatedAt: directActivity?.recordedAt ?? "",
       threadId: null,
       workIds: [],
       followUps: 0,

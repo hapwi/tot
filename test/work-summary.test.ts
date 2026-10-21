@@ -1,3 +1,4 @@
+import { retainTaskIdentity } from "../src/task-identity.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -67,6 +68,7 @@ function fixture(t: test.TestContext) {
       { id: "iphone", title: "Install Tot on iPhone", gate: "deferred", completion: "outcome" },
     ],
   });
+  for (const row of store.all("work")) retainTaskIdentity(store, row.id);
   return { store, directory };
 }
 const lines = (summary: ReturnType<typeof workSummary>) =>
@@ -274,4 +276,20 @@ test("a task lists every chat run that spoke about it, including steering, contr
     new Set(["run-fix", "run-fix-steer", "run-control", "run-wake", "run-report", "run-start"]),
   );
   assert.deepEqual(task(store, "login").chatRuns, ["run-login"]);
+});
+
+test("canonical title and hold survive thread rename and settlement", (t) => {
+  const { store } = fixture(t);
+  const before = task(store, "fix").title;
+  const worker = store.get("workers:fix")![0];
+  store.set("workers:fix", [{ ...worker, title: "Renamed native thread", status: "completed" }]);
+  assert.equal(task(store, "fix").title, before);
+  const plan = store.get("ordered-work")!;
+  plan.items[0].gate = "deferred";
+  store.set("ordered-work", plan);
+  assert.equal(task(store, "fix").state, "held");
+  assert.equal(
+    store.get("task-identity:fix")?.request,
+    "The send button is too big on desktop, please fix it",
+  );
 });

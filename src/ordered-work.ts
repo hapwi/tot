@@ -158,6 +158,22 @@ export function updateOrderedWork(
   const result = { version: plan.version, recorded: true, fingerprint };
   store.transaction(() => {
     store.set(key, plan);
+    for (const item of items) {
+      const old = previous.items.find((old) => old.id === item.id);
+      if (
+        item.workId &&
+        old?.gate === "deferred" &&
+        item.gate === "continue" &&
+        /\b(resume|restart|continue|start|finish)\b|go ahead/i.test(input.evidence!)
+      )
+        store.set(`task-resumption:${item.workId}`, {
+          taskId: item.workId,
+          sourceWorkId: source.id,
+          planItemId: item.id,
+          itemRevision: item.revision,
+          evidence: input.evidence,
+        });
+    }
     store.set(receiptKey, result);
   });
   return result;

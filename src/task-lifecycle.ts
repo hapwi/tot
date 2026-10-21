@@ -1,3 +1,4 @@
+import { retainTaskIdentity } from "./task-identity.ts";
 import { createHash } from "node:crypto";
 import { workById } from "./coordinator-source.ts";
 import type { Store, ReadStore } from "./store.ts";
@@ -280,6 +281,8 @@ export class TaskLifecycle {
     this.t3 = t3;
   }
   start() {
+    for (const row of this.store.all("work"))
+      retainTaskIdentity(this.store, root(this.store, row.id));
     this.unsubscribe = this.store.subscribe((table, key) => {
       if (
         table === "work" ||
@@ -357,7 +360,13 @@ export class TaskLifecycle {
       });
     }
   }
-  async verify(id: string, results: TerminalProof[] = [], successful = false, receiving = false) {
+  async verify(
+    id: string,
+    results: TerminalProof[] = [],
+    successful = false,
+    receiving = false,
+    cleanup = false,
+  ) {
     const rows = taskRows(this.store, id),
       workers = workersOf(this.store, rows),
       environmentId = this.t3.connection()?.environmentId;
@@ -380,14 +389,15 @@ export class TaskLifecycle {
       const run = page.recentRuns?.find((run) => run.runId === worker.runId);
       const active = ["preparing", "queued", "starting", "running", "waiting"];
       // A receiving owner may have continued past its recorded run; its newest run must still be known and settled or working.
-      const latest = receiving
-        ? page.recentRuns?.find((candidate) => candidate.runId === page.thread?.latestRunId)
-        : run;
+      const latest =
+        receiving || cleanup
+          ? page.recentRuns?.find((candidate) => candidate.runId === page.thread?.latestRunId)
+          : run;
       if (
         page.thread?.threadId !== worker.threadId ||
         page.thread.projectId !== worker.projectId ||
         (!receiving && page.thread.activeRunId) ||
-        (!receiving && page.thread.latestRunId !== worker.runId) ||
+        (!receiving && !cleanup && page.thread.latestRunId !== worker.runId) ||
         page.thread.pendingRequestCount !== 0 ||
         !run ||
         !latest ||
@@ -397,6 +407,22 @@ export class TaskLifecycle {
       )
         throw new Error(
           "The exact accepted owner is active, changed, pending input or lacks the required terminal result.",
+        );
+      const advancedCleanup = cleanup && latest.runId !== run.runId;
+      if (
+        advancedCleanup &&
+        (run.status !== "completed" ||
+          latest.status !== "completed" ||
+          !Number.isSafeInteger(run.ordinal) ||
+          !Number.isSafeInteger(latest.ordinal) ||
+          latest.ordinal <= run.ordinal ||
+          !results.some(
+            (proof) =>
+              proof.threadId === worker.threadId && proof.runId === latest.runId && proof.itemId,
+          ))
+      )
+        throw new Error(
+          "Cleanup needs exact inspected latest completed owner evidence and known original acceptance.",
         );
       const [pending, queued] = await Promise.all([
         this.t3.call("t3_pending_request_list", { threadId: worker.threadId }),
@@ -410,11 +436,14 @@ export class TaskLifecycle {
         queued.nextCursor != null
       )
         throw new Error("Pending input or queued work must remain with its existing owner.");
-      const proof = results.find(
-        (result) => result.threadId === worker.threadId && result.runId === worker.runId,
+      const proofs = results.filter(
+        (result) =>
+          result.threadId === worker.threadId &&
+          [worker.runId, ...(advancedCleanup ? [latest.runId] : [])].includes(result.runId),
       );
-      if (results.length && !proof) throw new Error("Supply each accepted terminal result.");
-      if (proof) {
+      if (results.length && !proofs.length)
+        throw new Error("Supply each accepted terminal result.");
+      for (const proof of proofs) {
         if (!proof.itemId && !successful && run.status !== "completed") {
           checked.push({ ...proof, status: run.status, terminalRunVerified: true });
           continue;
@@ -429,7 +458,7 @@ export class TaskLifecycle {
         const item = result.items?.find(
           (item) =>
             item.itemId === proof.itemId &&
-            item.runId === worker.runId &&
+            item.runId === proof.runId &&
             item.sourceThreadId === worker.threadId &&
             item.visibility === "local" &&
             item.createdBy === "agent" &&
@@ -439,7 +468,8 @@ export class TaskLifecycle {
           result.thread?.threadId !== worker.threadId ||
           result.thread.projectId !== worker.projectId ||
           result.thread.activeRunId ||
-          result.thread.latestRunId !== worker.runId ||
+          result.thread.latestRunId !== (advancedCleanup ? latest.runId : worker.runId) ||
+          result.thread.pendingRequestCount !== 0 ||
           !item?.text?.trim() ||
           item.textTruncated ||
           item.nextTextOffset != null
@@ -624,12 +654,14 @@ export class TaskLifecycle {
         )
       )
         throw new Error("Assign only exact verified shipment cleanup obligations.");
-      await this.verify(id);
+      if (held(store, rows)) throw new Error("Retain cleanup owner holds and stops.");
+      const results = await this.verify(id, input.results ?? [], false, false, true);
       if (basis(store, id) !== before)
         throw new Error("The cleanup owner changed during verification.");
       const releaseIds = input.releaseIds;
       const receipt = {
         status: "cleanup-required",
+        results,
         workId: id,
         releaseIds,
         reason: input.reason,
@@ -692,7 +724,13 @@ export class TaskLifecycle {
       throw new Error("Explicit holds, stops and user checks must remain unfinished.");
     if (!Array.isArray(input.results) || !input.results.length)
       throw new Error("Supply exact accepted terminal item identities.");
-    const results = await this.verify(id, input.results, input.action === "complete");
+    const results = await this.verify(
+      id,
+      input.results,
+      input.action === "complete",
+      false,
+      input.action === "supersede",
+    );
     let result: LifecycleResult;
     if (input.action === "complete") {
       if (!canComplete(store, id))

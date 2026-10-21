@@ -1,3 +1,4 @@
+import { retainTaskIdentity } from "./task-identity.ts";
 import { firstBy } from "./shared/first-by.ts";
 import type { GoalRecord, WorkerRecord, SourceLink } from "./shared/settings.ts";
 export interface GoalUpdate {
@@ -108,6 +109,7 @@ export function ensureGoal(
   if (accepted) goal.ownerWorkId = workId;
   store.set(`work-goal:${workId}`, rootId);
   store.set(`goal:${rootId}`, goal);
+  retainTaskIdentity(store, rootId);
   return goal;
 }
 export function goalCorrection(

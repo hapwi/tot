@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Track direct Tot work on its exact task independently of Agents, retain canonical task titles, and preserve held-task history when an explicitly resumed task receives a fresh worker.
+- Keep verified implementation delivery separate from canonical shipment cleanup, with exact terminal evidence for reconciled owners that completed later turns.
+
 - Copy displayed images through their existing cached asset URL when access is confirmed, with an authorized fresh-link fallback; retain the original PNG bytes and original-download behavior.
 - Keep queued project-icon requests with their original machine when switching paired machines, so another machine's icon cannot enter the original cache.
 - Close the Agents popover with Escape while focus is inside the conversation iframe, respecting keys already handled by the conversation.

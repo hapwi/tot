@@ -1,3 +1,4 @@
+import { verifyFreshTaskResume } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
 import { firstBy } from "./shared/first-by.ts";
@@ -749,8 +750,14 @@ export class ProjectRouter {
       throw new Error("Dependency recovery only continues the exact original unfinished owner.");
     const correction = store.get(`work-goal-correction:${workId}`),
       correctionGoal = correction && store.get(`goal:${correction}`);
+    const freshResume = Boolean(
+      intent === "new" &&
+      correction &&
+      (await verifyFreshTaskResume(store, t3, workId, correction)),
+    );
     if (
       correctionGoal &&
+      !freshResume &&
       (intent !== "continue" || assignmentWorkId !== correctionGoal.ownerWorkId)
     )
       throw new Error("This goal correction must continue its exact accepted unfinished owner.");

@@ -1,3 +1,6 @@
+import type { TaskResumption } from "../task-resumption.ts";
+import type { TaskIdentity } from "../task-identity.ts";
+import type { TaskActivityReceipt } from "../task-activity.ts";
 import type { PendingInputRecord, PendingAnswerAttempt } from "./pending-input.ts";
 import type { ResultPreview } from "./result-preview.ts";
 import type { InstalledHapstackBundle, HapstackUpdate } from "./hapstack.ts";
@@ -488,6 +491,14 @@ export interface Settings {
   [key: `task-review:${string}`]: TaskReviewReceipt;
   [key: `task-resume-authorization:${string}`]: ResumeAuthorization;
   [key: `task-budget-wait:${string}`]: BudgetWait;
+  [key: `task-resumption:${string}`]: TaskResumption;
+  [key: `task-identity:${string}`]: TaskIdentity;
+  [key: `task-activity:${string}`]: TaskActivityReceipt;
+  [key: `task-title:${string}`]: {
+    title: string;
+    previous?: unknown;
+    receipt: TaskActivityReceipt;
+  };
   [key: `task-cleanup-owner:${string}`]: {
     workId: string;
     releaseIds: string[];

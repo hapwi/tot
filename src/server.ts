@@ -1,3 +1,4 @@
+import { updateTaskActivity } from "./task-activity.ts";
 import {
   strings,
   toolInput,
@@ -793,6 +794,20 @@ const server = createServer(async (req, res) => {
         engine.recover();
         notify();
         return json(res, 200, accepted);
+      }
+      if (url.pathname === "/api/tasks/activity") {
+        if (!hostControls)
+          return json(res, 403, { error: "Task reconciliation requires the Tot host owner." });
+        return json(
+          res,
+          200,
+          await updateTaskActivity(
+            store,
+            t3,
+            bindingInput(objectInput(input.binding)),
+            toolInput("tot_task_activity", input),
+          ),
+        );
       }
       if (url.pathname === "/api/tasks/lifecycle") {
         if (!hostControls)

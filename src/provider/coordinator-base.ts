@@ -1,3 +1,4 @@
+import { updateTaskActivity } from "../task-activity.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { PendingInput } from "../../web/src/lib/api.ts";
 import type { T3ToolInput } from "../shared/t3-contracts.ts";
@@ -240,6 +241,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         evidence: args.evidence,
       });
     }
+    if (name === "tot_task_activity")
+      return updateTaskActivity(this.store, this.worker, binding, args);
     if (name === "tot_wake") {
       if (!this.autonomy) throw new Error("Durable wakes are unavailable.");
       if (!args.at)
