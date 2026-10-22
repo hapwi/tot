@@ -577,27 +577,20 @@ export function DirectComposer({
             </div>
           )}
           {task && (
-            <div className="w-full px-4 pt-3">
+            <div className="w-full px-3 pt-2.5">
               <div
                 data-slot="composer-task"
-                className="flex min-h-16 w-72 max-w-full items-center gap-2.5 rounded-xl border border-border/80 bg-muted/40 py-2 pr-1.5 pl-2"
+                className="flex w-fit max-w-full items-center gap-2 rounded-lg border border-border bg-muted py-1 pr-1 pl-2.5"
               >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-background text-muted-foreground ring-1 ring-border/70">
-                  <ListChecksIcon aria-hidden className="size-4" />
-                </span>
+                <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
                 <button
                   type="button"
                   aria-label={`Open task: ${task.title}`}
-                  title={task.title}
+                  title={task.project ? `${task.title} · ${task.project}` : task.title}
                   onClick={() => navigation?.work(task.taskId)}
-                  className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left leading-tight outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+                  className="min-w-0 flex-1 truncate rounded-sm text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
                 >
-                  <span className="line-clamp-2 text-ui font-medium text-foreground">
-                    {task.title}
-                  </span>
-                  <span className="max-w-full truncate text-xs text-muted-foreground">
-                    {task.project ? `${task.project} · Task` : "Task"}
-                  </span>
+                  {task.title}
                 </button>
                 <Button
                   type="button"
