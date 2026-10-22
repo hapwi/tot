@@ -254,5 +254,10 @@ test("all provider compatibility artifacts are generated from one backend policy
   assert.doesNotMatch(policy.text, /DO_NOT_INCLUDE_THIS_CREDENTIAL/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   settings.set("preferences", { hapstack: true });
-  assert.notEqual(providerInstructions(settings).hash, policy.hash);
+  const enabled = providerInstructions(settings);
+  assert.notEqual(enabled.hash, policy.hash);
+  assert.ok(Buffer.byteLength(enabled.text) <= 12000);
+  assert.match(enabled.text, /call resume on the held task/);
+  await writeSessionInstructions(runtime, enabled);
+  assert.equal(await readFile(runtime.instructionsFile, "utf8"), enabled.text);
 });
