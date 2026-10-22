@@ -1,7 +1,7 @@
 // Generated from Tot's public MCP tool catalog by scripts/generate-tool-contracts.ts.
 type ChatRecord0 = {
   taskId: string;
-  action?: "working" | "idle" | "rename" | "done";
+  action?: "working" | "idle" | "rename" | "done" | "resume";
   requestId?: string;
   revision?: number;
   title?: string;

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Candidate: 0.5.0-alpha.9
+
+- Resume an explicitly authorized held task through its existing task identity, without requiring a historical worker result or replacing the task. Tot or a current worker can then contribute activity; unrelated holds, stops, decisions and completion checks are preserved.
+- Keep the installed mobile app's document height stable when the keyboard opens to address a misplaced composer caret. A focused Chromium fixture verifies stable layout with a simulated safe-area inset; the native iPhone caret still needs confirmation.
+
 ## 0.5.0-alpha.8 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.8](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.8) from `c8812db87d25f200d2b420da910af75ed9d28ec9` through [PR #68](https://github.com/hapwi/tot/pull/68). [Release workflow 39742109749](https://github.com/hapwi/tot/actions/runs/39742109749) passed Linux and Mac packaging, isolated host/backend startup checks and publication. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the Linux updater feed (including its AppImage SHA-512) and the tagged installer were verified.

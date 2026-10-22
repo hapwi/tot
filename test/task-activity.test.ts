@@ -357,3 +357,115 @@ test("finished direct work is recorded done for its exact revision and never fro
     /unheld direct/,
   );
 });
+
+test("resuming a held task retains its identity and associates a replacement without old terminal proof", async (t) => {
+  const f = fixture(t);
+  const source = f.store.all("work", "id=?", "source")[0];
+  f.store.put("work", { ...source, request: "Resume the README task" });
+  f.store.put("work", { ...source, id: "readme", request: "Improve README", status: "blocked" });
+  f.store.put("work", { ...source, id: "replacement", request: "Continue README" });
+  f.store.set("workers:readme", [
+    {
+      threadId: "old",
+      runId: "old-run",
+      environmentId: "regular",
+      projectId: "tot",
+      status: "failed",
+    },
+  ]);
+  f.store.set("workers:replacement", [
+    {
+      threadId: "new",
+      runId: "new-run",
+      environmentId: "regular",
+      projectId: "tot",
+      status: "running",
+    },
+  ]);
+  f.store.set("connection", { environmentId: "regular" });
+  f.store.set("discovery", { projects: [{ id: "tot", title: "Tot" }] });
+  retainTaskIdentity(f.store, "readme");
+  const identity = f.store.get("task-identity:readme");
+  const workers = f.store.get("workers:readme");
+  const plan = f.store.get("ordered-work")!;
+  plan.items[2].workId = "readme";
+  plan.items.push({ ...plan.items[2], id: "other", workId: null });
+  f.store.set("ordered-work", plan);
+  t.mock.method(f.t3, "call", async () => {
+    throw new Error("Old terminal history unavailable");
+  });
+  const input = {
+    ...f.input,
+    taskId: "readme",
+    action: "resume",
+    requestId: "resume-readme",
+    evidence: "Resume the README task",
+  } as const;
+  f.store.set("stop:readme", { reason: "Explicit stop" });
+  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /Resume only/);
+  assert.deepEqual(f.store.get("stop:readme"), { reason: "Explicit stop" });
+  f.store.set("stop:readme", null);
+  const receipt = await updateTaskActivity(f.store, f.t3, f.binding, input);
+  assert.equal(receipt.state, "idle");
+  assert.deepEqual(await updateTaskActivity(f.store, f.t3, f.binding, input), receipt);
+  assert.equal(f.store.get("ordered-work")?.items[2].gate, "continue");
+  assert.equal(f.store.get("ordered-work")?.items[3].gate, "deferred");
+  assert.equal(f.store.get("task-resumption:readme")?.sourceWorkId, "source");
+  assert.deepEqual(f.store.get("task-identity:readme"), identity);
+  assert.deepEqual(f.store.get("workers:readme"), workers);
+  assert.equal(f.store.get("task-lifecycle:readme"), null);
+  await updateTaskActivity(f.store, f.t3, f.binding, {
+    ...input,
+    action: "working",
+    requestId: "work-readme",
+    revision: 1,
+    workerThreadId: "new",
+  });
+  assert.equal(f.rows().find((row) => row.id === "readme")?.state, "working");
+  f.store.set("workers:replacement", [
+    { ...f.store.get("workers:replacement", [])[0], status: "completed" },
+  ]);
+  assert.notEqual(f.rows().find((row) => row.id === "readme")?.state, "working");
+  assert.equal(f.store.get("task-lifecycle:readme"), null);
+  assert.deepEqual(f.store.get("workers:readme"), workers);
+});
+
+test("task resume requires explicit current user authority and preserves stop and decision gates", async (t) => {
+  const f = fixture(t);
+  const source = f.store.all("work", "id=?", "source")[0];
+  f.store.put("work", { ...source, request: "Resume the held task" });
+  const input = {
+    ...f.input,
+    taskId: "ordered:held",
+    action: "resume",
+    requestId: "resume",
+    evidence: "Resume the held task",
+  } as const;
+  for (const gate of ["stopped", "check", "cancelled"]) {
+    const plan = f.store.get("ordered-work")!;
+    plan.items[2].gate = gate;
+    f.store.set("ordered-work", plan);
+    await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /Resume only/);
+    assert.equal(f.store.get("ordered-work")?.items[2].gate, gate);
+  }
+  const plan = f.store.get("ordered-work")!;
+  plan.items[2].gate = "deferred";
+  f.store.set("ordered-work", plan);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, { ...input, evidence: "foreign request" }),
+    /current user evidence/,
+  );
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, { ...input, revision: 2 }),
+    /current revision/,
+  );
+  f.store.put("work", { ...source, request: "Inspect the held task" });
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, { ...input, evidence: "Inspect the held task" }),
+    /Resume only/,
+  );
+  f.store.put("work", { ...source, request: "Resume the held task" });
+  await updateTaskActivity(f.store, f.t3, f.binding, input);
+  assert.equal(f.store.get("ordered-work")?.items[2].gate, "continue");
+  assert.equal(f.rows().find((row) => row.id === "ordered:held")?.state, "queued");
+});
