@@ -337,6 +337,16 @@ export class RoutineScheduler {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      // Deleting a schedule prevents future dispatch without abandoning a run already in flight.
+      const deletedRuns = this.store
+        .statement(
+          "SELECT r.value FROM tot_routine_runs r JOIN tot_routines t ON t.id=r.routine_id WHERE json_extract(t.value,'$.deletedAt') IS NOT NULL AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled')",
+        )
+        .all();
+      for (const row of deletedRuns) {
+        const run: RoutineRun = JSON.parse(String(row.value));
+        this.saveRun({ ...run, ...this.runner.inspect(run) });
+      }
       for (let routine of this.list()) {
         const row = this.store
           .statement(

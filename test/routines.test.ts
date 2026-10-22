@@ -159,8 +159,10 @@ test("pause, updates, resume and deletion are Tot-local and keep history", async
   f.scheduler.command({ action: "delete", id: routine.id }, "user-source");
   assert.equal(f.scheduler.view().routines.length, 0);
   assert.equal(f.scheduler.history(routine.id).length, 1);
+  f.states.set(f.calls[0]!.id, "succeeded");
   await f.scheduler.tick();
   assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.history(routine.id)[0]?.status, "succeeded");
 });
 
 test("invalid schedules and zones never create a routine", (t) => {
