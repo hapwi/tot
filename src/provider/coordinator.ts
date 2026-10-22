@@ -19,6 +19,7 @@ import type { ModelListResponse } from "./generated/v2/ModelListResponse.ts";
 import type { ThreadStartParams } from "./generated/v2/ThreadStartParams.ts";
 
 import { version } from "../version.ts";
+import { routineTools } from "../routines.ts";
 
 import { rememberStoppedAgent } from "../job-control.ts";
 import { stopRun } from "../run-stop.ts";
@@ -68,6 +69,7 @@ const focusSchema = schema(
   ["key", "files", "integrationOwnerWorkId", "dependsOn"],
 );
 const tools = [
+  ...routineTools,
   {
     name: "tot_task_activity",
     description:

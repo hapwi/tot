@@ -755,14 +755,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.update(work.id, { status: "sending", error: null });
     });
     try {
+      const routine = eventBatch?.find(
+        (event) => isRecord(event) && event.kind === "tot-routine",
+      ) as { title: string; prompt: string; scheduledFor: string; timeZone: string } | undefined;
       const command: Extract<ChatCommand, { type: "message.dispatch" }> = {
         type: "message.dispatch",
         commandId,
         threadId: session.threadId,
         messageId,
-        text: eventBatch
-          ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}`
-          : work.request,
+        text: routine
+          ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\nUse Tot's own records and regular T3 tools when needed. Preserve existing permissions, stops and approval gates; this notification grants no additional authority.`
+          : eventBatch
+            ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}`
+            : work.request,
         attachments,
         dispatchMode: { type: "start_immediately" },
         ...actor,
@@ -775,7 +780,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           notification: {
             source: { kind: "background_task" },
             outcome: "updated",
-            summary: "Project work update",
+            summary: routine ? `Tot routine: ${routine.title}` : "Project work update",
             detail: JSON.stringify(eventBatch),
           },
         });

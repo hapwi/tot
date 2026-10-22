@@ -1,7 +1,6 @@
-// Read-only projection of T3's native scheduled tasks, following T3 Code's
-// ThreadAutomationsPanel/ScheduledTasksSettings presentation (MIT, see vendor/t3/LICENSE).
+// Tot owns these routines. Chat manages them; this surface shows their saved schedules and status.
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircleIcon, ArrowLeftIcon, CalendarClockIcon, RefreshCwIcon } from "lucide-react";
+import { ArrowLeftIcon, CalendarClockIcon, RefreshCwIcon } from "lucide-react";
 
 import {
   getJson,
@@ -24,7 +23,6 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
-import { ProjectFavicon } from "@/components/agent-task";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -58,18 +56,19 @@ function days(weekdays?: number[]) {
     .join(", ");
 }
 
-// T3 does not expose its scheduler's zone, so fixed times stay in T3's environment time.
-function cadence(schedule: RoutineSchedule, timezone: string | null) {
+function cadence(schedule: RoutineSchedule, timezone: string) {
   if (schedule.type === "interval") return every(schedule.everyMs);
-  if (schedule.type === "webhook") return "When its webhook is called";
-  return `${days(schedule.weekdays)} at ${schedule.timeOfDay} ${timezone ? timezone : "T3 environment time"}`;
+  return `${days(schedule.weekdays)} at ${schedule.timeOfDay} ${timezone}`;
 }
 
 const lastRun: Record<Routine["lastRunStatus"], string> = {
   never: "Not run yet",
+  pending: "Waiting for Tot",
+  unconfirmed: "Checking acceptance",
   running: "Running now",
   succeeded: "Last run succeeded",
   failed: "Last run failed",
+  cancelled: "Cancelled before starting",
 };
 
 function RefreshButton({
@@ -89,71 +88,32 @@ function RefreshButton({
   );
 }
 
-function ReadErrors({ errors }: { errors: RoutinesResponse["errors"] }) {
-  if (!errors.length) return null;
-  return (
-    <Alert>
-      <AlertCircleIcon />
-      <AlertDescription>
-        <span>Some projects could not be read, so this list may be incomplete.</span>
-        <ul className="mt-1 flex flex-col gap-0.5 text-xs">
-          {errors.map((item) => (
-            <li key={item.projectId}>
-              <span className="font-medium text-foreground">{item.projectTitle}</span> ·{" "}
-              {item.message}
-            </li>
-          ))}
-        </ul>
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-function RoutineGroups({ data, projects }: { data: RoutinesResponse; projects: Project[] }) {
-  const groups = data.projects.filter((group) => group.tasks.length);
-  if (!groups.length)
+function RoutineGroups({ data }: { data: RoutinesResponse }) {
+  if (!data.routines.length)
     return (
       <Empty className="rounded-2xl border bg-card">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <CalendarClockIcon />
           </EmptyMedia>
-          <EmptyTitle>No routines</EmptyTitle>
+          <EmptyTitle>No routines yet</EmptyTitle>
           <EmptyDescription>
-            {data.errors.length
-              ? "None found in the projects T3 could read."
-              : "Scheduled tasks you create in T3 appear here."}
+            Ask Tot to set one up, such as a daily 9 AM overview of recent work and open tasks. Tot
+            keeps the schedule and reports here in your conversation.
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
     );
-  return groups.map((group) => (
-    <section
-      key={group.projectId}
-      aria-labelledby={`routines-${group.projectId}`}
-      className="flex flex-col gap-2"
-    >
-      <h2
-        id={`routines-${group.projectId}`}
-        className="flex items-center gap-2 text-sm font-medium text-muted-foreground"
-      >
-        <ProjectFavicon
-          project={projects.find((project) => project.id === group.projectId)}
-          className="size-4"
-        />
-        {group.projectTitle}
-      </h2>
-      <ul className="divide-y rounded-xl border bg-card">
-        {group.tasks.map((task) => (
-          <RoutineRow key={task.scheduledTaskId} task={task} timezone={data.timezone} />
-        ))}
-      </ul>
-    </section>
-  ));
+  return (
+    <ul className="divide-y rounded-xl border bg-card">
+      {data.routines.map((task) => (
+        <RoutineRow key={task.id} task={task} timezone={task.timeZone} />
+      ))}
+    </ul>
+  );
 }
 
 export function Routines({
-  projects,
   onClose,
   embedded = false,
 }: {
@@ -168,9 +128,14 @@ export function Routines({
     setLoading(true);
     setError(null);
     try {
-      setData(await getJson<RoutinesResponse>(`/api/routines${force ? "?refresh=1" : ""}`));
+      const result = await getJson<RoutinesResponse>(`/api/routines${force ? "?refresh=1" : ""}`);
+      if (result.owner !== "tot")
+        throw new Error(
+          "Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.",
+        );
+      setData(result);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Routines could not be read from T3.");
+      setError(e instanceof Error ? e.message : "Routines could not be read from Tot.");
     } finally {
       setLoading(false);
     }
@@ -181,16 +146,16 @@ export function Routines({
   const refresh = () => void load(true);
 
   return (
-    <>
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background">
       {embedded && (
         <SurfaceHeader
           icon={<CalendarClockIcon />}
           title="Routines"
-          subtitle="Scheduled tasks in T3"
+          subtitle="Scheduled by Tot"
           actions={<RefreshButton variant="ghost" loading={loading} onRefresh={refresh} />}
         />
       )}
-      <div className={cn("flex-1 overflow-y-auto", embedded ? "px-4" : "px-5 sm:px-6")}>
+      <div className={cn("min-h-0 flex-1 overflow-y-auto", embedded ? "px-4" : "px-5 sm:px-6")}>
         <div
           className={cn(
             "mx-auto flex w-full max-w-3xl flex-col gap-6 pb-8",
@@ -202,7 +167,8 @@ export function Routines({
               <div className="flex flex-col gap-1">
                 <h1 className="text-2xl font-semibold tracking-tight">Routines</h1>
                 <p className="text-sm text-muted-foreground">
-                  Scheduled tasks in T3. Create or change them in T3.
+                  Ask Tot to create, change or pause a routine. Schedules and run history stay in
+                  Tot.
                   {data && ` Read ${relativeTime(data.checkedAt)}.`}
                 </p>
               </div>
@@ -221,7 +187,6 @@ export function Routines({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
-          {data && <ReadErrors errors={data.errors} />}
 
           {!data && loading && (
             <div className="flex flex-col gap-3">
@@ -230,14 +195,14 @@ export function Routines({
             </div>
           )}
 
-          {data && <RoutineGroups data={data} projects={projects} />}
+          {data && <RoutineGroups data={data} />}
         </div>
       </div>
-    </>
+    </div>
   );
 }
 
-function RoutineRow({ task, timezone }: { task: Routine; timezone: string | null }) {
+function RoutineRow({ task, timezone }: { task: Routine; timezone: string }) {
   const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
   return (
     <li className="flex min-w-0 flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
@@ -247,18 +212,25 @@ function RoutineRow({ task, timezone }: { task: Routine; timezone: string | null
         >
           {task.title}
         </span>
+        <span className="line-clamp-2 text-xs text-muted-foreground">{task.prompt}</span>
+        {task.lastError && <span className="text-xs text-destructive">{task.lastError}</span>}
         <span className="text-xs text-muted-foreground">
           {cadence(task.schedule, timezone)}
           {next && !Number.isNaN(next.getTime()) && (
             <>
               {" "}
               · Next{" "}
-              <time dateTime={task.nextRunAt!} title={next.toLocaleString()}>
+              <time
+                dateTime={task.nextRunAt!}
+                title={next.toLocaleString([], { timeZone: task.timeZone })}
+              >
                 {next.toLocaleString([], {
                   month: "short",
                   day: "numeric",
                   hour: "numeric",
                   minute: "2-digit",
+                  timeZone: task.timeZone,
+                  timeZoneName: "short",
                 })}
               </time>
             </>

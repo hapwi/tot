@@ -102,6 +102,8 @@ The replacement frontend must use actual shadcn/ui components in a React/Vite/Ta
 
 ## Current interface refinements
 
+Recurring routines belong to Tot's own backend, database and scheduler. The user asks Tot to create, change, pause or remove a schedule, such as a daily 9 AM overview of recent work and open tasks. Tot retains the timezone, next occurrence and run history, wakes its own conversation, and uses normal T3 tools when it needs project information or authorized project work. These routines never become T3 scheduled tasks.
+
 Personal preferences remain optional and small: detailed replies, progress updates and additional guidance; Tot's role stays built in. Chat supports actual photos and published visual artifacts. Running-agent inspection is a separate read-only view using T3's compact thread/work-log patterns, with a clear return to the ongoing conversation. Tot speaks as a warm, confident project lead, acts on authorized requests, and checks current sources before competitor comparisons.
 
 
