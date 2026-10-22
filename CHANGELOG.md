@@ -4,6 +4,7 @@
 
 Candidate: 0.5.0-alpha.9
 
+- Resume an explicitly authorized held task through its existing task identity, without requiring a historical worker result or replacing the task. Tot or a current worker can then contribute activity; unrelated holds, stops, decisions and completion checks are preserved.
 - Keep the installed mobile app's document height stable when the keyboard opens to address a misplaced composer caret. A focused Chromium fixture verifies stable layout with a simulated safe-area inset; the native iPhone caret still needs confirmation.
 
 ## 0.5.0-alpha.8 - 2026-10-22

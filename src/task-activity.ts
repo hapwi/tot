@@ -82,6 +82,7 @@ function target(store: ReadStore, taskId: string) {
     return {
       basis: hash(item),
       held: item.gate !== "continue",
+      resumable: item.gate === "deferred",
       finished: directTaskDone(store, taskId),
     };
   }
@@ -104,6 +105,10 @@ function target(store: ReadStore, taskId: string) {
     held:
       rows.some((row) => store.get(`stop:${row.id}`)) ||
       gates.some((item) => item.gate !== "continue"),
+    resumable:
+      !rows.some((row) => store.get(`stop:${row.id}`)) &&
+      gates.some((item) => item.gate === "deferred") &&
+      gates.every((item) => ["continue", "deferred"].includes(item.gate)),
     finished: ["done", "shipped", "superseded"].includes(
       taskLifecycle(store, taskId)?.status ?? "",
     ),
@@ -203,6 +208,15 @@ export async function updateTaskActivity(
     throw new Error("The task changed. Read its current revision first.");
   if (input.action === "working" && (scope.held || scope.finished))
     throw new Error("Holds, stops and completed scope cannot become active.");
+  if (
+    input.action === "resume" &&
+    (!scope.resumable ||
+      scope.finished ||
+      !/\b(resume|restart|continue|start|finish|work|working)\b|go ahead/i.test(input.evidence))
+  )
+    throw new Error(
+      "Resume only this manually held task with explicit current user instructions. Stops, decisions and cancelled scope retain their own controls.",
+    );
   const directItem = store
     .get("ordered-work")
     ?.items.find((item) => `ordered:${item.id}` === input.taskId);
@@ -240,7 +254,7 @@ export async function updateTaskActivity(
       throw new Error("That worker is not an accepted continuation in this task's project.");
     actor = { ...candidate, runId: worker.runId ?? "", projectId: worker.projectId };
   }
-  if (!["working", "idle", "rename", "done"].includes(input.action))
+  if (!["working", "idle", "rename", "done", "resume"].includes(input.action))
     throw new Error("Unknown task activity action.");
   if (
     input.action === "rename" &&
@@ -259,11 +273,13 @@ export async function updateTaskActivity(
     taskId: input.taskId,
     revision: (current?.revision ?? 0) + 1,
     state:
-      input.action === "rename"
-        ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
-          ? "working"
-          : "idle"
-        : input.action,
+      input.action === "resume"
+        ? "idle"
+        : input.action === "rename"
+          ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
+            ? "working"
+            : "idle"
+          : input.action,
     sourceWorkId,
     runId: binding.coordinatorRunId,
     sourceBasis: hash(store.get(`work-source:${sourceWorkId}`)),
@@ -273,6 +289,31 @@ export async function updateTaskActivity(
     recordedAt: new Date().toISOString(),
   };
   store.transaction(() => {
+    if (input.action === "resume") {
+      const plan = store.get("ordered-work")!;
+      const workIds = new Set(taskRows(store, input.taskId).map((row) => row.id));
+      for (const item of plan.items) {
+        const selected = input.taskId.startsWith("ordered:")
+          ? `ordered:${item.id}` === input.taskId
+          : item.workId && workIds.has(item.workId);
+        if (!selected || item.gate !== "deferred") continue;
+        item.gate = "continue";
+        item.revision++;
+        item.delivery = null;
+        if (item.workId)
+          store.set(`task-resumption:${item.workId}`, {
+            taskId: item.workId,
+            sourceWorkId,
+            planItemId: item.id,
+            itemRevision: item.revision,
+            evidence: input.evidence!,
+          });
+      }
+      plan.version++;
+      plan.updatedAt = receipt.recordedAt;
+      store.set("ordered-work", plan);
+      receipt.targetBasis = target(store, input.taskId).basis;
+    }
     if (input.action === "rename")
       store.set(`task-title:${input.taskId}`, {
         title: input.title!.trim(),
