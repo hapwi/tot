@@ -1,4 +1,5 @@
 import { ReleaseDownloads } from "./release-download.ts";
+import type { HostUpdateStatus } from "../src/shared/host-update.ts";
 
 export type DownloadStage =
   | "authorizing"
@@ -8,6 +9,7 @@ export type DownloadStage =
   | "unpacking"
   | "preparing";
 export type UpdateState = {
+  hostUpdate?: HostUpdateStatus;
   currentVersion: string;
   phase: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
   mode: "automatic" | "download";
@@ -133,6 +135,9 @@ export class DesktopUpdates {
     this.state = { ...this.state, ...patch };
     this.options.emit(this.state);
     return this.state;
+  }
+  setHostUpdate(hostUpdate: HostUpdateStatus | undefined) {
+    return this.set({ hostUpdate });
   }
   private fail(error: unknown, errorContext: NonNullable<UpdateState["errorContext"]>) {
     return this.set({

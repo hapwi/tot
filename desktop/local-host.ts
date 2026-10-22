@@ -3,9 +3,17 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { HostInstallResult } from "../src/shared/host-update.ts";
 const exec = promisify(execFile);
 const directory = dirname(fileURLToPath(import.meta.url));
-export async function setupLocalHost() {
+let pending: Promise<HostInstallResult & { mode: "host" }> | undefined;
+/** Startup, service recovery and idle retries share one installer process. */
+export function setupLocalHost() {
+  return (pending ??= installLocalHost().finally(() => {
+    pending = undefined;
+  }));
+}
+async function installLocalHost(): Promise<HostInstallResult & { mode: "host" }> {
   if (!app.isPackaged)
     throw new Error(
       "Host setup is available in installed releases. Development uses its separately configured service.",
@@ -29,5 +37,5 @@ export async function setupLocalHost() {
   const result = JSON.parse(stdout.trim().split("\n").at(-1)!);
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(result.origin))
     throw new Error("The installed host returned an invalid local address.");
-  return { mode: "host", origin: result.origin as string };
+  return { ...result, mode: "host", origin: result.origin };
 }

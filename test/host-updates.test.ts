@@ -1,0 +1,93 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { watchLocalHostUpdate } from "../desktop/host-updates.ts";
+import type { HostInstallResult, HostUpdateStatus } from "../src/shared/host-update.ts";
+
+const initial: HostInstallResult = {
+  origin: "http://127.0.0.1:4317",
+  version: "0.6.0-alpha.3",
+  deferred: { version: "0.6.0-alpha.4", reason: "Waiting for current turn" },
+};
+function fixture(install: () => Promise<HostInstallResult>) {
+  let retry: (() => Promise<void>) | undefined;
+  const statuses: (HostUpdateStatus | undefined)[] = [];
+  const close = watchLocalHostUpdate({
+    initial,
+    install,
+    emit: (status) => statuses.push(status),
+    schedule: (next) => {
+      assert.equal(retry, undefined, "only one retry can be queued");
+      retry = next;
+      return () => {
+        retry = undefined;
+      };
+    },
+  });
+  return {
+    statuses,
+    close,
+    queued: () => Boolean(retry),
+    async tick() {
+      const next = retry;
+      retry = undefined;
+      await next?.();
+    },
+  };
+}
+
+test("deferred host retries stay serial, retain waiting status, and clear on success", async () => {
+  let finish!: (result: HostInstallResult) => void;
+  let attempts = 0;
+  const f = fixture(async () => {
+    attempts++;
+    if (attempts === 1) return initial;
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  });
+  assert.equal(f.statuses[0]?.phase, "waiting");
+  await f.tick();
+  assert.equal(attempts, 1);
+  const inFlight = f.tick();
+  assert.equal(f.queued(), false, "do not schedule while installer is running");
+  finish({ ...initial, deferred: undefined });
+  await inFlight;
+  assert.equal(f.statuses.at(-1), undefined);
+  assert.equal(f.queued(), false);
+});
+
+test("closing cancels queued retries and suppresses late results", async () => {
+  const queued = fixture(async () => {
+    throw new Error("must not run");
+  });
+  queued.close();
+  await queued.tick();
+  assert.equal(queued.statuses.length, 1);
+  let finish!: (result: HostInstallResult) => void;
+  const running = fixture(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const inFlight = running.tick();
+  running.close();
+  finish(initial);
+  await inFlight;
+  assert.equal(running.statuses.length, 1);
+  assert.equal(running.queued(), false);
+});
+
+test("unexpected failures or a changed origin stop retries and need attention", async () => {
+  for (const install of [
+    async () => {
+      throw new Error("installer failed");
+    },
+    async () => ({ ...initial, origin: "http://127.0.0.1:9999" }),
+  ]) {
+    const f = fixture(install);
+    await f.tick();
+    assert.equal(f.statuses.at(-1)?.phase, "error");
+    assert.equal(f.queued(), false);
+  }
+});

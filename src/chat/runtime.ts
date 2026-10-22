@@ -1,4 +1,5 @@
 import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
+import { HostUpdateBusyError } from "../shared/host-update.ts";
 import { sourceIdentity } from "../source-identity.ts";
 import {
   serviceFile,
@@ -409,13 +410,10 @@ export class TotChatRuntime {
         "An owned Tot Chat update requires Tot intake to be stopped at an idle boundary.",
       );
     const session = this.store.get(`chat-session:${this.store.get("chat-current-session")}`);
-    if (
-      !session ||
-      session.environmentId !== saved.environmentId ||
-      session.activeInputId ||
-      session.activeRunId
-    )
-      throw new Error("The exact Tot Chat source still has an active input or run.");
+    if (!session || session.environmentId !== saved.environmentId)
+      throw new Error("The exact Tot Chat source could not be verified for this update.");
+    if (session.activeInputId || session.activeRunId)
+      throw new HostUpdateBusyError("Waiting for Tot to finish its current turn.");
     const inputs = this.store.db
       .prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'")
       .all()
@@ -427,7 +425,7 @@ export class TotChatRuntime {
           ["preparing", "dispatching", "uncertain"].includes(input.phase),
       )
     )
-      throw new Error("Resolve uncertain Tot Chat delivery before updating its runtime.");
+      throw new HostUpdateBusyError("Waiting for Tot to confirm delivery of its current input.");
     const client = new T3ChatClient(this.store);
     try {
       const projection = await client.request("orchestration.getThreadProjection", {
@@ -440,19 +438,22 @@ export class TotChatRuntime {
           request.status === "pending" &&
           !(request.kind === "user_input" && request.responseCapability.type === "message"),
       );
+      if (projection.thread.id !== session.threadId)
+        throw new Error("The exact Tot Chat thread could not be verified for this update.");
       if (
-        projection.thread.id !== session.threadId ||
         projection.runs.some((run) => !terminal(run.status)) ||
         projection.subagents.some((child) => !terminal(child.status)) ||
         blocking.length
       )
-        throw new Error("Tot Chat still has active work or a blocking provider decision.");
+        throw new HostUpdateBusyError(
+          "Waiting for Tot's active work or provider decision to finish.",
+        );
       for (const work of this.store.all("work")) {
         if (
           this.store.get(`work-source:${work.id}`)?.sessionId === session.id &&
           this.store.get(`stop:${work.id}`)?.completed === false
         )
-          throw new Error("A Tot Chat stop is still awaiting confirmation.");
+          throw new HostUpdateBusyError("Waiting for Tot to confirm its current stop request.");
       }
       return {
         fromCommit: saved.sourceCommit,

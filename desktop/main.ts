@@ -33,6 +33,8 @@ import {
   type StagedMacUpdate,
 } from "./mac-update.ts";
 import { setupLocalHost } from "./local-host.ts";
+import { watchLocalHostUpdate } from "./host-updates.ts";
+import type { HostInstallResult } from "../src/shared/host-update.ts";
 import { browserPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
@@ -40,6 +42,7 @@ import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
 let hostingHere = false;
+let localHostUpdate: HostInstallResult | undefined;
 let fetchHost: typeof fetch = fetch;
 app.setName("Tot");
 if (process.platform === "linux") app.setDesktopName("tot-desktop.desktop");
@@ -576,19 +579,20 @@ async function start() {
       });
   };
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  if (
-    !(await installBundledClient(
-      session.defaultSession,
-      join(directory, "client"),
-      origin,
-      hostFetch,
-    ))
-  )
+  const bundledClientReady = await installBundledClient(
+    session.defaultSession,
+    join(directory, "client"),
+    origin,
+    hostFetch,
+  );
+  if (!bundledClientReady)
     console.info(
       "The installed Tot interface differs from the host. Using the host's matching interface; update this desktop app to use its bundled client.",
     );
+  let cancelHostUpdate = () => {};
   const changeConnection = async () => {
     if (await chooseConnection(window, { origin })) {
+      cancelHostUpdate();
       app.relaunch();
       app.quit();
     }
@@ -742,7 +746,23 @@ async function start() {
   window.once("closed", () => {
     clearTimeout(updateStartup);
     clearInterval(updatePoll);
+    cancelHostUpdate();
   });
+  if (hostingHere && localHostUpdate?.deferred)
+    cancelHostUpdate = watchLocalHostUpdate({
+      initial: localHostUpdate,
+      install: setupLocalHost,
+      emit: (status) => {
+        updates.setHostUpdate(status);
+        if (!bundledClientReady && status?.phase === "error" && window && !window.isDestroyed())
+          void dialog.showMessageBox(window, {
+            type: "warning",
+            message: "Tot could not finish updating its local host",
+            detail: status.reason,
+            buttons: ["OK"],
+          });
+      },
+    });
   const desktopWindow = window;
   const service = serviceConnection({
     origin,
@@ -824,6 +844,19 @@ async function start() {
     }
   });
   await loadService();
+  // Older host interfaces cannot display the new waiting status from the desktop bridge.
+  if (
+    !bundledClientReady &&
+    updates.state.hostUpdate?.phase === "waiting" &&
+    !desktopWindow.isDestroyed()
+  )
+    void dialog.showMessageBox(desktopWindow, {
+      type: "info",
+      message: "Tot is finishing work before updating its local host",
+      detail:
+        "You can keep using Tot. The local host will update automatically once the current turn finishes.",
+      buttons: ["OK"],
+    });
   if (!app.isPackaged && !desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {
     const { verifyDesktop } = await import("./verify.ts");
     await verifyDesktop({
@@ -854,7 +887,7 @@ else {
       }
       if (selected.mode === "host") {
         try {
-          await setupLocalHost();
+          localHostUpdate = await setupLocalHost();
         } catch (error) {
           const result = await dialog.showMessageBox({
             type: "warning",
