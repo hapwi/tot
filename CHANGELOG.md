@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.5.0-alpha.9
+## 0.5.0-alpha.9 - 2026-10-22
+
+Published [GitHub prerelease v0.5.0-alpha.9](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.9) from `da0d2724d462b0b35ffb49705abf11eda73096d3` through [PR #70](https://github.com/hapwi/tot/pull/70). [Release workflow 39747289906](https://github.com/hapwi/tot/actions/runs/39747289906) passed Linux and Mac packaging, isolated host/backend startup checks and publication, including fresh Mac host installation and reopening. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the Linux updater feed (including its AppImage SHA-512) and the tagged installer were verified.
+
+This records publication only; no installed app/host update, service restart or live task-state mutation was performed. Nine focused task-activity/resumption tests and the instructions-file generation test passed. The native iPhone caret remains unverified: the layout fix is based on the source, screenshot and controlled Chromium geometry checks. Keep Tot's generated instructions within their existing 12 KB bound with optional workflows enabled.
 
 - Resume an explicitly authorized held task through its existing task identity, without requiring a historical worker result or replacing the task. Tot or a current worker can then contribute activity; unrelated holds, stops, decisions and completion checks are preserved.
 - Keep the installed mobile app's document height stable when the keyboard opens to address a misplaced composer caret. A focused Chromium fixture verifies stable layout with a simulated safe-area inset; the native iPhone caret still needs confirmation.
