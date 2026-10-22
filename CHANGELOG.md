@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep unfinished development requests eligible for follow-through when a new question arrives during their continuation. Preserve blocked requests and avoid rearming from internal-only turns or replayed terminal history. Clarify Tot's current focus on heavy, local-first development workflows across T3 providers and parallel task-bound project threads.
 - Run Linux/Mac release packaging only for release-tag pushes or explicit manual validation, instead of automatically packaging ordinary pull requests.
 - Retain unfinished requests when messages overlap instead of treating one finished model turn as completion of every request. Reconcile each request once through the continuing conversation, preserve exact owners and stops, and keep blocked next steps across restarts without creating a thread per message.
 - Download app updates directly from GitHub on Linux and Mac, using short-lived authorization URLs for private releases without relaying app files through the Tot host. Enable Linux differential downloads, keep verified Mac ZIP/block-map caches for downloading changed ranges, and fall back to a direct full download when reuse is unavailable. Keep exact platform/version checks and explicit Download / Install and restart actions, and show verification and unpacking separately. The first update from an older client uses its existing updater; private-release direct downloads require the updated host authorization endpoint.
