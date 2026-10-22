@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.5.0-alpha.6
+## 0.5.0-alpha.6 - 2026-10-22
+
+Published [GitHub prerelease v0.5.0-alpha.6](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.6) from `17563ae67fe5b490911503fb8d967ce1a5a47470` through [PR #62](https://github.com/hapwi/tot/pull/62) and [release preparation PR #63](https://github.com/hapwi/tot/pull/63). [Release workflow 39735489213](https://github.com/hapwi/tot/actions/runs/39735489213) passed both platform packages, isolated host/backend startup checks and publication. All nine published asset sizes and SHA-256 digests, both source manifests, the Linux updater feed and the tagged installer were verified.
+
+This records publication only. The installed Linux host/client and Mac client remain on alpha.5; no alpha.6 installation, service restart, live provider update or new worker-computer authorization was performed. Remote worker routing and reporting are supported, while host-side inspection of remote files, Git and shipment verification remains unavailable. The Mac replacement helper was previously exercised with the same alpha.5 release; an alpha.5-to-alpha.6 in-app upgrade has not been observed.
 
 - Add authorized worker computers to the same Tot conversation, with a local-work switch for remote-only execution and environment-bound project routing and recovery.
 - Offer provider update notices and instance settings for the selected Tot Chat host, with explicit update actions, native progress and preserved custom configuration.
