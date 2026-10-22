@@ -13,6 +13,7 @@ import type { DurableWake } from "../autonomous-coordination.ts";
 import type { WorkerWake } from "./worker-events.ts";
 import type { RouteReceipt, ContinuationLink } from "./routing.ts";
 import type { CoordinatorCatalog } from "../provider/catalog.ts";
+import type { RetainedRequest, RequestReview } from "../chat/requests.ts";
 import type { ChatCatalog, SavedChatRequest, ChatCommand } from "../chat/contracts.ts";
 import type {
   Discovery,
@@ -592,6 +593,10 @@ export interface Settings {
   };
   "chat-catalog": ChatCatalog;
   "provider-update-check": { checkedAt: string };
+  [key: `chat-retained-request:${string}`]: RetainedRequest;
+  [key: `chat-request-review:${string}`]: RequestReview;
+  [key: `chat-request-control:${string}`]: string;
+  [key: `chat-request-focus:${string}`]: { workId: string; revision: number };
   [key: `chat-run:${string}`]: { id: string; userMessageId: string; status: string };
   [key: `chat-message-work:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;

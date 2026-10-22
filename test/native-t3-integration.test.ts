@@ -494,6 +494,7 @@ test("terminal coordinator turns retain every steered assignment with unassessed
   const { store, chat } = fixture(t);
   t.mock.method(chat, "recover", () => {});
   t.mock.method(chat, "event", () => {});
+  t.mock.method(chat, "refreshInstructions", async () => {});
   chat.receiveRun(
     nativeRun("run", "thread", "running", {
       id: "run",
@@ -529,7 +530,7 @@ test("terminal coordinator turns retain every steered assignment with unassessed
     }),
   );
   assert.equal(chat.work("steer").status, "waiting_for_workers");
-  assert.equal(chat.work("user").status, "completed");
+  assert.equal(chat.work("user").status, "awaiting_request_review");
 });
 
 test("shared task release metadata supplies launch and agent labels without duplicate or cross-project versions", async (t) => {

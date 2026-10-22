@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retain unfinished requests when messages overlap instead of treating one finished model turn as completion of every request. Reconcile each request once through the continuing conversation, preserve exact owners and stops, and keep blocked next steps across restarts without creating a thread per message.
+
 ## 0.5.0-alpha.9 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.9](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.9) from `da0d2724d462b0b35ffb49705abf11eda73096d3` through [PR #70](https://github.com/hapwi/tot/pull/70). [Release workflow 39747289906](https://github.com/hapwi/tot/actions/runs/39747289906) passed Linux and Mac packaging, isolated host/backend startup checks and publication, including fresh Mac host installation and reopening. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the Linux updater feed (including its AppImage SHA-512) and the tagged installer were verified.
