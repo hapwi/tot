@@ -46,6 +46,15 @@ import { normalizeReplyTarget, replyReference } from "../replies.ts";
 import { finishQueuedWork } from "../queue.ts";
 import { factEnvelope } from "../personal-memory.ts";
 import { rememberMedia } from "../artifacts.ts";
+import {
+  observeRequest,
+  requests,
+  requestTool,
+  requestGate,
+  settleRequests,
+  retainedStatus,
+} from "./requests.ts";
+import type { RequestReview } from "./requests.ts";
 import { T3ChatClient } from "./t3-client.ts";
 import { stopRun } from "../run-stop.ts";
 import { publicChatActivity } from "./activity.ts";
@@ -636,6 +645,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.blockingPending().length
     )
       return;
+    if (this.recoverRequests()) return;
     const work = this.store
       .all("work", "status='sending' ORDER BY created_at,rowid")
       .find(
@@ -646,6 +656,216 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !this.store.get(`stop:${work.id}`),
       );
     if (work) void this.dispatch(work).catch(() => {});
+  }
+  // One durable check per overlapped user turn, never a self-rearming background loop.
+  recoverRequests() {
+    const session = this.requireSession();
+    const saved = this.store.db
+      .prepare(
+        "SELECT key,value FROM settings WHERE key LIKE 'chat-request-review:%' AND json_extract(value,'$.phase')='pending' ORDER BY rowid",
+      )
+      .all()
+      .map((row) => ({
+        key: String(row.key),
+        review: JSON.parse(String(row.value)) as RequestReview,
+      }))
+      .find(({ review }) => review.sessionId === session.id && review.epoch === session.epoch);
+    if (!saved) return false;
+    const { key, review } = saved;
+    const pending = review.workIds
+      .map((id) => this.store.get(`chat-retained-request:${id}`))
+      .filter((row) => row && row.status === "pending" && !requestGate(this.store, session, row));
+    if (!pending.length) {
+      this.store.set(key, { ...review, phase: "sent" });
+      return false;
+    }
+    const id = `request-control-${hash([session.epoch, review.runId]).slice(0, 40)}`;
+    const work = {
+      id,
+      project_id: "__workspace__",
+      coordinator_id: `tot-t3:${session.id}`,
+      request: "",
+      prompt: "",
+      status: "queued",
+      thread_id: session.threadId,
+      run_id: null,
+      message_id: null,
+      credential_id: null,
+      result: null,
+      error: null,
+      activity: "[]",
+      created_at: now(),
+      updated_at: now(),
+    };
+    const event = {
+      kind: "tot-request-review",
+      runId: review.runId,
+      text: `Internal unfinished-request check. Several genuine user messages shared a model turn. Ending that turn did not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Original request IDs: ${JSON.stringify(pending.slice(0, 32).map((row) => row!.workId))}. Read additional pages if needed.`,
+    };
+    this.store.transaction(() => {
+      this.store.put("work", work);
+      this.store.set(`work-kind:${id}`, "request-control");
+      this.store.set(`chat-request-control:${id}`, review.runId);
+      this.store.set(`work-source:${id}`, {
+        backend: "tot-t3",
+        sessionId: session.id,
+        epoch: session.epoch,
+        environmentId: session.environmentId,
+        threadId: session.threadId,
+      });
+      this.store.set(`work-environment:${id}`, session.environmentId);
+      this.store.set(key, { ...review, phase: "dispatching" });
+    });
+    void this.dispatch(work, [event])
+      .then(() => {
+        this.store.set(key, { ...review, phase: "sent" });
+      })
+      .catch((error) => {
+        // Acceptance can be uncertain. Keep the exact command receipt; never send a second copy.
+        this.store.set(key, { ...review, phase: "failed", error: errorMessage(error) });
+      });
+    return true;
+  }
+  async requestToolCall(sessionId: string, args: unknown) {
+    if (!isRecord(args)) throw new Error("Use request actions with an exact work ID and revision.");
+    const session = this.requireSession(sessionId),
+      input = this.store.get(`provider-input:${session.activeInputId}`),
+      source = input && this.work(input.workId);
+    if (!source?.run_id || !input || this.store.get(`report-only:${source.id}`))
+      throw new Error("There is no live user request or request check for this operation.");
+    const controlRun = this.store.get(`chat-request-control:${source.id}`);
+    if ((!input.nativeClient || input.kind !== "user") && !controlRun)
+      throw new Error("Only a genuine user turn or its own request check can reconcile intake.");
+    const authority = this.source({
+      workId: source.id,
+      sourceWorkId: source.id,
+      coordinatorRunId: source.run_id,
+    });
+    await authority.verify();
+    authority.assertCurrent();
+    const rows = requests(this.store, session);
+    if (args.action === "read") {
+      const offset = args.offset ?? 0;
+      if (!Number.isSafeInteger(offset) || Number(offset) < 0)
+        throw new Error("Use a nonnegative request offset.");
+      const pending = rows.filter((row) =>
+        args.workId ? row.workId === args.workId : row.status !== "addressed",
+      );
+      return {
+        items: pending.slice(Number(offset), Number(offset) + 4).map((row) => ({
+          ...row,
+          request: this.work(row.workId)?.request.slice(0, 2500),
+          gate: requestGate(this.store, session, row),
+        })),
+        nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
+      };
+    }
+    const id = args.workId ?? source.id,
+      row = rows.find((row) => row.workId === id);
+    if (!row || args.revision !== row.revision)
+      throw new Error("Read this request's current revision first.");
+    if (
+      (!input.nativeClient || input.kind !== "user") &&
+      (!controlRun ||
+        !this.store
+          .get(`chat-request-review:${session.id}:${controlRun}`)
+          ?.workIds.includes(row.workId))
+    )
+      throw new Error("This notification can only reconcile its own original requests.");
+    if (row.status === "addressed")
+      throw new Error("This request was already addressed; a new request does not reopen it.");
+    if (args.action === "focus") {
+      const gate = requestGate(this.store, session, row);
+      if (!row.retained || row.status !== "pending" || gate)
+        throw new Error(gate || "Only an unfinished pending request can be selected.");
+      this.store.transaction(() => {
+        this.store.set(`chat-request-focus:${source.id}`, {
+          workId: row.workId,
+          revision: row.revision,
+        });
+        this.store.set(`provider-input:${input.id}`, { ...input, assignmentWorkId: row.workId });
+        this.store.set(`work-source:${source.id}`, {
+          ...this.store.get(`work-source:${source.id}`),
+          assignmentWorkId: row.workId,
+        });
+      });
+      return { ...row, request: this.work(row.workId)?.request.slice(0, 12000), focused: true };
+    }
+    if (
+      !["retain", "addressed", "blocked", "cancelled", "resume"].includes(String(args.action)) ||
+      typeof args.reason !== "string" ||
+      !args.reason.trim() ||
+      args.reason.length > 2000
+    )
+      throw new Error("Record a concrete result or unfinished next step, up to 2000 characters.");
+    if (
+      args.action === "retain" &&
+      (row.workId !== source.id || !input.nativeClient || row.status !== "pending")
+    )
+      throw new Error(
+        "Retain only this genuine user's unfinished request; do not reopen old requests.",
+      );
+    if (
+      ["cancelled", "blocked"].includes(row.status) &&
+      !["cancelled", "resume"].includes(String(args.action))
+    )
+      throw new Error(
+        "This request is stopped or blocked. It cannot be reopened by a notification.",
+      );
+    if (
+      ["cancelled", "resume"].includes(String(args.action)) &&
+      (!input.nativeClient ||
+        typeof args.evidence !== "string" ||
+        !args.evidence.trim() ||
+        !source.request.includes(args.evidence))
+    )
+      throw new Error(
+        "Cancellation or resumption needs the current user's exact words, never a notification.",
+      );
+    if (
+      args.action === "resume" &&
+      (row.status !== "blocked" || requestGate(this.store, session, row))
+    )
+      throw new Error(
+        "Only blocked intake can resume; task holds and stops retain their own controls.",
+      );
+    const next = {
+      ...row,
+      retained: true,
+      revision: row.revision + 1,
+      status: ["retain", "resume"].includes(String(args.action))
+        ? ("pending" as const)
+        : (args.action as "addressed" | "blocked" | "cancelled"),
+      reason: args.reason.trim(),
+    };
+    this.store.transaction(() => {
+      this.store.set(`chat-retained-request:${row.workId}`, next);
+      // This is intake accounting, never worker assessment or canonical-task completion.
+      const target = this.work(row.workId);
+      if (
+        target?.status === "awaiting_request_review" &&
+        !this.store.get(`workers:${row.workId}`, []).length
+      )
+        this.update(row.workId, {
+          status:
+            next.status === "addressed"
+              ? "completed"
+              : next.status === "cancelled"
+                ? "cancelled"
+                : "awaiting_request_review",
+        });
+      const focus = this.store.get(`chat-request-focus:${source.id}`);
+      if (focus?.workId === row.workId) {
+        this.store.set(`chat-request-focus:${source.id}`, null);
+        this.store.set(`provider-input:${input.id}`, { ...input, assignmentWorkId: null });
+        this.store.set(`work-source:${source.id}`, {
+          ...this.store.get(`work-source:${source.id}`),
+          assignmentWorkId: null,
+        });
+      }
+    });
+    this.notify();
+    return next;
   }
   async send(session: ChatProviderSession, work: WorkRow, eventBatch: unknown[] | null) {
     const id = eventBatch ? `worker:${hash(eventBatch)}` : work.id;
@@ -708,6 +928,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.update(work.id, { status: "sending", error: null });
     });
     try {
+      const requestReview = eventBatch?.find(
+        (event) => isRecord(event) && event.kind === "tot-request-review",
+      ) as { text: string } | undefined;
       const routine = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-routine",
       ) as { title: string; prompt: string; scheduledFor: string; timeZone: string } | undefined;
@@ -716,11 +939,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         commandId,
         threadId: session.threadId,
         messageId,
-        text: routine
-          ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\nUse Tot's own records and regular T3 tools when needed. Preserve existing permissions, stops and approval gates; this notification grants no additional authority.`
-          : eventBatch
-            ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}`
-            : work.request,
+        text: requestReview
+          ? requestReview.text
+          : routine
+            ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\nUse Tot's own records and regular T3 tools when needed. Preserve existing permissions, stops and approval gates; this notification grants no additional authority.`
+            : eventBatch
+              ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping. Event evidence: ${JSON.stringify(eventBatch)}`
+              : work.request,
         attachments,
         dispatchMode: { type: "start_immediately" },
         ...actor,
@@ -733,7 +958,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           notification: {
             source: { kind: "background_task" },
             outcome: "updated",
-            summary: routine ? `Tot routine: ${routine.title}` : "Project work update",
+            summary: requestReview
+              ? "Unfinished request check"
+              : routine
+                ? `Tot routine: ${routine.title}`
+                : "Project work update",
             detail: JSON.stringify(eventBatch),
           },
         });
@@ -861,6 +1090,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!input || input.workId !== workId || (input.runId && input.runId !== run.id))
       throw new Error("Tot Chat run acceptance changed.");
     const finished = terminal.has(run.status);
+    if (!finished && input.nativeClient) observeRequest(this.store, session, workId, run.id);
+    if (!finished)
+      for (const current of this.store.all("work", "run_id=?", run.id)) {
+        const native = this.store.get(`provider-input:${current.id}`);
+        if (native?.nativeClient && native.sessionId === session.id)
+          observeRequest(this.store, session, current.id, run.id);
+      }
     if (["interrupted", "cancelled"].includes(run.status))
       this.store.set(`stopped-run:${run.id}`, true);
     this.store.set(`provider-input:${input.id}`, {
@@ -877,7 +1113,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     this.update(workId, {
       run_id: run.id,
-      status: finished ? run.status : run.status === "waiting" ? "waiting" : "running",
+      status: finished
+        ? retainedStatus(this.store, workId, run.status)
+        : run.status === "waiting"
+          ? "waiting"
+          : "running",
       ...(run.error
         ? {
             error: failureMessage(run.error),
@@ -906,7 +1146,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             workers.every((worker: { status: string }) => terminal.has(worker.status))
             ? outcome.status
             : "waiting_for_workers"
-          : run.status;
+          : retainedStatus(this.store, steered.id, run.status);
       this.update(steered.id, {
         status,
         ...(run.error
@@ -923,6 +1163,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
     if (finished) {
+      settleRequests(this.store, session, run.id, run.status);
+      // A transport terminal is not evidence that every overlapping request was addressed.
+      if (!this.store.get(`workers:${workId}`, []).length)
+        this.update(workId, { status: retainedStatus(this.store, workId, run.status) });
       this.event(
         session,
         input,
@@ -944,7 +1188,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         finishQueuedWork(
           this.store,
           workId,
-          run.status,
+          outcome ? run.status : retainedStatus(this.store, workId, run.status),
           outcome
             ? `<tot-outcome work-id="${workId}" status="${outcome.status}">${outcome.evidence}</tot-outcome>`
             : (work.result ?? ""),
@@ -1066,6 +1310,27 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       nativeMessageSha256: hash(message.text),
       observedAt: now(),
     });
+    if (
+      message.runId &&
+      (!terminal.has(run?.status ?? "running") ||
+        (run?.status === "completed" &&
+          requests(this.store, session).some((row) => row.runId === message.runId)))
+    ) {
+      observeRequest(this.store, session, work.id, message.runId);
+      if (run?.status === "completed") {
+        settleRequests(this.store, session, run.id, run.status);
+        for (const row of requests(this.store, session).filter((row) => row.runId === run.id)) {
+          const prior = this.work(row.workId);
+          if (
+            prior &&
+            ["completed", "queued"].includes(prior.status) &&
+            !this.store.get(`workers:${prior.id}`, []).length
+          )
+            this.update(prior.id, { status: retainedStatus(this.store, prior.id, run.status) });
+        }
+        queueMicrotask(() => this.recover());
+      }
+    }
     // The task the user attached in Tot's list; the same exact ids reached the provider as context.
     const taskId = reference.taskId;
     if (taskId && this.work(taskId))
@@ -1141,7 +1406,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId: message.id,
         primaryMessageId: run?.userMessageId ?? message.id,
       });
-      this.update(workId, { run_id: message.runId, status, error: null });
+      if (input.nativeClient && !terminal.has(status))
+        observeRequest(this.store, session, workId, message.runId);
+      this.update(workId, {
+        run_id: message.runId,
+        status: retainedStatus(this.store, workId, status),
+        error: null,
+      });
       this.store.set(`run-state:${workId}`, {
         backend: "tot-t3",
         runId: message.runId,
@@ -2017,6 +2288,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         throw new Error(
           "The Tot Chat source is no longer the exact active environment/thread/run.",
         );
+      const selected = this.store.get(`chat-request-focus:${sourceWorkId}`);
+      if (selected?.workId === workId) {
+        const row = this.store.get(`chat-retained-request:${workId}`);
+        if (
+          !row ||
+          row.status !== "pending" ||
+          row.revision !== selected.revision ||
+          requestGate(this.store, session, row)
+        )
+          throw new Error("The selected request changed or is no longer allowed to continue.");
+      }
       if (workId !== sourceWorkId) {
         const transfer = this.store.get(
           `runtime-handoff:${target.coordinator_id}:${source.coordinator_id}`,
@@ -2040,6 +2322,15 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           original.threadId === binding.threadId &&
           (original.primaryMessageId ?? original.messageId) ===
             (binding.primaryMessageId ?? binding.messageId);
+        const focus = this.store.get(`chat-request-focus:${sourceWorkId}`),
+          retained = this.store.get(`chat-retained-request:${workId}`);
+        const requestContinuation =
+          binding.assignmentWorkId === workId &&
+          focus?.workId === workId &&
+          retained?.retained &&
+          retained.status === "pending" &&
+          retained.revision === focus.revision &&
+          !requestGate(this.store, session, retained);
         const sameSessionControl =
           this.store.get(`work-kind:${sourceWorkId}`) === "provider-control" &&
           binding.assignmentWorkId === workId &&
@@ -2088,6 +2379,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           hash(outcome.source) === hash(binding);
         if (
           (!sameTurnRequest &&
+            !requestContinuation &&
             !sameSessionControl &&
             !taskControl &&
             !retainedAssessment &&
@@ -2190,6 +2482,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               (tool: { name: string }) => !isNativeUiTool(tool.name),
             ),
             ...(await this.nativeMcp.tools(claims)),
+            requestTool,
             ...coordinatorTools.filter(
               (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),
             ),
@@ -2229,8 +2522,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           providerThread?.providerSessionId !== claims.runtimeProviderSessionId
         )
           throw new Error("The signed provider session is not the exact live Tot Chat source.");
-        if (coordinatorTools.some((tool) => tool.name === params.name)) {
-          const value = await this.tool(session.id, body.params.name, body.params.arguments ?? {}),
+        const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);
+        if (
+          params.name !== requestTool.name &&
+          activeInput &&
+          this.store.get(`work-kind:${activeInput.workId}`) === "request-control" &&
+          !this.store.get(`chat-request-focus:${activeInput.workId}`)
+        )
+          throw new Error(
+            "Select the exact unfinished request with tot_requests focus before using other tools.",
+          );
+        if (
+          params.name === requestTool.name ||
+          coordinatorTools.some((tool) => tool.name === params.name)
+        ) {
+          const value =
+              params.name === requestTool.name
+                ? await this.requestToolCall(session.id, params.arguments ?? {})
+                : await this.tool(session.id, body.params.name, params.arguments ?? {}),
             text = JSON.stringify(value);
           if (Buffer.byteLength(text ?? "") > 32000)
             throw new Error("Retrieve a smaller scoped result.");
@@ -2244,6 +2553,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             sourceWorkId: work.id,
             coordinatorRunId: run.id,
           };
+          if (this.store.get(`work-kind:${work.id}`) === "request-control")
+            this.source(binding).assertCurrent();
           result = isNativeUiTool(body.params.name)
             ? await this.nativeMcp.call(
                 binding,
