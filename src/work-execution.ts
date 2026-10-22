@@ -66,9 +66,18 @@ const settled = new Set([
 export function isTotWorking(
   works: { status: string; execution?: WorkExecution }[],
   agents: { status: string; runId?: string | null; ownedByTot?: boolean }[] = [],
+  chat?: {
+    ready: boolean;
+    runs: readonly { status: string }[];
+    session?: { state: string; activeRunId?: string | null } | null;
+  },
 ) {
   return (
-    works.some((work) => !settled.has(work.status) && isExecuting(work)) ||
+    // The hydrated native stream owns chat activity; saved work cannot resurrect a finished turn.
+    (chat
+      ? chat.runs.some((run) => executing.has(run.status) || run.status === "queued") ||
+        (!chat.ready && chat.session?.state === "running" && Boolean(chat.session.activeRunId))
+      : works.some((work) => !settled.has(work.status) && isExecuting(work))) ||
     agents.some((agent) => agent.ownedByTot === true && isAgentExecuting(agent))
   );
 }

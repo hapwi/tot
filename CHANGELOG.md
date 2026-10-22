@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.3
+
+- Keep Tot’s companion and working line active while its owned agents execute after the chat reply ends. Refresh Tasks when scoped changes or monitoring controls change, and make the coordinator check and maintain its own task bar before reporting status. Preserve paused tasks, blocked/waiting states and exact completion gates.
+- Keep the thread’s jump-to-latest button clear of the composer and Tasks bar as they expand or the keyboard opens, with a larger gap and immediate position updates.
+
 ## 0.6.0-alpha.2 - 2026-10-22
 
 Published [GitHub prerelease v0.6.0-alpha.2](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.2) from `432952a9330ecfc07ae7b86699cd96335b66fd56` through [release preparation PR #81](https://github.com/hapwi/tot/pull/81). [Release workflow 39777300694](https://github.com/hapwi/tot/actions/runs/39777300694) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, the Mac blockmap and archive SHA-512, Linux feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.

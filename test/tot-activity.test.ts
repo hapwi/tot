@@ -69,3 +69,24 @@ test("only executing agent runs Tot owns count", () => {
     false,
   );
 });
+
+test("native chat remains working while its owned worker runs after the reply ends", () => {
+  const chat = { ready: true, runs: [], session: { state: "idle", activeRunId: null } };
+  const agent = { status: "running", runId: "worker-run", ownedByTot: true };
+  assert.equal(isTotWorking([], [agent], chat), true);
+  for (const status of ["completed", "interrupted", "waiting", "queued"])
+    assert.equal(isTotWorking([], [{ ...agent, status }], chat), false, status);
+  assert.equal(isTotWorking([], [{ ...agent, ownedByTot: false }], chat), false);
+});
+
+test("native hydration and worker activity never resurrect stale coordinator activity", () => {
+  const session = { state: "running", activeRunId: "old-chat-run" };
+  assert.equal(isTotWorking([], [], { ready: false, runs: [], session }), true);
+  assert.equal(isTotWorking([], [], { ready: true, runs: [], session }), false);
+  for (const status of ["running", "queued", "waiting", "completed"])
+    assert.equal(
+      isTotWorking([], [], { ready: true, runs: [{ status }], session }),
+      ["running", "queued"].includes(status),
+      status,
+    );
+});

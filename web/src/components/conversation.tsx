@@ -473,7 +473,7 @@ export function Conversation({
           ListFooterComponent={<div style={{ height: composerInset + 16 }} />}
         />
         <Button
-          style={{ bottom: composerInset + 12 }}
+          style={{ bottom: composerInset + 24 }}
           variant="secondary"
           size="sm"
           onClick={() => scrollToEnd(true)}
