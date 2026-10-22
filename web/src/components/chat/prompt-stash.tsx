@@ -136,7 +136,7 @@ export function PromptStash({
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="relative size-7 rounded-md text-muted-foreground"
+          className="relative size-7 rounded-full text-muted-foreground"
           aria-label={`Saved prompts${entries.length ? ` (${entries.length})` : ""}`}
           title="Saved prompts (Ctrl+S / ⌘S to stash)"
         >

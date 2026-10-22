@@ -7,6 +7,101 @@ import { cn } from "@/lib/utils";
 import { useDirectChat } from "./chat-context";
 
 type Row = Projection["visibleTurnItems"][number];
+const RUNNING = ["running", "pending", "waiting"];
+const WORKSPACE_PREPARATION = "Preparing workspace";
+
+export function isActivityItem(item: TurnItem): boolean {
+  switch (item.type) {
+    case "command_execution":
+      return item.input !== WORKSPACE_PREPARATION;
+    case "reasoning":
+      return item.text.trim() !== "";
+    case "file_change":
+    case "file_search":
+    case "web_search":
+    case "dynamic_tool":
+    case "approval_request":
+    case "user_input_request":
+    case "subagent":
+      return true;
+    case "error":
+      return !(item.status === "cancelled" && item.failure.code === "workspace_preparation_failed");
+    default:
+      return false;
+  }
+}
+
+function label(item: TurnItem): string {
+  const title = item.title?.trim();
+  if (title) return title;
+  switch (item.type) {
+    case "command_execution":
+      return "Ran command";
+    case "reasoning":
+      return "Thinking";
+    case "file_change":
+      return item.changes && item.changes.length > 1
+        ? `Changed ${item.changes.length} files`
+        : `Changed ${item.fileName}`;
+    case "file_search":
+      return item.pattern ? `Searched ${item.pattern}` : "Searched files";
+    case "web_search":
+      return item.patterns?.length ? `Searched ${item.patterns.join(", ")}` : "Searched the web";
+    case "dynamic_tool":
+      return item.toolName ?? "Tool call";
+    case "approval_request":
+      return "Approval requested";
+    case "user_input_request":
+      return item.questionAnswer ? "Answered questions" : "Input requested";
+    case "subagent":
+      return "Subagent";
+    case "error":
+      return item.failure.message;
+    default:
+      return item.type.replaceAll("_", " ");
+  }
+}
+
+function failed(item: TurnItem) {
+  return (
+    item.status === "failed" ||
+    item.type === "error" ||
+    (item.type === "command_execution" &&
+      (item.outputIndicatesFailure === true || (item.exitCode ?? 0) !== 0))
+  );
+}
+
+function statusText(item: TurnItem) {
+  if (failed(item)) return "failed";
+  if (item.status === "cancelled" || item.status === "interrupted") return "stopped";
+  return "";
+}
+
+function summary(rows: Row[]) {
+  const count = { command: 0, file: 0, search: 0, tool: 0, ask: 0, thought: 0, error: 0 };
+  for (const { item } of rows) {
+    if (item.type === "command_execution") count.command++;
+    else if (item.type === "file_change") count.file += Math.max(item.changes?.length ?? 0, 1);
+    else if (item.type === "file_search" || item.type === "web_search") count.search++;
+    else if (item.type === "dynamic_tool" || item.type === "subagent") count.tool++;
+    else if (item.type === "approval_request" || item.type === "user_input_request") count.ask++;
+    else if (item.type === "error") count.error++;
+    else count.thought++;
+  }
+  const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const parts = [
+    count.command && `ran ${plural(count.command, "command")}`,
+    count.file && `changed ${plural(count.file, "file")}`,
+    count.search && `searched ${count.search > 1 ? `${count.search} times` : "once"}`,
+    count.tool && `used ${plural(count.tool, "tool")}`,
+    count.ask && (count.ask === 1 ? "asked for input" : `asked ${count.ask} times`),
+    count.error && plural(count.error, "error"),
+  ].filter(Boolean);
+  if (!parts.length) return "Thought";
+  const text = parts.join(", ");
+  return text[0]!.toUpperCase() + text.slice(1);
+}
+
 const format = (value: unknown) =>
   typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2);
 function Detail({ row }: { row: Row }) {
@@ -86,14 +181,22 @@ function Detail({ row }: { row: Row }) {
 }
 function Entry({ row }: { row: Row }) {
   const [open, setOpen] = useState(false);
+  const { item } = row;
+  const status = statusText(item);
+  const command = item.type === "command_execution" ? item.input.split("\n")[0] : "";
   return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer py-1">
-        {row.item.title ||
-          (row.item.type === "dynamic_tool"
-            ? row.item.toolName
-            : row.item.type.replaceAll("_", " "))}{" "}
-        <span className="text-muted-foreground/70">{row.item.status}</span>
+    <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon className="size-3 shrink-0 group-open:rotate-90" />
+        <span className="shrink-0">{label(item)}</span>
+        {command && (
+          <span className="min-w-0 truncate font-mono text-muted-foreground/70">{command}</span>
+        )}
+        {RUNNING.includes(item.status) ? (
+          <Spinner />
+        ) : (
+          status && <span className="shrink-0 text-muted-foreground/70">{status}</span>
+        )}
       </summary>
       {open && <Detail row={row} />}
     </details>
@@ -101,7 +204,7 @@ function Entry({ row }: { row: Row }) {
 }
 export function Activity({ rows }: { rows: Row[] }) {
   const [open, setOpen] = useState(false);
-  const running = rows.some(({ item }) => ["running", "pending", "waiting"].includes(item.status));
+  const live = rows.findLast(({ item }) => RUNNING.includes(item.status));
   return (
     <div className="py-1 text-xs text-muted-foreground">
       <button
@@ -110,11 +213,9 @@ export function Activity({ rows }: { rows: Row[] }) {
         onClick={() => setOpen(!open)}
         className="flex max-w-full items-center gap-2 rounded-md py-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {running ? <Spinner /> : <WrenchIcon className="size-3.5" />}
-        <span>
-          {running ? "Working" : `${rows.length} ${rows.length === 1 ? "activity" : "activities"}`}
-        </span>
-        <ChevronRightIcon className={cn("size-3.5", open && "rotate-90")} />
+        {live ? <Spinner /> : <WrenchIcon className="size-3.5 shrink-0" />}
+        <span className="min-w-0 truncate">{live ? label(live.item) : summary(rows)}</span>
+        <ChevronRightIcon className={cn("size-3.5 shrink-0", open && "rotate-90")} />
       </button>
       {open && (
         <div className="mt-1 space-y-2 border-l pl-3">

@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { pairingLink } from "../desktop/pairing-link.ts";
 
 test("a remote desktop starts without a host default and retains only the selected exact origin", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-desktop-connection-"));
@@ -19,18 +20,14 @@ test("a remote desktop starts without a host default and retains only the select
   >();
   const windows: SetupWindow[] = [];
   const cookies: Record<string, unknown>[] = [];
-  const invitationPath = join(directory, "invitation.json");
-  writeFileSync(
-    invitationPath,
-    JSON.stringify({
-      protocol: "tot-pairing-v1",
-      endpoint: "https://tot.example.test",
-      origin: "https://tot.example.test",
-      instanceId: "existing-linux-instance",
-      code: "a".repeat(43),
-      expiresAt: Date.now() + 300000,
-    }),
-  );
+  const invitation = pairingLink({
+    protocol: "tot-pairing-v1",
+    endpoint: "https://tot.example.test",
+    origin: "https://tot.example.test",
+    instanceId: "existing-linux-instance",
+    code: "a".repeat(43),
+    expiresAt: Date.now() + 300000,
+  });
   Reflect.set(globalThis, "__totHostSetupCalls", 0);
   class SetupWindow {
     events = new Map<string, () => void>();
@@ -52,7 +49,6 @@ test("a remote desktop starts without a host default and retains only the select
   }
   Reflect.set(globalThis, "__totTestElectron", {
     app: { getPath: () => directory, isPackaged: true },
-    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [invitationPath] }) },
     session: {
       defaultSession: {
         cookies: {
@@ -127,6 +123,7 @@ test("a remote desktop starts without a host default and retains only the select
     return Response.json({
       instanceId: "existing-linux-instance",
       endpoint: "https://tot.example.test",
+      origin: "https://tot.example.test",
       accessToken: "b".repeat(43),
       expiresAt: Date.now() + 86400000,
     });
@@ -136,7 +133,7 @@ test("a remote desktop starts without a host default and retains only the select
   assert.deepEqual(
     await handlers.get("tot:connection:1")!(
       { sender: importingWindow.webContents, senderFrame: importingWindow.webContents.mainFrame },
-      "invitation",
+      invitation,
     ),
     { ok: true },
   );

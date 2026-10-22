@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { LegendList } from "@legendapp/list/react";
-import { ArrowDownIcon, CopyIcon } from "lucide-react";
+import { ArrowDownIcon, CopyIcon, ReplyIcon } from "lucide-react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { taskMessage } from "@/lib/task-context";
 import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
+import {
+  REPLY_EVENT,
+  REPLY_JUMP_EVENT,
+  asReplyRecord,
+  replyRecord,
+  stripReplyLink,
+} from "@/lib/chat/reply-context";
 import { useWorkSummary } from "@/components/work-summary";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
-import { Activity } from "./activity";
+import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -44,7 +51,7 @@ export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[]
       item.type === "proposed_plan"
     ) {
       rows.push({ key: `${row.sourceThreadId}:${row.sourceItemId}`, kind: "message", row });
-    } else {
+    } else if (isActivityItem(item)) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
       else
@@ -60,13 +67,14 @@ export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[]
 
 function MessageItem({ item, showResults }: { item: TurnItem; showResults: boolean }) {
   const session = useDirectChat()!;
+  const { pending } = useDirectChatState();
   const text =
     "text" in item && typeof item.text === "string"
       ? item.text
       : item.type === "proposed_plan"
         ? item.markdown
         : "";
-  const visibleText = taskMessage(text).text;
+  const visibleText = stripReplyLink(taskMessage(text).text);
   const attachments =
     "attachments" in item && Array.isArray(item.attachments) ? item.attachments : [];
   const user = item.type === "user_message";
@@ -103,16 +111,44 @@ function MessageItem({ item, showResults }: { item: TurnItem; showResults: boole
       )}
       {showResults && !user && !streaming && <MessageResults item={item} />}
       {!streaming && visibleText && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Copy message"
-          className="mt-2 text-muted-foreground"
-          onClick={() => void navigator.clipboard.writeText(visibleText)}
-        >
-          <CopyIcon />
-        </Button>
+        <div className="mt-2 flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Copy message"
+            className="text-muted-foreground"
+            onClick={() => void navigator.clipboard.writeText(visibleText)}
+          >
+            <CopyIcon />
+          </Button>
+          {item.type === "assistant_message" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Reply to message"
+              title="Reply"
+              className="text-muted-foreground"
+              disabled={Boolean(pending)}
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent(REPLY_EVENT, {
+                    detail: replyRecord({
+                      environmentId: session.environmentId,
+                      threadId: session.thread.threadId,
+                      messageId: item.messageId,
+                      runId: item.runId,
+                      text: visibleText,
+                    }),
+                  }),
+                )
+              }
+            >
+              <ReplyIcon />
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -180,6 +216,30 @@ export function DirectTimeline({
       scrollToEndRef.current = null;
     };
   }, [scrollToEndRef, scrollToEnd]);
+  useEffect(() => {
+    const jump = (event: Event) => {
+      const reply = asReplyRecord((event as CustomEvent).detail);
+      if (
+        !reply ||
+        reply.payload.environmentId !== session.environmentId ||
+        reply.payload.threadId !== session.thread.threadId
+      ) return;
+      const index = rows.findIndex(
+        (row) => row.kind === "message" && row.row.item.type === "assistant_message" &&
+          row.row.item.messageId === reply.payload.messageId,
+      );
+      if (index < 0) {
+        onError("The original message is outside the loaded history. Load earlier messages to find it.");
+        return;
+      }
+      pauseFollow();
+      void Promise.resolve(
+        listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 }),
+      ).catch(() => onError("The original message could not be shown."));
+    };
+    window.addEventListener(REPLY_JUMP_EVENT, jump);
+    return () => window.removeEventListener(REPLY_JUMP_EVENT, jump);
+  }, [session, rows, listRef, pauseFollow, onError]);
   async function older() {
     const cursor = state.history.cursor;
     if (!cursor || loading) return;
@@ -255,7 +315,7 @@ export function DirectTimeline({
                 <div className="flex justify-end py-3">
                   <Bubble variant="muted" align="end" className="max-w-[85%]">
                     <BubbleContent className="rounded-3xl bg-muted px-4 py-3">
-                      <Markdown text={taskMessage(pending.command.text).text} />
+                      <Markdown text={stripReplyLink(taskMessage(pending.command.text).text)} />
                       <span className="mt-1 block text-xs text-muted-foreground">
                         {pending.phase === "sending"
                           ? "Sending…"
@@ -267,15 +327,17 @@ export function DirectTimeline({
                   </Bubble>
                 </div>
               )}
-              {activeChatRun(state.projection) && (
-                <p
-                  role="status"
-                  className="flex items-center gap-2 py-3 text-xs text-muted-foreground"
-                >
-                  <Spinner />
-                  Working
-                </p>
-              )}
+              <div
+                role="status"
+                className="flex h-10 items-center gap-2 text-xs text-muted-foreground"
+              >
+                {activeChatRun(state.projection) && (
+                  <>
+                    <Spinner />
+                    Working
+                  </>
+                )}
+              </div>
               <div style={{ height: composerInset + 12 }} />
             </div>
           }
@@ -290,7 +352,7 @@ export function DirectTimeline({
           variant="outline"
           size="icon-sm"
           aria-label="Scroll to end"
-          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-full bg-background shadow-sm after:absolute after:-inset-1.5"
+          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-full bg-card shadow-sm hover:bg-muted dark:bg-card dark:hover:bg-muted after:absolute after:-inset-1.5"
           style={{ bottom: composerInset + 12 }}
           onClick={() => scrollToEnd(true)}
         >

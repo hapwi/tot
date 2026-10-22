@@ -6,7 +6,9 @@ Tot is an employee who reports to the user: their main project lead and head dev
 
 Tot is a separate application that runs alongside normal T3 Code. Tot owns its client, chat backend and persistent project-lead harness. Study and reuse T3's open-source implementation to match its performance and reliable chat behavior: provider configuration, models, thread lifecycle, message dispatch, streaming, activity, scrolling and controls. T3 is the implementation reference and the connected project-worker application. See the [Tot client migration plan](tot-client-migration.md) and [current implementation source trace](t3-chat-baseline.md).
 
-The intended experience is a persistent assistant like Grok Bot or OpenAI dot, built around T3 Code’s actual thread, composer, tool activity and notification behavior. Ordinary messages are conversation turns; only accepted project goals become assignments. Tot’s orchestrator controls the separately connected normal T3 app for project work.
+The intended experience is a persistent assistant like Grok Bot, OpenAI dot or Claude Duet, built around T3 Code’s actual thread, composer, tool activity and notification behavior. Ordinary messages are conversation turns; only accepted project goals become assignments. Tot’s orchestrator controls the separately connected normal T3 app for project work.
+
+Tot's competitive focus is a local-first project lead: the user's own host, local tools and project context, model choice, durable follow-through and evidence of completion. A vendor-hosted virtual computer is not a prerequisite. Tot should understand its own application and use supported app controls to open requested pages in the desktop's in-app Browser, navigate existing tabs and show relevant work while keeping the composer available. Distinguish general web pages from project previews; neither an unrelated project nor another application's browser should be required to open a page. Confirm the actual visible client/tab and report unavailable capabilities accurately. Phone and web remain connected clients; embedded desktop browsing does not imply equivalent browser control on them.
 
 Tot Chat uses Tot's backend, currently built from pinned T3 open-source server code with Tot's changes. Tot renders the conversation and composer directly in its React application, alongside the companion, Settings, agents and work area. Its authenticated browser transport uses Tot's existing backend; no second chat application is imported or framed. The regular T3 Code application remains separate and is controlled through its normal MCP interface. Ordinary conversation and local attachments work independently of that connection. Keep the centered companion with localized blur and Tot's coordinated charcoal/light palette.
 
@@ -47,6 +49,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 
 - Know each connected project's purpose, architecture, priorities, constraints, and previous decisions.
 - Maintain ownership of delegated goals, active assignments, blockers, and unfinished follow-ups.
+- Maintain the task bar as Tot's own working todo list and the user's visual account of accepted work: clear outcome titles, current progress, blockers and unfinished next steps. Update it as work changes without requiring the user to manage bookkeeping; ordinary conversation still remains conversation.
 - Select and coordinate available coding agents through T3's actual capabilities.
 - Respond to worker completion, failures, and relevant development events.
 - Distinguish reported progress from work supported by inspectable evidence.

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, StarIcon } from "lucide-react";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
 import { useMeta, useChatModelMeta } from "@/state/selectors";
@@ -269,7 +269,6 @@ function LegacyModelPicker({
   const [railProvider, setRailProvider] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const {
-    providers,
     selection,
     ready,
     activeProvider,
@@ -384,24 +383,20 @@ function LegacyModelPicker({
       <CommandItem
         key={key(entry.provider.providerInstanceId, entry.id)}
         value={key(entry.provider.providerInstanceId, entry.id)}
-        data-checked={selected}
+        data-current={selected || undefined}
+        aria-current={selected || undefined}
         onSelect={() => void choose(entry)}
-        className="gap-2.5 py-2 [&>svg:last-child]:hidden"
+        className={cn(
+          "gap-2.5 py-2 [&>svg:last-child]:hidden",
+          selected &&
+            "bg-primary/10 font-medium data-selected:bg-primary/15",
+        )}
       >
         {showProvider && (
           <ProviderIcon driverKind={entry.provider.driverKind} className="size-3.5" />
         )}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">{entry.name}</span>
-          {(showProvider || entry.name !== entry.id) && (
-            <span className="truncate text-xs text-muted-foreground">
-              {showProvider ? providerName(entry.provider) : entry.id}
-            </span>
-          )}
-        </span>
-        <span className="flex w-4 shrink-0 justify-center">
-          {selected && <CheckIcon className="size-3.5" />}
-        </span>
+        <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+        {selected && <span className="sr-only">Current model</span>}
         <Button
           variant="ghost"
           size="icon-xs"
@@ -446,7 +441,7 @@ function LegacyModelPicker({
       >
         <nav
           aria-label="Providers"
-          className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r bg-muted/40 py-2"
+          className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-muted/40 py-2"
         >
           <Tooltip>
             <TooltipTrigger asChild>
@@ -471,43 +466,29 @@ function LegacyModelPicker({
             <TooltipContent side="left">Favorites</TooltipContent>
           </Tooltip>
           <div className="my-1 h-px w-5 shrink-0 bg-border" />
-          {providers.map((provider) => {
+          {ready.map((provider) => {
             const isShown = !results && provider.providerInstanceId === shownProviderId;
-            const readyNow = isReady(provider);
             return (
               <Tooltip key={provider.providerInstanceId}>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
                     aria-pressed={isShown}
-                    aria-label={
-                      readyNow
-                        ? providerName(provider)
-                        : `${providerName(provider)}, not ready in T3`
-                    }
-                    disabled={!readyNow}
+                    aria-label={providerName(provider)}
                     onClick={() => {
                       setRailProvider(provider.providerInstanceId);
                       setQuery("");
                       inputRef.current?.focus();
                     }}
                     className={cn(
-                      "relative flex size-8 items-center justify-center rounded-lg outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-35",
+                      "relative flex size-8 items-center justify-center rounded-lg outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50",
                       isShown && "bg-background shadow-xs ring-1 ring-border",
                     )}
                   >
                     <ProviderIcon driverKind={provider.driverKind} />
-                    {isShown && (
-                      <span
-                        className="absolute top-1/2 -right-2 h-4 w-0.5 -translate-y-1/2 rounded-l-full bg-primary"
-                        aria-hidden
-                      />
-                    )}
                   </button>
                 </TooltipTrigger>
-                <TooltipContent side="left">
-                  {readyNow ? providerName(provider) : `${providerName(provider)}: not ready in T3`}
-                </TooltipContent>
+                <TooltipContent side="left">{providerName(provider)}</TooltipContent>
               </Tooltip>
             );
           })}

@@ -9,7 +9,13 @@ import {
   type ReactNode,
 } from "react";
 import { probe } from "@/lib/profile-probe";
-import { Maximize2Icon, Minimize2Icon, PanelRightCloseIcon, XIcon } from "lucide-react";
+import {
+  Maximize2Icon,
+  Minimize2Icon,
+  MessageSquareTextIcon,
+  PanelRightCloseIcon,
+  XIcon,
+} from "lucide-react";
 
 import {
   activeSurface,
@@ -36,6 +42,8 @@ export function WorkbenchPanel({
   overlay,
   narrow,
   composerInset,
+  composerHidden,
+  onToggleComposer,
   add,
   renderSurface,
   onCloseSurface,
@@ -47,6 +55,9 @@ export function WorkbenchPanel({
   overlay: boolean;
   narrow: boolean;
   composerInset: number;
+  composerHidden: boolean;
+  /** Offered only while the panel covers the conversation, where the dock's height can be reclaimed. */
+  onToggleComposer?: () => void;
   add: AddContext;
   /** The body of one surface. The panel keeps the shown one and a few recent ones mounted. */
   renderSurface: (surface: Surface) => ReactNode;
@@ -198,6 +209,23 @@ export function WorkbenchPanel({
         </div>
         <AddSurfaceMenu context={add} />
         <span className="min-w-0 flex-1" />
+        {overlay && onToggleComposer && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label={composerHidden ? "Show composer" : "Hide composer"}
+                aria-controls="tot-composer-dock"
+                aria-expanded={!composerHidden}
+                onClick={onToggleComposer}
+              >
+                <MessageSquareTextIcon />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{composerHidden ? "Show composer" : "Hide composer"}</TooltipContent>
+          </Tooltip>
+        )}
         {!narrow && (
           <Tooltip>
             <TooltipTrigger asChild>

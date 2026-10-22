@@ -212,6 +212,19 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
   return composerInset;
 }
 
+function useComposerCollapse(covering: boolean) {
+  // Only a work area covering the chat can use the dock's height, so only then does hiding apply.
+  const KEY = machineStorageKey("tot:composerHidden");
+  const [preferred, setPreferred] = useState(() => localStorage.getItem(KEY) !== "0");
+  const toggle = useCallback(() => {
+    setPreferred((hidden) => {
+      localStorage.setItem(KEY, hidden ? "0" : "1");
+      return !hidden;
+    });
+  }, [KEY]);
+  return { collapsed: preferred && covering, toggle };
+}
+
 function useShellNotice() {
   const [notice, setNotice] = useState<string | null>(null);
   const showNotice = useCallback((message: string) => {
@@ -575,7 +588,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("instructions");
   const composerOverlay = useRef<HTMLDivElement>(null);
-  const composerInset = useComposerInset(composerOverlay);
+  const measuredInset = useComposerInset(composerOverlay);
+  const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(
+    overlay && Boolean(current),
+  );
+  const composerInset = composerCollapsed ? 0 : measuredInset;
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
@@ -609,6 +626,19 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     () => composerRef.current?.focus({ preventScroll: true }),
     [],
   );
+
+  // Leaving the cover (reply, reference, closing the work area) brings the composer back; focus it
+  // unless focus is still in the work area, as after the Show composer button.
+  const wasCollapsed = useRef(composerCollapsed);
+  useEffect(() => {
+    if (
+      wasCollapsed.current &&
+      !composerCollapsed &&
+      !document.activeElement?.closest("#workbench")
+    )
+      composerRef.current?.focus({ preventScroll: true });
+    wasCollapsed.current = composerCollapsed;
+  }, [composerCollapsed]);
 
   const benchRef = useRef(bench);
   useEffect(() => {
@@ -737,6 +767,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
             <ShellComposerDock
               directChat={directChat}
               composerOverlay={composerOverlay}
+              collapsed={composerCollapsed}
               notice={notice}
               onDismissNotice={() => setNotice(null)}
               name={name}
@@ -754,6 +785,8 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 overlay
                 narrow={narrow}
                 composerInset={composerInset}
+                composerHidden={composerCollapsed}
+                onToggleComposer={toggleComposer}
                 add={add}
                 renderSurface={surfaceBody}
                 onCloseSurface={closeSurface}
@@ -768,6 +801,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               overlay={false}
               narrow={narrow}
               composerInset={composerInset}
+              composerHidden={false}
               add={add}
               renderSurface={surfaceBody}
               onCloseSurface={closeSurface}
@@ -987,6 +1021,7 @@ function ShellStage({
 function ShellComposerDock({
   directChat,
   composerOverlay,
+  collapsed,
   notice,
   onDismissNotice,
   name,
@@ -999,6 +1034,8 @@ function ShellComposerDock({
 }: {
   directChat: boolean;
   composerOverlay: RefObject<HTMLDivElement | null>;
+  /** Hidden but mounted, so the draft, attachments, reply target and focus state survive. */
+  collapsed: boolean;
   notice: string | null;
   onDismissNotice: () => void;
   name: string;
@@ -1020,8 +1057,13 @@ function ShellComposerDock({
     // One composer node for every surface: the draft, caret, attachments and reply target never remount.
     <div
       ref={composerOverlay}
+      id="tot-composer-dock"
       data-chat-composer-overlay
-      className="tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]"
+      inert={collapsed}
+      className={cn(
+        "tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]",
+        collapsed && "hidden",
+      )}
     >
       <div
         data-tot-chat-surface=""

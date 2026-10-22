@@ -144,11 +144,11 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex shrink-0 flex-col bg-muted/30 sm:w-52 sm:border-r">
+          <nav className="flex min-w-0 max-w-full shrink-0 flex-col bg-muted/30 sm:w-52 sm:border-r">
             <DialogTitle className="px-6 pt-5 pb-3 text-base sm:px-5 sm:pt-6 sm:pb-4">
               Settings
             </DialogTitle>
-            <TabsList className="mx-4 mb-3 h-auto shrink-0 sm:w-full justify-start overflow-x-auto sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5">
+            <TabsList className="mx-4 mb-3 h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 sm:w-full sm:max-w-none justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5">
               {settingsPages.map(({ tab: value, label, icon: Icon }) => (
                 <TabsTrigger key={value} value={value}>
                   <Icon className="hidden sm:block" />

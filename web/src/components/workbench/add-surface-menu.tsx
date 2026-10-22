@@ -80,7 +80,6 @@ export function useAddActions(context: AddContext): AddAction[] {
   const projects = useDiscoveryProjects();
   const work = useAssignments();
   const agents = useAgentList();
-  const needsT3 = context.connected ? null : "Connect T3 first.";
   const projectless =
     context.filesReason ?? (projects.length ? null : "No projects are authorized yet.");
   return [
@@ -135,12 +134,56 @@ export function useAddActions(context: AddContext): AddAction[] {
     {
       key: "routines",
       label: "Routines",
-      hint: "Scheduled T3 tasks",
+      hint: "Tot’s scheduled work",
       icon: <CalendarClockIcon />,
       shortcut: "R",
-      reason: needsT3,
+      reason: null,
     },
   ];
+}
+
+/** What each action asks the person to choose, shared by the tab menu and the launcher. */
+export function pickerCopy(key: AddKey) {
+  switch (key) {
+    case "browser":
+      return {
+        title: "Open a browser for…",
+        placeholder: "Search projects…",
+        empty: "No project matches.",
+      };
+    case "files":
+      return {
+        title: "Browse files in…",
+        placeholder: "Search projects…",
+        empty: "No project matches.",
+      };
+    case "changelog":
+      return {
+        title: "Read the changelog of…",
+        placeholder: "Search projects…",
+        empty: "No project matches.",
+      };
+    case "changes":
+      return {
+        title: "See changes in…",
+        placeholder: "Search projects…",
+        empty: "No project matches.",
+      };
+    case "assignment":
+      return {
+        title: "Follow which assignment?",
+        placeholder: "Search assignments…",
+        empty: "No assignment matches.",
+      };
+    case "agent":
+      return {
+        title: "Read which agent?",
+        placeholder: "Search agents…",
+        empty: "No agent matches.",
+      };
+    default:
+      return { title: "Choose", placeholder: "Search…", empty: "Nothing matches." };
+  }
 }
 
 /** The choices behind an action that needs one (a project, an assignment or an agent), or null when it opens at once. */
@@ -148,15 +191,21 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
   const projects = useDiscoveryProjects();
   const work = useAssignments();
   const agents = useAgentList();
+  /** A project's workspace carries over only when that same project is selected. */
+  const projectOptions = (open: (project: Project, workspace: AddContext["workspace"]) => void) =>
+    projects.map((project) => {
+      const current = project.id === context.projectId;
+      return {
+        id: project.id,
+        label: projectLabel(project),
+        icon: <ProjectFavicon project={project} className="size-4" />,
+        run: () => open(project, current ? context.workspace : undefined),
+      };
+    });
   switch (key) {
     case "browser":
       return [
-        ...projects.map((project) => ({
-          id: project.id,
-          label: projectLabel(project),
-          icon: <ProjectFavicon project={project} className="size-4" />,
-          run: () => context.newBrowser(project.id),
-        })),
+        ...projectOptions((project) => context.newBrowser(project.id)),
         {
           id: "none",
           label: "No project",
@@ -165,50 +214,17 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
         },
       ];
     case "changelog":
-      return projects.map((project) => ({
-        id: project.id,
-        label: projectLabel(project),
-        icon: <ProjectFavicon project={project} className="size-4" />,
-        run: () =>
-          context.open(
-            surfaces.changelog(
-              project.id,
-              context.projectId === project.id ? context.workspace : undefined,
-            ),
-          ),
-      }));
+      return projectOptions((project, workspace) =>
+        context.open(surfaces.changelog(project.id, workspace)),
+      );
     case "files":
-      return projects.map((project) => ({
-        id: project.id,
-        label: projectLabel(project),
-        icon: <ProjectFavicon project={project} className="size-4" />,
-        run: () =>
-          context.open(
-            surfaces.project(
-              project.id,
-              "files",
-              "",
-              null,
-              context.projectId === project.id ? context.workspace : undefined,
-            ),
-          ),
-      }));
+      return projectOptions((project, workspace) =>
+        context.open(surfaces.project(project.id, "files", "", null, workspace)),
+      );
     case "changes":
-      return projects.map((project) => ({
-        id: project.id,
-        label: projectLabel(project),
-        icon: <ProjectFavicon project={project} className="size-4" />,
-        run: () =>
-          context.open(
-            surfaces.project(
-              project.id,
-              "changes",
-              "",
-              null,
-              context.projectId === project.id ? context.workspace : undefined,
-            ),
-          ),
-      }));
+      return projectOptions((project, workspace) =>
+        context.open(surfaces.project(project.id, "changes", "", null, workspace)),
+      );
     case "assignment":
       return recentWork(work).map((item) => ({
         id: item.id,
@@ -229,9 +245,6 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
   }
 }
 
-const isDirectMenuAdd = (key: AddKey, context: AddContext) =>
-  key !== "changelog" && isDirectAdd(key, context);
-
 function SubItems({
   action,
   context,
@@ -242,6 +255,7 @@ function SubItems({
   onPicked: () => void;
 }) {
   const options = useAddOptions(action.key, context) ?? [];
+  const copy = pickerCopy(action.key);
   return (
     <DropdownMenuPortal>
       <DropdownMenuSubContent
@@ -249,11 +263,9 @@ function SubItems({
         className="w-80 min-w-0 max-w-[calc(100vw-1rem)] max-h-(--radix-dropdown-menu-content-available-height)"
       >
         <Command className="h-auto min-h-0 max-h-[calc(var(--radix-dropdown-menu-content-available-height)-0.5rem)]">
-          <CommandInput
-            placeholder={`Find ${action.key === "files" || action.key === "changes" || action.key === "changelog" || action.key === "browser" ? "a project" : `an ${action.key}`}…`}
-          />
+          <CommandInput placeholder={copy.placeholder} aria-label={copy.title} />
           <CommandList className="min-h-0 overscroll-contain">
-            <CommandEmpty>Nothing matches.</CommandEmpty>
+            <CommandEmpty>{copy.empty}</CommandEmpty>
             <CommandGroup>
               {options.map((option) => (
                 <CommandItem
@@ -303,6 +315,7 @@ function MobileAddPicker({
   const [query, setQuery] = useState("");
   const chosen = actions.find((action) => action.key === picking);
   const options = useAddOptions(picking ?? "routines", context) ?? [];
+  const copy = pickerCopy(picking ?? "routines");
   const back = () => {
     setPicking(null);
     setQuery("");
@@ -326,18 +339,18 @@ function MobileAddPicker({
             <ArrowLeftIcon data-icon="inline-start" />
             Back
           </Button>
-          <h2 className="text-sm font-medium">{chosen.label}</h2>
+          <h2 className="text-sm font-medium">{copy.title}</h2>
         </div>
       )}
       <Command className="h-auto min-h-0" loop>
         <CommandInput
           value={query}
           onValueChange={setQuery}
-          placeholder={chosen ? `Find ${chosen.label.toLowerCase()}…` : "Find an action…"}
+          placeholder={chosen ? copy.placeholder : "Find an action…"}
           className="text-base"
         />
         <CommandList className="min-h-0 max-h-none flex-1 overscroll-contain">
-          <CommandEmpty>Nothing matches.</CommandEmpty>
+          <CommandEmpty>{chosen ? copy.empty : "No action matches."}</CommandEmpty>
           <CommandGroup>
             {chosen
               ? options.map((option) => (
@@ -365,7 +378,7 @@ function MobileAddPicker({
                     value={action.label}
                     disabled={Boolean(action.reason)}
                     onSelect={() => {
-                      if (isDirectMenuAdd(action.key, context)) {
+                      if (isDirectAdd(action.key)) {
                         runDirect(action.key, context);
                         onPicked();
                       } else {
@@ -447,7 +460,7 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
       >
         <DropdownMenuGroup>
           {actions.map((action) => {
-            const direct = isDirectMenuAdd(action.key, context);
+            const direct = isDirectAdd(action.key);
             const separated = action.key === "routines";
             return (
               <Fragment key={action.key}>

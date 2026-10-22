@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, type MessageCommand } from "@/lib/chat/session";
+import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
@@ -17,9 +18,18 @@ import {
   useDurableDraft,
 } from "@/components/composer";
 import { contextId } from "@/lib/chat/draft-context";
+import {
+  REPLY_EVENT,
+  REPLY_JUMP_EVENT,
+  asReplyRecord,
+  replyExcerpt,
+  replyContextForProvider,
+  withReply,
+  withReplyLink,
+} from "@/lib/chat/reply-context";
 import { attachTaskReference, parseTaskReference, taskMessage } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
-import { ListChecksIcon, XIcon } from "lucide-react";
+import { ListChecksIcon, ReplyIcon, XIcon } from "lucide-react";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import { isPasteAsTextShortcut } from "@/lib/text-paste";
@@ -60,6 +70,9 @@ export function DirectComposer({
     localStorage.setItem(contextKey, JSON.stringify(value));
     setRecords(value);
   };
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
+  const reply = records.map(asReplyRecord).find(Boolean) ?? null;
   const { draft, update, flushDraft } = useDurableDraft(keys.text);
   const [task, setTask] = useState<TaskReference | null>(() => {
     try {
@@ -85,7 +98,7 @@ export function DirectComposer({
   useEffect(() => {
     const receive = (event: Event) => {
       const value = parseTaskReference((event as CustomEvent).detail);
-      if (value) {
+      if (value && !locked.current) {
         changeTask(value);
         editorRef.current?.focus();
       }
@@ -93,13 +106,24 @@ export function DirectComposer({
     window.addEventListener("tot-task-reference", receive);
     return () => window.removeEventListener("tot-task-reference", receive);
   }, [keys.task, editorRef]);
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const value = asReplyRecord((event as CustomEvent).detail);
+      if (!value || locked.current || value.payload.threadId !== session.thread.threadId) return;
+      changeRecords(withReply(recordsRef.current, value));
+      editorRef.current?.focus();
+    };
+    window.addEventListener(REPLY_EVENT, receive);
+    return () => window.removeEventListener(REPLY_EVENT, receive);
+  }, [contextKey, session, editorRef]);
   const [busy, setBusy] = useState(false);
+  const locked = useRef(false);
   const [stopping, setStopping] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DraftPhoto | null>(null);
   const savePrompt = useRef<(() => Promise<void>) | null>(null);
   const pasteAsTextUntil = useRef(0);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
-  const lastCleared = useRef<string | null>(null);
+  const sendStarted = useRef(false);
   const active = activeChatRun(state.projection);
   const attachments = useAttachmentDraft(
     typeof state.projection?.thread.modelSelection.model === "string"
@@ -111,42 +135,18 @@ export function DirectComposer({
   );
   const { photos, setAttachments, readingFiles, fileInput, attach, removePhoto, retry } =
     attachments;
-  const submitted = state.pending?.draft;
-  // Keep the durable draft until acceptance, but move its presentation into the pending message
-  // immediately. A definite rejection restores the editor without reconstructing attachments.
-  const showingSubmitted = Boolean(
-    submitted &&
-    draft === submitted.text &&
-    JSON.stringify(photos.map((photo) => photo.id)) === JSON.stringify(submitted.photoIds) &&
-    task?.taskId === submitted.taskId &&
-    JSON.stringify(records) === submitted.context,
-  );
-  const editorDraft = showingSubmitted ? "" : draft;
-  useComposerSize(editorRef, editorDraft);
+  // Sent text leaves the editor in the same frame the durable receipt is saved. The editor stays
+  // typeable; only a second send waits for acceptance of the first.
+  locked.current = busy || Boolean(state.pending);
+  const latest = useRef({ draft, task, records, photos });
+  latest.current = { draft, task, records, photos };
+  useComposerSize(editorRef, draft);
   useEffect(() => {
     attachRef.current = (files) => void attach(files);
     return () => {
       attachRef.current = null;
     };
   }, [attachRef, attach]);
-  useEffect(() => {
-    const accepted = state.accepted;
-    if (!accepted || lastCleared.current === accepted.messageId) return;
-    lastCleared.current = accepted.messageId;
-    const saved = state.acceptedDraft;
-    if (
-      saved &&
-      draft === saved.text &&
-      JSON.stringify(photos.map((photo) => photo.id)) === JSON.stringify(saved.photoIds) &&
-      task?.taskId === saved.taskId &&
-      JSON.stringify(records) === saved.context
-    ) {
-      update("");
-      setAttachments([]);
-      changeTask(null);
-      changeRecords([]);
-    }
-  }, [state.accepted, state.acceptedDraft, draft, photos, task, update, setAttachments]);
   async function associate(commandId: string) {
     const failure = await linkNativeInput(
       { id: commandId, threadId: session.thread.threadId, environmentId: session.environmentId },
@@ -163,14 +163,10 @@ export function DirectComposer({
   useEffect(() => {
     if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping]);
-  const blocked =
-    state.status !== "live"
-      ? "Reconnecting to Tot…"
-      : state.pending
-        ? "Checking message acceptance…"
-        : null;
+  const blocked = state.status !== "live" ? "Reconnecting to Tot…" : null;
   const ready = Boolean(
     !blocked &&
+    !state.pending &&
     !busy &&
     draft.trim().length + photos.length > 0 &&
     !readingFiles &&
@@ -234,15 +230,31 @@ export function DirectComposer({
     return result;
   }
 
+  function restoreRejected(sent: typeof latest.current) {
+    const now = latest.current;
+    update(now.draft.trim() ? `${sent.draft}\n\n${now.draft}` : sent.draft);
+    if (!now.task) changeTask(sent.task);
+    const kept = sent.records.filter(
+      (record) => !asReplyRecord(record) || !now.records.some(asReplyRecord),
+    );
+    changeRecords([...kept, ...now.records]);
+    setAttachments([...sent.photos, ...now.photos]);
+  }
   async function send() {
-    if (!ready || !state.projection || busy) return;
-    setBusy(true);
-    flushDraft();
+    if (!ready || !state.projection || sendStarted.current || session.getState().pending) return;
+    sendStarted.current = true;
+    const sent = latest.current;
+    let submitted = false;
     try {
-      const uploaded = await Promise.all(photos.map((photo) => nativeAttachment(photo.photo!)));
+      // Only files need a visible wait; plain text reaches the receipt in this same event.
+      let uploaded: MessageCommand["attachments"] = [];
+      if (photos.length) {
+        setBusy(true);
+        uploaded = await Promise.all(photos.map((photo) => nativeAttachment(photo.photo!)));
+      }
       const command = chatMessageCommand({
         thread: state.projection.thread,
-        text: attachTaskReference(draft, task),
+        text: attachTaskReference(withReplyLink(draft, records), task),
         attachments: uploaded,
         activeRunId: active?.id,
       });
@@ -250,7 +262,7 @@ export function DirectComposer({
         command.context = {
           version: 1,
           records: [
-            ...records,
+            ...records.map(replyContextForProvider),
             ...uploaded.map((attachment, index) => ({
               version: 1,
               contextId: contextId(attachment.type, photos[index].id),
@@ -269,13 +281,31 @@ export function DirectComposer({
         taskId: task?.taskId,
         context: JSON.stringify(records),
       });
-      if (session.getState().pending?.command.commandId === command.commandId) onSubmitted();
+      // send() saves the durable receipt before it yields, so the composer may clear now.
+      submitted = session.getState().pending?.command.commandId === command.commandId;
+      if (submitted) {
+        flushDraft();
+        update("");
+        setAttachments([]);
+        changeTask(null);
+        changeRecords([]);
+        sendStarted.current = false;
+        setBusy(false);
+        onSubmitted();
+      }
       await delivery;
       void shell.refresh();
     } catch (error) {
+      // An unknown outcome keeps the receipt and never restores; a definite rejection returns the
+      // exact message to the composer without discarding anything typed since.
+      if (submitted && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pending)
+        restoreRejected(sent);
       report(error);
     } finally {
-      setBusy(false);
+      if (!submitted) {
+        sendStarted.current = false;
+        setBusy(false);
+      }
     }
   }
   async function stash() {
@@ -347,6 +377,8 @@ export function DirectComposer({
     editorRef.current?.focus({ preventScroll: true });
   });
   function restoreStash(entry: StashedPrompt) {
+    if (session.getState().pending)
+      throw new Error("Wait for your previous message's acceptance before restoring a saved prompt.");
     if (draft.trim() || photos.length || records.length)
       throw new Error("Save or clear your current draft before restoring another prompt.");
     const value = taskMessage(entry.prompt);
@@ -411,7 +443,9 @@ export function DirectComposer({
           role="status"
           className="mb-2 flex items-center justify-between gap-3 rounded-xl border bg-background p-3 text-xs"
         >
-          <span>Message acceptance is unconfirmed. Your draft is saved.</span>
+          <span>
+            Message acceptance is unconfirmed. Your message is saved and will not be sent again.
+          </span>
           <Button
             variant="outline"
             size="sm"
@@ -469,37 +503,80 @@ export function DirectComposer({
           data-chat-composer-main-surface
           className="tot-composer-main rounded-3xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
         >
-          {!showingSubmitted && records.length > 0 && (
-            <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
-              {records.map((record, index) => (
-                <span
-                  key={index}
-                  className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
+          {reply && (
+            <div className="w-full px-3 pt-2.5">
+              <div
+                data-slot="composer-reply"
+                className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-muted py-1 pr-1 pl-2.5"
+              >
+                <button
+                  type="button"
+                  aria-label="View replied message"
+                  title={replyExcerpt(reply)}
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() =>
+                    window.dispatchEvent(new CustomEvent(REPLY_JUMP_EVENT, { detail: reply }))
+                  }
                 >
-                  <span className="truncate">
-                    {record &&
-                    typeof record === "object" &&
-                    "label" in record &&
-                    typeof record.label === "string"
-                      ? record.label
-                      : "Attached excerpt"}
+                  <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
+                  <span className="shrink-0 text-xs font-medium text-foreground">
+                    Replying to {prefs.nickname || "Tot"}
                   </span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label="Remove attached excerpt"
-                    onClick={() =>
-                      changeRecords(records.filter((_, position) => position !== index))
-                    }
-                  >
-                    <XIcon />
-                  </Button>
-                </span>
-              ))}
+                  <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
+                    {replyExcerpt(reply)}
+                  </span>
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Cancel reply"
+                  title="Cancel reply"
+                  disabled={busy}
+                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    changeRecords(withReply(records, null));
+                    editorRef.current?.focus();
+                  }}
+                >
+                  <XIcon />
+                </Button>
+              </div>
             </div>
           )}
-          {!showingSubmitted && task && (
+          {records.some((record) => !asReplyRecord(record)) && (
+            <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
+              {records.map((record, index) =>
+                asReplyRecord(record) ? null : (
+                  <span
+                    key={index}
+                    className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
+                  >
+                    <span className="truncate">
+                      {record &&
+                      typeof record === "object" &&
+                      "label" in record &&
+                      typeof record.label === "string"
+                        ? record.label
+                        : "Attached excerpt"}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Remove attached excerpt"
+                      onClick={() =>
+                        changeRecords(records.filter((_, position) => position !== index))
+                      }
+                    >
+                      <XIcon />
+                    </Button>
+                  </span>
+                ),
+              )}
+            </div>
+          )}
+          {task && (
             <div className="w-full px-4 pt-3">
               <div
                 data-slot="composer-task"
@@ -537,7 +614,7 @@ export function DirectComposer({
             </div>
           )}
           <ComposerAttachments
-            photos={showingSubmitted ? [] : photos}
+            photos={photos}
             sending={busy}
             onRemove={removePhoto}
             onRetry={retry}
@@ -550,8 +627,8 @@ export function DirectComposer({
             id="composer"
             data-testid="composer-editor"
             ref={editorRef}
-            value={editorDraft}
-            readOnly={showingSubmitted}
+            value={draft}
+            readOnly={busy}
             onChange={(event) => update(event.target.value)}
             onBlur={flushDraft}
             rows={1}
@@ -574,7 +651,7 @@ export function DirectComposer({
               }
             }}
             onPaste={(event) => {
-              if (showingSubmitted) return;
+              if (busy) return;
               const files = [...event.clipboardData.files];
               if (files.length) {
                 event.preventDefault();
