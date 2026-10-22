@@ -98,7 +98,7 @@ export class TotChatHandoff {
         await this.chat.rpc.request(
           "server.updateSettings",
           {
-            patch: { enableProviderUpdateChecks: false, continueThreadsAfterServerUpdate: false },
+            patch: { continueThreadsAfterServerUpdate: false },
             providerInstanceMutation: {
               operation: "upsert",
               instanceId: providerId,

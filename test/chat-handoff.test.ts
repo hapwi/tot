@@ -138,3 +138,44 @@ test("changed imported target and uncertain sends keep the prepared identity and
   assert.throws(() => f.handoff.assertNoUncertainty(), /uncertain deliveries/);
   assert.equal(f.store.get("chat-handoff")?.to.threadId, "persistent-thread");
 });
+
+test("provider setup preserves native update-check defaults and saved choices", async (t) => {
+  for (const enabled of [true, false]) {
+    await t.test(`checks ${enabled ? "on" : "off"}`, async (t) => {
+      const f = fixture(t);
+      const settings = { enableProviderUpdateChecks: enabled };
+      const calls: string[] = [];
+      f.store.set("selection", { ...f.selection, environmentId: "worker", providerId: "codex" });
+      f.store.set("provider-selection", {
+        profileId: "codex",
+        modelId: "saved-model",
+        serviceTier: "default",
+        runtimeMode: "approval-required",
+        selectionHash: "fixture",
+      });
+      f.store.set("provider-config", {
+        executable: "/fixture/codex",
+        executableSha256: "fixture",
+        version: "1.0.0",
+        home: f.directory,
+        launchArgv: [],
+        customModels: [],
+        profileId: "codex",
+        protocol: {},
+        source: { kind: "fixture" },
+      });
+      t.mock.method(f.handoff.runtime, "install", async () => ({ upstreamCommit: "fixture" }));
+      t.mock.method(f.chat.rpc, "provisionAuthorization", async () => {});
+      t.mock.method(f.chat.rpc, "request", async (tag: string, input: any) => {
+        calls.push(tag);
+        if (tag === "server.updateSettings") Object.assign(settings, input.patch);
+        return {};
+      });
+      t.mock.method(f.chat, "select", async () => {});
+      t.mock.method(f.chat, "discover", async () => ({ providers: [] }));
+      await f.handoff.setup();
+      assert.ok(calls.includes("server.updateSettings"));
+      assert.equal(settings.enableProviderUpdateChecks, enabled);
+    });
+  }
+});

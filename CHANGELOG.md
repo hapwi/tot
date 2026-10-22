@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update eligible providers together from the update notice or provider settings, keeping exact host/version targets and individual progress and failures. Preserve provider update-check defaults and saved choices during legacy chat setup.
+
 ## 0.5.0-alpha.6 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.6](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.6) from `17563ae67fe5b490911503fb8d967ce1a5a47470` through [PR #62](https://github.com/hapwi/tot/pull/62) and [release preparation PR #63](https://github.com/hapwi/tot/pull/63). [Release workflow 39735489213](https://github.com/hapwi/tot/actions/runs/39735489213) passed both platform packages, isolated host/backend startup checks and publication. All nine published asset sizes and SHA-256 digests, both source manifests, the Linux updater feed and the tagged installer were verified.
