@@ -72,7 +72,13 @@ export function Companion({
               <span className="tot-eye" />
               <span className="tot-eye" />
             </span>
-            <svg className="tot-mouth" viewBox="0 0 20 8" fill="none" aria-hidden="true">
+            <svg
+              className="tot-mouth"
+              viewBox="0 0 20 8"
+              fill="none"
+              aria-hidden="true"
+              style={{ width: "calc(var(--mw) * 1%)", height: "auto", aspectRatio: "20 / 8" }}
+            >
               <path
                 d="M2 2 Q10 7.6 18 2"
                 stroke="#0b1340"
