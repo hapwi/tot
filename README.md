@@ -18,6 +18,8 @@ Read the [product brief](docs/product-brief.md) before implementation.
 
 ## Status
 
+Next release candidate: `0.5.0-alpha.7` (not yet published).
+
 The current release is `0.5.0-alpha.6`; verified publication and installed versions are tracked in [the changelog](CHANGELOG.md#050-alpha6---2026-10-22).
 
 A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
