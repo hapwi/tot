@@ -113,6 +113,26 @@ export function settleRequests(
 ) {
   const group = requests(store, session).filter((row) => row.runId === runId);
   for (const row of group) {
+    const workers = store.get(`workers:${row.workId}`, []),
+      outcome = store.get(`provider-outcome:${row.workId}`);
+    if (
+      status === "completed" &&
+      row.status === "pending" &&
+      workers.length &&
+      outcome?.status === "completed" &&
+      outcome.source?.runId === runId &&
+      workers.every((worker) =>
+        ["completed", "failed", "interrupted", "cancelled"].includes(worker.status),
+      )
+    ) {
+      store.set(`chat-retained-request:${row.workId}`, {
+        ...row,
+        status: "addressed",
+        reason: outcome.evidence.slice(0, 2000),
+        revision: row.revision + 1,
+      });
+      continue;
+    }
     if (!row.retained && row.status === "pending" && status === "completed")
       store.set(`chat-retained-request:${row.workId}`, {
         ...row,
@@ -122,7 +142,8 @@ export function settleRequests(
       });
   }
   if (status !== "completed") return;
-  const workIds = group
+  const workIds = requests(store, session)
+    .filter((row) => row.runId === runId)
     .filter((row) => row.retained && row.status === "pending")
     .map((row) => row.workId);
   const key = `chat-request-review:${session.id}:${runId}` as const;

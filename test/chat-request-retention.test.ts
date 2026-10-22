@@ -360,3 +360,18 @@ test("the real dispatcher sends one agent notification on the same thread, not a
   assert.match(command.text, /Internal unfinished-request check/);
   assert.equal(store.get("chat-request-review:session:run")?.phase, "sent");
 });
+
+test("a verified completed worker assessment resolves intake without reopening its task", (t) => {
+  const { store, chat, overlap, finish } = fixture(t);
+  overlap();
+  store.set("workers:first", [{ threadId: "worker", runId: "worker-run", status: "completed" }]);
+  store.set("provider-outcome:first", {
+    status: "completed",
+    evidence: "Verified exact worker result",
+    source: { runId: "run" },
+  });
+  finish();
+  assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
+  assert.equal(chat.work("first").status, "completed");
+  assert.deepEqual(store.get("chat-request-review:session:run")?.workIds, ["second"]);
+});
