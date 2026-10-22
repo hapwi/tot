@@ -175,10 +175,11 @@ const TERMINAL = new Set([
 export const useTotWorking = () =>
   useStoreSelector((state) =>
     state.meta?.coordinator?.backend === "tot-t3"
-      ? state.thread.runs.some((run) => run.status !== "waiting") ||
-        (!state.thread.ready &&
-          state.meta.coordinator.session?.state === "running" &&
-          Boolean(state.meta.coordinator.session.activeRunId))
+      ? isTotWorking([], state.agents?.agents, {
+          ready: state.thread.ready,
+          runs: state.thread.runs,
+          session: state.meta.coordinator.session,
+        })
       : (state.meta?.coordinator?.backend === "tot-provider" || state.connected) &&
         isTotWorking(state.work as Work[], state.agents?.agents as Agent[] | undefined),
   );

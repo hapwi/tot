@@ -12,14 +12,13 @@ import {
   stripReplyLink,
 } from "@/lib/chat/reply-context";
 import { useWorkSummary } from "@/components/work-summary";
-import { useStoreSelector } from "@/state/selectors";
+import { useStoreSelector, useTotWorking } from "@/state/selectors";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
 import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
-import { activeChatRun } from "@/lib/chat/session";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -257,6 +256,7 @@ export function DirectTimeline({
 }) {
   const session = useDirectChat()!;
   const state = useDirectChatState();
+  const working = useTotWorking();
   const [loading, setLoading] = useState(false);
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection));
@@ -421,7 +421,7 @@ export function DirectTimeline({
                 role="status"
                 className="flex h-10 items-center gap-2 text-xs text-muted-foreground"
               >
-                {activeChatRun(state.projection) && (
+                {working && (
                   <>
                     <Spinner />
                     <WorkingLabel />
@@ -442,8 +442,8 @@ export function DirectTimeline({
           variant="outline"
           size="icon-sm"
           aria-label="Scroll to end"
-          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-full bg-card shadow-sm hover:bg-muted dark:bg-card dark:hover:bg-muted after:absolute after:-inset-1.5"
-          style={{ bottom: composerInset + 12 }}
+          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-full bg-card shadow-sm transition-colors hover:bg-muted dark:bg-card dark:hover:bg-muted after:absolute after:-inset-1.5"
+          style={{ bottom: composerInset + 24 }}
           onClick={() => scrollToEnd(true)}
         >
           <ArrowDownIcon className="size-4" />

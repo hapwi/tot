@@ -9,6 +9,7 @@ import { updateTaskActivity } from "../src/task-activity.ts";
 import { workSummary } from "../src/work-summary.ts";
 import { retainTaskIdentity } from "../src/task-identity.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
+import { StateFeed, type StateProjector } from "../src/state-feed.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-activity-"));
@@ -563,6 +564,26 @@ test("a scoped worker can finish its change while the parent task returns to pau
   assert.match(continuationGate(f.store, "source")!, /bounded change ended/);
   assert.equal(f.store.get("ordered-work")?.items[2].gate, "deferred");
   assert.equal(f.store.get("task-lifecycle:readme"), null);
+});
+
+test("the task-bar feed publishes a scoped change ending without an unrelated work update", async (t) => {
+  const f = pausedReadme(t);
+  await updateTaskActivity(f.store, f.t3, f.binding, f.amend);
+  const feed = new StateFeed(
+    {
+      store: f.store,
+      read: () => ({ workSummary: workSummary(f.store) }),
+    } as StateProjector,
+    () => {},
+  );
+  t.after(() => feed.close());
+  const before = feed.snapshot();
+  assert.equal(before.workSummary?.items.find((item) => item.id === "readme")?.state, "working");
+  f.store.set("task-change:source", null);
+  const delta = feed.delta(before.rev);
+  assert.ok(delta.topics?.includes("workSummary"));
+  assert.equal(delta.workSummary?.items.find((item) => item.id === "readme")?.state, "held");
+  assert.equal(f.store.get("ordered-work")?.items[2].gate, "deferred");
 });
 
 for (const gate of ["stopped", "check", "cancelled"])
