@@ -181,6 +181,18 @@ test("remote project paths never select a host checkout with the same project id
   await assert.rejects(projectFiles(store, "p-local"), /another computer|ambiguous checkout/);
 });
 
+test("thread tabs from different computers keep separate identities", async () => {
+  const { surfaces } = await import("../web/src/lib/workbench.ts");
+  const agent = {
+    threadId: "shared-thread",
+    title: "Worker",
+  } as import("../web/src/lib/api.ts").Agent;
+  assert.notEqual(
+    surfaces.agent({ ...agent, environmentId: "local-env" }).id,
+    surfaces.agent({ ...agent, environmentId: "mac-env" }).id,
+  );
+});
+
 test("a turned-off remote keeps its work reachable and cannot be removed while work references it", (t) => {
   const { store, connections, addRemote } = fixture(t);
   const slot = addRemote("mac-env", [project("p-mac", "/Users/me/app")]);

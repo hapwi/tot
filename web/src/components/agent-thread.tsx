@@ -1,5 +1,13 @@
 import { versionedTitle } from "../../../src/task-target.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { share } from "@/state/share";
@@ -48,8 +56,13 @@ import { useStoreSelector } from "@/state/selectors";
 const threadDisclosures = new Map<string, Set<string>>();
 const POLL_MS = 5000;
 const READ_TIMEOUT_MS = 30_000;
-function threadUrl(threadId: string, params: Record<string, string | number> = {}) {
-  return `/api/agent?${new URLSearchParams({ threadId, ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })}`;
+const ThreadEnvironment = createContext<string | undefined>(undefined);
+function threadUrl(
+  threadId: string,
+  params: Record<string, string | number> = {},
+  environmentId?: string | null,
+) {
+  return `/api/agent?${new URLSearchParams({ threadId, ...(environmentId ? { environmentId } : {}), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })}`;
 }
 
 function threadChrome(snapshot: AgentThreadResponse | null, agent: Agent) {
@@ -222,7 +235,10 @@ export function AgentThreadView({
 }) {
   probe("AgentThreadView", agent.threadId);
   const surfaceActive = useSurfaceActive();
-  const cacheKey = threadCacheKey(environmentKey, agent.threadId);
+  const cacheKey = threadCacheKey(
+    `${environmentKey}:${agent.environmentId ?? "primary"}`,
+    agent.threadId,
+  );
   const cached = useMemo(() => cachedThread(cacheKey), [cacheKey]);
   const [expanded, setExpanded] = useState(
     () => threadDisclosures.get(cacheKey) ?? new Set<string>(),
@@ -265,9 +281,12 @@ export function AgentThreadView({
           : cursor.current === null
             ? { window: "recent" }
             : { afterPosition: cursor.current };
-        const res = await getJson<AgentThreadResponse>(threadUrl(agent.threadId, params), {
-          signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-        });
+        const res = await getJson<AgentThreadResponse>(
+          threadUrl(agent.threadId, params, agent.environmentId),
+          {
+            signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+          },
+        );
         if (disposed.current) return;
         const byKey = new Map(itemsRef.current.map((item) => [itemKey(item), item]));
         for (const item of res.items) {
@@ -328,7 +347,7 @@ export function AgentThreadView({
         if (!disposed.current) setReadingOlder(false);
       }
     },
-    [agent.threadId, cacheKey],
+    [agent.threadId, agent.environmentId, cacheKey],
   );
   useEffect(() => {
     disposed.current = false;
@@ -441,68 +460,70 @@ export function AgentThreadView({
   );
   const historyEmpty = items.length === 0 && !error;
   return (
-    <section
-      data-work-area-ready={Boolean(loaded && !error)}
-      aria-label={`Viewing agent: ${title}`}
-      className="relative flex min-h-0 flex-1 flex-col"
-    >
-      <AgentThreadHeader agent={agent} title={title} onBack={onBack} embedded={embedded} />
-      <AgentThreadError error={error} onRetry={() => void read()} />
-      <div className="relative min-h-0 flex-1">
-        {loaded ? (
-          <LegendList<TurnRow>
-            ref={listRef}
-            data={rows}
-            extraData={expanded}
-            keyExtractor={(row) => row.key}
-            renderItem={renderItem}
-            estimatedItemSize={100}
-            initialScrollOffset={initialScrollOffset}
-            initialScrollAtEnd={initialScrollOffset === undefined}
-            maintainScrollAtEnd={following ? MAINTAIN_SCROLL_AT_END : false}
-            maintainScrollAtEndThreshold={1}
-            maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
-            onScroll={onScroll}
-            className="h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
-            ListHeaderComponent={
-              <AgentThreadHistory
-                subagent={thread?.relationshipToParent === "subagent"}
-                historyBefore={historyBefore}
-                readingOlder={readingOlder}
-                empty={historyEmpty}
-                onLoad={() => {
-                  pauseFollow();
-                  void read(true);
-                }}
-              />
-            }
-            ListFooterComponent={
-              <div className="mx-auto flex max-w-3xl flex-col gap-3 px-5 pb-6">
-                {artifacts
-                  .filter((artifact) => !artifact.itemId)
-                  .map((artifact) => (
-                    <ArtifactFrame key={artifact.id} artifact={artifact} />
-                  ))}
-              </div>
-            }
-          />
-        ) : (
-          <div
-            role="status"
-            className="mx-auto flex max-w-3xl items-center gap-2 px-5 py-4 text-sm text-muted-foreground"
-          >
-            <Spinner /> Reading recent activity…
-          </div>
-        )}
-        <AgentThreadJump showJump={showJump} onJump={() => scrollToEnd(true)} />
-      </div>
-      <div className="mx-auto flex min-h-10 w-full max-w-3xl shrink-0 items-center gap-2 border-t border-border/50 px-5 pt-2 pb-[max(0.5rem,var(--tot-safe-bottom))] text-xs text-muted-foreground sm:px-6">
-        <AgentThreadContext agent={agent} />
-        <span className="ml-auto shrink-0 capitalize">{status}</span>
-        <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} />
-        <span className="shrink-0">Read-only</span>
-      </div>
-    </section>
+    <ThreadEnvironment.Provider value={agent.environmentId ?? undefined}>
+      <section
+        data-work-area-ready={Boolean(loaded && !error)}
+        aria-label={`Viewing agent: ${title}`}
+        className="relative flex min-h-0 flex-1 flex-col"
+      >
+        <AgentThreadHeader agent={agent} title={title} onBack={onBack} embedded={embedded} />
+        <AgentThreadError error={error} onRetry={() => void read()} />
+        <div className="relative min-h-0 flex-1">
+          {loaded ? (
+            <LegendList<TurnRow>
+              ref={listRef}
+              data={rows}
+              extraData={expanded}
+              keyExtractor={(row) => row.key}
+              renderItem={renderItem}
+              estimatedItemSize={100}
+              initialScrollOffset={initialScrollOffset}
+              initialScrollAtEnd={initialScrollOffset === undefined}
+              maintainScrollAtEnd={following ? MAINTAIN_SCROLL_AT_END : false}
+              maintainScrollAtEndThreshold={1}
+              maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
+              onScroll={onScroll}
+              className="h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
+              ListHeaderComponent={
+                <AgentThreadHistory
+                  subagent={thread?.relationshipToParent === "subagent"}
+                  historyBefore={historyBefore}
+                  readingOlder={readingOlder}
+                  empty={historyEmpty}
+                  onLoad={() => {
+                    pauseFollow();
+                    void read(true);
+                  }}
+                />
+              }
+              ListFooterComponent={
+                <div className="mx-auto flex max-w-3xl flex-col gap-3 px-5 pb-6">
+                  {artifacts
+                    .filter((artifact) => !artifact.itemId)
+                    .map((artifact) => (
+                      <ArtifactFrame key={artifact.id} artifact={artifact} />
+                    ))}
+                </div>
+              }
+            />
+          ) : (
+            <div
+              role="status"
+              className="mx-auto flex max-w-3xl items-center gap-2 px-5 py-4 text-sm text-muted-foreground"
+            >
+              <Spinner /> Reading recent activity…
+            </div>
+          )}
+          <AgentThreadJump showJump={showJump} onJump={() => scrollToEnd(true)} />
+        </div>
+        <div className="mx-auto flex min-h-10 w-full max-w-3xl shrink-0 items-center gap-2 border-t border-border/50 px-5 pt-2 pb-[max(0.5rem,var(--tot-safe-bottom))] text-xs text-muted-foreground sm:px-6">
+          <AgentThreadContext agent={agent} />
+          <span className="ml-auto shrink-0 capitalize">{status}</span>
+          <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} />
+          <span className="shrink-0">Read-only</span>
+        </div>
+      </section>
+    </ThreadEnvironment.Provider>
   );
 }
 
@@ -651,6 +672,7 @@ function MoreText({
   threadId: string;
   onExpanded: (item: ThreadItem) => void;
 }) {
+  const environmentId = useContext(ThreadEnvironment);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!item.itemId || typeof item.nextTextOffset !== "number") return null;
@@ -659,7 +681,11 @@ function MoreText({
     setLoading(true);
     try {
       const res = await getJson<AgentThreadResponse>(
-        threadUrl(threadId, { itemId: item.itemId!, textOffset: item.nextTextOffset! }),
+        threadUrl(
+          threadId,
+          { itemId: item.itemId!, textOffset: item.nextTextOffset! },
+          environmentId,
+        ),
       );
       const piece = res.items.find((piece) => piece.itemId === item.itemId);
       if (!piece) throw new Error("T3 did not return the requested text continuation.");

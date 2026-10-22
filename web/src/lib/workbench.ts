@@ -106,7 +106,11 @@ export const surfaces = {
     projectId,
   }),
   work: (workId: string): Surface => ({ id: `work:${workId}`, kind: "work", workId }),
-  agent: (agent: Agent): Surface => ({ id: `agent:${agent.threadId}`, kind: "agent", agent }),
+  agent: (agent: Agent): Surface => ({
+    id: `agent:${agent.environmentId ? `${agent.environmentId}:` : ""}${agent.threadId}`,
+    kind: "agent",
+    agent,
+  }),
   project: (
     projectId: string,
     view: ProjectView = "files",
@@ -354,7 +358,9 @@ export function loadWorkbench(key: string): WorkbenchState {
       ? saved.surfaces.find((surface: { id?: unknown } | null) => surface?.id === saved.activeId)
       : null;
     const savedActive =
-      saved.activeId === "preview" ? "launcher" : (parseSurface(storedActive)?.id ?? saved.activeId);
+      saved.activeId === "preview"
+        ? "launcher"
+        : (parseSurface(storedActive)?.id ?? saved.activeId);
     const activeId = list.some((surface) => surface.id === savedActive)
       ? savedActive
       : (list.at(-1)?.id ?? null);

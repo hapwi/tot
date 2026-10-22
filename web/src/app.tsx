@@ -882,7 +882,7 @@ function AgentSurface({ agent, onBack }: { agent: Agent; onBack: () => void }) {
     <div className="flex h-full min-h-0 flex-col">
       <AgentThreadView
         embedded
-        key={`${environment}:${agent.threadId}`}
+        key={`${environment}:${agent.environmentId ?? "primary"}:${agent.threadId}`}
         environmentKey={environmentKey}
         agent={agent}
         onBack={onBack}

@@ -1357,6 +1357,9 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/agent") {
       const threadId = url.searchParams.get("threadId");
+      const environmentId = url.searchParams.get("environmentId");
+      const client = environmentId ? connections.workerEnvironmentClient(environmentId) : t3;
+      if (!client) throw new Error("This worker computer is no longer connected.");
       if (
         !threadId ||
         threadId.length > 1000 ||
@@ -1369,7 +1372,7 @@ const server = createServer(async (req, res) => {
         return value;
       };
       const data = await readThreadWindow(
-        t3,
+        client,
         threadId,
         url.searchParams.has("itemId")
           ? {
@@ -1384,15 +1387,17 @@ const server = createServer(async (req, res) => {
                 ? { afterPosition: nonnegative("afterPosition") }
                 : {},
       );
-      if (!store.get("discovery")?.projects.some((p) => p.id === data.thread.projectId))
+      if (!client.catalog()?.projects.some((p) => p.id === data.thread.projectId))
         throw new Error(
           "This thread is outside your connected project inventory. Refresh the T3 connection.",
         );
-      for (const item of data.items)
-        if (item.type === "assistant_message")
-          rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
-      await readPublishedArtifacts(store, t3, `thread:${threadId}`, threadId, data.items);
-      data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+      if (client === t3) {
+        for (const item of data.items)
+          if (item.type === "assistant_message")
+            rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
+        await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
+        data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+      } else data.artifacts = [];
       return json(res, 200, data);
     }
     if (url.pathname === "/api/events") {
