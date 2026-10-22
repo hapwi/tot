@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArchiveIcon, XIcon } from "lucide-react";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { createPromptStashSync } from "@/lib/chat/stash-sync";
 import { taskMessage } from "@/lib/task-context";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
@@ -35,11 +36,15 @@ const decode = (values: unknown[]): StashedPrompt[] =>
 export function PromptStash({
   canSave,
   onSave,
+  onSaved,
+  saveRef,
   onRestore,
   onError,
 }: {
   canSave: boolean;
   onSave: () => Promise<Omit<StashedPrompt, "id" | "createdAt">>;
+  onSaved: (entry: StashedPrompt) => void;
+  saveRef: RefObject<(() => Promise<void>) | null>;
   onRestore: (entry: StashedPrompt) => void;
   onError: (message: string) => void;
 }) {
@@ -53,6 +58,7 @@ export function PromptStash({
   });
   const current = useRef(entries);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [open, setOpen] = useState(false);
   const replace = (next: StashedPrompt[]) => {
     localStorage.setItem(key, JSON.stringify({ state: { entries: next }, version: 2 }));
@@ -76,8 +82,9 @@ export function PromptStash({
     replace(current.current.filter((entry) => entry.id !== id));
     sync.remove(id);
   };
-  async function save() {
-    if (busy || !canSave) return;
+  const save = useStableCallback(async () => {
+    if (saving.current || !canSave) return;
+    saving.current = true;
     setBusy(true);
     try {
       const value = await onSave();
@@ -88,12 +95,20 @@ export function PromptStash({
       } as StashedPrompt;
       replace([entry, ...current.current].slice(0, 20));
       sync.put(entry.id);
+      onSaved(entry);
     } catch (error) {
       onError(error instanceof Error ? error.message : "The prompt could not be saved.");
     } finally {
+      saving.current = false;
       setBusy(false);
     }
-  }
+  });
+  useEffect(() => {
+    saveRef.current = save;
+    return () => {
+      saveRef.current = null;
+    };
+  }, [save, saveRef]);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -103,7 +118,7 @@ export function PromptStash({
           size="icon-sm"
           className="size-7 rounded-md text-muted-foreground"
           aria-label={`Saved prompts${entries.length ? ` (${entries.length})` : ""}`}
-          title="Saved prompts"
+          title="Saved prompts (Ctrl+S / ⌘S to stash)"
         >
           <ArchiveIcon className="size-4" />
         </Button>

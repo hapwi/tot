@@ -28,7 +28,6 @@ export function chatMessageCommand(input: {
   text: string;
   attachments: MessageCommand["attachments"];
   activeRunId?: string | null;
-  queue?: boolean;
 }): MessageCommand {
   return {
     type: "message.dispatch",
@@ -41,9 +40,7 @@ export function chatMessageCommand(input: {
     creationSource: "web",
     modelSelection: input.thread.modelSelection,
     dispatchMode: input.activeRunId
-      ? input.queue
-        ? { type: "queue_after_active" }
-        : { type: "steer_active", targetRunId: input.activeRunId }
+      ? { type: "steer_active", targetRunId: input.activeRunId }
       : { type: "start_immediately" },
   };
 }

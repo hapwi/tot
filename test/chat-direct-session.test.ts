@@ -55,7 +55,7 @@ function setup() {
   };
 }
 
-test("native dispatch preserves the exact custom model and options for steering or queued work", () => {
+test("native dispatch always steers active work and preserves the exact custom model and options", () => {
   const thread = nativeThread("thread", {
     modelSelection: {
       instanceId: "custom-provider",
@@ -72,17 +72,15 @@ test("native dispatch preserves the exact custom model and options for steering 
     attachments: [],
     activeRunId: "active",
   });
-  const queued = chatMessageCommand({
+  const idle = chatMessageCommand({
     thread,
     text: "Next",
     attachments: [],
-    activeRunId: "active",
-    queue: true,
   });
   assert.equal(steer.modelSelection, thread.modelSelection);
   assert.deepEqual(steer.dispatchMode, { type: "steer_active", targetRunId: "active" });
-  assert.deepEqual(queued.dispatchMode, { type: "queue_after_active" });
-  assert.notEqual(steer.commandId, queued.commandId);
+  assert.deepEqual(idle.dispatchMode, { type: "start_immediately" });
+  assert.notEqual(steer.commandId, idle.commandId);
 });
 
 test("the pending command is saved before sending and survives an uncertain acknowledgement and reload", async () => {
