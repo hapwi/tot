@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Keep the installed mobile app's document height stable when the keyboard opens to address a misplaced composer caret.
+Candidate: 0.5.0-alpha.9
+
+- Keep the installed mobile app's document height stable when the keyboard opens to address a misplaced composer caret. A focused Chromium fixture verifies stable layout with a simulated safe-area inset; the native iPhone caret still needs confirmation.
 
 ## 0.5.0-alpha.8 - 2026-10-22
 
