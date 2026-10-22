@@ -627,9 +627,8 @@ export interface Settings {
     environmentId: string;
     checkedAt: string;
     local: boolean;
+    /** Legacy; Tot Chat provider settings are no longer imported from T3 Code. */
     unavailable: string[];
-    /** Instances this host copies from its connected T3 Code; a local edit would be overwritten. */
-    mirrored?: string[];
     credentialsDirectory: string | null;
   };
   "chat-t3-auth": {

@@ -43,7 +43,7 @@ export type ProviderRow = {
     customModels: number;
     environment: string[];
   } | null;
-  /** Copied from this host's T3 Code connection, so edits belong there. */
+  /** Earlier hosts report T3-managed rows; current Tot hosts always return null. */
   managedBy: "t3-code" | null;
   /** The running Tot Chat conversation depends on it. */
   inUse: boolean;

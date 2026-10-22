@@ -52,7 +52,6 @@ function Fields({ row, report, local }: { row: ProviderRow; report: Report; loca
   };
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
-  const locked = row.managedBy !== null;
   const changed = Object.entries(draft).filter(
     ([key, value]) => value !== initial[key as keyof typeof initial],
   );
@@ -75,7 +74,7 @@ function Fields({ row, report, local }: { row: ProviderRow; report: Report; loca
       <Input
         value={draft[key]}
         placeholder={placeholder}
-        disabled={locked || busy || (path && !local)}
+        disabled={busy || (path && !local)}
         spellCheck={false}
         autoComplete="off"
         onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
@@ -84,9 +83,10 @@ function Fields({ row, report, local }: { row: ProviderRow; report: Report; loca
   );
   return (
     <div className="flex flex-col gap-3">
-      {locked && (
+      {row.managedBy !== null && (
         <p className="text-xs text-muted-foreground">
-          Copied from T3 Code on this host. Change it there; Tot keeps this copy in step.
+          This host runs an older Tot that still syncs this provider from T3 Code. Update the host’s
+          Tot if a change is not saved.
         </p>
       )}
       {!config && (
@@ -116,11 +116,7 @@ function Fields({ row, report, local }: { row: ProviderRow; report: Report; loca
         </p>
       )}
       <div>
-        <Button
-          size="sm"
-          disabled={locked || busy || changed.length === 0}
-          onClick={() => void save()}
-        >
+        <Button size="sm" disabled={busy || changed.length === 0} onClick={() => void save()}>
           {busy && <Spinner data-icon="inline-start" />}
           Save
         </Button>
@@ -146,12 +142,7 @@ function ProviderItem({
   const running = updateActive(row) || starting;
   const outcome = outcomes[row.instanceId]?.outcome;
   const state = row.update;
-  const removable =
-    local &&
-    row.managedBy === null &&
-    !row.inUse &&
-    row.instanceId !== row.driver &&
-    row.config !== null;
+  const removable = local && !row.inUse && row.instanceId !== row.driver && row.config !== null;
   async function run(kind: "toggle" | "remove", work: () => Promise<void>) {
     setBusy(kind);
     try {
@@ -243,7 +234,7 @@ function ProviderItem({
           <Switch
             aria-label={`Enable ${row.name}`}
             checked={row.enabled}
-            disabled={busy !== null || row.managedBy !== null || row.inUse || running}
+            disabled={busy !== null || row.inUse || running}
             onCheckedChange={(enabled) =>
               void run("toggle", () =>
                 changeProviders("settings", { instanceId: row.instanceId, enabled }),
@@ -381,8 +372,9 @@ function AddProvider({ drivers, report }: { drivers: string[]; report: Report })
 }
 
 /**
- * The selected Tot host's own providers: the same versions, update checks and instance settings T3 Code
- * shows, read from and written to that host's Tot Chat backend. Sign-in stays with each provider's CLI.
+ * The selected Tot host's own providers: versions, update checks and instance settings, read from and
+ * written to that host's Tot Chat backend. Tot owns this configuration and runs the installed provider
+ * CLIs; sign-in stays with each CLI.
  */
 export function ProviderSettings({ onError }: { onError: Report }) {
   const { snapshot, checking, requested, epoch } = useProviders();
@@ -474,6 +466,10 @@ export function ProviderSettings({ onError }: { onError: Report }) {
         </div>
       }
     >
+      <SettingsRow
+        title="Provider configuration"
+        description={`Tot keeps its own provider settings on ${view.host.name} and runs the provider CLIs installed there. Sign in with each provider’s own CLI.`}
+      />
       <SettingsRow
         title={<label htmlFor="provider-update-checks">Check for provider updates</label>}
         description={

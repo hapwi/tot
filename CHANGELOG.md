@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 0.5.0-alpha.8
+
+- Own provider configuration independently in Tot, keep existing settings and sign-ins, stop ongoing T3 settings mirroring, and rename the settings page to Providers.
+- Show version-specific update notes without clipping ordinary changelog bullets, in a scrollable app/provider update popover.
+- Make provider update notices compact, with tighter spacing, clearer hierarchy and smaller aligned actions. Keep a top-right circle-arrow update indicator visible for app or provider updates, even after dismissing the provider notice.
+
 ## 0.5.0-alpha.7 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.7](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.7) from `fb288494512f2f08edfdf80a60f175ad0a8e7005` through [PR #65](https://github.com/hapwi/tot/pull/65) and [release preparation PR #66](https://github.com/hapwi/tot/pull/66). [Release workflow 39739488680](https://github.com/hapwi/tot/actions/runs/39739488680) passed both platform packages, isolated host/backend startup checks and publication. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the updater feed and the tagged installer were verified.

@@ -16,28 +16,58 @@ export type UpdateState = {
   error?: string;
   errorContext?: "check" | "download" | "install";
 };
-const NOTE_LIMIT = 8;
-const NOTE_LENGTH = 200;
+const NOTE_LIMIT = 40;
+const NOTE_LENGTH = 1200;
+const NOTE_TOTAL = 12000;
+/** A full changelog keeps only the offered version's section; other versions' bullets never appear. */
+function offeredSection(body: string, version: string): string | undefined {
+  const sections = body.split(/^## /m);
+  if (sections.length < 2) return body;
+  let pending: string | undefined;
+  for (const section of sections.slice(1)) {
+    const newline = section.indexOf("\n");
+    const heading = (newline < 0 ? section : section.slice(0, newline)).trim();
+    const rest = newline < 0 ? "" : section.slice(newline + 1);
+    if (heading.split(/\s+/)[0] === version) return rest;
+    if (heading === "Unreleased" && /^Candidate: *(\S+) *$/m.exec(rest)?.[1] === version)
+      pending = rest;
+  }
+  return pending;
+}
 /** Only the release's own bullet lines survive; links, markup and control characters never reach the UI. */
-export function releaseNotes(value: unknown): UpdateState["notes"] {
+export function releaseNotes(value: unknown, version?: string): UpdateState["notes"] {
   if (typeof value !== "string") return undefined;
+  const body = value.slice(0, 20000).replace(/\r\n?/g, "\n");
+  const scoped = version ? offeredSection(body, version) : body;
+  if (!scoped) return undefined;
   const items: string[] = [];
-  for (const line of value.slice(0, 20000).split(/\r?\n/)) {
+  let total = 0;
+  let more = 0;
+  const plain = scoped.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  for (const line of plain.split("\n")) {
     const bullet = /^ {0,3}[-*] +(.+)$/.exec(line);
     if (!bullet) continue;
-    const text = bullet[1]
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    let text = bullet[1]
+      .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/<[^>]*>/g, "")
       .replace(/[`*_]/g, "")
       .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    if (text)
-      items.push(text.length > NOTE_LENGTH ? `${text.slice(0, NOTE_LENGTH - 1).trimEnd()}…` : text);
+    if (!text) continue;
+    if (text.length > NOTE_LENGTH) {
+      const cut = text.slice(0, NOTE_LENGTH - 1);
+      const space = cut.lastIndexOf(" ");
+      text = `${(space > NOTE_LENGTH / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+    }
+    if (more || items.length >= NOTE_LIMIT || total + text.length > NOTE_TOTAL) more++;
+    else {
+      items.push(text);
+      total += text.length;
+    }
   }
-  return items.length
-    ? { items: items.slice(0, NOTE_LIMIT), more: Math.max(0, items.length - NOTE_LIMIT) }
-    : undefined;
+  return items.length ? { items, more } : undefined;
 }
 /** Background checks reuse a recent answer so focus and polling never hammer the host or GitHub. */
 export const BACKGROUND_CHECK_MIN_AGE_MS = 10 * 60 * 1000;
@@ -187,7 +217,7 @@ export class DesktopUpdates {
         checkedAt,
         version: release.version,
         releaseUrl: release.releaseUrl,
-        notes: releaseNotes(release.notes),
+        notes: releaseNotes(release.notes, release.version),
       });
     } catch (error) {
       this.updater = null;

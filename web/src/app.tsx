@@ -592,6 +592,10 @@ function ShellContent({ directChat }: { directChat: boolean }) {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("instructions");
+  const openProviderSettings = () => {
+    setSettingsTab("providers");
+    setSettingsOpen(true);
+  };
   const composerOverlay = useRef<HTMLDivElement>(null);
   const measuredInset = useComposerInset(composerOverlay);
   const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(
@@ -751,6 +755,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               working={working}
               bench={bench}
               onOpenSettings={() => setSettingsOpen(true)}
+              onOpenProviderSettings={openProviderSettings}
               onShowWorkArea={() =>
                 bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
               }
@@ -813,12 +818,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
             />
           )}
         </main>
-        <ProviderUpdateNotice
-          onOpenSettings={() => {
-            setSettingsTab("model");
-            setSettingsOpen(true);
-          }}
-        />
+        <ProviderUpdateNotice onOpenSettings={openProviderSettings} />
         <SettingsDialog
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
@@ -898,12 +898,14 @@ function ShellHeader({
   onShowWorkArea,
   onOpenChanges,
   onOpenSettings,
+  onOpenProviderSettings,
 }: {
   name: string;
   working: boolean;
   bench: WorkbenchState;
   onShowWorkArea: () => void;
   onOpenSettings: () => void;
+  onOpenProviderSettings: () => void;
   onOpenChanges: (projectId: string) => void;
 }) {
   const { showWelcome, stage } = useShellFrame();
@@ -920,7 +922,6 @@ function ShellHeader({
     >
       <h1 className="sr-only">Conversation with {name}</h1>
       <SettingsButton onOpen={onOpenSettings} />
-      <DesktopUpdateButton />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
         aria-hidden
@@ -934,6 +935,7 @@ function ShellHeader({
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
       <div className="ml-auto flex items-center gap-1">
+        <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
         {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && !bench.open && (

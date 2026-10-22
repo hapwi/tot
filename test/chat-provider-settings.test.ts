@@ -78,38 +78,32 @@ function fixture(t: test.TestContext, state = "idle") {
       config.settings.providerInstances[mutation.instanceId] = mutation.instance;
     },
   );
-  return { coordinator, instances, values: store, mutations };
+  return { coordinator, instances, configured: configuredInstances, values: store, mutations };
 }
 
-test("catalog inherits exact T3 instances and custom models through native settings without repeated writes", async (t) => {
+test("discovery never copies T3 instances over Tot's own provider settings", async (t) => {
   const f = fixture(t);
-  await f.coordinator.discover();
-  assert.equal(f.mutations.length, 2);
-  assert.deepEqual(f.mutations[0].instance, f.instances.cursor);
-  assert.deepEqual(f.mutations[1].instance, f.instances.grok);
-  await f.coordinator.discover();
-  assert.equal(f.mutations.length, 2);
-  assert.equal(f.values.get("chat-provider-source")?.environmentId, "t3");
-});
-
-test("provider changes wait for idle and do not transfer redacted credentials", async (t) => {
-  const busy = fixture(t, "running");
-  await busy.coordinator.discover();
-  assert.deepEqual(busy.mutations, []);
-  const f = fixture(t);
+  const tot = {
+    driver: "cursor",
+    enabled: false,
+    displayName: "Tot Cursor",
+    config: { binaryPath: "/opt/cursor", homePath: "/tot/cursor", customModels: [{ id: "mine" }] },
+    environment: [{ name: "KEY", value: "", valueRedacted: true }],
+  };
+  f.configured.cursor = structuredClone(tot);
   f.instances.grok.environment = [{ name: "KEY", value: "", valueRedacted: true }];
   await f.coordinator.discover();
-  assert.deepEqual(
-    f.mutations.map((m) => m.instanceId),
-    ["cursor"],
-  );
-  assert.deepEqual(f.values.get("chat-provider-source")?.unavailable, ["grok"]);
+  await f.coordinator.discover();
+  assert.deepEqual(f.mutations, []);
+  assert.deepEqual(f.configured, { cursor: tot });
+  assert.equal(f.values.get("chat-provider-source")?.environmentId, "t3");
+  assert.deepEqual(f.values.get("chat-provider-source")?.unavailable, []);
   assert.equal(f.values.get("chat-catalog")?.sourceError, null);
-  assert.match(f.values.get("chat-catalog")?.hostSetupNotice ?? "", /once on the Tot host: grok/);
 });
 
-test("worker settings connection failure preserves the native chat catalog and reports the source error", async (t) => {
+test("worker settings connection failure preserves the native chat catalog and Tot's provider settings", async (t) => {
   const f = fixture(t);
+  f.configured.cursor = { driver: "cursor", enabled: true };
   t.mock.method(f.coordinator.stream, "providerConfig", async () => {
     throw new Error("T3 is offline");
   });
@@ -117,6 +111,7 @@ test("worker settings connection failure preserves the native chat catalog and r
   assert.equal(catalog.providers.length, 2);
   assert.match(catalog.sourceError ?? "", /T3 is offline/);
   assert.deepEqual(f.mutations, []);
+  assert.deepEqual(f.configured, { cursor: { driver: "cursor", enabled: true } });
 });
 
 test("native provider-account sharing requires the connected source environment identity on this host", async (t) => {
