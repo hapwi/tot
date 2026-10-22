@@ -32,7 +32,21 @@ const icon = (name: keyof typeof icons) =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 $("#project-button").innerHTML = icon("project");
 $("#settings-button").innerHTML = icon("settings");
-const colors = { blue: "#315fdc", violet: "#8057c9", green: "#27836e", rose: "#c24e7b" };
+// Fallback client only; the web app reads the same choices from src/shared/companion.ts.
+const colors: Record<string, string> = {
+  blue: "#315fdc",
+  sky: "#1f7ad9",
+  teal: "#127f80",
+  green: "#27836e",
+  violet: "#8057c9",
+  plum: "#a145a6",
+  rose: "#c24e7b",
+  coral: "#c94636",
+  orange: "#c4501a",
+  amber: "#a76b0a",
+  silver: "#6b7280",
+  graphite: "#4b5260",
+};
 let state: LegacyState;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let loadingState = false;
@@ -42,7 +56,7 @@ const prefs = (): Pick<
   Preferences,
   "appearance" | "color" | "motion" | "nickname" | "hapstack"
 > => ({
-  appearance: "orbit",
+  appearance: "pebble",
   color: "blue",
   motion: true,
   nickname: "Tot",
@@ -51,18 +65,16 @@ const prefs = (): Pick<
 });
 const name = () => prefs().nickname || "Tot";
 const avatarAssets = {
-  orbit: "/assets/tot-knot.png",
-  pebble: "/assets/tot-pebble.png",
-  bloom: "/assets/tot-loop.png",
+  pebble: "/assets/tot-pebble-face.webp",
+  bloom: "/assets/tot-loop-body-v2.webp",
+  drop: "/assets/tot-drop-body-v1.webp",
 };
-const avatarNames = { orbit: "Knot", pebble: "Pebble", bloom: "Loop" };
+const avatarNames = { pebble: "Pebble", bloom: "Loop", drop: "Drop" };
 const avatar = (size = "", appearance = prefs().appearance, color = prefs().color) =>
-  `<span class="avatar ${size} color-${color} ${prefs().motion ? "animated" : ""}"><img src="${avatarAssets[appearance] ?? avatarAssets.orbit}" alt="" aria-hidden="true" width="256" height="256"></span>`;
+  `<span class="avatar ${size} color-${color} ${prefs().motion ? "animated" : ""}"><img src="${avatarAssets[appearance] ?? avatarAssets.pebble}" alt="" aria-hidden="true" width="256" height="256"></span>`;
 function brand() {
   $(".brand").innerHTML = `${avatar("tiny")}<span>tot</span>`;
   document.documentElement.style.setProperty("--accent", colors[prefs().color]);
-  document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href =
-    avatarAssets[prefs().appearance] ?? avatarAssets.orbit;
 }
 async function api<T>(path: string | URL | Request, body?: unknown): Promise<T> {
   const response = await fetch(
@@ -306,7 +318,7 @@ function bindWork() {
 function settings() {
   const p = prefs();
   $("#settings-content").innerHTML =
-    `<section class="settings-section"><h3>Your Tot</h3><form id="preferences-form"><div class="avatar-picker">${(["orbit", "pebble", "bloom"] as const).map((appearance) => `<label class="avatar-choice ${p.appearance === appearance ? "selected" : ""}"><input type="radio" name="appearance" value="${appearance}" ${p.appearance === appearance ? "checked" : ""}>${avatar("preview", appearance)}<span>${avatarNames[appearance]}</span></label>`).join("")}</div><fieldset class="color-picker"><legend>Color</legend>${Object.entries(
+    `<section class="settings-section"><h3>Your Tot</h3><form id="preferences-form"><div class="avatar-picker">${(["pebble", "bloom", "drop"] as const).map((appearance) => `<label class="avatar-choice ${p.appearance === appearance ? "selected" : ""}"><input type="radio" name="appearance" value="${appearance}" ${p.appearance === appearance ? "checked" : ""}>${avatar("preview", appearance)}<span>${avatarNames[appearance]}</span></label>`).join("")}</div><fieldset class="color-picker"><legend>Color</legend>${Object.entries(
       colors,
     )
       .map(

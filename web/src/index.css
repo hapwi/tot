@@ -154,14 +154,38 @@
   --tot-settled: #3f7d5c;
 }
 
-:root[data-tot-color="violet"] {
-  --tot-accent: #8057c9;
+:root[data-tot-color="sky"] {
+  --tot-accent: #1f7ad9;
+}
+:root[data-tot-color="teal"] {
+  --tot-accent: #127f80;
 }
 :root[data-tot-color="green"] {
   --tot-accent: #27836e;
 }
+:root[data-tot-color="violet"] {
+  --tot-accent: #8057c9;
+}
+:root[data-tot-color="plum"] {
+  --tot-accent: #a145a6;
+}
 :root[data-tot-color="rose"] {
   --tot-accent: #c24e7b;
+}
+:root[data-tot-color="coral"] {
+  --tot-accent: #c94636;
+}
+:root[data-tot-color="orange"] {
+  --tot-accent: #c4501a;
+}
+:root[data-tot-color="amber"] {
+  --tot-accent: #a76b0a;
+}
+:root[data-tot-color="silver"] {
+  --tot-accent: #6b7280;
+}
+:root[data-tot-color="graphite"] {
+  --tot-accent: #4b5260;
 }
 
 /* Dark: neutral charcoal with blue accents. Surfaces step up in lightness; no navy tint. */
@@ -383,34 +407,39 @@
   }
 }
 
-/* Companion presence. Motion is opt-in per element via data-motion.
-   Idle: mostly still, with an occasional hop and glance on incommensurate cycles.
-   Working: the body gathers into a few glossy dots of the same material, then reforms. */
+/* Companion presence. Motion is opt-in per element via data-motion and uses only transforms.
+   The face is drawn in code over a face-free body, so lids and glances move on their own.
+   Idle: slow breathing, a small weight shift, a glance now and then, and natural blinks.
+   Working: the same companion leans in a little and looks down at its work (--tot-attn 0 to 1). */
+@property --tot-attn {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 @layer components {
   .tot-companion {
     position: relative;
     display: inline-grid;
     place-items: center;
     flex-shrink: 0;
+    transition: --tot-attn 0.9s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .tot-companion[data-motion="on"][data-mood="working"] {
+    --tot-attn: 1;
   }
   .tot-companion > * {
     grid-area: 1 / 1;
   }
+  .tot-companion-body {
+    position: relative;
+  }
   .tot-companion img {
+    display: block;
     width: 100%;
     height: 100%;
     object-fit: contain;
     user-select: none;
     -webkit-user-drag: none;
-  }
-  .tot-companion[data-color="violet"] :is(img, .tot-companion-dot) {
-    filter: hue-rotate(33deg) saturate(0.78);
-  }
-  .tot-companion[data-color="green"] :is(img, .tot-companion-dot) {
-    filter: hue-rotate(270deg) saturate(0.6);
-  }
-  .tot-companion[data-color="rose"] :is(img, .tot-companion-dot) {
-    filter: hue-rotate(100deg) saturate(0.68);
   }
   .tot-companion-shadow {
     align-self: end;
@@ -423,261 +452,163 @@
       transparent
     );
     transform: translateY(40%);
-    transition: opacity 0.4s ease;
+  }
+
+  .tot-face {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .tot-eyes {
+    position: absolute;
+    inset: 0;
+    translate: 0 calc(var(--tot-attn) * 1.6%);
+  }
+  .tot-eye {
+    position: absolute;
+    top: calc(var(--eye) * 1%);
+    left: calc((var(--fx) - var(--gap) / 2) * 1%);
+    width: calc(var(--ew) * 1%);
+    height: calc(var(--eh) * 1%);
+    margin: calc(var(--eh) * -0.5%) 0 0 calc(var(--ew) * -0.5%);
+    border-radius: 999px;
+    background: radial-gradient(ellipse 80% 60% at 50% 28%, #26367f 0%, #101b55 48%, #060a2b 100%);
+    box-shadow:
+      inset 0 -0.5px 1px rgb(120 150 255 / 0.32),
+      0 0.5px 0 rgb(255 255 255 / 0.18);
+    scale: 1 calc(1 - 0.14 * var(--tot-attn));
+  }
+  .tot-eye:last-child {
+    left: calc((var(--fx) + var(--gap) / 2) * 1%);
+  }
+  .tot-eye::after {
+    content: "";
+    position: absolute;
+    left: 19%;
+    top: 11%;
+    width: 36%;
+    height: 21%;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.8);
+  }
+  .tot-mouth {
+    position: absolute;
+    top: calc(var(--mouth) * 1%);
+    left: calc((var(--fx) - var(--mw) / 2) * 1%);
+    width: calc(var(--mw) * 1%);
+    margin-top: calc(var(--mw) * -0.2%);
+    overflow: visible;
+    scale: calc(1 - 0.16 * var(--tot-attn)) 1;
   }
 
   .tot-companion[data-motion="on"] .tot-companion-pose {
-    animation: tot-look 23s ease-in-out var(--tot-phase, 0s) infinite;
-    transform-origin: 50% 85%;
+    transform-origin: 50% 88%;
+    rotate: calc(var(--tot-attn) * 1.4deg);
+    translate: 0 calc(var(--tot-attn) * 0.8%);
+    animation: tot-shift 19s ease-in-out var(--tot-phase, 0s) infinite;
   }
   .tot-companion[data-motion="on"] .tot-companion-body {
-    transform-origin: 50% 55%;
-    transition:
-      transform 0.5s cubic-bezier(0.5, 0, 0.2, 1) 0.12s,
-      opacity 0.35s ease 0.18s;
+    transform-origin: 50% 92%;
+    animation: tot-breathe 5s ease-in-out var(--tot-phase, 0s) infinite;
   }
   .tot-companion[data-motion="on"] .tot-companion-body img {
-    animation: tot-hop 11s ease-in-out var(--tot-phase, 0s) infinite;
     transform-origin: 50% 92%;
+    animation: tot-attend 3.2s ease-in-out var(--tot-phase, 0s) infinite;
   }
-  .tot-companion[data-motion="on"] .tot-companion-shadow {
-    animation: tot-hop-shadow 11s ease-in-out var(--tot-phase, 0s) infinite;
+  .tot-companion[data-motion="on"] .tot-eyes {
+    animation: tot-glance 13s ease-in-out var(--tot-phase, 0s) infinite;
   }
-
-  .tot-companion-dots {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    opacity: 0;
-    scale: 0.3;
-    transition:
-      scale 0.5s cubic-bezier(0.4, 0, 0.6, 1),
-      opacity 0.3s ease;
-    animation: tot-working-sway 8.4s ease-in-out var(--tot-phase, 0s) infinite paused;
-  }
-  .tot-companion-dot {
-    --s: 35%;
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: var(--s);
-    aspect-ratio: 1;
-    margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2);
-    border-radius: 46% 54% 51% 49% / 48% 45% 55% 52%;
-    background: radial-gradient(
-      ellipse at 31% 23%,
-      #ecf3ff 0%,
-      #a4bdff 5%,
-      #6186ff 13%,
-      #315ee5 31%,
-      #163cb9 64%,
-      #0c227e 88%,
-      #091955 100%
-    );
-    box-shadow:
-      inset -1px -2px 3px rgb(6 14 70 / 0.32),
-      inset 1px 1px 2px rgb(197 214 255 / 0.2),
-      0 3px 5px -3px rgb(16 32 110 / 0.32);
-    animation: tot-liquid-a 5.4s cubic-bezier(0.45, 0, 0.25, 1) var(--tot-phase, 0s) infinite paused;
-  }
-  .tot-companion-dot::after {
-    content: "";
-    position: absolute;
-    inset: 13% 22% 62% 17%;
-    border-radius: 50%;
-    rotate: -28deg;
-    background: linear-gradient(160deg, rgb(243 248 255 / 0.62), rgb(177 204 255 / 0.04));
-  }
-  .tot-companion-dot:nth-child(2) {
-    --s: 28%;
-    animation-name: tot-liquid-b;
-  }
-  .tot-companion-dot:nth-child(3) {
-    --s: 23%;
-    animation-name: tot-liquid-c;
-  }
-
-  /* A shared beat keeps the droplets connected instead of wandering independently. */
-  .tot-companion[data-motion="on"][data-mood="working"]
-    :is(.tot-companion-pose, .tot-companion-body img, .tot-companion-shadow) {
-    animation-play-state: paused;
-  }
-  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-body {
-    transform: translateY(2%) scale(0.28);
-    opacity: 0;
-    transition:
-      transform 0.5s cubic-bezier(0.5, 0, 0.6, 0.3),
-      opacity 0.3s ease 0.1s;
-  }
-  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-shadow {
-    opacity: 0.35;
-  }
-  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-dots {
-    opacity: 1;
-    scale: 1;
-    animation-play-state: running;
-    transition:
-      scale 0.75s cubic-bezier(0.22, 1.18, 0.36, 1) 0.15s,
-      opacity 0.3s ease 0.15s;
-  }
-  .tot-companion[data-motion="on"][data-mood="working"] .tot-companion-dot {
-    animation-play-state: running;
+  .tot-companion[data-motion="on"] .tot-eye {
+    transform-origin: 50% 50%;
+    animation: tot-blink 11s ease-in-out var(--tot-phase, 0s) infinite;
   }
 }
+/* A hidden tab has nothing to show; freezing the clocks also keeps the cycle where it was. */
+:root[data-tot-hidden] .tot-companion * {
+  animation-play-state: paused !important;
+}
 
-@keyframes tot-hop {
+@keyframes tot-shift {
   0%,
-  14%,
-  56%,
-  69.5%,
   100% {
     transform: none;
   }
-  2.5% {
-    transform: scale(1.05, 0.94);
+  22% {
+    transform: translateX(0.9%) rotate(0.9deg);
   }
-  6% {
-    transform: translateY(-9%) scale(0.97, 1.04);
-    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.45);
-  }
-  9% {
-    transform: scale(1.06, 0.93);
-    animation-timing-function: ease-out;
-  }
-  11.5% {
-    transform: scale(0.985, 1.015);
+  41% {
+    transform: translateX(0.9%) rotate(0.9deg);
   }
   58% {
-    transform: scale(1.03, 0.96);
+    transform: none;
   }
-  60.5% {
-    transform: translateY(-4.5%) scale(0.985, 1.02);
-    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.45);
+  74% {
+    transform: translateX(-0.9%) rotate(-0.9deg);
   }
-  63% {
-    transform: scale(1.035, 0.965);
-  }
-  65% {
-    transform: translateY(-2.5%) scale(0.99, 1.01);
-    animation-timing-function: cubic-bezier(0.5, 0, 0.8, 0.45);
-  }
-  67% {
-    transform: scale(1.02, 0.98);
+  88% {
+    transform: translateX(-0.9%) rotate(-0.9deg);
   }
 }
-@keyframes tot-hop-shadow {
+@keyframes tot-breathe {
   0%,
-  2.5%,
-  9%,
-  14%,
-  56%,
-  58%,
-  63%,
-  67%,
-  69.5%,
   100% {
-    transform: translateY(40%) scaleX(1);
+    transform: scale(1);
   }
-  6% {
-    transform: translateY(40%) scaleX(0.78);
-  }
-  60.5% {
-    transform: translateY(40%) scaleX(0.88);
-  }
-  65% {
-    transform: translateY(40%) scaleX(0.93);
+  50% {
+    transform: scale(
+      calc(1 - 0.004 * (1 + var(--tot-attn))),
+      calc(1 + 0.014 * (1 + var(--tot-attn)))
+    );
   }
 }
-@keyframes tot-look {
+/* Idle amplitude is zero, so this only shows once Tot is working: a slow, rhythmic settle. */
+@keyframes tot-attend {
   0%,
-  20%,
-  43%,
-  64%,
-  85%,
   100% {
     transform: none;
   }
-  24%,
+  50% {
+    transform: translateY(calc(var(--tot-attn) * 0.9%)) scale(calc(1 + 0.008 * var(--tot-attn)));
+  }
+}
+/* Glances are small and held; while working they shrink to a quiet read across the page. */
+@keyframes tot-glance {
+  0%,
+  22%,
+  44%,
+  66%,
+  88%,
+  100% {
+    transform: none;
+  }
+  27%,
   38% {
-    transform: rotate(-4deg) translateX(-1.5%);
+    transform: translateX(calc(-2.6% + 1.2% * var(--tot-attn)));
   }
-  68%,
-  80% {
-    transform: rotate(3.5deg) translateX(1.5%);
-  }
-}
-/* One continuous liquid phrase: gather, reach, trade places, settle. No hard orbit or spin. */
-@keyframes tot-working-sway {
-  0%,
-  100% {
-    transform: translateY(1%) rotate(-5deg);
-  }
-  30% {
-    transform: translate(2%, -3%) rotate(5deg);
-  }
-  65% {
-    transform: translate(-2%, 2%) rotate(-2deg);
+  71%,
+  82% {
+    transform: translateX(calc(2.6% - 1.2% * var(--tot-attn)));
   }
 }
-@keyframes tot-liquid-a {
+/* Two single blinks and a double per cycle: about 80ms closing, 120ms opening. */
+@keyframes tot-blink {
   0%,
+  19.6%,
+  21.5%,
+  51.6%,
+  53.5%,
+  82%,
+  83.7%,
+  84.5%,
+  86.5%,
   100% {
-    transform: translate(-52%, 12%) rotate(-9deg) scale(1.04, 0.97);
-    border-radius: 46% 54% 51% 49% / 48% 45% 55% 52%;
+    transform: none;
   }
-  20% {
-    transform: translate(-92%, -18%) rotate(-18deg) scale(0.92, 1.1);
-  }
-  42% {
-    transform: translate(40%, -48%) rotate(12deg) scale(1.06, 0.94);
-    border-radius: 53% 47% 43% 57% / 44% 56% 44% 56%;
-  }
-  62% {
-    transform: translate(20%, 32%) rotate(3deg) scale(1.1, 0.91);
-  }
-  78% {
-    transform: translate(-32%, -18%) rotate(-12deg) scale(0.94, 1.06);
-  }
-}
-@keyframes tot-liquid-b {
-  0%,
-  100% {
-    transform: translate(72%, 30%) rotate(12deg) scale(0.98, 1.02);
-    border-radius: 51% 49% 54% 46% / 44% 56% 44% 56%;
-  }
-  20% {
-    transform: translate(72%, 74%) rotate(-8deg) scale(1.07, 0.94);
-  }
-  42% {
-    transform: translate(-90%, 38%) rotate(-15deg) scale(0.93, 1.08);
-  }
-  62% {
-    transform: translate(-65%, -40%) rotate(12deg) scale(1.04, 0.96);
-    border-radius: 45% 55% 48% 52% / 53% 43% 57% 47%;
-  }
-  78% {
-    transform: translate(85%, -55%) rotate(22deg) scale(0.94, 1.07);
-  }
-}
-@keyframes tot-liquid-c {
-  0%,
-  100% {
-    transform: translate(20%, -94%) rotate(-12deg) scale(0.97, 1.04);
-    border-radius: 47% 53% 44% 56% / 52% 45% 55% 48%;
-  }
-  20% {
-    transform: translate(8%, -125%) rotate(6deg) scale(1.04, 0.97);
-  }
-  42% {
-    transform: translate(-110%, -62%) rotate(18deg) scale(0.92, 1.1);
-  }
-  62% {
-    transform: translate(75%, -64%) rotate(-10deg) scale(1.06, 0.95);
-    border-radius: 54% 46% 52% 48% / 44% 54% 46% 56%;
-  }
-  78% {
-    transform: translate(38%, 109%) rotate(-18deg) scale(1.08, 0.93);
+  20.3%,
+  52.3%,
+  82.7%,
+  85.2% {
+    transform: scaleY(0.08);
   }
 }
 

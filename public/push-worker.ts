@@ -14,8 +14,8 @@ pushScope.addEventListener("push", (event) => {
         typeof payload.body === "string"
           ? payload.body
           : "Project work changed. Open Tot to review it.",
-      icon: "/assets/pwa/tot-v2-192.png",
-      badge: "/assets/pwa/tot-v2-192.png",
+      icon: "/assets/pwa/tot-v3-192.png",
+      badge: "/assets/pwa/tot-v3-192.png",
       tag: typeof payload.tag === "string" ? payload.tag : "tot-work",
       data: { url: notificationUrl(payload.url) },
     }),

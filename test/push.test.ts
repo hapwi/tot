@@ -436,7 +436,7 @@ test("real subscription routes preserve auth, origin, request-header and paired-
   const read = await fetch(`${origin}/api/push`);
   assert.equal(read.status, 200);
   assert.equal((await read.json()).configured, true);
-  const logo = readFileSync(new URL("../public/assets/pwa/tot-v2-180.png", import.meta.url));
+  const logo = readFileSync(new URL("../public/assets/pwa/tot-v3-180.png", import.meta.url));
   assert.equal(logo.readUInt32BE(16), 180);
   assert.equal(logo.readUInt32BE(20), 180);
   for (const path of [
@@ -455,7 +455,7 @@ test("real subscription routes preserve auth, origin, request-header and paired-
     assert.equal(Number(head.headers.get("content-length")), logo.length);
     assert.equal((await head.arrayBuffer()).byteLength, 0);
   }
-  const brandHead = await fetch(`${origin}/assets/pwa/tot-v2-180.png`, { method: "HEAD" });
+  const brandHead = await fetch(`${origin}/assets/pwa/tot-v3-180.png`, { method: "HEAD" });
   assert.equal(brandHead.status, 200);
   for (const path of ["/", "/code/", "/manifest.webmanifest", "/manifest-light.webmanifest"]) {
     const head = await fetch(`${origin}${path}`, { method: "HEAD" });

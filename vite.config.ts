@@ -163,9 +163,9 @@ function companionAssets(): Plugin {
         `${output}/push-worker.js`,
         runtimeSource(readFileSync(`${root}public/push-worker.ts`, "utf8")),
       );
-      cpSync(`${root}public/assets/pwa/tot-v2-180.png`, `${output}/apple-touch-icon.png`);
+      cpSync(`${root}public/assets/pwa/tot-v3-180.png`, `${output}/apple-touch-icon.png`);
       cpSync(
-        `${root}public/assets/pwa/tot-v2-180.png`,
+        `${root}public/assets/pwa/tot-v3-180.png`,
         `${output}/apple-touch-icon-precomposed.png`,
       );
       const manifest = JSON.parse(readFileSync(`${root}web/manifest.webmanifest`, "utf8"));
