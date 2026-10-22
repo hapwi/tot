@@ -1,4 +1,4 @@
-import { taskActivity, taskControlActivity } from "./task-activity.ts";
+import { taskActivity, taskControlActivity, directTaskDone } from "./task-activity.ts";
 import { focusedTracks, taskWakes } from "./autonomous-coordination.ts";
 import { taskTitle } from "./goal-progress.ts";
 import { brief, humanText, plain, withoutProject } from "./work-labels.ts";
@@ -703,32 +703,44 @@ export function workSummary(
     if (entry.workId || entry.gate === "cancelled") continue;
     const projectId = entry.projectIds?.[0] ?? null;
     const directActivity = taskActivity(store, `ordered:${entry.id}`);
+    const completion = directTaskDone(store, `ordered:${entry.id}`)
+      ? store.get(`task-activity:ordered:${entry.id}`)!
+      : null;
+    if (completion && now - Date.parse(completion.recordedAt) >= RECENT_MS) continue;
     items.push({
       id: `ordered:${entry.id}`,
       title: store.get(`task-title:ordered:${entry.id}`)?.title ?? plain(entry.title),
       project: plain(projectId ? (projects.get(projectId)?.title ?? "") : ""),
       projectId,
-      state: directActivity ? "working" : entry.gate === "continue" ? "queued" : "held",
-      label: directActivity
-        ? "Working"
-        : ({
-            continue: "Queued",
-            check: "Asks before starting",
-            stopped: "Stopped",
-            deferred: "On hold",
-          }[entry.gate] ?? "Queued"),
+      state: completion
+        ? "done"
+        : directActivity
+          ? "working"
+          : entry.gate === "continue"
+            ? "queued"
+            : "held",
+      label: completion
+        ? "Done"
+        : directActivity
+          ? "Working"
+          : ({
+              continue: "Queued",
+              check: "Asks before starting",
+              stopped: "Stopped",
+              deferred: "On hold",
+            }[entry.gate] ?? "Queued"),
       isWorking: Boolean(directActivity),
       blocked: false,
       nextWake: null,
       nextWakeAt: null,
-      finishedAt: null,
-      activity: directActivity?.reason ?? null,
-      result: null,
+      finishedAt: completion?.recordedAt ?? null,
+      activity: (completion ?? directActivity)?.reason ?? null,
+      result: completion?.reason ?? null,
       reason: null,
       next: entry.gate === "deferred" ? "Waiting for you to resume it" : null,
       progress: null,
       asked: "",
-      updatedAt: directActivity?.recordedAt ?? "",
+      updatedAt: (completion ?? directActivity)?.recordedAt ?? "",
       threadId: null,
       workIds: [],
       followUps: 0,

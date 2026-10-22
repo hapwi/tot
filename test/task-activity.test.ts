@@ -8,6 +8,7 @@ import { T3 } from "../src/t3.ts";
 import { updateTaskActivity } from "../src/task-activity.ts";
 import { workSummary } from "../src/work-summary.ts";
 import { retainTaskIdentity } from "../src/task-identity.ts";
+import { providerInstructions } from "../src/provider/instructions.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-activity-"));
@@ -299,4 +300,60 @@ test("a worker shows a task Working only in that task's own authorized project a
   // The receipt is bound to its project: the same thread under another project is not it.
   f.store.set("workers:taskA", [{ ...f.store.get("workers:taskA", [])[0], projectId: "app" }]);
   assert.equal(f.rows().find((row) => row.id === "ordered:reconcile")?.state, "queued");
+});
+
+test("finished direct work is recorded done for its exact revision and never from a worker or shipment", async (t) => {
+  const f = fixture(t);
+  const row = (id = "ordered:reconcile") => f.rows().find((item) => item.id === id)!;
+  const done = {
+    ...f.input,
+    action: "done",
+    requestId: "finish",
+    reason: "Read both threads and confirmed their statuses",
+  } as const;
+  await updateTaskActivity(f.store, f.t3, f.binding, done);
+  assert.deepEqual([row().state, row().isWorking, row().result], ["done", false, done.reason]);
+  assert.equal(row("ordered:release").state, "queued");
+  assert.doesNotMatch(providerInstructions(f.store).text, /"id":"reconcile"/);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...f.input,
+      requestId: "again",
+      revision: 1,
+    }),
+    /completed scope/,
+  );
+  await updateTaskActivity(f.store, f.t3, f.binding, {
+    ...f.input,
+    action: "rename",
+    requestId: "rename",
+    revision: 1,
+    title: "Task status reconciled",
+  });
+  assert.equal(row().state, "done");
+  const plan = f.store.get("ordered-work")!;
+  plan.items[0].revision++;
+  f.store.set("ordered-work", plan);
+  assert.equal(row().state, "queued");
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...done,
+      taskId: "ordered:held",
+      requestId: "held",
+      revision: 0,
+      evidence: "Reconcile task and thread status",
+    }),
+    /unheld direct/,
+  );
+  plan.items[1].completion = "shipment";
+  f.store.set("ordered-work", plan);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...done,
+      taskId: "ordered:release",
+      requestId: "ship",
+      revision: 0,
+    }),
+    /unheld direct/,
+  );
 });

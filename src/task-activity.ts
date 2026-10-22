@@ -36,7 +36,7 @@ export interface TaskActivityReceipt {
   actor?: ActivityActor;
   taskId: string;
   revision: number;
-  state: "working" | "idle";
+  state: "working" | "idle" | "done";
   sourceWorkId: string;
   runId: string;
   sourceBasis: string;
@@ -58,11 +58,32 @@ function taskProject(store: ReadStore, taskId: string): string | null {
   }
   return ids.size === 1 ? [...ids][0] : null;
 }
+/** An unbound ordered item is reopened by any change to its scope, which bumps its revision. */
+const directBasis = (item: { id: string; revision: number }) => hash([item.id, item.revision]);
+/**
+ * Direct Tot work has no worker whose result could complete it. Its completion is Tot's recorded
+ * claim, honored only for the exact scope revision it was made against and never for held scope.
+ */
+export function directTaskDone(store: ReadStore, taskId: string) {
+  const item = store.get("ordered-work")?.items.find((item) => `ordered:${item.id}` === taskId);
+  const receipt = store.get(`task-activity:${taskId}`);
+  return Boolean(
+    item &&
+    !item.workId &&
+    item.gate === "continue" &&
+    receipt?.state === "done" &&
+    receipt.targetBasis === directBasis(item),
+  );
+}
 function target(store: ReadStore, taskId: string) {
   if (taskId.startsWith("ordered:")) {
     const item = store.get("ordered-work")?.items.find((item) => `ordered:${item.id}` === taskId);
     if (!item || item.workId) throw new Error("Select the existing canonical task.");
-    return { basis: hash(item), held: item.gate !== "continue", finished: false };
+    return {
+      basis: hash(item),
+      held: item.gate !== "continue",
+      finished: directTaskDone(store, taskId),
+    };
   }
   const work = workById(store, taskId);
   if (
@@ -182,6 +203,16 @@ export async function updateTaskActivity(
     throw new Error("The task changed. Read its current revision first.");
   if (input.action === "working" && (scope.held || scope.finished))
     throw new Error("Holds, stops and completed scope cannot become active.");
+  const directItem = store
+    .get("ordered-work")
+    ?.items.find((item) => `ordered:${item.id}` === input.taskId);
+  if (input.action === "done") {
+    if (!directItem || directItem.workId || directItem.completion === "shipment" || scope.held)
+      throw new Error(
+        "Only unheld direct Tot work can be marked done here. Worker tasks and shipments complete through assessed outcomes and verified releases.",
+      );
+    if (input.workerThreadId !== undefined) throw new Error("Direct work has no worker thread.");
+  }
   let actor: ActivityActor | undefined;
   if (input.workerThreadId !== undefined) {
     const environmentId = t3.connection()?.environmentId;
@@ -209,7 +240,7 @@ export async function updateTaskActivity(
       throw new Error("That worker is not an accepted continuation in this task's project.");
     actor = { ...candidate, runId: worker.runId ?? "", projectId: worker.projectId };
   }
-  if (!["working", "idle", "rename"].includes(input.action))
+  if (!["working", "idle", "rename", "done"].includes(input.action))
     throw new Error("Unknown task activity action.");
   if (
     input.action === "rename" &&
@@ -236,7 +267,7 @@ export async function updateTaskActivity(
     sourceWorkId,
     runId: binding.coordinatorRunId,
     sourceBasis: hash(store.get(`work-source:${sourceWorkId}`)),
-    targetBasis: scope.basis,
+    targetBasis: input.action === "done" ? directBasis(directItem!) : scope.basis,
     evidence: input.evidence,
     reason: input.reason,
     recordedAt: new Date().toISOString(),
@@ -250,7 +281,9 @@ export async function updateTaskActivity(
           store.get(`task-identity:${input.taskId}`)?.title,
         receipt,
       });
-    store.set(`task-activity:${input.taskId}`, receipt);
+    // Renaming finished direct work keeps its completion receipt.
+    if (input.action !== "rename" || !(directItem && scope.finished))
+      store.set(`task-activity:${input.taskId}`, receipt);
     store.set(key, { fingerprint, receipt });
   });
   return receipt;

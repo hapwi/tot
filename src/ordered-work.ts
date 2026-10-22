@@ -3,6 +3,7 @@ import { retryWake } from "./autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { workById } from "./coordinator-source.ts";
 import { workerEnvironment } from "./connections.ts";
+import { directTaskDone } from "./task-activity.ts";
 import { lifecycleSnapshot, taskLifecycle, taskResumeAuthorization } from "./task-lifecycle.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
 import type { Store, ReadStore } from "./store.ts";
@@ -180,7 +181,10 @@ export function updateOrderedWork(
 }
 
 function assessed(store: ReadStore, item: OrderedItem) {
-  if (!item.workId || stopped(store, item.workId)) return false;
+  // Direct Tot work has no worker to assess; its recorded completion holds for this exact revision.
+  if (!item.workId)
+    return item.completion !== "shipment" && directTaskDone(store, `ordered:${item.id}`);
+  if (stopped(store, item.workId)) return false;
   const lifecycle = taskLifecycle(store, item.workId);
   if (lifecycle && ["done", "shipped"].includes(lifecycle.status))
     return item.completion !== "shipment" || lifecycle.status === "shipped";
@@ -248,6 +252,7 @@ function nextTask(store: ReadStore, plan: OrderedPlan) {
 }
 
 async function verifyFinished(store: ReadStore, worker: T3, item: OrderedItem) {
+  if (!item.workId) return assessed(store, item);
   if (
     !item.workId ||
     !assessed(store, item) ||
