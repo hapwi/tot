@@ -340,10 +340,12 @@
   }
   /* Installed iOS apps draw to the bottom of the screen but end the layout viewport a status-bar
      height short, so a fixed shell is cut off there. At rest, extend the document as T3 does and
-     keep the shell in it. The keyboard path stays fixed to the visual viewport. */
+     keep the shell in it. The keyboard path stays fixed to the visual viewport. The document keeps
+     that height while the keyboard is open to avoid changing the document's scroll bounds as iOS
+     reveals the caret. */
   @media (display-mode: standalone) {
-    :root:not([data-keyboard]),
-    :root:not([data-keyboard]) body {
+    :root,
+    body {
       min-height: calc(100svh + env(safe-area-inset-top, 0px));
     }
     :root:not([data-keyboard]) .tot-viewport {
