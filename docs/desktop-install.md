@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The current release is `0.5.0-alpha.9`. Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050-alpha9---2026-10-22); installed hosts and apps require a separately authorized update.
+The next release candidate is `0.5.0-alpha.10`; the latest verified release is `0.5.0-alpha.9`. Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050-alpha9---2026-10-22); installed hosts and apps require a separately authorized update.
 
 Releases follow the [alpha release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching tag as a GitHub prerelease. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
@@ -22,7 +22,7 @@ sh "$HOME/Downloads/tot-development-install.sh" --version 0.4.0-alpha.7 \
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.5.0-alpha.9`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the candidate version from `package.json`, currently `0.5.0-alpha.10`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code but runs no app tests, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
@@ -68,11 +68,13 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Update the app from inside Tot
 
-When a newer published alpha exists, a download icon appears at the top left of Tot. Hover or focus it (tap once on a touch screen) to see the current and new version and the release's own change list. Click it to download. When the download is verified, the same button becomes **Install and restart**; a second click installs. Nothing downloads, installs or restarts without your click. Tot checks after start, when its window regains focus and about every 30 minutes, and reuses any answer under ten minutes old. **Settings → General → About** shows the app and host versions, the last check and a manual check. Tot publishes only alpha releases, so there is one update track.
+When a newer published alpha exists, a download icon appears at the top right of Tot. Hover or focus it (tap once on a touch screen) to see the current and new version and the release's own change list. Click it to download. When the download is verified, the same button becomes **Install and restart**; a second click installs. Nothing downloads, installs or restarts without your click. Tot checks after start, when its window regains focus and about every 30 minutes, and reuses any answer under ten minutes old. **Settings → General → About** shows the app and host versions, the last check and a manual check. Tot publishes only alpha releases, so there is one update track.
 
 Remote Tot hosts keep their version and are updated separately. An app configured to host Tot on this computer updates its local host at the guarded idle boundary when it reopens.
 
-On Linux the AppImage updates through an update feed served by your host and pinned to the exact release. On Apple Silicon Macs Tot cannot use Electron's updater, which requires a signed app ([Electron autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater)). Tot instead downloads the exact release through its host and checks, before anything changes, that:
+App files download directly from GitHub on each computer. For private releases, the selected host authorizes short-lived download URLs without relaying the app files. Linux uses the exact-version AppImage feed and differential downloads when available. Mac reuses a verified ZIP/block-map cache for changed ranges, falling back to a direct full ZIP when reuse is unavailable. The first update from an older app still uses that app's existing downloader. Verification and unpacking have separate status labels.
+
+On Apple Silicon Macs Tot cannot use Electron's updater, which requires a signed app ([Electron autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater)). Tot checks, before anything changes, that:
 
 - the checksum file lists exactly the archive and manifest, and both digests match;
 - the manifest names this version, `darwin-arm64`, bundle `com.hapwi.tot`, channel `release`, source `hapwi/tot` at tag `v` plus the version, and an exact commit;
