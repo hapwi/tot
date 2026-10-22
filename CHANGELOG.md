@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.5.0-alpha.7
+## 0.5.0-alpha.7 - 2026-10-22
+
+Published [GitHub prerelease v0.5.0-alpha.7](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.7) from `fb288494512f2f08edfdf80a60f175ad0a8e7005` through [PR #65](https://github.com/hapwi/tot/pull/65) and [release preparation PR #66](https://github.com/hapwi/tot/pull/66). [Release workflow 39739488680](https://github.com/hapwi/tot/actions/runs/39739488680) passed both platform packages, isolated host/backend startup checks and publication. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the updater feed and the tagged installer were verified.
+
+This records publication only; no alpha.7 app/host installation, service restart or provider installation was performed. Automatic provider checks were separately enabled on the authorized Linux host. The subsequent toast, header indicator and independent Providers settings changes are reserved for alpha.8.
 
 - Update eligible providers together from the update notice or provider settings, keeping exact host/version targets and individual progress and failures. Preserve provider update-check defaults and saved choices during legacy chat setup.
 
