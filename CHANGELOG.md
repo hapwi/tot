@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.5.0-alpha.10
+## 0.5.0-alpha.10 - 2026-10-22
+
+Published [GitHub prerelease v0.5.0-alpha.10](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.10) from `37df5e7670d11e2821d5ddeb2743824648cc9027` through [release preparation PR #77](https://github.com/hapwi/tot/pull/77). [Release workflow 39766592436](https://github.com/hapwi/tot/actions/runs/39766592436) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, the Mac blockmap and archive SHA-512, Linux AppImage feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.
+
+This records publication only; no installed app/host update or service restart was performed. The preview snapshot timeout remains unresolved, and the native iPhone composer caret still needs live verification.
 
 - Give Tot a read-only lookup of the same task states shown in the Tasks bar. Apply a requested change to an existing paused task without resuming its broader scope. Reuse the task identity, show temporary change activity, retain its pause afterward, and ask whether to continue or keep it paused. Preserve stops, decisions, exact worker evidence and completion gates.
 - Keep unfinished development requests eligible for follow-through when a new question arrives during their continuation. Preserve blocked requests and avoid rearming from internal-only turns or replayed terminal history. Clarify Tot's current focus on heavy, local-first development workflows across T3 providers and parallel task-bound project threads.

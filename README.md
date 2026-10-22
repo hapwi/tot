@@ -18,7 +18,7 @@ Read the [product brief](docs/product-brief.md) before implementation.
 
 ## Status
 
-The next release candidate is `0.5.0-alpha.10`. The latest verified release is `0.5.0-alpha.9`; publication and installed versions are tracked in [the changelog](CHANGELOG.md#050-alpha9---2026-10-22).
+The latest published release is [`0.5.0-alpha.10`](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.10); its publication and package checks are recorded in [the changelog](CHANGELOG.md#050-alpha10---2026-10-22).
 
 A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
 
