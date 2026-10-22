@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.5.0-alpha.6
+
 - Add authorized worker computers to the same Tot conversation, with a local-work switch for remote-only execution and environment-bound project routing and recovery.
 - Offer provider update notices and instance settings for the selected Tot Chat host, with explicit update actions, native progress and preserved custom configuration.
 - Add a compact desktop update control with release notes on hover, background checks and separate Download / Install and restart actions on Linux and supported Mac installations.
