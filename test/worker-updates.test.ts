@@ -2214,6 +2214,69 @@ test("handoff-ready wakes Tot for assessment but completes nothing; only native 
   );
 });
 
+test("a handoff the coordinator already took stops waking it once the run's own result is visible", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Final words from the worker.")]);
+  Object.assign(f.session, { state: "running" });
+  reportWorker(f.store, ref, { kind: "handoff-ready", ...handoff });
+  Object.assign(f.session, { state: "idle" });
+  await f.stream.wake();
+  const handoffEvent = f.deliveries[0].events[0],
+    inputId = `worker:${hash([handoffEvent])}`;
+  assert.equal(handoffEvent.update.kind, "worker-handoff");
+  f.store.set(`provider-input:${inputId}`, {
+    ...f.store.get(`provider-input:${inputId}`),
+    phase: "terminal",
+    status: "completed",
+  });
+  await f.receive("completed", 1);
+  await f.stream.wake();
+  const before = f.deliveries.length;
+  f.forceRetryDue();
+  await f.stream.wake();
+  const report = reports(f.store).find((entry) => entry.event.update.kind === "worker-handoff");
+  assert.equal(report.phase, "dismissed");
+  assert.equal(report.acknowledgement.kind, "visible-terminal-result");
+  assert.equal(f.store.get(report.key).phase, "delivered");
+  assert.equal(
+    f.deliveries
+      .slice(before)
+      .filter((delivery) => delivery.events[0].update.kind === "worker-handoff").length,
+    0,
+    "the coordinator is not re-woken for a handoff the user already has",
+  );
+});
+
+test("older retry-blocked wakes with no failure class are classified instead of stranded", (t) => {
+  const f = fixture(t);
+  const legacy = (key: `worker-wake:${string}`, error: string) =>
+    f.store.set(key, {
+      key,
+      workId: "owner",
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "run1",
+      status: "activity",
+      phase: "retry-blocked",
+      attempts: 5,
+      nextAttemptAt: "2026-10-20T14:15:17.928Z",
+      error,
+    } as never);
+  legacy(
+    "worker-wake:old-history",
+    "The worker notification no longer matches its accepted source.",
+  );
+  legacy("worker-wake:old-transient", "The Tot chat connection is closed.");
+  f.stream.rearmBlockedWakes();
+  f.stream.rearmBlockedWakes();
+  const history = f.store.get("worker-wake:old-history")!;
+  assert.deepEqual([history.phase, history.failure], ["historical", "historical"]);
+  const transient = f.store.get("worker-wake:old-transient")!;
+  assert.equal(transient.phase, "pending");
+  assert.equal(transient.nextAttemptAt, undefined);
+  assert.equal(transient.attempts, 5, "the delivery count is kept");
+});
+
 test("a model that never reports changes nothing: native terminal detection still delivers the result", async (t) => {
   const f = fixture(t);
   f.setMessages([workerMessage("Done without any report.")]);

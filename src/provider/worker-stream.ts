@@ -28,6 +28,7 @@ import {
   AutonomousCoordination,
   assertWriterAvailable,
   canonicalTaskId,
+  classifyWakeFailure,
   continuationGate,
   retryWake,
   wakeBackoffMs,
@@ -37,7 +38,11 @@ import { createHash } from "node:crypto";
 import { localProviderDirectory } from "./host-source.ts";
 import { projectOwner } from "../project-routing.ts";
 import { retainUnassessedAssignment } from "../coordinator-source.ts";
-import { acknowledgeVisibleResult, reconcileTaskReports } from "../task-reports.ts";
+import {
+  acknowledgeCoveredHandoff,
+  acknowledgeVisibleResult,
+  reconcileTaskReports,
+} from "../task-reports.ts";
 import { FACT_MAX_AGE_MS, factMessageId, workerFactText } from "../worker-facts.ts";
 import { handoffForRun } from "../worker-handoff.ts";
 import { latestProgress } from "../worker-reporting.ts";
@@ -1267,7 +1272,22 @@ export class WorkerStream {
       this.view().authenticated,
     ]);
   }
+  // Older hosts parked every failed wake as retry-blocked with no failure class, and nothing
+  // re-arms those. Classify them once so they stop reading as a live delivery block.
+  classifyLegacyBlockedWakes() {
+    for (const { key, value } of this.wakeRows(
+      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure') IS NULL",
+    )) {
+      const failure = classifyWakeFailure(value.error ?? "");
+      if (failure === "historical") this.store.set(key, { ...value, failure, phase: "historical" });
+      else {
+        const { nextAttemptAt: _due, blockedBy: _by, blockedOn: _on, ...wake } = value;
+        this.store.set(key, { ...wake, phase: "pending" });
+      }
+    }
+  }
   rearmBlockedWakes() {
+    this.classifyLegacyBlockedWakes();
     const grant = this.grantFingerprint(),
       coordinator = this.coordinatorFingerprint();
     for (const { key, value } of this.wakeRows(
@@ -1410,6 +1430,8 @@ export class WorkerStream {
       }
       if (
         acknowledgeVisibleResult(this.store, wake.event.reportKey) ||
+        (input.status === "completed" &&
+          acknowledgeCoveredHandoff(this.store, wake.event.reportKey)) ||
         ["delivered", "dismissed"].includes(this.store.get(wake.event.reportKey)?.phase ?? "")
       )
         continue;

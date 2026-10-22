@@ -27,6 +27,7 @@ import type { ChatProjection } from "./chat/contracts.ts";
 import type { AutonomousCoordination } from "./autonomous-coordination.ts";
 type LifecycleRead = ReadStore & {
   lifecycleReports?: WorkerReport[];
+  lifecycleHandoffs?: WorkerReport[];
   lifecycleRows?: Map<string, WorkRow[]>;
 };
 type TaskOutcome = Partial<Settings[`provider-outcome:${string}`]> & { status: string };
@@ -82,6 +83,23 @@ const readReports = (store: LifecycleRead) =>
       const report = JSON.parse(String(row.value)) as WorkerReport;
       return { ...report, key: report.key ?? String(row.key) };
     });
+// Handoffs never carry a report status, so they sit outside reportsOf. One the coordinator has not
+// yet taken (still waiting to be sent, or blocked) is unfinished hand-over, not a finished task.
+const readHandoffs = (store: LifecycleRead) =>
+  store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event.update.kind')='worker-handoff'",
+    )
+    .all()
+    .map((row) => JSON.parse(String(row.value)) as WorkerReport);
+const untakenHandoff = (store: LifecycleRead, rows: WorkRow[]) =>
+  (store.lifecycleHandoffs ?? readHandoffs(store)).some(
+    (report) =>
+      rows.some((row) => row.id === report.event.workId) &&
+      ["pending", "dispatching", "retry-blocked", "uncertain"].includes(
+        String(store.get<{ phase?: string }>(report.key)?.phase),
+      ),
+  );
 const reportsOf = (store: LifecycleRead, rows: WorkRow[]) =>
   (store.lifecycleReports ?? readReports(store))
     .filter(
@@ -120,6 +138,7 @@ export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
   const snapshot: LifecycleRead = {
     db: store.db,
     lifecycleReports: readReports(store),
+    lifecycleHandoffs: readHandoffs(store),
     lifecycleRows,
     get,
     all<K extends keyof Tables>(table: K, where = "1", ...args: SQLInputValue[]): Tables[K][] {
@@ -302,6 +321,7 @@ function canComplete(store: LifecycleRead, id: string, cleanupVerified = false) 
     !taskReview(store, id) &&
     !openParts(store, id) &&
     !taskCleanups(store, id).length &&
+    !untakenHandoff(store, rows) &&
     workers.every((worker: { status: string }) => worker.status === "completed") &&
     workers.every((worker) =>
       rows.some(
