@@ -49,12 +49,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
-export type SettingsTab = "instructions" | "tot" | "model" | "connection" | "workers" | "hapstack";
+export type SettingsTab =
+  | "instructions"
+  | "tot"
+  | "providers"
+  | "connection"
+  | "workers"
+  | "hapstack";
 
 const settingsPages = [
   { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
   { tab: "tot", label: "Appearance", icon: PaletteIcon },
-  { tab: "model", label: "Model", icon: CpuIcon },
+  { tab: "providers", label: "Providers", icon: CpuIcon },
   { tab: "connection", label: "Connections", icon: NetworkIcon },
   { tab: "workers", label: "T3 Code", icon: PlugIcon },
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
@@ -185,7 +191,7 @@ export function SettingsDialog({
               choices={resolveCompanionChoices(state.companionChoices)}
             />,
           )}
-          {page("model", <ModelPage state={state} onError={onError} refresh={refresh} />)}
+          {page("providers", <ProvidersPage state={state} onError={onError} refresh={refresh} />)}
           {page("connection", <HostConnections onError={onError} />)}
           {page("workers", <T3CodePage state={state} onError={onError} />)}
           {page(
@@ -579,7 +585,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
   );
 }
 
-function ModelPage({
+function ProvidersPage({
   state,
   onError,
   refresh,

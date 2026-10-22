@@ -154,67 +154,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   async discover() {
     if (this.discovery) return this.discovery;
     this.discovery = (async () => {
-      let config = await this.rpc.config();
+      const config = await this.rpc.config();
       let sourceError = null;
       let hostSetupNotice = null;
-      // T3 is the provider-settings source. Reuse its public instance configuration
-      // and native settings mutation, rather than asking for another Tot setup.
-      // Provider logins stay in their existing CLI homes; redacted secrets cannot
-      // be transferred through this public interface.
+      // Tot Chat's provider instances, custom models, environment and paths belong to
+      // Tot's own native backend and are edited there. The connected T3 Code is only a
+      // worker: its provider settings are never copied, pushed, re-enabled or removed.
+      // T3 is consulted solely to revalidate the same-host provider-account binding.
       if (this.stream?.view().authenticated)
         try {
           const source = await this.stream.providerConfig();
           const directory = await localProviderDirectory(source, this.worker.connection());
           if (!directory)
             hostSetupNotice =
-              "T3 provider execution settings belong to a separate or unverified host. Configure and authenticate Tot Chat providers once on the Tot Linux host. The remote T3 API does not provision this runtime or export provider credentials. All authorized clients share the host setup.";
-          const supported = new Set(config.providers.map((provider) => provider.driver));
-          const unavailable = [];
-          const mirrored: string[] = [];
-          for (const [instanceId, instance] of Object.entries(
-            source.settings?.providerInstances ?? {},
-          )) {
-            if (!directory) continue;
-            if (!supported.has(instance.driver)) {
-              if (instance.enabled !== false) unavailable.push(instanceId);
-              continue;
-            }
-            const redacted = (value: unknown): boolean =>
-              !!value &&
-              typeof value === "object" &&
-              Object.entries(value).some(
-                ([key, item]) => (/redacted$/i.test(key) && item === true) || redacted(item),
-              );
-            if (redacted(instance)) {
-              if (instance.enabled !== false) unavailable.push(instanceId);
-              continue;
-            }
-            mirrored.push(instanceId);
-            if (
-              JSON.stringify(config.settings?.providerInstances?.[instanceId]) ===
-              JSON.stringify(instance)
-            )
-              continue;
-            const session = this.session();
-            // Provider settings affect the running native session: defer changes to
-            // its idle boundary, without switching its selected model or effort.
-            if (
-              (session &&
-                (session.activeInputId || session.activeRunId || session.state !== "idle")) ||
-              this.blockingPending().length
-            )
-              continue;
-            // eslint-disable-next-line react-doctor/async-await-in-loop -- provider instance mutations apply one at a time while the native session stays idle
-            await this.rpc.request(
-              "server.updateSettings",
-              {
-                patch: {},
-                providerInstanceMutation: { operation: "upsert", instanceId, instance },
-              },
-              { mutation: true },
-            );
-          }
-          config = await this.rpc.config();
+              "Tot Chat provider settings are its own, but this T3 connection is a separate or unverified host, so its provider sign-ins cannot be shared. Configure and authenticate Tot Chat providers once on the Tot Linux host. The remote T3 API does not provision this runtime or export provider credentials. All authorized clients share the host setup.";
           let credentialsDirectory = null;
           // A same-host T3 source can share its native persistent provider-account
           // binding. Verify the public environment identity on disk, never copy keys
@@ -230,16 +183,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             environmentId: source.environment.environmentId,
             checkedAt: now(),
             local: Boolean(directory),
-            unavailable,
-            mirrored,
+            unavailable: [],
             credentialsDirectory,
           });
-          if (unavailable.length)
-            hostSetupNotice = `Configure these providers once on the Tot host: ${unavailable.join(", ")}. Their driver or redacted credentials cannot be imported from T3. All authorized clients share the host setup.`;
         } catch (error) {
           // The worker connection must not disable Tot's already configured chat.
-          // Return the actual native catalog and surface the source refresh failure.
-          sourceError = `Could not refresh T3 provider settings: ${errorMessage(error)}`;
+          // Return the actual native catalog and surface the binding refresh failure.
+          sourceError = `Could not verify the T3 connection for shared provider sign-ins: ${errorMessage(error)}`;
         }
       const catalog = {
         environmentId: this.rpc.runtime().environmentId,
@@ -267,7 +217,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const provider = catalog.providers.find((provider) => provider.instanceId === input.providerId);
     const model = provider?.models.find((model) => model.slug === input.modelId);
     if (!provider?.enabled || !model)
-      throw new Error("Choose the exact provider and model from Tot Chat’s own T3 catalog.");
+      throw new Error("Choose the exact provider and model from Tot’s provider catalog.");
     const descriptors = model.capabilities?.optionDescriptors ?? [];
     const options = Object.entries(
       input.options ??

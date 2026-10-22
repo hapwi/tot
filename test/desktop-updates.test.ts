@@ -154,13 +154,41 @@ test("background checks reuse offered and recent answers; failed downloads retry
 test("release notes keep only bounded plain bullets", () => {
   assert.deepEqual(
     releaseNotes(
-      "Intro\n- [A](http://x.invalid) **b**\n* <img src=x> c\u202e\n  \n- " + "x".repeat(300),
+      "Intro\n- [A](http://x.invalid) **b**\n* <img src=x> c\u202e\n  \n- <script>alert(1)</script>d",
     ),
-    { items: ["A b", "c", `${"x".repeat(199)}…`], more: 0 },
+    { items: ["A b", "c", "d"], more: 0 },
   );
   assert.equal(releaseNotes("No bullets here."), undefined);
   assert.equal(releaseNotes(null), undefined);
-  assert.equal(releaseNotes(Array.from({ length: 10 }, (_, i) => `- n${i}`).join("\n"))?.more, 2);
+  assert.deepEqual(
+    releaseNotes(Array.from({ length: 50 }, (_, i) => `- n${i}`).join("\n"))?.more,
+    10,
+  );
+});
+test("release notes keep full ordinary bullets and cap extremes at a word", () => {
+  const ordinary = `${"word ".repeat(70)}end`;
+  assert.equal(releaseNotes(`- ${ordinary}`)?.items[0], ordinary);
+  const extreme = releaseNotes(`- ${"word ".repeat(1000)}`)?.items[0] ?? "";
+  assert.ok(extreme.endsWith("word…") && extreme.length < 1201);
+});
+test("release notes select only the offered version from a full changelog", () => {
+  const changelog = [
+    "# Changelog",
+    "## Unreleased",
+    "Candidate: 0.5.0-alpha.8",
+    "- Eight",
+    "## 0.5.0-alpha.7 - 2026-10-22",
+    "- Seven",
+    "## 0.5.0-alpha.6 - 2026-10-22",
+    "- Six",
+  ].join("\n");
+  assert.deepEqual(releaseNotes(changelog, "0.5.0-alpha.7"), { items: ["Seven"], more: 0 });
+  assert.deepEqual(releaseNotes(changelog, "0.5.0-alpha.8"), { items: ["Eight"], more: 0 });
+  assert.equal(releaseNotes(changelog, "0.5.0-alpha.9"), undefined);
+  assert.deepEqual(releaseNotes("- Flat release", "0.5.0-alpha.7"), {
+    items: ["Flat release"],
+    more: 0,
+  });
 });
 function macUpdates(unavailable: string | null, installer: { failDownload?: boolean } = {}) {
   const log: string[] = [];
@@ -221,4 +249,14 @@ test("a Mac that cannot replace itself opens the release page and says why", asy
   assert.equal(updates.state.manualReason, "Move Tot.app to Applications.");
   assert.equal((await updates.check()).phase, "available");
   await assert.rejects(updates.download());
+});
+
+test("version notes prefer the release heading and drop multiline script content", () => {
+  assert.deepEqual(
+    releaseNotes(
+      "## Unreleased\nCandidate: 1.0.0-alpha.1\n- Pending\n## 1.0.0-alpha.1\n- Published\n<script>\n- Hidden\n</script>",
+      "1.0.0-alpha.1",
+    ),
+    { items: ["Published"], more: 0 },
+  );
 });

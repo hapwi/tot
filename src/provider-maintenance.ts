@@ -110,7 +110,6 @@ export class ProviderMaintenance {
     const settings = record(configured?.config);
     const advisory = provider.versionAdvisory;
     const compatibility = provider.compatibilityAdvisory;
-    const mirrored = this.host.store.get("chat-provider-source")?.mirrored ?? [];
     const failure = this.failures.get(provider.instanceId);
     let update = updateState(provider);
     if (
@@ -154,7 +153,7 @@ export class ProviderMaintenance {
             environment: (configured.environment ?? []).map((variable) => variable.name),
           }
         : null,
-      managedBy: mirrored.includes(provider.instanceId) ? "t3-code" : null,
+      managedBy: null,
       inUse: this.host.inUse().includes(provider.instanceId),
     };
   }
@@ -255,7 +254,7 @@ export class ProviderMaintenance {
       accepted: instanceId,
     };
   }
-  /** Settings Tot can change without reaching into T3 Code's own state. */
+  /** Edits Tot Chat's own native settings for this instance; T3 Code's settings are never involved. */
   async configure(input: ConfigureInput, local: boolean) {
     const config = await this.host.rpc.config();
     const provider = config.providers.find(
@@ -263,8 +262,6 @@ export class ProviderMaintenance {
     );
     if (!provider) fail(404, "This provider is not configured on this Tot host.");
     const row = this.row(provider, config);
-    if (row.managedBy)
-      fail(409, "This provider is copied from T3 Code on this host. Change it there.");
     if (!local && PATH_FIELDS.some((field) => input[field] !== undefined))
       fail(403, "Change executable and home paths from Tot on its host computer.");
     if (
@@ -333,8 +330,6 @@ export class ProviderMaintenance {
     const provider = config.providers.find((candidate) => candidate.instanceId === instanceId);
     if (!configured || !provider) fail(404, "This provider is not a removable Tot Chat instance.");
     const row = this.row(provider, config);
-    if (row.managedBy)
-      fail(409, "This provider is copied from T3 Code on this host. Remove it there.");
     if (row.inUse)
       fail(409, "The Tot Chat conversation uses this provider. Choose another model first.");
     if (instanceId === provider.driver)

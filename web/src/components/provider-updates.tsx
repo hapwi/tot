@@ -17,7 +17,6 @@ import {
 } from "@/lib/provider-store";
 import {
   noticeRows,
-  noticeTitle,
   outdated,
   updateActive,
   updateKey,
@@ -45,8 +44,8 @@ function Progress({ row }: { row: ProviderRow }) {
 
 function Failure({ message, output }: { message: string; output?: string | null }) {
   return (
-    <div className="flex flex-col gap-1 text-xs">
-      <p className="flex items-start gap-1.5 break-words text-destructive">
+    <div className="flex min-w-0 flex-col gap-1 text-xs">
+      <p className="flex items-start gap-1.5 break-words text-destructive [overflow-wrap:anywhere]">
         <TriangleAlertIcon className="mt-0.5 size-3 shrink-0" />
         {message}
       </p>
@@ -58,6 +57,42 @@ function Failure({ message, output }: { message: string; output?: string | null 
           </pre>
         </details>
       )}
+    </div>
+  );
+}
+
+/** Progress, result or error for one provider; renders nothing while the provider is only offered an update. */
+function RowStatus({
+  row,
+  busy,
+  outcome,
+  error,
+}: {
+  row: ProviderRow;
+  busy: boolean;
+  outcome: string | undefined;
+  error: string | undefined;
+}) {
+  const state = row.update;
+  if (!busy && !outcome && !error) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {busy && <Progress row={row} />}
+      {!busy && outcome === "succeeded" && (
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CheckIcon className="size-3 shrink-0" />
+          {row.version ? `Now ${versionLabel(row.version)}. ` : ""}New sessions use the update.
+        </p>
+      )}
+      {!busy && outcome === "unchanged" && (
+        <p className="text-xs text-muted-foreground">
+          {state?.message ?? "The update finished, but the provider still looks outdated."}
+        </p>
+      )}
+      {!busy && outcome === "failed" && (
+        <Failure message={state?.message ?? "The update failed."} output={state?.output} />
+      )}
+      {error && <Failure message={error} />}
     </div>
   );
 }
@@ -121,8 +156,9 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
         ? single
           ? `${single.name} updated`
           : "Providers updated"
-        : noticeTitle(shown);
-  const installable = shown.some(updateCandidate);
+        : single?.latestVersion
+          ? `${single.name} ${versionLabel(single.latestVersion)} available`
+          : "Provider updates available";
   const eligible = updatable(shown, requested);
   const outdatedShown = shown.filter(outdated).length;
   const manual = shown.filter((row) => !row.canUpdate && !updateActive(row));
@@ -180,37 +216,49 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
     );
   }
 
+  const hostName = view.host.name;
+  const context = manual.length
+    ? `Update ${manual.map((row) => row.name).join(" and ")} with the app or tool that installed ${manual.length === 1 ? "it" : "them"}.`
+    : single?.version
+      ? `${versionLabel(single.version)} on ${hostName}`
+      : `On ${hostName}`;
+  const singleBusy =
+    single !== null &&
+    (updateActive(single) || requested.some((r) => r.instanceId === single.instanceId));
+  const singleOutcome = single ? outcomes[single.instanceId]?.outcome : undefined;
+  const singleAction = single !== null && outdatedAction(single, false, singleOutcome);
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="fixed top-[calc(3.5rem+var(--tot-safe-top,0px))] right-4 z-50 flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+      title={`Provider updates on ${hostName}`}
+      className="fixed top-[calc(3.5rem+var(--tot-safe-top,0px))] right-4 z-50 flex w-[21rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
     >
-      <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex shrink-0 items-center gap-1">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 flex shrink-0 items-center">
           {single ? (
             <ProviderIcon driverKind={single.driver} className="size-4" />
           ) : (
             <DownloadIcon className="size-4 text-muted-foreground" />
           )}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <p className="text-sm font-medium break-words">{title}</p>
-          {!working && !failed && (
-            <p className="text-xs text-muted-foreground">
-              {installable
-                ? "Install the update now or review provider settings."
-                : "Review provider settings for details."}
-              {manual.length > 0 &&
-                ` Update ${manual.map((row) => row.name).join(" and ")} with the app or tool that installed ${manual.length === 1 ? "it" : "them"}.`}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <p className="text-sm leading-5 font-medium break-words">{title}</p>
+          {!working && !failed && !singleOutcome && (
+            <p
+              className={`text-xs text-muted-foreground ${manual.length ? "break-words" : "truncate"}`}
+              title={`On ${hostName}`}
+            >
+              {context}
             </p>
           )}
-          <p className="text-xs text-muted-foreground">On {view.host.name}</p>
         </div>
         {!working && (
           <Button
             variant="ghost"
             size="icon-xs"
+            className="-mt-0.5 -mr-1 shrink-0"
             aria-label="Dismiss provider update notice"
             onClick={close}
           >
@@ -218,50 +266,50 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
           </Button>
         )}
       </div>
-      {shown.map((row) => {
-        const busy = updateActive(row) || requested.some((r) => r.instanceId === row.instanceId);
-        const outcome = outcomes[row.instanceId];
-        const state = row.update;
-        return (
-          <div key={row.instanceId} className="flex flex-col gap-1.5">
-            {!single && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-2 text-sm">
-                  <ProviderIcon driverKind={row.driver} className="size-4" />
-                  <span className="truncate">{row.name}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                    {row.latestVersion ? versionLabel(row.latestVersion) : ""}
+      {single && (
+        <div className="pl-[1.625rem] empty:hidden">
+          <RowStatus
+            row={single}
+            busy={singleBusy}
+            outcome={singleOutcome}
+            error={errors[single.instanceId]}
+          />
+        </div>
+      )}
+      {!single && (
+        <div className="flex flex-col gap-2">
+          {shown.map((row) => {
+            const busy =
+              updateActive(row) || requested.some((r) => r.instanceId === row.instanceId);
+            const outcome = outcomes[row.instanceId]?.outcome;
+            return (
+              <div key={row.instanceId} className="flex min-w-0 flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex min-w-0 items-center gap-2 text-sm">
+                    <ProviderIcon driverKind={row.driver} className="size-4 shrink-0" />
+                    <span className="truncate" title={row.name}>
+                      {row.name}
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {row.latestVersion ? versionLabel(row.latestVersion) : ""}
+                    </span>
                   </span>
-                </span>
-                {outdatedAction(row, busy, outcome?.outcome) && action(row)}
+                  {outdatedAction(row, busy, outcome) && action(row)}
+                </div>
+                <div className="pl-6 empty:hidden">
+                  <RowStatus
+                    row={row}
+                    busy={busy}
+                    outcome={outcome}
+                    error={errors[row.instanceId]}
+                  />
+                </div>
               </div>
-            )}
-            {single && row.version && row.latestVersion && !outcome && (
-              <p className="text-xs text-muted-foreground tabular-nums">
-                {versionLabel(row.version)} → {versionLabel(row.latestVersion)}
-              </p>
-            )}
-            {busy && <Progress row={row} />}
-            {!busy && outcome?.outcome === "succeeded" && (
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <CheckIcon className="size-3" />
-                {row.version ? `Now ${versionLabel(row.version)}. ` : ""}New sessions use the
-                update.
-              </p>
-            )}
-            {!busy && outcome?.outcome === "unchanged" && (
-              <p className="text-xs text-muted-foreground">
-                {state?.message ?? "The update finished, but the provider still looks outdated."}
-              </p>
-            )}
-            {!busy && outcome?.outcome === "failed" && (
-              <Failure message={state?.message ?? "The update failed."} output={state?.output} />
-            )}
-            {errors[row.instanceId] && <Failure message={errors[row.instanceId]!} />}
-          </div>
-        );
-      })}
-      <div className="flex justify-end gap-2">
+            );
+          })}
+        </div>
+      )}
+      <div className="flex flex-wrap justify-end gap-1.5">
         <Button variant="outline" size="sm" onClick={openSettings}>
           Settings
         </Button>
@@ -275,9 +323,7 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
             {starting ? "Updating…" : updateAllLabel(eligible.length, outdatedShown)}
           </Button>
         )}
-        {single &&
-          outdatedAction(single, false, outcomes[single.instanceId]?.outcome) &&
-          action(single)}
+        {single && singleAction && action(single)}
       </div>
     </div>
   );

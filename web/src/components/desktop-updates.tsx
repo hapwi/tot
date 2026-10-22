@@ -1,10 +1,19 @@
 import { useRef, useState } from "react";
-import { DownloadIcon, RotateCwIcon } from "lucide-react";
+import { CircleArrowDownIcon, RotateCwIcon } from "lucide-react";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import { updateStep, useDesktopUpdates, type UpdateStep } from "@/hooks/use-desktop-updates";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { useProviders } from "@/lib/provider-store";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import {
+  outdated,
+  updateActive,
+  updateProgress,
+  versionLabel,
+  type ProviderRow,
+} from "../../../src/shared/provider-maintenance.ts";
 
 const labels: Record<UpdateStep, string> = {
   download: "Download update",
@@ -23,48 +32,60 @@ export function updateTitle(state: UpdateState, step: UpdateStep) {
 /** Plain text only: notes come from the release and are bounded and stripped before they reach here. */
 export function UpdateDetails({ state, step }: { state: UpdateState; step: UpdateStep }) {
   const manual = state.mode !== "automatic";
+  const version = state.version ? `v${state.version}` : null;
+  const progress = Math.round(state.progress ?? 0);
   return (
-    <div className="flex min-w-0 flex-col gap-2 text-left">
-      <div className="text-sm font-medium">{updateTitle(state, step)}</div>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
-        <dt className="text-muted-foreground">Current</dt>
-        <dd className="tabular-nums">v{state.currentVersion}</dd>
-        <dt className="text-muted-foreground">New</dt>
-        <dd className="tabular-nums">{state.version ? `v${state.version}` : "—"}</dd>
-        <dt className="text-muted-foreground">Track</dt>
-        <dd>Alpha</dd>
-      </dl>
+    <section aria-label="Tot update" className="flex min-w-0 flex-col gap-2 text-left">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-sm font-medium">{updateTitle(state, step)}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">Alpha</span>
+        </div>
+        {version && (
+          <div className="text-base leading-tight font-semibold break-all tabular-nums">
+            {version}
+          </div>
+        )}
+        <div className="text-xs break-all text-muted-foreground tabular-nums">
+          Installed v{state.currentVersion}
+        </div>
+      </div>
       {step === "downloading" && (
-        <div
-          role="progressbar"
-          aria-label="Download progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={state.progress ?? 0}
-          className="h-1 overflow-hidden rounded-full bg-muted"
-        >
+        <div className="flex items-center gap-2">
           <div
-            className="h-full rounded-full bg-primary transition-[width]"
-            style={{ width: `${state.progress ?? 0}%` }}
-          />
+            role="progressbar"
+            aria-label="Download progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress}
+            className="h-1 flex-1 overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className="h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+          <span className="text-xs text-muted-foreground tabular-nums">{progress}%</span>
         </div>
       )}
       {state.phase === "error" && state.error && (
-        <p className="text-xs break-words text-destructive">{state.error}</p>
+        <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs break-words text-destructive">
+          {state.error}
+        </p>
       )}
-      {state.notes && (
+      {state.notes && state.notes.items.length > 0 && (
         <div className="flex flex-col gap-1">
-          <div className="text-xs font-medium">What’s changed</div>
-          <ul className="max-h-48 list-disc space-y-1 overflow-y-auto pl-4 text-xs leading-5 text-muted-foreground">
+          <div className="text-xs font-medium">
+            {version ? `What’s new in ${version}` : "What’s new"}
+          </div>
+          <ul className="list-disc space-y-1 pl-4 text-xs leading-snug break-words text-muted-foreground marker:text-muted-foreground/60">
             {state.notes.items.map((item, index) => (
-              <li key={index} className="break-words">
-                {item}
-              </li>
+              <li key={index}>{item}</li>
             ))}
           </ul>
           {state.notes.more > 0 && (
             <div className="text-xs text-muted-foreground">
-              {state.notes.more} more in the release notes.
+              +{state.notes.more} more in the release notes.
             </div>
           )}
         </div>
@@ -73,10 +94,10 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
         {manual
           ? `${state.manualReason ?? "This build is installed manually."} Remote hosts update separately.`
           : step === "install"
-            ? "Restarting reopens Tot. Local hosting updates with this app; remote hosts stay unchanged."
-            : "Your connection is kept. Remote hosts update separately."}
+            ? "Restarting reopens Tot. Remote hosts stay unchanged."
+            : "Remote hosts update separately."}
       </p>
-    </div>
+    </section>
   );
 }
 
@@ -101,18 +122,90 @@ function ProgressRing({ percent }: { percent: number }) {
   );
 }
 
+/** Newer provider versions on the selected host, read from the shared provider state rather than the toast. */
+function ProviderUpdateSummary({
+  rows,
+  host,
+  busy,
+  onOpenProviderSettings,
+}: {
+  rows: ProviderRow[];
+  host: string;
+  busy: (row: ProviderRow) => boolean;
+  onOpenProviderSettings: () => void;
+}) {
+  return (
+    <section aria-label="Provider updates" className="flex min-w-0 flex-col gap-2 text-left">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-medium">
+          {rows.some(busy) ? "Updating providers" : "Provider updates"}
+        </span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground" title={host}>
+          {host}
+        </span>
+      </div>
+      <ul className="flex flex-col gap-1.5 text-xs">
+        {rows.map((row) => (
+          <li key={row.instanceId} className="flex min-w-0 flex-col gap-0.5">
+            <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2">
+              <span className="min-w-0 font-medium break-words">{row.name}</span>
+              <span className="min-w-0 text-muted-foreground tabular-nums">
+                {row.version ? `${versionLabel(row.version)} → ` : ""}
+                {row.latestVersion ? versionLabel(row.latestVersion) : ""}
+              </span>
+            </span>
+            {busy(row) ? (
+              <span className="break-words text-muted-foreground">
+                {updateProgress(row) ?? "Starting the update"}
+              </span>
+            ) : row.update?.status === "failed" ? (
+              <span className="break-words text-destructive">
+                {row.update.message ?? "The last update failed."}
+              </span>
+            ) : (
+              !row.canUpdate && (
+                <span className="text-muted-foreground">
+                  Updates with the tool that installed it.
+                </span>
+              )
+            )}
+          </li>
+        ))}
+      </ul>
+      <Button variant="outline" size="sm" onClick={onOpenProviderSettings}>
+        Provider settings
+      </Button>
+    </section>
+  );
+}
+
 /**
- * Appears in the header only when the user can act. Hover or keyboard focus previews the update;
- * a tap on touch previews it first, so nothing downloads until the button is pressed deliberately.
+ * Stays in the header whenever the app or a provider has an update, however the toast was dismissed.
+ * Hover or keyboard focus previews it; for an app update a tap on touch previews first, so nothing
+ * downloads until the button is pressed deliberately. With only provider updates, pressing it opens
+ * the Providers settings, which own the actions.
  */
-export function DesktopUpdateButton() {
+export function DesktopUpdateButton({
+  onOpenProviderSettings,
+}: {
+  onOpenProviderSettings: () => void;
+}) {
   const { state, error, run } = useDesktopUpdates();
+  const { snapshot, requested } = useProviders();
   const [open, setOpen] = useState(false);
   const touched = useRef(false);
   const closing = useRef<number | undefined>(undefined);
   const step = updateStep(state);
-  if (!state || !step) return null;
+  const view = snapshot.phase === "ready" ? snapshot.view : null;
+  const busy = (row: ProviderRow) =>
+    updateActive(row) || requested.some((item) => item.instanceId === row.instanceId);
+  const providers = view
+    ? view.providers.filter((row) => (outdated(row) && !row.incompatible) || busy(row))
+    : [];
+  const providersBusy = providers.some(busy);
+  if ((!state || !step) && providers.length === 0) return null;
   const act = () => {
+    if (!step) return onOpenProviderSettings();
     if (step === "downloading") return;
     void run(step === "release" ? "release" : step);
   };
@@ -124,7 +217,18 @@ export function DesktopUpdateButton() {
     window.clearTimeout(closing.current);
     closing.current = window.setTimeout(() => setOpen(false), 150);
   };
-  const label = state.version ? `${labels[step]} ${state.version}` : labels[step];
+  const providerLabel = providersBusy
+    ? "Updating providers"
+    : providers.length === 1
+      ? `${providers[0]!.name} update available`
+      : "Provider updates available";
+  const appLabel = step ? (state?.version ? `${labels[step]} ${state.version}` : labels[step]) : "";
+  const label = step
+    ? providers.length
+      ? `${appLabel}; ${providerLabel}`
+      : appLabel
+    : providerLabel;
+  const working = step === "downloading" || (!step && providersBusy);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
@@ -132,7 +236,7 @@ export function DesktopUpdateButton() {
           variant="floating"
           size="floating"
           aria-label={label}
-          aria-busy={step === "downloading" || undefined}
+          aria-busy={working || undefined}
           aria-disabled={step === "downloading" || undefined}
           onPointerDown={(event) => {
             touched.current = event.pointerType === "touch";
@@ -148,7 +252,7 @@ export function DesktopUpdateButton() {
           }}
           onBlur={hide}
           onClick={() => {
-            if (touched.current && !open) {
+            if (step && touched.current && !open) {
               touched.current = false;
               show();
               return;
@@ -159,25 +263,27 @@ export function DesktopUpdateButton() {
           className="relative"
         >
           {step === "downloading" ? (
-            <ProgressRing percent={state.progress ?? 0} />
+            <ProgressRing percent={state?.progress ?? 0} />
+          ) : !step && providersBusy ? (
+            <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
           ) : step === "install" ? (
             <RotateCwIcon />
           ) : (
-            <DownloadIcon />
+            <CircleArrowDownIcon />
           )}
           <span
             aria-hidden
             className={cn(
               "absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary",
-              step === "downloading" && "hidden",
+              working && "hidden",
             )}
           />
         </Button>
       </PopoverAnchor>
       <PopoverContent
-        align="start"
+        align="end"
         side="bottom"
-        className="w-72"
+        className="block max-h-[min(32rem,calc(var(--radix-popover-content-available-height)_-_1rem))] w-80 max-w-[calc(100vw-1rem)] overflow-x-hidden overflow-y-auto overscroll-contain"
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
         onInteractOutside={(event) => {
@@ -189,13 +295,27 @@ export function DesktopUpdateButton() {
         onPointerLeave={hide}
         onFocus={show}
       >
-        <UpdateDetails state={state} step={step} />
-        {error && <p className="text-xs text-destructive">{error}</p>}
-        {step !== "downloading" && (
-          <Button size="sm" className="hidden pointer-coarse:inline-flex" onClick={act}>
-            {labels[step]}
-          </Button>
-        )}
+        <div className="flex min-w-0 flex-col gap-3 divide-y divide-border/60 [&>*:not(:first-child)]:pt-3">
+          {state && step && (
+            <div className="flex min-w-0 flex-col gap-2">
+              <UpdateDetails state={state} step={step} />
+              {error && <p className="text-xs break-words text-destructive">{error}</p>}
+              {step !== "downloading" && (
+                <Button size="sm" className="hidden pointer-coarse:inline-flex" onClick={act}>
+                  {labels[step]}
+                </Button>
+              )}
+            </div>
+          )}
+          {view && providers.length > 0 && (
+            <ProviderUpdateSummary
+              rows={providers}
+              host={view.host.name}
+              busy={busy}
+              onOpenProviderSettings={onOpenProviderSettings}
+            />
+          )}
+        </div>
       </PopoverContent>
     </Popover>
   );

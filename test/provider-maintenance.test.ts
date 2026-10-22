@@ -45,14 +45,15 @@ function fixture(
   providers = [native("claudeAgent")],
   options: {
     busy?: boolean;
-    mirrored?: string[];
+    legacyMirrored?: string[];
     instances?: Record<string, unknown>;
     checks?: boolean;
   } = {},
 ) {
   const calls: Calls = [];
   const values = new Map<string, unknown>();
-  if (options.mirrored) values.set("chat-provider-source", { mirrored: options.mirrored });
+  if (options.legacyMirrored)
+    values.set("chat-provider-source", { mirrored: options.legacyMirrored });
   let now = Date.parse("2026-10-21T12:00:00Z");
   let failure: Error | null = null;
   const host = {
@@ -101,7 +102,7 @@ const ready = (view: ProviderMaintenanceView) => {
 
 test("rows carry the exact instance, versions and kept settings", async () => {
   const { maintenance } = fixture([native("claudeAgent"), native("codex", {}, null)], {
-    mirrored: ["codex"],
+    legacyMirrored: ["codex"],
   });
   const view = ready(await maintenance.view());
   const claude = view.providers[0]!;
@@ -110,7 +111,7 @@ test("rows carry the exact instance, versions and kept settings", async () => {
   assert.equal(claude.canUpdate, true);
   assert.deepEqual(claude.config?.environment, ["TOKEN"]);
   assert.equal(claude.config?.customModels, 1);
-  assert.equal(view.providers[1]!.managedBy, "t3-code");
+  assert.equal(view.providers[1]!.managedBy, null);
   assert.equal(view.providers[1]!.inUse, true);
   assert.equal(view.host.name, "linux-host");
 });
@@ -219,9 +220,9 @@ test("a rejected native update is reported as that provider's failure", async ()
   assert.match(row.update?.message ?? "", /permission denied/);
 });
 
-test("settings edits keep models and environment and leave T3-managed copies alone", async () => {
-  const { maintenance, calls } = fixture([native("claudeAgent"), native("codex", {}, null)], {
-    mirrored: ["codex"],
+test("settings edits keep models and environment, including legacy copies from T3", async () => {
+  const { maintenance, calls } = fixture([native("claudeAgent"), native("codex_work", {}, null)], {
+    legacyMirrored: ["codex_work"],
     instances: {
       claudeAgent: {
         driver: "claudeAgent",
@@ -229,7 +230,7 @@ test("settings edits keep models and environment and leave T3-managed copies alo
         config: { binaryPath: "claude", customModels: [{ id: "x" }] },
         environment: [{ name: "TOKEN", value: "", sensitive: true, valueRedacted: true }],
       },
-      codex: { driver: "codex" },
+      codex_work: { driver: "codex" },
     },
   });
   await maintenance.configure(
@@ -249,13 +250,19 @@ test("settings edits keep models and environment and leave T3-managed copies alo
     () => maintenance.configure({ instanceId: "claudeAgent", binaryPath: "/bin/sh" }, false),
     /on its host computer/,
   );
-  await assert.rejects(
-    () => maintenance.configure({ instanceId: "codex", enabled: false }, true),
-    /copied from T3 Code/,
-  );
-  await assert.rejects(() => maintenance.remove("codex", true), /copied from T3 Code/);
+  await maintenance.configure({ instanceId: "codex_work", enabled: false }, true);
+  assert.deepEqual(calls[1]!.payload.providerInstanceMutation, {
+    operation: "upsert",
+    instanceId: "codex_work",
+    instance: { driver: "codex", enabled: false },
+  });
+  await maintenance.remove("codex_work", true);
+  assert.deepEqual(calls[2]!.payload.providerInstanceMutation, {
+    operation: "remove",
+    instanceId: "codex_work",
+  });
   await assert.rejects(() => maintenance.remove("claudeAgent", true), /Built-in/);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 3);
 });
 
 test("notice logic offers each version once and tells stale results from new ones", () => {
