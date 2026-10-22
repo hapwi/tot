@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The current release is `0.5.0-alpha.7`. Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050-alpha7---2026-10-22); installed hosts and apps require a separately authorized update.
+The current release is `0.5.0-alpha.8`. Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050-alpha8---2026-10-22); installed hosts and apps require a separately authorized update.
 
 Releases follow the [alpha release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching tag as a GitHub prerelease. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
@@ -128,8 +128,8 @@ Use GitHub CLI's existing login for an account with access to the private `hapwi
 For a published version, download its installer first and run it:
 
 ```sh
-gh release download v0.5.0-alpha.7 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.5.0-alpha.7
+gh release download v0.5.0-alpha.8 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.5.0-alpha.8
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.

@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.5.0-alpha.8
+## 0.5.0-alpha.8 - 2026-10-22
+
+Published [GitHub prerelease v0.5.0-alpha.8](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.8) from `c8812db87d25f200d2b420da910af75ed9d28ec9` through [PR #68](https://github.com/hapwi/tot/pull/68). [Release workflow 39742109749](https://github.com/hapwi/tot/actions/runs/39742109749) passed Linux and Mac packaging, isolated host/backend startup checks and publication. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the Linux updater feed (including its AppImage SHA-512) and the tagged installer were verified.
+
+This records publication only; no alpha.8 installation, service restart or live provider installation was performed. Provider editing and update interactions were checked with controlled desktop/mobile browser fixtures, not a new native app launch. Existing verified provider-account bindings are retained without copying credentials. Runtime self-diagnostics are excluded and deferred for discussion.
 
 - Own provider configuration independently in Tot, keep existing settings and sign-ins, stop ongoing T3 settings mirroring, and rename the settings page to Providers.
 - Show version-specific update notes without clipping ordinary changelog bullets, in a scrollable app/provider update popover.
