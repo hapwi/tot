@@ -2,6 +2,7 @@ import { timeHandoffRpc } from "./handoff-timing.ts";
 import { isRecord } from "./shared/json.ts";
 import type { Connections } from "./connections.ts";
 import type { EnvironmentDescriptor, OAuthMetadata } from "./shared/settings.ts";
+import { REMOTE_SLOT, validateRemoteEndpoint } from "./shared/environments.ts";
 import type { T3ToolName, T3ToolInput, T3ToolOutput } from "./shared/t3-contracts.ts";
 import { randomBytes, createHash } from "node:crypto";
 import { version } from "./version.ts";
@@ -66,7 +67,9 @@ export function validateEndpoint(
   return url.origin;
 }
 
-type OptionalToolName = { [K in T3ToolName]: {} extends T3ToolInput<K> ? K : never }[T3ToolName];
+type OptionalToolName = {
+  [K in T3ToolName]: {} extends T3ToolInput<K> ? K : never;
+}[T3ToolName];
 interface McpTool {
   name: string;
   description?: string;
@@ -93,9 +96,11 @@ export class T3Error extends Error {
 }
 export class T3 {
   readonly role: string;
-  readonly connectionKey: "connection" | "connection:managed";
-  readonly discoveryKey: "discovery" | "discovery:managed";
-  readonly pendingAuthKey: "pendingAuth" | "pendingAuth:managed";
+  /** Set for an additional worker environment: the one HTTPS origin the host authorized for it. */
+  readonly authorizedEndpoint: string | null;
+  readonly connectionKey: "connection" | "connection:managed" | `connection:env-${string}`;
+  readonly discoveryKey: "discovery" | "discovery:managed" | `discovery:env-${string}`;
+  readonly pendingAuthKey: "pendingAuth" | "pendingAuth:managed" | `pendingAuth:env-${string}`;
   readonly selectionKey: "selection" | "selection:managed";
   readonly store: Pick<Store, "get" | "set">;
   readonly fetch: typeof fetch;
@@ -107,13 +112,41 @@ export class T3 {
   verifiedAt: number;
   reads: Map<string, Promise<unknown>>;
   roles?: Connections;
-  constructor(store: Pick<Store, "get" | "set">, { fetchImpl = fetch, role = "worker" } = {}) {
-    if (!["worker", "managed"].includes(role)) throw new Error("Unknown T3 connection role.");
+  constructor(
+    store: Pick<Store, "get" | "set">,
+    {
+      fetchImpl = fetch,
+      role = "worker",
+      authorizedEndpoint = null,
+    }: {
+      fetchImpl?: typeof fetch;
+      role?: string;
+      authorizedEndpoint?: string | null;
+    } = {},
+  ) {
+    const remote = REMOTE_SLOT.test(role);
+    if (!["worker", "managed"].includes(role) && !remote)
+      throw new Error("Unknown T3 connection role.");
+    if (remote !== Boolean(authorizedEndpoint))
+      throw new Error("A worker environment needs its authorized endpoint.");
     this.role = role;
-    this.connectionKey = role === "worker" ? "connection" : "connection:managed";
-    this.discoveryKey = role === "worker" ? "discovery" : "discovery:managed";
-    this.pendingAuthKey = role === "worker" ? "pendingAuth" : "pendingAuth:managed";
-    this.selectionKey = role === "worker" ? "selection" : "selection:managed";
+    this.authorizedEndpoint = authorizedEndpoint;
+    this.connectionKey = remote
+      ? (`connection:${role}` as `connection:env-${string}`)
+      : role === "worker"
+        ? "connection"
+        : "connection:managed";
+    this.discoveryKey = remote
+      ? (`discovery:${role}` as `discovery:env-${string}`)
+      : role === "worker"
+        ? "discovery"
+        : "discovery:managed";
+    this.pendingAuthKey = remote
+      ? (`pendingAuth:${role}` as `pendingAuth:env-${string}`)
+      : role === "worker"
+        ? "pendingAuth"
+        : "pendingAuth:managed";
+    this.selectionKey = role === "managed" ? "selection:managed" : "selection";
     this.store = store;
     this.fetch = fetchImpl;
     this.serial = 0;
@@ -160,6 +193,12 @@ export class T3 {
     if (!data) throw new Error("This address did not return a T3 API response.");
     return data as T;
   }
+  remoteEndpoint(input: string | URL) {
+    const endpoint = validateRemoteEndpoint(input);
+    if (endpoint !== this.authorizedEndpoint)
+      throw new Error("Use the address you authorized for this worker environment.");
+    return endpoint;
+  }
   async descriptor(endpoint: string) {
     const d = await this.http<EnvironmentDescriptor>(endpoint, "/.well-known/t3/environment");
     if (!d.environmentId || d.orchestrationProtocolVersion !== 2)
@@ -171,7 +210,9 @@ export class T3 {
     redirectUri: string,
     approvedPublicEndpoint = process.env.TOT_T3_PUBLIC_ENDPOINT,
   ) {
-    const endpoint = validateEndpoint(input, approvedPublicEndpoint);
+    const endpoint = this.authorizedEndpoint
+      ? this.remoteEndpoint(input)
+      : validateEndpoint(input, approvedPublicEndpoint);
     const [descriptor, metadata] = await Promise.all([
       this.descriptor(endpoint),
       this.http<OAuthMetadata>(endpoint, "/.well-known/oauth-authorization-server"),
@@ -181,9 +222,12 @@ export class T3 {
       throw new Error(
         "This connection belongs to another T3 environment. Its saved work was preserved.",
       );
-    const managed = this.store.get<{ endpoint: string; environmentId: string; version: string }>(
-      "managed-runtime",
-    );
+    this.roles?.assertDistinctEnvironment(this, descriptor.environmentId);
+    const managed = this.store.get<{
+      endpoint: string;
+      environmentId: string;
+      version: string;
+    }>("managed-runtime");
     if (
       this.role === "managed" &&
       (!managed ||
@@ -209,7 +253,12 @@ export class T3 {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          client_name: this.role === "managed" ? "Tot managed coordinator" : "Tot project workers",
+          client_name:
+            this.role === "managed"
+              ? "Tot managed coordinator"
+              : this.authorizedEndpoint
+                ? "Tot worker environment"
+                : "Tot project workers",
           redirect_uris: [redirectUri],
           token_endpoint_auth_method: "none",
         }),
@@ -270,6 +319,9 @@ export class T3 {
     ]);
     if (descriptor.environmentId !== p.descriptor.environmentId)
       throw new Error("The T3 environment changed during connection.");
+    if (this.authorizedEndpoint && p.endpoint !== this.authorizedEndpoint)
+      throw new Error("This worker environment is no longer authorized for that address.");
+    this.roles?.assertDistinctEnvironment(this, descriptor.environmentId);
     const old = this.connection();
     if (old && old.environmentId !== descriptor.environmentId)
       throw new Error(
@@ -294,6 +346,8 @@ export class T3 {
       throw new Error(
         "T3 authorization expired. Reconnect in settings; your conversation and work references are saved.",
       );
+    if (this.authorizedEndpoint && c.endpoint !== this.authorizedEndpoint)
+      throw new Error("This worker environment is no longer authorized for its saved address.");
     if (this.credentialId !== c.credentialId) {
       this.initializing = null;
       this.sessionId = null;
@@ -323,7 +377,11 @@ export class T3 {
     this.sessionId = null;
     const result = await this.request(
       "initialize",
-      { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "tot", version } },
+      {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "tot", version },
+      },
       15000,
     );
     await this.notify("notifications/initialized");
@@ -376,7 +434,12 @@ export class T3 {
         "mcp-protocol-version": "2025-06-18",
         ...(sentSession ? { "mcp-session-id": sentSession } : {}),
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: ++this.serial, method, params }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: ++this.serial,
+        method,
+        params,
+      }),
     }).catch(() => {
       throw new Error(
         "T3 connection was interrupted. Saved work will be reconciled before retrying.",

@@ -5,7 +5,8 @@ import type { WorkAreaTarget } from "../web/src/lib/work-area-client.ts";
 import type { ChangeTarget } from "../web/src/lib/workbench.ts";
 import type { ThreadWindowOptions } from "./thread-window.ts";
 import { isRecord } from "./shared/json.ts";
-import { workerEnvironment, sourceClient, isTotSource } from "./connections.ts";
+import { workerClient, sourceClient, isTotSource } from "./connections.ts";
+import { environmentClient } from "./shipment-closeout.ts";
 import { randomUUID } from "node:crypto";
 import { browserUrl } from "../desktop/guards.ts";
 import { coordinatorSource, workById } from "./coordinator-source.ts";
@@ -102,13 +103,14 @@ export class WorkArea {
     client.nativePreview = input.nativePreview === true;
     client.visible = input.visible === true;
     client.open = input.open === true;
+    // Context only: a project on another computer may be current, but its files stay unavailable here.
     client.projectId =
-      projects &&
-      projects.environmentId === client.environmentId &&
-      projects.projects.some((p) => p.id === input.projectId)
-        ? typeof input.projectId === "string"
-          ? input.projectId
-          : null
+      typeof input.projectId === "string" &&
+      ((projects &&
+        projects.environmentId === client.environmentId &&
+        projects.projects.some((p) => p.id === input.projectId)) ||
+        this.remoteProject(input.projectId))
+        ? input.projectId
         : null;
     client.expiresAt = Date.now() + 30000;
     this.expire();
@@ -155,6 +157,20 @@ export class WorkArea {
             "No live originating Tot client is associated with this request. Ask the user to send a new request in Tot. Do not open another app.",
         };
   }
+  /** The exact connected computer that runs this assignment, or null when it is unresolved. */
+  route(workId: string) {
+    try {
+      return workerClient(this.store, this.t3, workId);
+    } catch {
+      return null;
+    }
+  }
+  /** A project listed only by a computer other than the primary connection. */
+  remoteProject(projectId: string) {
+    return [...(this.t3.roles?.remotes.values() ?? [])].some((client) =>
+      client.catalog()?.projects.some((project) => project.id === projectId),
+    );
+  }
   records() {
     return this.store.get("work-area-actions", []);
   }
@@ -181,7 +197,8 @@ export class WorkArea {
     return (
       record.bootId === this.bootId &&
       record.environmentId === this.t3.connection()?.environmentId &&
-      workerEnvironment(this.store, record.workId) === record.environmentId &&
+      // The Tot client is bound to the primary conversation; the worker may be on another computer.
+      this.route(record.workId) !== null &&
       (record.sourceSessionId
         ? this.store.get(`work-source:${record.sourceWorkId ?? record.workId}`)?.sessionId ===
             record.sourceSessionId &&
@@ -216,37 +233,44 @@ export class WorkArea {
     if (input.kind === "assignment" || input.kind === "coordinator") {
       if (!id(input.workId)) throw new Error("Choose the exact accepted assignment.");
       const work = workById(this.store, input.workId);
-      if (!work || workerEnvironment(this.store, work.id) !== this.t3.connection()?.environmentId)
-        throw new Error("This assignment is unavailable in this environment.");
-      if (work.project_id !== "__workspace__") this.project(work.project_id);
+      const route = work && this.route(work.id);
+      if (!work || !route) throw new Error("This assignment is unavailable in this environment.");
+      if (work.project_id !== "__workspace__") this.project(work.project_id, route.client);
       return { kind: input.kind, workId: work.id };
     }
     if (input.kind === "worker") {
       if (!id(input.threadId)) throw new Error("An existing thread identity is required.");
       const threadId = input.threadId;
+      // A worker thread on another computer is named with that computer's environment.
+      const client =
+        input.environmentId === undefined
+          ? this.t3
+          : id(input.environmentId)
+            ? environmentClient(this.t3, input.environmentId)
+            : null;
+      const environmentId = client?.connection()?.environmentId;
+      if (!client || !environmentId)
+        throw new Error("This worker belongs to another or unverified T3 environment.");
       const coordinator = this.store.all("coordinators").find((c) => c.thread_id === threadId);
       if (coordinator) {
         if (
           !this.store
             .all("work", "coordinator_id=?", coordinator.id)
-            .some(
-              (work) =>
-                workerEnvironment(this.store, work.id) === this.t3.connection()?.environmentId,
-            )
+            .some((work) => this.route(work.id))
         )
           throw new Error("This Tot conversation belongs to another environment.");
         return { kind: "conversation" };
       }
-      const page = await this.t3.call("t3_thread_read", {
+      const page = await client.call("t3_thread_read", {
         threadId,
         limit: 1,
         runLimit: 1,
         maxCharsPerItem: 1,
       });
       const thread = page.thread;
-      this.project(thread.projectId);
+      this.project(thread.projectId, client);
       if (thread.threadId !== threadId) throw new Error("The requested thread identity changed.");
-      const discovery = this.store.get("discovery");
+      const discovery = client.catalog();
       const runId = thread.activeRunId ?? thread.latestRunId;
       const run = page.recentRuns.find((run) => run.runId === runId);
       return {
@@ -254,6 +278,7 @@ export class WorkArea {
         threadId,
         agent: {
           threadId,
+          ...(client === this.t3 ? {} : { environmentId }),
           title: thread.title?.slice(0, 160) ?? "Worker",
           projectId: thread.projectId,
           projectTitle:
@@ -277,8 +302,7 @@ export class WorkArea {
                 .get(`workers:${work.id}`, [])
                 .some(
                   (worker) =>
-                    worker.threadId === threadId &&
-                    worker.environmentId === this.t3.connection()?.environmentId,
+                    worker.threadId === threadId && worker.environmentId === environmentId,
                 ),
             ),
         },
@@ -339,16 +363,23 @@ export class WorkArea {
     }
     return { kind: "changelog", projectId, workspace };
   }
-  project(projectId: unknown) {
-    const discovery = this.store.get("discovery");
+  project(projectId: unknown, client: T3 = this.t3) {
+    const discovery = client.catalog();
+    const environmentId = client.connection()?.environmentId;
     if (
       !id(projectId) ||
       !discovery ||
-      !this.t3.connection()?.environmentId ||
-      discovery.environmentId !== this.t3.connection()?.environmentId ||
+      !environmentId ||
+      discovery.environmentId !== environmentId ||
       !discovery.projects.some((p) => p.id === projectId)
-    )
+    ) {
+      // Files, Git, the changelog and previews read this host's checkouts and cannot reach another computer.
+      if (client === this.t3 && id(projectId) && this.remoteProject(projectId))
+        throw new Error(
+          "This project is on another computer. Its files, Git changes and changelog are not available in Tot.",
+        );
       throw new Error("This project is not authorized in the current environment.");
+    }
     return projectId;
   }
   async open(input: CoordinatorBinding & { requestId: string; target: unknown }) {

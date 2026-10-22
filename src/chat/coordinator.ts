@@ -170,6 +170,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               "T3 provider execution settings belong to a separate or unverified host. Configure and authenticate Tot Chat providers once on the Tot Linux host. The remote T3 API does not provision this runtime or export provider credentials. All authorized clients share the host setup.";
           const supported = new Set(config.providers.map((provider) => provider.driver));
           const unavailable = [];
+          const mirrored: string[] = [];
           for (const [instanceId, instance] of Object.entries(
             source.settings?.providerInstances ?? {},
           )) {
@@ -188,6 +189,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               if (instance.enabled !== false) unavailable.push(instanceId);
               continue;
             }
+            mirrored.push(instanceId);
             if (
               JSON.stringify(config.settings?.providerInstances?.[instanceId]) ===
               JSON.stringify(instance)
@@ -229,6 +231,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             checkedAt: now(),
             local: Boolean(directory),
             unavailable,
+            mirrored,
             credentialsDirectory,
           });
           if (unavailable.length)

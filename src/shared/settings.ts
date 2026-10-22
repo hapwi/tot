@@ -5,6 +5,7 @@ import type { TaskActivityReceipt } from "../task-activity.ts";
 import type { PendingInputRecord, PendingAnswerAttempt } from "./pending-input.ts";
 import type { ResultPreview } from "./result-preview.ts";
 import type { InstalledHapstackBundle, HapstackUpdate } from "./hapstack.ts";
+import type { EnvironmentRegistry } from "./environments.ts";
 import type { PairedDevice } from "./pairing.ts";
 import type { DeveloperBrief, NativeMcpReceipt } from "./worker-mcp.ts";
 import type { WorkAreaRecord } from "./work-area.ts";
@@ -590,6 +591,7 @@ export interface Settings {
     at: string;
   };
   "chat-catalog": ChatCatalog;
+  "provider-update-check": { checkedAt: string };
   [key: `chat-run:${string}`]: { id: string; userMessageId: string; status: string };
   [key: `chat-message-work:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;
@@ -613,6 +615,8 @@ export interface Settings {
     grantId: string;
   };
   "worker-stream-state": { phase: string; observedAt?: string; reason?: string; threadId?: string };
+  [key: `worker-stream-auth:env-${string}`]: Settings["worker-stream-auth"];
+  [key: `worker-stream-state:env-${string}`]: Settings["worker-stream-state"];
   "hapstack-effective": HapstackBundle;
   [key: `work-hapstack:${string}`]: HapstackBundle;
   [key: `work-hapstack-state:${string}`]: WorkflowPin;
@@ -624,6 +628,8 @@ export interface Settings {
     checkedAt: string;
     local: boolean;
     unavailable: string[];
+    /** Instances this host copies from its connected T3 Code; a local edit would be overwritten. */
+    mirrored?: string[];
     credentialsDirectory: string | null;
   };
   "chat-t3-auth": {
@@ -642,6 +648,10 @@ export interface Settings {
   "connection:managed": ConnectionRecord;
   discovery: DiscoveryRecord;
   "discovery:managed": DiscoveryRecord;
+  "environment-registry": EnvironmentRegistry;
+  [key: `pendingAuth:env-${string}`]: PendingAuth;
+  [key: `connection:env-${string}`]: ConnectionRecord;
+  [key: `discovery:env-${string}`]: DiscoveryRecord;
   preferences: Partial<Preferences>;
   selection: Selection & { projectId?: string; projectTitle?: string };
   "selection:managed": Selection & { projectId?: string; projectTitle?: string };

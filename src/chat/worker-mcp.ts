@@ -1,3 +1,4 @@
+import type { T3 } from "../t3.ts";
 import { verifyFreshTaskResume, taskResumeCurrent } from "../task-resumption.ts";
 import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
@@ -64,6 +65,28 @@ import { isT3RoutineTool } from "../routines.ts";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
 
+const environmentProperty = {
+  type: "string",
+  description:
+    "T3 environmentId of the computer that runs this work (see t3_project_list). Required only when the project id exists on more than one connected computer.",
+};
+// With additional computers configured, a launch may name the environment. Tot strips the field
+// before the call, and the declared property keeps schema validation (including
+// additionalProperties:false) from rejecting it. With a single computer the schema is untouched.
+export function withEnvironmentChoice(tools: McpTool[]): McpTool[] {
+  return tools.map((tool) => {
+    const properties = tool.inputSchema?.properties;
+    if (tool.name !== "t3_thread_launch" || !isRecord(properties)) return tool;
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: { ...properties, environmentId: environmentProperty },
+      },
+    };
+  });
+}
+
 // The regular T3 instance owns the schemas, implementations and execution state.
 // Tot supplies caller context across the instance boundary and retains acceptance
 // receipts for its project-lead harness. It does not implement another launcher.
@@ -72,31 +95,136 @@ export class WorkerMcp {
   pending = new Set<string>();
   catalog: { identity: string; tools: McpTool[]; checkedAt: number } | null = null;
   refreshing: Promise<McpTool[]> | null = null;
+  unreachable = new Map<string, number>();
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
     this.pending = new Set();
   }
+  /**
+   * Clients that can advertise T3's tool schema: those allowed to start work first, then any other
+   * connected worker. Advertising is not an action, so a turned-off or unreachable local T3 never
+   * blocks the catalog while an enabled remote is ready.
+   */
+  catalogClients() {
+    const roles = this.chat.worker.roles;
+    if (!roles) return [this.chat.worker];
+    const preferred = roles.launchTargets().map((target) => target.client);
+    return [
+      ...preferred,
+      ...[roles.worker, ...roles.remotes.values()].filter(
+        (client) => client.connection() && !preferred.includes(client),
+      ),
+    ];
+  }
   async tools() {
-    const connection = this.chat.worker.connection();
-    if (!connection) return [];
-    const identity = hash([connection.environmentId, connection.credentialId]);
-    if (this.catalog?.identity === identity && Date.now() - this.catalog.checkedAt < 30000)
+    const tools = await this.rawTools();
+    return this.chat.worker.roles?.registry().remotes.length ? withEnvironmentChoice(tools) : tools;
+  }
+  async rawTools() {
+    const clients = this.catalogClients().filter((client) => client.connection());
+    if (!clients.length) return [];
+    const identityOf = (client: T3) => {
+      const connection = client.connection()!;
+      return hash([connection.environmentId, connection.credentialId]);
+    };
+    if (
+      this.catalog &&
+      Date.now() - this.catalog.checkedAt < 30000 &&
+      clients.some((client) => identityOf(client) === this.catalog?.identity)
+    )
       return this.catalog.tools;
     if (!this.refreshing)
-      this.refreshing = this.chat.worker
-        .rpc("tools/list", {}, 10000)
-        .then((result) => {
-          if (!Array.isArray(result.tools))
-            throw new Error("Regular T3 did not advertise its MCP tools.");
-          const tools = result.tools.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
-          this.catalog = { identity, tools, checkedAt: Date.now() };
-          return tools;
-        })
-        .finally(() => {
-          this.refreshing = null;
-        });
+      this.refreshing = (async () => {
+        let failure: unknown = new Error("Regular T3 did not advertise its MCP tools.");
+        for (const client of clients) {
+          const identity = identityOf(client);
+          // A client that just failed is skipped while another can answer.
+          if (
+            (this.unreachable.get(identity) ?? 0) > Date.now() - 30000 &&
+            client !== clients.at(-1)
+          )
+            continue;
+          try {
+            const result = await client.rpc("tools/list", {}, 10000);
+            if (!Array.isArray(result.tools))
+              throw new Error("Regular T3 did not advertise its MCP tools.");
+            const tools = result.tools.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
+            this.unreachable.delete(identity);
+            this.catalog = { identity, tools, checkedAt: Date.now() };
+            return tools;
+          } catch (error) {
+            this.unreachable.set(identity, Date.now());
+            failure = error;
+          }
+        }
+        throw failure;
+      })().finally(() => {
+        this.refreshing = null;
+      });
     return this.refreshing;
+  }
+  /** The T3 environment this call belongs to: the project's for launches, the thread's otherwise. */
+  target(name: string, args: Record<string, unknown>) {
+    const { chat } = this;
+    const roles = chat.worker.roles;
+    const requested = typeof args.environmentId === "string" ? args.environmentId : null;
+    if (!roles) return chat.worker;
+    if (name === "t3_thread_launch" && typeof args.projectId === "string")
+      return roles.resolveProject(args.projectId, requested).client;
+    if (typeof args.threadId === "string") {
+      const environments = new Set<string>();
+      for (const work of chat.store.all("work"))
+        for (const worker of chat.store.get(`workers:${work.id}`, []))
+          if (worker.threadId === args.threadId && worker.environmentId)
+            environments.add(worker.environmentId);
+      if (environments.size > 1)
+        throw new Error(
+          "That thread id is saved in more than one environment. Name the environmentId.",
+        );
+      const [saved] = environments;
+      if (saved && requested && saved !== requested)
+        throw new Error("That thread belongs to a different environment than the one named.");
+      if (saved) return roles.forEnvironment(saved);
+    }
+    if (requested) {
+      const named = roles.workerEnvironmentClient(requested);
+      if (!named) throw new Error("That environmentId is not a connected project worker.");
+      return named;
+    }
+    // Reads may use any ready computer. A mutation never lands on an environment turned off for new work.
+    const open = roles.launchTargets().map((target) => target.client);
+    const mutating = !/(_read|_list|_status|_capabilities|_search)$/.test(name);
+    if (open.length === 1 || (open.length && !mutating)) return open[0];
+    if (open.length > 1)
+      throw new Error("Several computers are enabled. Name the environmentId for this call.");
+    if (!mutating) {
+      const any = this.catalogClients().find((client) => client.connection());
+      if (any) return any;
+    }
+    throw new Error(
+      "No connected computer is enabled for new work. Turn one on in Settings → Connections.",
+    );
+  }
+  /** Answers the project list from every environment that can start work, tagged by environment. */
+  projectList() {
+    const roles = this.chat.worker.roles;
+    if (!roles) return null;
+    const targets = roles.launchTargets();
+    if (targets.length === 1 && targets[0].key === "primary") return null;
+    const projects = targets.flatMap((target) =>
+      target.projects.map(({ workspaceRoot, ...project }) => ({
+        ...project,
+        environmentId: target.environmentId,
+        environmentLabel: target.label,
+        ...(target.key === "primary" ? { workspaceRoot } : { remoteWorkspaceRoot: workspaceRoot }),
+      })),
+    );
+    const structuredContent = { projects, nextCursor: null };
+    return {
+      structuredContent,
+      content: [{ type: "text", text: JSON.stringify(structuredContent) }],
+    };
   }
   async call(binding: CoordinatorBinding, name: string, input: unknown) {
     if (isT3RoutineTool(name))
@@ -106,19 +234,25 @@ export class WorkerMcp {
     if (!isRecord(input)) throw new Error("T3 tool arguments must be an object.");
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const { chat } = this,
-      { store, worker } = chat;
+      { store } = chat;
     const authority = chat.source(binding),
       verified = await authority.verify();
     if (store.get(`report-only:${sourceWorkId}`))
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",
       );
-    const environmentId = worker.connection()?.environmentId;
-    if (!environmentId || !store.get("discovery")?.projects)
-      throw new Error("Connect the regular T3 project environment first.");
     if (!(await this.tools()).some((tool) => tool.name === name))
       throw new Error("This tool is not advertised by the connected T3 instance.");
     const args: Record<string, unknown> = { ...input };
+    if (name === "t3_project_list") {
+      const merged = this.projectList();
+      if (merged) return merged;
+    }
+    const worker = this.target(name, args);
+    delete args.environmentId;
+    const environmentId = worker.connection()?.environmentId;
+    if (!environmentId || !store.get(worker.discoveryKey)?.projects)
+      throw new Error("Connect the regular T3 project environment first.");
     const launch = name === "t3_thread_launch";
     const send = name === "t3_thread_send";
     const threadId = typeof args.threadId === "string" ? args.threadId : undefined;
@@ -234,7 +368,7 @@ export class WorkerMcp {
       if (owner) {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);
-        await assertWriterAvailable(store, owner.id, threadId!, chat.worker);
+        await assertWriterAvailable(store, owner.id, threadId!, worker);
         const selection = selectedBrief?.peerHandoff;
         const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
         const inspected = await projectOwner(
@@ -341,13 +475,25 @@ export class WorkerMcp {
         throw new Error(
           "T3 acceptance is uncertain. Inspect the saved native receipt and exact thread before retrying.",
         );
+      // A request records one worker environment. Accepting a second computer would overwrite it and
+      // stop monitoring the first worker, so refuse before anything is dispatched.
+      const accepted = store.get(`workers:${requestWorkId}`, []);
+      const recorded = store.get(`work-worker-environment:${requestWorkId}`);
+      if (
+        !owner &&
+        ((recorded && recorded !== environmentId) ||
+          accepted.some((item) => item.environmentId && item.environmentId !== environmentId))
+      )
+        throw new Error(
+          "This request already runs work on another computer. Start this project as a separate request; the first worker stays monitored and stoppable.",
+        );
       const goal = store.get(`goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`);
       if (launch && goal && goal.projectId !== args.projectId && !selectedBrief?.coordination)
         throw new Error(
           "Select the independent accepted request for this project before launching.",
         );
       if (launch)
-        await reserveAvailableScope(store, chat.worker, {
+        await reserveAvailableScope(store, worker, {
           workId: requestWorkId,
           projectId: projectId!,
           environmentId,
@@ -396,7 +542,7 @@ export class WorkerMcp {
       if (send && owner) {
         const gate = continuationGate(store, owner.id);
         if (gate) throw new Error(gate);
-        await assertWriterAvailable(store, owner.id, threadId!, chat.worker);
+        await assertWriterAvailable(store, owner.id, threadId!, worker);
       }
       if (freshResume && !taskResumeCurrent(store, requestWorkId, referencedTask!))
         throw new Error("The task resumption changed before dispatch.");

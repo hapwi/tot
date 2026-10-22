@@ -4,8 +4,9 @@ export function usePushNavigation(
   ready: boolean,
   environmentId: string | undefined,
   instanceId: string | undefined,
-  openThread: (id: string) => void,
+  openThread: (id: string, environmentId?: string) => void,
   onError: (message: string) => void,
+  connectedEnvironments?: readonly string[],
 ) {
   const initial = useRef<string | null>(location.href);
   useEffect(() => {
@@ -16,7 +17,8 @@ export function usePushNavigation(
       const threadId = url.searchParams.get("pushThread");
       if (!threadId) return;
       if (
-        url.searchParams.get("pushEnvironment") !== environmentId ||
+        (url.searchParams.get("pushEnvironment") !== environmentId &&
+          !connectedEnvironments?.includes(url.searchParams.get("pushEnvironment") ?? "")) ||
         url.searchParams.get("pushInstance") !== instanceId
       ) {
         onError(
@@ -24,7 +26,7 @@ export function usePushNavigation(
         );
         return;
       }
-      openThread(threadId);
+      openThread(threadId, url.searchParams.get("pushEnvironment") ?? undefined);
     }
     if (initial.current) {
       navigate(initial.current);
@@ -36,5 +38,5 @@ export function usePushNavigation(
     }
     navigator.serviceWorker?.addEventListener("message", message);
     return () => navigator.serviceWorker?.removeEventListener("message", message);
-  }, [ready, environmentId, instanceId, openThread, onError]);
+  }, [ready, environmentId, instanceId, openThread, onError, connectedEnvironments]);
 }

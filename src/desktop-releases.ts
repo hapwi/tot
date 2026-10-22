@@ -28,6 +28,7 @@ export type DesktopRelease = {
   draft: boolean;
   prerelease: boolean;
   published_at: string | null;
+  body?: string | null;
   assets: Asset[];
 };
 export function publishedAlpha(releases: DesktopRelease[]) {
@@ -137,11 +138,13 @@ export class DesktopReleases {
   }
   async view(current: string) {
     const release = await this.current();
-    if (!release) return { available: false, version: null, releaseUrl: null };
+    if (!release) return { available: false, version: null, releaseUrl: null, notes: null };
     return {
       available: newerVersion(release.tag_name.slice(1), current),
       version: release.tag_name.slice(1),
       releaseUrl: `https://github.com/${repository}/releases/tag/${release.tag_name}`,
+      // The release's own published text, bounded here and reduced to plain bullets by the app.
+      notes: typeof release.body === "string" ? release.body.slice(0, 20000) : null,
     };
   }
   async asset(tag: string, name: string) {

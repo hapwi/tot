@@ -4,7 +4,13 @@ import type { ChatProjection } from "./chat/contracts.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 import { errorMessage, isRecord } from "./shared/json.ts";
 import type { T3 } from "./t3.ts";
-import { closeoutSubjects, closeoutSource, closeoutAttempt } from "./shipment-closeout.ts";
+import {
+  closeoutSubjects,
+  closeoutSource,
+  closeoutAttempt,
+  environmentClient,
+  workerEnvironmentIds,
+} from "./shipment-closeout.ts";
 import { workerEnvironment } from "./connections.ts";
 import type { Store } from "./store.ts";
 
@@ -20,7 +26,8 @@ export class ShipmentSettlement {
   flushing: Promise<void> | null = null;
   closed = false;
   unsubscribe?: () => void;
-  readControls?: (threadId: string) => Promise<ChatProjection>;
+  /** Reads a thread's native controls from the T3 environment that owns it. */
+  readControls?: (threadId: string, environmentId?: string) => Promise<ChatProjection>;
 
   constructor(store: Store, t3: T3, notify: (topics?: string[]) => void = () => {}) {
     this.store = store;
@@ -29,7 +36,7 @@ export class ShipmentSettlement {
     this.inflight = new Map();
   }
   start() {
-    const releases = () => closeoutSubjects(this.store, this.t3.connection()?.environmentId);
+    const releases = () => closeoutSubjects(this.store, workerEnvironmentIds(this.t3));
     const enqueue = (release: ReleaseEvent) => {
       if (this.store.get(`shipment-settlement:${release.id}`)?.status === "settled") return;
       const key = `shipment-settlement-due:${release.id}` as const,
@@ -44,7 +51,7 @@ export class ShipmentSettlement {
         table !== "work" &&
         !(
           table === "settings" &&
-          /^(release-events$|release-source:|shipment-closeouts$|workers:|goal:|work-goal:|stop:|queue$|assessment-source:|worker-wake:|worker-stream-auth$|connection$)/.test(
+          /^(release-events$|release-source:|shipment-closeouts$|workers:|goal:|work-goal:|stop:|queue$|assessment-source:|worker-wake:|worker-stream-auth$|connection(?::env-[^:]+)?$)/.test(
             key,
           )
         )
@@ -67,7 +74,7 @@ export class ShipmentSettlement {
   flush() {
     if (this.flushing) return this.flushing;
     this.flushing = (async () => {
-      for (const release of closeoutSubjects(this.store, this.t3.connection()?.environmentId)) {
+      for (const release of closeoutSubjects(this.store, workerEnvironmentIds(this.t3))) {
         const key = `shipment-settlement-due:${release.id}` as const;
         // A completion can land while an earlier deferral is in flight. Consume
         // that newer revision only after another exact verification pass.
@@ -84,7 +91,7 @@ export class ShipmentSettlement {
       this.flushing = null;
       if (
         !this.closed &&
-        closeoutSubjects(this.store, this.t3.connection()?.environmentId).some(
+        closeoutSubjects(this.store, workerEnvironmentIds(this.t3)).some(
           (release) => this.store.get(`shipment-settlement-due:${release.id}`)?.pending,
         )
       )
@@ -101,10 +108,9 @@ export class ShipmentSettlement {
   reconcile(releaseId?: string) {
     return (async () => {
       const results = [];
-      for (const release of closeoutSubjects(
-        this.store,
-        this.t3.connection()?.environmentId,
-      ).filter((item) => !releaseId || item.id === releaseId)) {
+      for (const release of closeoutSubjects(this.store, workerEnvironmentIds(this.t3)).filter(
+        (item) => !releaseId || item.id === releaseId,
+      )) {
         const prior = this.store.get(`shipment-settlement:${release.id}`);
         if (
           !releaseId &&
@@ -125,9 +131,11 @@ export class ShipmentSettlement {
     return promise;
   }
   async perform(release: ReleaseEvent) {
-    const { store, t3 } = this,
+    const { store } = this,
       source = closeoutSource(store, release.id),
-      environmentId = t3.connection()?.environmentId;
+      environmentId = source?.environmentId;
+    // The release is settled through the computer that ran it, which may not be this host's T3.
+    const t3 = environmentClient(this.t3, environmentId);
     const key = `shipment-settlement:${release.id}` as const;
     const old = store.get(key);
     const save = (patch: Partial<ShipmentSettlementRecord> & { status: string }) => {
@@ -179,6 +187,7 @@ export class ShipmentSettlement {
     };
     if (
       !source ||
+      !t3 ||
       ((release.status !== "shipped" ||
         !("verification" in source) ||
         source.verification !== "github_default_branch_and_package_version") &&
@@ -277,7 +286,7 @@ export class ShipmentSettlement {
           reason:
             "Native thread controls require the paired orchestration read connection before automatic settlement.",
         });
-      const projection = await this.readControls(source.threadId),
+      const projection = await this.readControls(source.threadId, source.environmentId),
         controls = projection.thread;
       if (
         controls?.id !== source.threadId ||

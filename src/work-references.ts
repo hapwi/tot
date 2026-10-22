@@ -1,6 +1,6 @@
 import { firstBy } from "./shared/first-by.ts";
 import type { T3 } from "./t3.ts";
-import { assertWorker, sourceClient, isTotSource } from "./connections.ts";
+import { workerClient, sourceClient, isTotSource } from "./connections.ts";
 import { workerAssignments } from "./agents.ts";
 import type { Store } from "./store.ts";
 export interface WorkerReferenceInput {
@@ -14,7 +14,11 @@ export interface WorkerReferenceInput {
   stage?: string;
 }
 
-export async function registerWorkerReference(store: Store, t3: T3, input: WorkerReferenceInput) {
+export async function registerWorkerReference(
+  store: Store,
+  primary: T3,
+  input: WorkerReferenceInput,
+) {
   const work = store.all("work", "id=?", input.workId)[0];
   if (
     isTotSource(store.get(`work-source:${input.workId}`)) &&
@@ -23,7 +27,8 @@ export async function registerWorkerReference(store: Store, t3: T3, input: Worke
     throw new Error(
       "Tot-owned sources register accepted normal workers through the validated route receipt, never a fabricated T3 tool item.",
     );
-  const environmentId = assertWorker(store, t3, input.workId);
+  // The request's own environment verifies its workers, primary or additional.
+  const { client: t3, environmentId } = workerClient(store, primary, input.workId);
   if (!work || !environmentId)
     throw new Error("This assignment belongs to another or unverified environment.");
   if (store.get(`stop:${work.id}`) || ["cancelled", "interrupted"].includes(work.status))
@@ -78,7 +83,8 @@ export async function registerWorkerReference(store: Store, t3: T3, input: Worke
   if (
     source.thread.projectId !== expectedProject ||
     (source.thread.threadId && source.thread.threadId !== sourceThreadId) ||
-    (nested && !store.get("discovery")?.projects.some((project) => project.id === expectedProject))
+    (nested &&
+      !store.get(t3.discoveryKey)?.projects.some((project) => project.id === expectedProject))
   )
     throw new Error("The handoff source changed workspace.");
   let item = source.items.find((item) => item.itemId === input.itemId);
@@ -162,7 +168,7 @@ export async function registerWorkerReference(store: Store, t3: T3, input: Worke
       throw new Error("This exact child run already belongs to another request.");
   }
   const project = store
-    .get("discovery")
+    .get(t3.discoveryKey)
     ?.projects.find((project) => project.id === data.thread.projectId);
   if (!project || (work.project_id !== "__workspace__" && work.project_id !== project.id))
     throw new Error("The worker is outside this assignment’s authorized project scope.");

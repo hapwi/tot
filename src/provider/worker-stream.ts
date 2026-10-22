@@ -94,12 +94,19 @@ export class WorkerStream {
     values: Map<string, StreamTarget>;
   };
 
+  /** One stream per worker environment. Additional environments keep their own grant and state. */
+  readonly authKey: "worker-stream-auth" | `worker-stream-auth:env-${string}`;
+  readonly stateKey: "worker-stream-state" | `worker-stream-state:env-${string}`;
+
   constructor(
     store: Store,
     worker: T3,
     coordinator: WorkerCoordinator | undefined,
     notify: (topics?: string[]) => void,
+    slot?: `env-${string}`,
   ) {
+    this.authKey = slot ? `worker-stream-auth:${slot}` : "worker-stream-auth";
+    this.stateKey = slot ? `worker-stream-state:${slot}` : "worker-stream-state";
     this.store = store;
     this.worker = worker;
     this.coordinator = coordinator;
@@ -108,7 +115,7 @@ export class WorkerStream {
     this.autonomy = new AutonomousCoordination(store, () => worker.connection()?.environmentId);
   }
   view() {
-    const auth = this.store.get("worker-stream-auth");
+    const auth = this.store.get(this.authKey);
     return {
       authenticated: Boolean(
         auth &&
@@ -117,7 +124,7 @@ export class WorkerStream {
       ),
       environmentId: auth?.environmentId ?? this.worker.connection()?.environmentId,
       expiresAt: auth?.expiresAt ?? null,
-      state: this.store.get("worker-stream-state", {
+      state: this.store.get(this.stateKey, {
         phase: "awaiting-pairing",
         reason:
           "Create a normal T3 pairing link with orchestration:read only, then connect it here. Existing MCP auth cannot read WebSocket events.",
@@ -181,14 +188,14 @@ export class WorkerStream {
       permissions[0] !== "orchestration:read"
     )
       throw new Error("The separately paired worker read grant could not be verified.");
-    this.store.set("worker-stream-auth", {
+    this.store.set(this.authKey, {
       environmentId: connection.environmentId,
       endpoint: connection.endpoint,
       accessToken: result.access_token,
       expiresAt: Date.now() + result.expires_in * 1000,
       grantId: hash([connection.environmentId, now()]),
     });
-    this.store.set("worker-stream-state", { phase: "authorized", observedAt: now() });
+    this.store.set(this.stateKey, { phase: "authorized", observedAt: now() });
     this.notify(["connection"]);
     void this.recover();
     return this.view();
@@ -212,7 +219,7 @@ export class WorkerStream {
     payload: ChatMethods[K]["input"],
     valid: (value: ChatMethods[K]["output"]) => boolean,
   ): Promise<ChatMethods[K]["output"]> {
-    const auth = this.store.get("worker-stream-auth"),
+    const auth = this.store.get(this.authKey),
       connection = this.worker.connection();
     if (!auth || !this.view().authenticated || auth.endpoint !== connection?.endpoint)
       throw new Error(
@@ -380,7 +387,7 @@ export class WorkerStream {
     if (this.closed || this.recovering) return;
     this.recovering = true;
     try {
-      const auth = this.store.get("worker-stream-auth");
+      const auth = this.store.get(this.authKey);
       if (!auth || !this.view().authenticated) return;
       for (const target of this.targets().values())
         if (!this.closed && !this.sockets.has(target.key)) {
@@ -395,7 +402,7 @@ export class WorkerStream {
           this.sockets.delete(key);
         }
     } catch {
-      this.store.set("worker-stream-state", {
+      this.store.set(this.stateKey, {
         phase: "unverified",
         reason:
           "The authenticated worker event stream disconnected. Cursors and accepted work remain saved.",
@@ -450,7 +457,7 @@ export class WorkerStream {
             observedAt: now(),
           });
       }
-      this.store.set("worker-stream-state", {
+      this.store.set(this.stateKey, {
         phase: "bounded-polling",
         threadId: target.threadId,
         reason:
@@ -547,7 +554,7 @@ export class WorkerStream {
     });
     const disconnect = () => {
       if (this.sockets.get(target.key) === socket) this.sockets.delete(target.key);
-      this.store.set("worker-stream-state", {
+      this.store.set(this.stateKey, {
         phase: "disconnected",
         reason: disconnectReason,
         threadId: target.threadId,
@@ -565,7 +572,7 @@ export class WorkerStream {
     )
       throw new Error("Untracked worker event.");
     if (item.kind === "synchronized") {
-      this.store.set("worker-stream-state", { phase: "streaming", observedAt: now() });
+      this.store.set(this.stateKey, { phase: "streaming", observedAt: now() });
       this.notify(["connection"]);
       return;
     }
@@ -699,7 +706,7 @@ export class WorkerStream {
       const recent = await this.worker.call("t3_thread_read", {
         threadId: event.threadId,
         view: "messages",
-        afterPosition: start - 1,
+        ...(start > 0 ? { afterPosition: start - 1 } : {}),
         limit: end - start,
         maxCharsPerItem: TERMINAL_PAGE_CHARS,
         runLimit: 1,
@@ -869,7 +876,7 @@ export class WorkerStream {
     const recent = await this.worker.call("t3_thread_read", {
       threadId: event.threadId,
       view: "messages",
-      afterPosition: Math.max(0, page.thread.itemCount - 20) - 1,
+      ...(page.thread.itemCount > 20 ? { afterPosition: page.thread.itemCount - 21 } : {}),
       limit: 20,
       maxCharsPerItem: 1200,
       runLimit: 1,
@@ -1137,6 +1144,8 @@ export class WorkerStream {
     for (const { key, value: saved } of rows) {
       if (!saved.environmentId || !saved.threadId || !saved.runId || !saved.status) continue;
       if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) continue;
+      const owner = this.worker.roles?.workerEnvironmentClient(saved.environmentId);
+      if (owner && owner !== this.worker) continue;
       const event = this.eventOf(saved);
       if (
         !coordinator.work(event.workId) ||
@@ -1268,7 +1277,7 @@ export class WorkerStream {
     return hash([
       connection?.environmentId,
       connection?.credentialId,
-      this.store.get("worker-stream-auth")?.grantId,
+      this.store.get(this.authKey)?.grantId,
       this.view().authenticated,
     ]);
   }
@@ -1471,6 +1480,9 @@ export class WorkerStream {
       )
         continue;
       if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) continue;
+      // Each environment's stream delivers only its own wakes; another computer's thread is not ours.
+      const owner = this.worker.roles?.workerEnvironmentClient(saved.environmentId);
+      if (owner && owner !== this.worker) continue;
       const { key, threadId, runId } = saved;
       let event = this.eventOf(saved),
         work = coordinator.work(event.workId);

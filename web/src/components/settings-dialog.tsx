@@ -6,6 +6,7 @@ import {
   ChevronDownIcon,
   CpuIcon,
   FolderIcon,
+  InfoIcon,
   MessageSquareTextIcon,
   MonitorIcon,
   MoonIcon,
@@ -24,6 +25,7 @@ import { appearances, colors, companionArt, companionColors } from "@/lib/compan
 import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
+import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useHasActiveWork, useMeta } from "@/state/selectors";
 import type { Meta } from "@/state/tot-store";
@@ -36,6 +38,7 @@ import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-s
 import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { TotChatSettings } from "@/components/tot-chat-settings";
+import { ProviderSettings } from "@/components/provider-settings";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -275,7 +278,87 @@ function GeneralPage({
           }
         />
       </SettingsSection>
+      <AboutSection />
     </>
+  );
+}
+
+/** Installed-app version and update status; the header button owns the quick download/install path. */
+function AboutSection() {
+  const host = useMeta().service?.version ?? null;
+  const { supported, state, error, run } = useDesktopUpdates();
+  if (!supported || !state) return null;
+  const step = updateStep(state);
+  const busy = state.phase === "checking" || step === "downloading";
+  const checked = state.checkedAt
+    ? ` · checked ${relativeTime(new Date(state.checkedAt).toISOString())}`
+    : "";
+  const status =
+    error ??
+    (state.phase === "checking"
+      ? "Checking for updates…"
+      : step === "downloading"
+        ? `Downloading v${state.version} · ${state.progress ?? 0}%`
+        : step === "install"
+          ? `v${state.version} is downloaded and ready to install.`
+          : step
+            ? `v${state.version} is available.`
+            : state.phase === "current"
+              ? `Up to date${checked}`
+              : state.phase === "error"
+                ? (state.error ?? "The update check failed.")
+                : "Not checked yet.");
+  const actionLabel = {
+    download: "Download",
+    release: "Open download",
+    install: "Install and restart",
+    downloading: "Downloading…",
+    check: state.phase === "error" ? "Try again" : "Check for updates",
+  }[step ?? "check"];
+  return (
+    <SettingsSection title="About" icon={<InfoIcon />}>
+      <SettingsRow
+        title={
+          <span className="inline-flex items-baseline gap-2">
+            <span>Version</span>
+            <code className="text-xs font-medium text-muted-foreground">
+              v{state.currentVersion}
+            </code>
+          </span>
+        }
+        description={
+          <span className={cn(state.phase === "error" && !step && "text-destructive")}>
+            {status}
+          </span>
+        }
+        control={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => step !== "downloading" && void run(step ?? "check")}
+          >
+            {actionLabel}
+          </Button>
+        }
+      />
+      {host && host !== state.currentVersion && (
+        <SettingsRow
+          title={
+            <span className="inline-flex items-baseline gap-2">
+              <span>Host</span>
+              <code className="text-xs font-medium text-muted-foreground">v{host}</code>
+            </span>
+          }
+          description="Remote hosts update separately. Local hosting updates with this app."
+        />
+      )}
+      <SettingsRow
+        title="Update track"
+        description="Tot publishes alpha releases only, so there is no other track to choose."
+        control={<span className="text-sm text-muted-foreground">Alpha</span>}
+      />
+    </SettingsSection>
   );
 }
 
@@ -526,6 +609,7 @@ function ModelPage({
       </SettingsSection>
       <ProviderCoordinatorSettings status={state.coordinator} onError={onError} refresh={refresh} />
       <TotChatSettings onError={onError} refresh={refresh} />
+      <ProviderSettings onError={onError} />
     </>
   );
 }

@@ -12,9 +12,16 @@ export function rememberStoppedAgent(store: Store, worker: WorkerRecord) {
     [...saved, { ...worker, resumable: true, stoppedByUser: true }].slice(-50),
   );
 }
+/** The client for the environment a run belongs to; the primary when none is named. */
+function runClient(primary: T3, environmentId: string | undefined | null) {
+  if (!environmentId || environmentId === primary.connection()?.environmentId) return primary;
+  const client = primary.roles?.workerEnvironmentClient(environmentId);
+  if (!client) throw new Error("Choose a normal worker in the authorized environment.");
+  return client;
+}
 export async function stopAgent(
   store: Store,
-  t3: T3,
+  primary: T3,
   {
     threadId,
     runId,
@@ -23,8 +30,8 @@ export async function stopAgent(
   request = true,
 ) {
   if (!threadId || !runId) throw new Error("Choose a verified worker thread and run.");
-  if (environmentId && environmentId !== t3.connection()?.environmentId)
-    throw new Error("Choose a normal worker in the authorized environment.");
+  // Stopping works on an environment turned off for new work; the run keeps its own connection.
+  const t3 = runClient(primary, environmentId);
   const data = await t3.call("t3_thread_read", {
     threadId,
     runLimit: 50,
@@ -32,7 +39,7 @@ export async function stopAgent(
     maxCharsPerItem: 1,
   });
   if (
-    !store.get("discovery")?.projects.some((project) => project.id === data.thread.projectId) ||
+    !store.get(t3.discoveryKey)?.projects.some((project) => project.id === data.thread.projectId) ||
     store.all("coordinators").some((c) => c.thread_id === threadId)
   )
     throw new Error("Choose a project agent from the running list.");
@@ -52,11 +59,11 @@ export async function stopAgent(
       title: data.thread.title,
       projectId: data.thread.projectId,
       projectTitle: store
-        .get("discovery")
+        .get(t3.discoveryKey)
         ?.projects.find((project) => project.id === data.thread.projectId)?.title,
       providerInstanceId: data.thread.providerInstanceId,
       driverKind: store
-        .get("discovery")
+        .get(t3.discoveryKey)
         ?.providers.find(
           (provider) => provider.providerInstanceId === data.thread.providerInstanceId,
         )?.driverKind,
@@ -66,17 +73,28 @@ export async function stopAgent(
 }
 export async function resumeAgent(
   store: Store,
-  t3: T3,
-  { threadId, runId }: { threadId: string; runId: string },
+  primary: T3,
+  { threadId, runId, environmentId }: { threadId: string; runId: string; environmentId?: string },
 ) {
   const key = `resume-run:${runId}` as const,
     saved = store.get(key);
-  if (saved?.accepted) return saved.accepted;
+  if (saved?.accepted) {
+    if (environmentId && saved.environmentId !== environmentId)
+      throw new Error("This continuation belongs to another worker environment.");
+    return saved.accepted;
+  }
   const worker = store
     .get("paused-agents", [])
-    .find((agent) => agent.runId === runId && agent.threadId === threadId && agent.stoppedByUser);
-  if (worker?.environmentId && worker.environmentId !== t3.connection()?.environmentId)
-    throw new Error("This stopped worker belongs to another environment.");
+    .find(
+      (agent) =>
+        agent.runId === runId &&
+        agent.threadId === threadId &&
+        agent.stoppedByUser &&
+        (!environmentId || agent.environmentId === environmentId),
+    );
+  // Continuing a stopped run restarts work, so an environment turned off for new work refuses it.
+  const t3 = runClient(primary, worker?.environmentId);
+  if (primary.roles) primary.roles.forNewWork(t3.connection()?.environmentId);
   if (!worker?.projectId)
     throw new Error("Only a user-stopped, interrupted project run can be continued.");
   if (!saved) {

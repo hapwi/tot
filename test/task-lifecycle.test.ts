@@ -155,10 +155,44 @@ function fixture(t: test.TestContext) {
   return { store, directory, service, t3, calls, pages, accepted, command, summary, release };
 }
 
+test("historical releases gain no new cleanup obligation until explicitly tracked", (t) => {
+  const f = fixture(t);
+  f.accepted("historical");
+  f.release("historical");
+  f.store.set("shipment-closeouts", []);
+  assert.equal(f.summary().find((item) => item.id === "historical")!.state, "shipped");
+  assert.equal(f.store.get("shipment-cleanup:release"), null);
+  f.store.set("shipment-cleanup:release", {
+    releaseId: "release", required: true, status: "pending", candidates: [],
+    reason: "Explicit cleanup requested.", nextAction: "Inspect its exact scope.",
+  });
+  assert.equal(f.summary().find((item) => item.id === "historical")!.state, "blocked");
+  assert.equal(f.summary().find((item) => item.id === "historical")!.reason, "Explicit cleanup requested.");
+});
+
+test("a registered delivery attempt keeps cleanup required even without an inventory receipt", (t) => {
+  const f = fixture(t);
+  f.accepted("new-delivery");
+  f.release("new-delivery");
+  f.store.set("shipment-closeouts", [{
+    delivery: f.store.get("release-events")[0],
+    source: {environmentId: "regular", threadId: "new-delivery", runId: "run-new-delivery", itemId: "item-new-delivery"},
+    registeredAt: new Date().toISOString(),
+  }]);
+  const task = f.summary().find((item) => item.id === "new-delivery")!;
+  assert.equal(task.state, "blocked");
+  assert.match(task.reason!, /Cleanup inventory pending/);
+  assert.equal(f.store.get("shipment-cleanup:release"), null);
+});
+
 test("shipment closes assessed scope only after cleanup and survives restart without a duplicate receipt", (t) => {
   const f = fixture(t);
   f.accepted("ship");
   f.release("ship");
+  f.store.set("shipment-cleanup:release", {
+    releaseId: "release", required: true, status: "pending", candidates: [],
+    reason: "Explicit cleanup requested.", nextAction: "Inspect its exact scope.",
+  });
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship"), null);
   f.store.set("shipment-cleanup:release", {

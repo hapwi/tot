@@ -106,16 +106,19 @@ function fixture(t: test.TestContext) {
   t.mock.method(worker, "call", async (name: string, input: Record<string, unknown>) => {
     calls.push({ name, input });
     if (outage) throw new Error(outage);
-    if (name === "t3_thread_read" && input.view === "messages")
+    if (name === "t3_thread_read" && input.view === "messages") {
+      assert.ok(input.afterPosition === undefined || Number(input.afterPosition) >= 0,
+        "the public T3 cursor cannot be negative");
       return {
         thread: { threadId: "worker", projectId: "project", latestRunId: runId, itemCount },
         items: messages
           .filter(
             (item) =>
-              typeof item.position !== "number" || item.position > Number(input.afterPosition),
+              typeof item.position !== "number" || item.position > Number(input.afterPosition ?? -1),
           )
           .slice(0, Number(input.limit ?? messages.length)),
       };
+    }
     if (name === "t3_thread_read")
       return {
         thread: {
@@ -1646,6 +1649,18 @@ test("a manual hold or stop is never answered with a budget resume", async (t) =
   await f.receive("failed", 1);
   assert.equal(f.store.get(inspectionKey), null);
   assert.equal(wakeCount(f.store), 0);
+});
+
+test("a short worker history reads its first result without a negative public cursor", async (t) => {
+  const f = fixture(t);
+  f.setItemCount(1);
+  f.setMessages([workerMessage("First and final result.", { position: 0 })]);
+  await f.receive("completed", 1);
+  const reads = f.calls.filter((call) => call.name === "t3_thread_read" && call.input.view === "messages");
+  assert.ok(reads.length);
+  assert.equal(reads[0].input.afterPosition, undefined);
+  const report = f.store.get(f.deliveries[0].events[0].reportKey!);
+  assert.equal(report?.terminal?.text, "First and final result.");
 });
 
 test("a final report beyond the first 200 messages is searched in saved passes and never reported as missing early", async (t) => {

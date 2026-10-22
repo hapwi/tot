@@ -1,6 +1,16 @@
+import { randomBytes } from "node:crypto";
 import type { Coordinators } from "./chat/coordinators.ts";
+import {
+  environmentLabel,
+  isLoopbackEndpoint,
+  validateRemoteEndpoint,
+  type EnvironmentRegistry,
+  type EnvironmentsView,
+  type EnvironmentView,
+  type RemoteEnvironmentEntry,
+} from "./shared/environments.ts";
 import type { WorkRow } from "./shared/records.ts";
-import type { WorkSource, SourceLink } from "./shared/settings.ts";
+import type { DiscoveryRecord, WorkSource, SourceLink } from "./shared/settings.ts";
 import type { Store } from "./store.ts";
 import { T3 } from "./t3.ts";
 export const isTotSource = (source: WorkSource | null): source is WorkSource =>
@@ -55,11 +65,70 @@ export function assertWorker(
   return environmentId;
 }
 
+const TERMINAL_WORK = ["completed", "failed", "cancelled", "interrupted", "rolled_back", "blocked"];
+const MAX_REMOTE_ENVIRONMENTS = 8;
+
+/** One place work can start: an authorized, enabled T3 with a discovered project catalog. */
+export interface LaunchTarget {
+  key: string;
+  kind: "local" | "remote";
+  label: string;
+  environmentId: string;
+  client: T3;
+  catalog: DiscoveryRecord;
+  projects: DiscoveryRecord["projects"];
+}
+
+/** Environment ids of every connected project-worker T3, read straight from the store. */
+export function workerEnvironmentIds(store: Pick<Store, "get">) {
+  return [
+    store.get("connection")?.environmentId,
+    ...(store.get("environment-registry")?.remotes ?? []).map(
+      (entry) => store.get(`connection:${entry.slot}` as `connection:env-${string}`)?.environmentId,
+    ),
+  ].filter((id): id is string => Boolean(id));
+}
+/** Whether any connected worker environment lists the project (disabled ones included). */
+export function projectAuthorized(store: Pick<Store, "get">, projectId: string) {
+  return [
+    store.get("discovery"),
+    ...(store.get("environment-registry")?.remotes ?? []).map((entry) =>
+      store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
+    ),
+  ].some((discovery) => discovery?.projects?.some((project) => project.id === projectId));
+}
+
+/**
+ * The client that owns a saved assignment's environment, primary or additional. Unlike assertWorker
+ * this lets work on a remote computer (or on an environment now turned off) keep being read,
+ * stopped and reconciled through the connection it started in.
+ */
+export function workerClient(
+  store: Store,
+  t3: T3,
+  workId: string,
+  reference: Pick<SourceLink, "environmentId"> | null = null,
+) {
+  const environmentId = workerEnvironment(store, workId);
+  const client = environmentId
+    ? t3.connection()?.environmentId === environmentId
+      ? t3
+      : [...(t3.roles?.remotes.values() ?? [])].find(
+          (remote) => remote.connection()?.environmentId === environmentId,
+        )
+    : null;
+  if (!client || !environmentId || (reference && reference.environmentId !== environmentId))
+    throw new Error("This worker belongs to another or unverified T3 environment.");
+  return { client, environmentId };
+}
+
 export class Connections {
   provider?: Coordinators;
   store;
   worker;
   managed;
+  /** Additional worker environments for this one Tot conversation, by registry slot. */
+  remotes = new Map<string, T3>();
 
   constructor(store: Store) {
     this.store = store;
@@ -67,7 +136,167 @@ export class Connections {
     this.managed = new T3(store, { role: "managed" });
     this.worker.roles = this;
     this.managed.roles = this;
+    this.syncRemotes();
     this.migrate();
+  }
+  registry(): EnvironmentRegistry {
+    return this.store.get("environment-registry") ?? { version: 1, remotes: [] };
+  }
+  private saveRegistry(next: EnvironmentRegistry) {
+    this.store.set("environment-registry", next);
+    this.syncRemotes();
+  }
+  /** Keeps one client per registry entry. Disabled entries keep their client for existing work. */
+  syncRemotes() {
+    const entries = new Map(this.registry().remotes.map((entry) => [entry.slot, entry]));
+    for (const slot of this.remotes.keys()) if (!entries.has(slot)) this.remotes.delete(slot);
+    for (const entry of entries.values()) {
+      if (this.remotes.get(entry.slot)?.authorizedEndpoint === entry.endpoint) continue;
+      const client = new T3(this.store, {
+        role: entry.slot,
+        authorizedEndpoint: entry.endpoint,
+      });
+      client.roles = this;
+      this.remotes.set(entry.slot, client);
+    }
+  }
+  clients() {
+    return [this.worker, this.managed, ...this.remotes.values()];
+  }
+  /** A remote worker may not be this host's own T3, Tot's runtime, or another registered worker. */
+  assertDistinctEnvironment(client: T3, environmentId: string) {
+    const own = [
+      this.store.get("chat-t3-runtime")?.environmentId,
+      this.store.get("managed-runtime")?.environmentId,
+    ];
+    if (client.authorizedEndpoint && own.includes(environmentId))
+      throw new Error("That is Tot's own runtime, not a project worker. Choose another computer.");
+    if (
+      client.authorizedEndpoint &&
+      this.clients().some(
+        (other) => other !== client && other.connection()?.environmentId === environmentId,
+      )
+    )
+      throw new Error("That T3 environment is already connected to Tot.");
+  }
+  localEnabled() {
+    return this.registry().localEnabled !== false;
+  }
+  /** The T3 on this Tot host. Absent when the primary worker connection is a remote address. */
+  localClient() {
+    const c = this.worker.connection();
+    // The host's own T3 is reached over loopback, or over its approved private HTTPS address.
+    const own =
+      isLoopbackEndpoint(c?.endpoint) || c?.endpoint === process.env.TOT_T3_PUBLIC_ENDPOINT;
+    return c && own ? this.worker : null;
+  }
+  setLocalEnabled(enabled: boolean) {
+    if (typeof enabled !== "boolean") throw new Error("Choose on or off.");
+    if (!this.localClient()) throw new Error("No T3 on this host is connected.");
+    this.saveRegistry({ ...this.registry(), localEnabled: enabled });
+  }
+  addEnvironment(input: { endpoint: string; label?: unknown }) {
+    const endpoint = validateRemoteEndpoint(input.endpoint);
+    const registry = this.registry();
+    if (registry.remotes.length >= MAX_REMOTE_ENVIRONMENTS)
+      throw new Error("Remove an unused worker environment before adding another.");
+    if (
+      registry.remotes.some((entry) => entry.endpoint === endpoint) ||
+      this.worker.connection()?.endpoint === endpoint
+    )
+      throw new Error("That address is already connected to Tot.");
+    const entry: RemoteEnvironmentEntry = {
+      slot: `env-${randomBytes(8).toString("hex")}`,
+      label: environmentLabel(input.label),
+      endpoint,
+      enabled: true,
+      addedAt: Date.now(),
+    };
+    this.saveRegistry({
+      ...registry,
+      version: 1,
+      remotes: [...registry.remotes, entry],
+    });
+    return entry;
+  }
+  private entry(slot: string) {
+    const entry = this.registry().remotes.find((item) => item.slot === slot);
+    if (!entry) throw new Error("That worker environment is no longer registered.");
+    return entry;
+  }
+  setEnvironmentEnabled(slot: string, enabled: boolean) {
+    if (typeof enabled !== "boolean") throw new Error("Choose on or off.");
+    this.entry(slot);
+    const registry = this.registry();
+    this.saveRegistry({
+      ...registry,
+      remotes: registry.remotes.map((item) => (item.slot === slot ? { ...item, enabled } : item)),
+    });
+  }
+  /** Saved assignments (any status) bound to an environment, and those still in flight. */
+  workIn(environmentId: string | null | undefined) {
+    const rows = environmentId
+      ? this.store
+          .all("work")
+          .filter((row) => workerEnvironment(this.store, row.id) === environmentId)
+      : [];
+    return {
+      total: rows.length,
+      active: rows.filter((row) => !TERMINAL_WORK.includes(row.status)).length,
+    };
+  }
+  removeEnvironment(slot: string) {
+    this.entry(slot);
+    const client = this.remotes.get(slot);
+    const environmentId = client?.connection()?.environmentId;
+    const work = this.workIn(environmentId);
+    if (work.total)
+      throw new Error(
+        `${work.total} saved assignment${work.total === 1 ? " still references" : "s still reference"} this computer. Turn it off for new work instead; its work stays visible.`,
+      );
+    this.store.transaction(() => {
+      if (client)
+        for (const key of [client.connectionKey, client.discoveryKey, client.pendingAuthKey])
+          this.store.set(key, null);
+      const registry = this.registry();
+      this.saveRegistry({
+        ...registry,
+        remotes: registry.remotes.filter((item) => item.slot !== slot),
+      });
+    });
+  }
+  beginEnvironmentAuth(slot: string, redirectUri: string) {
+    const entry = this.entry(slot);
+    const client = this.remotes.get(slot);
+    if (!client) throw new Error("That worker environment is no longer registered.");
+    return client.beginAuth(entry.endpoint, redirectUri);
+  }
+  /** Completes an OAuth return for whichever registered environment started it. */
+  async finishEnvironmentAuth(query: URLSearchParams) {
+    const state = query.get("state");
+    const match = [...this.remotes.entries()].find(
+      ([, client]) => state && this.store.get(client.pendingAuthKey)?.state === state,
+    );
+    if (!match) throw new Error("This connection request expired. Start again in Tot.");
+    await match[1].finishAuth(query);
+    await match[1].discover();
+    return match[0];
+  }
+  /** Refreshes each connected environment's project catalog; one unreachable computer does not hide the rest. */
+  async discoverEnvironments() {
+    const failures: { slot: string; message: string }[] = [];
+    for (const [slot, client] of this.remotes) {
+      if (!client.connection()) continue;
+      try {
+        await client.discover();
+      } catch (error) {
+        failures.push({
+          slot,
+          message: error instanceof Error ? error.message : "Discovery failed.",
+        });
+      }
+    }
+    return failures;
   }
   migrate() {
     const environmentId = this.worker.connection()?.environmentId;
@@ -100,7 +329,7 @@ export class Connections {
   forEnvironment(environmentId: unknown) {
     if (!environmentId)
       throw new Error("The saved execution reference has no verified environment.");
-    const clients = [this.worker, this.managed].filter(
+    const clients = this.clients().filter(
       (client) => client.connection()?.environmentId === environmentId,
     );
     if (clients.length !== 1)
@@ -130,16 +359,208 @@ export class Connections {
       throw new Error("Choose an unambiguous saved coordinator reference.");
     return this.forEnvironment([...environments][0]);
   }
+  /**
+   * Where new work may start. Turning an environment off removes it here only: its saved work,
+   * live runs and stored catalog stay reachable through forEnvironment/forWork.
+   */
+  launchTargets(): LaunchTarget[] {
+    const targets: LaunchTarget[] = [];
+    const add = (client: T3, key: string, kind: "local" | "remote", label: string) => {
+      const connection = client.connection();
+      const catalog = client.catalog();
+      if (!connection || !catalog || catalog.environmentId !== connection.environmentId) return;
+      targets.push({
+        key,
+        kind,
+        label,
+        environmentId: connection.environmentId,
+        client,
+        catalog,
+        projects: catalog.projects ?? [],
+      });
+    };
+    const local = this.localClient();
+    if (!local || this.localEnabled())
+      add(
+        this.worker,
+        "primary",
+        local ? "local" : "remote",
+        this.worker.connection()?.label ?? "T3 Code",
+      );
+    for (const entry of this.registry().remotes) {
+      const client = this.remotes.get(entry.slot);
+      if (!entry.enabled || !client || (client.connection()?.expiresAt ?? 0) <= Date.now())
+        continue;
+      add(client, entry.slot, "remote", entry.label);
+    }
+    return targets;
+  }
+  /** Throws the plain reason when an environment may not start new work. */
+  forNewWork(environmentId: unknown) {
+    const client = this.forEnvironment(environmentId);
+    if (client === this.worker && this.localClient() && !this.localEnabled())
+      throw new Error(
+        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Connections.",
+      );
+    const entry = this.registry().remotes.find((item) => this.remotes.get(item.slot) === client);
+    if (entry && !entry.enabled)
+      throw new Error(
+        `${entry.label} is turned off for new work. Turn it on in Settings → Connections.`,
+      );
+    return client;
+  }
+  /** Resolves a project to the one environment that may run new work for it. */
+  resolveProject(projectId: string, environmentId?: string | null) {
+    const matches = this.launchTargets().filter(
+      (target) =>
+        (!environmentId || target.environmentId === environmentId) &&
+        target.projects.some((project) => project.id === projectId),
+    );
+    if (matches.length > 1)
+      throw new Error(
+        "That project exists on more than one connected computer. Name the environmentId to use.",
+      );
+    if (!matches.length) {
+      const known = this.clients().some((client) =>
+        client.catalog()?.projects?.some((project) => project.id === projectId),
+      );
+      throw new Error(
+        known
+          ? "That project's computer is turned off or unavailable for new work."
+          : "Choose a project authorized by a connected T3 environment.",
+      );
+    }
+    const [target] = matches;
+    return {
+      ...target,
+      project: target.projects.find((project) => project.id === projectId)!,
+    };
+  }
+  /** A project-worker client (primary or additional) by its T3 environment id; never Tot's runtimes. */
+  workerEnvironmentClient(environmentId: unknown) {
+    return [this.worker, ...this.remotes.values()].find(
+      (client) => client.connection()?.environmentId === environmentId,
+    );
+  }
   discovery() {
     const coordinator = this.current().catalog();
-    const worker = this.worker.catalog();
-    return coordinator
-      ? {
-          ...coordinator,
-          projects: worker?.projects ?? [],
-          projectEnvironmentId: worker?.environmentId ?? null,
-        }
-      : null;
+    if (!coordinator) return null;
+    const targets = this.launchTargets();
+    const primary = targets.find((target) => target.key === "primary");
+    return {
+      ...coordinator,
+      // A remote project's root is a path on that computer. It is exposed only as
+      // remoteWorkspaceRoot so host-local file, Git and icon readers cannot mistake it for a host path.
+      projects: targets.flatMap((target) =>
+        target.projects.map(({ workspaceRoot, ...project }) =>
+          target.key === "primary"
+            ? {
+                ...project,
+                workspaceRoot,
+                environmentId: target.environmentId,
+                location: "local" as const,
+              }
+            : {
+                ...project,
+                environmentId: target.environmentId,
+                location: "remote" as const,
+                remoteWorkspaceRoot: workspaceRoot,
+              },
+        ),
+      ),
+      projectEnvironmentId: (primary ?? targets[0])?.environmentId ?? null,
+      environments: targets.map(({ key, kind, label, environmentId }) => ({
+        key,
+        kind,
+        label,
+        environmentId,
+      })),
+    };
+  }
+  environmentsView(): EnvironmentsView {
+    const now = Date.now();
+    const local = this.localClient();
+    const row = (
+      client: T3,
+      key: string,
+      kind: "local" | "remote",
+      label: string,
+      endpoint: string | null,
+      enabled: boolean,
+    ): EnvironmentView => {
+      const c = client.connection();
+      const authorized = Boolean(c && c.expiresAt > now);
+      const catalog = client.catalog();
+      const work = this.workIn(c?.environmentId);
+      return {
+        key,
+        kind,
+        label: c?.label && key === "primary" ? c.label : label,
+        endpoint: c?.endpoint ?? endpoint,
+        environmentId: c?.environmentId ?? null,
+        version: c?.version ?? null,
+        connected: Boolean(c),
+        authorized,
+        expiresAt: c?.expiresAt ?? null,
+        enabled,
+        projectCount: catalog?.projects?.length ?? 0,
+        workCount: work.total,
+        unavailable: !c
+          ? "Not connected yet."
+          : !authorized
+            ? "Approval expired. Reconnect to start new work here."
+            : !catalog
+              ? "Project list not loaded yet."
+              : !enabled
+                ? "Off for new work."
+                : null,
+      };
+    };
+    const environments: EnvironmentView[] = [];
+    if (this.worker.connection())
+      environments.push(
+        row(
+          this.worker,
+          "primary",
+          local ? "local" : "remote",
+          "T3 Code",
+          null,
+          local ? this.localEnabled() : true,
+        ),
+      );
+    for (const entry of this.registry().remotes) {
+      const client = this.remotes.get(entry.slot);
+      if (client)
+        environments.push(
+          row(client, entry.slot, "remote", entry.label, entry.endpoint, entry.enabled),
+        );
+    }
+    return {
+      host: {
+        chatEnvironmentId: this.store.get("chat-t3-runtime")?.environmentId ?? null,
+      },
+      local: local
+        ? {
+            enabled: this.localEnabled(),
+            environmentId: local.connection()!.environmentId,
+            connected: true,
+          }
+        : null,
+      environments,
+      pending: this.registry().remotes.flatMap((entry) => {
+        const pending = this.store.get(`pendingAuth:${entry.slot}` as `pendingAuth:env-${string}`);
+        return pending
+          ? [
+              {
+                slot: entry.slot,
+                label: entry.label,
+                endpoint: entry.endpoint,
+                expired: now - pending.createdAt > 600000,
+              },
+            ]
+          : [];
+      }),
+    };
   }
   view() {
     const describe = (client: T3) => {
@@ -178,6 +599,7 @@ export class Connections {
           }
         : describe(this.current()),
       managed: describe(this.managed),
+      environments: this.environmentsView(),
       runtime: chat
         ? {
             version: chat.version,

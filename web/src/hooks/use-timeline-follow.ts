@@ -52,6 +52,9 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
   const [showJump, setShowJump] = useState(false);
   const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The reader just left the end by their own gesture, so the button has nothing to wait out.
+  const leftByGesture = useRef(false);
+  const smoothScrolling = useRef(false);
 
   const setFollowing = useCallback((value: boolean) => {
     followRef.current = value;
@@ -60,6 +63,7 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
 
   const hideJump = useCallback(() => {
     clearTimeout(jumpTimer.current);
+    jumpTimer.current = undefined;
     setShowJump(false);
   }, []);
 
@@ -68,7 +72,11 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
     cancelAnimationFrame(followFrame.current);
     if (!followRef.current) return;
     setFollowing(false);
-    // Halts any smooth scroll still in flight where it is, as T3 does.
+    leftByGesture.current = true;
+    // Halts a smooth scroll still in flight, as T3 does. Writing the offset otherwise lands in the
+    // middle of a touch drag or fling, which stalls it on mobile.
+    if (!smoothScrolling.current) return;
+    smoothScrolling.current = false;
     const node = listRef.current?.getScrollableNode();
     if (node) node.scrollTo({ top: node.scrollTop, left: node.scrollLeft, behavior: "instant" });
   }, [setFollowing]);
@@ -95,6 +103,7 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
     if (atEnd === undefined) return;
     if (atEnd) {
       hideJump();
+      smoothScrolling.current = false;
       if (
         !followRef.current &&
         !navigating.current &&
@@ -102,8 +111,18 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
       )
         setFollowing(true);
     } else if (!followRef.current) {
-      clearTimeout(jumpTimer.current);
-      jumpTimer.current = setTimeout(() => setShowJump(true), JUMP_BUTTON_DELAY_MS);
+      // The delay only keeps the button from flashing while a restored or switched thread settles.
+      // It must not restart on every scroll event, or the button waits for the scrolling to stop.
+      if (leftByGesture.current) {
+        clearTimeout(jumpTimer.current);
+        jumpTimer.current = undefined;
+        setShowJump(true);
+      } else if (jumpTimer.current === undefined) {
+        jumpTimer.current = setTimeout(() => {
+          jumpTimer.current = undefined;
+          setShowJump(true);
+        }, JUMP_BUTTON_DELAY_MS);
+      }
     }
   }, [hideJump, setFollowing, viewKey]);
 
@@ -111,8 +130,10 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
     (animated = false) => {
       navigating.current = false;
       gesture.current = "latest";
+      leftByGesture.current = false;
       setFollowing(true);
       hideJump();
+      smoothScrolling.current = animated;
       cancelAnimationFrame(followFrame.current);
       const generation = navigationGeneration.current;
       followFrame.current = requestAnimationFrame(() => {
@@ -124,6 +145,7 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
   );
 
   useEffect(() => {
+    leftByGesture.current = false;
     if (!ready) {
       setScrollNode(null);
       return;
@@ -147,6 +169,7 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
       cancelAnimationFrame(frame);
       cancelAnimationFrame(followFrame.current);
       clearTimeout(jumpTimer.current);
+      jumpTimer.current = undefined;
     };
   }, [ready, viewKey]);
 
@@ -234,6 +257,7 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
       node.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
       clearTimeout(jumpTimer.current);
+      jumpTimer.current = undefined;
     };
   }, [cancelFollow, scrollNode]);
 

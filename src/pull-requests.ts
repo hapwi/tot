@@ -6,7 +6,7 @@ export type PrReference = Pick<PullRequest, "url" | "host" | "repository" | "num
   Partial<Pick<PullRequest, "title" | "state" | "isDraft" | "headBranch" | "baseBranch">> &
   Record<string, unknown>;
 import type { T3 } from "./t3.ts";
-import { sourceClient, assertWorker, isTotSource } from "./connections.ts";
+import { sourceClient, workerClient, isTotSource } from "./connections.ts";
 import { explicitTasks, isExplicitLink, type UnassignedPullRequest } from "./task-pull-requests.ts";
 // Adapted from T3 ThreadStatusIndicators' host/repository/number identity and
 // list_thread_pull_requests snapshots. Tot persists references, never T3 state.
@@ -151,13 +151,21 @@ export async function syncPullRequests(
           })()
         : []),
     ...store.get(`workers:${work.id}`, []).flatMap((worker) => {
-      assertWorker(store, t3, work.id, worker);
+      // A worker on another computer is read through that computer's own connection. One that
+      // is not connected right now is skipped, leaving its saved references as they were.
+      let route;
+      try {
+        route = workerClient(store, t3, work.id, worker);
+      } catch {
+        return [];
+      }
+      const { client, environmentId } = route;
       return typeof worker.threadId === "string"
         ? [
             {
               threadId: worker.threadId,
-              environmentId: t3.connection()?.environmentId,
-              list: () => t3.call("list_thread_pull_requests", { threadId: worker.threadId }),
+              environmentId,
+              list: () => client.call("list_thread_pull_requests", { threadId: worker.threadId }),
             },
           ]
         : [];

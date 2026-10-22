@@ -728,8 +728,42 @@ export class ProjectRouter {
     store.set(key, result);
     return result;
   }
-  async route(input: RouteInput) {
+  /**
+   * The T3 environment that runs this request's project work. A request binds to one environment on
+   * its first worker; later routes follow it, so a project on another computer needs a new request.
+   * Starting or reopening work is refused on an environment turned off for new work, while
+   * continuing an existing owner there stays allowed.
+   */
+  workerFor(input: RouteInput) {
     const { store, t3 } = this;
+    const roles = t3.roles;
+    if (!roles) return t3;
+    const bound = workerEnvironment(store, input.workId);
+    const workers = store.get(`workers:${input.workId}`, []);
+    const started = workers.length > 0;
+    // Accepted workers pin the request to their environment, even if the binding key was lost.
+    const pinned = workers.find((worker) => worker.environmentId)?.environmentId ?? bound;
+    let client = t3;
+    if (input.intent === "new" && !(pinned && started)) {
+      const target = roles.resolveProject(input.projectId, input.environmentId);
+      if (target.environmentId !== bound)
+        store.set(`work-worker-environment:${input.workId}`, target.environmentId);
+      client = target.client;
+    } else if (pinned) client = roles.forEnvironment(pinned);
+    const environmentId = client.connection()?.environmentId;
+    if (input.intent === "new" || input.intent === "reopen") roles.forNewWork(environmentId);
+    if (
+      input.intent === "new" &&
+      started &&
+      !client.catalog()?.projects?.some((project) => project.id === input.projectId)
+    )
+      throw new Error(
+        "This request already runs on another computer. Ask for this project as a separate request.",
+      );
+    return client;
+  }
+  async route(input: RouteInput) {
+    const { store } = this;
     const {
       workId,
       coordinatorRunId,
@@ -750,8 +784,9 @@ export class ProjectRouter {
       throw new Error(
         "Provide intent (new/continue/reopen), a stable routeId and a bounded task message.",
       );
-    const authority = coordinatorSource(store, t3, input);
+    const authority = coordinatorSource(store, this.t3, input);
     const { target: work, assertCurrent: current } = authority;
+    const t3 = this.workerFor(input);
     const environmentId = assertWorker(store, t3, workId);
     if (input.environmentId != null && input.environmentId !== environmentId)
       throw new Error("The routing target environment changed.");
@@ -820,7 +855,7 @@ export class ProjectRouter {
         "A prior route for this assignment/project has uncertain acceptance. Reconcile it instead of using a new routeId.",
       );
     if (
-      !store.get("discovery")?.projects.some((project) => project.id === projectId) ||
+      !store.get(t3.discoveryKey)?.projects.some((project) => project.id === projectId) ||
       (work.project_id !== "__workspace__" && work.project_id !== projectId)
     )
       throw new Error("The project is outside this assignment’s authorized scope.");

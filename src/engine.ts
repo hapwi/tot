@@ -128,6 +128,12 @@ export class Engine {
   source(work: WorkRow) {
     return sourceClient(this.store, this.t3, work);
   }
+  /** The project-worker client that owns this request's workers: its own environment, else primary. */
+  workerClient(work: WorkRow) {
+    return (
+      this.t3.roles?.workerEnvironmentClient(workerEnvironment(this.store, work.id)) ?? this.t3
+    );
+  }
   requireConnection(work: WorkRow) {
     const connection = this.source(work).connection();
     if (!connection) throw new Error("Authorize the saved T3 source before sending.");
@@ -2070,7 +2076,7 @@ ${request}`;
         items.push(...batch);
       }
       for (const reference of this.source(work).connection()?.environmentId ===
-      this.t3.connection()?.environmentId
+      this.workerClient(work).connection()?.environmentId
         ? workerAssignments(items)
         : []) {
         if (reference.threadId === work.thread_id) continue;
@@ -2081,8 +2087,10 @@ ${request}`;
     }
     // Each owner may update the same work record, so the next read has to see the previous write.
     for (const { work, reference } of owners.values()) {
+      // The request's own environment verifies its workers; a remote run never needs the local T3.
+      const client = this.workerClient(work);
       // eslint-disable-next-line react-doctor/async-await-in-loop -- workers for one work are read and saved one owner at a time
-      const data = await this.t3.call("t3_thread_read", {
+      const data = await client.call("t3_thread_read", {
         threadId: reference.threadId,
         limit: 1,
         maxCharsPerItem: 1,
@@ -2090,17 +2098,17 @@ ${request}`;
       });
       const runId = reference.runId;
       if (!runId) continue;
-      const environmentId = this.t3.connection()?.environmentId;
+      const environmentId = client.connection()?.environmentId;
       if (workerEnvironment(this.store, work.id) !== environmentId) continue;
       if (
         !this.store
-          .get("discovery")
+          .get(client.discoveryKey)
           ?.projects.some((project) => project.id === data.thread.projectId)
       )
         continue;
       const run =
         data.recentRuns?.find((run) => run.runId === runId) ??
-        (await this.t3.call(
+        (await client.call(
           "t3_thread_wait",
           { threadId: reference.threadId, runId, timeoutMs: 1 },
           15000,
@@ -2113,7 +2121,7 @@ ${request}`;
         status: run?.status ?? "unverified",
         projectId: data.thread.projectId,
         projectTitle: this.store
-          .get("discovery")
+          .get(client.discoveryKey)
           ?.projects.find((p) => p.id === data.thread.projectId)?.title,
         providerInstanceId: data.thread.providerInstanceId,
         model: data.thread.model,

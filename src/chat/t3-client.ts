@@ -16,10 +16,13 @@ type RpcFrame = {
   exit?: {
     _tag: string;
     value?: unknown;
-    cause?: { _tag: string; error?: { _tag?: string; message?: unknown; detail?: unknown } }[];
+    cause?: {
+      _tag: string;
+      error?: { _tag?: string; message?: unknown; detail?: unknown; reason?: unknown };
+    }[];
   };
 };
-type RequestOptions<E> = { onItem?: (item: E) => void; mutation?: boolean };
+type RequestOptions<E> = { onItem?: (item: E) => void; mutation?: boolean; timeoutMs?: number };
 type ShellProjects = Extract<
   ChatMethods["orchestration.subscribeShell"]["event"],
   { kind: "snapshot" }
@@ -285,6 +288,7 @@ export class T3ChatClient {
           const message = String(
             failure?.message ??
               failure?.detail ??
+              failure?.reason ??
               `The Tot T3 backend rejected ${request.tag}. Reconcile its saved command before retrying.`,
           )
             .split(/\r?\n/)[0]
@@ -317,7 +321,7 @@ export class T3ChatClient {
   async requestUntimed<K extends keyof ChatMethods>(
     tag: K,
     payload: ChatMethods[K]["input"],
-    { onItem, mutation = false }: RequestOptions<ChatMethods[K]["event"]> = {},
+    { onItem, mutation = false, timeoutMs = 30000 }: RequestOptions<ChatMethods[K]["event"]> = {},
   ): Promise<ChatMethods[K]["output"]> {
     await this.connect();
     const id = String(++this.counter);
@@ -333,7 +337,7 @@ export class T3ChatClient {
                   : "The Tot T3 request timed out.",
               ),
             );
-          }, 30000);
+          }, timeoutMs);
       this.requests.set(id, {
         tag,
         resolve: (value) => resolve(value as ChatMethods[K]["output"]),

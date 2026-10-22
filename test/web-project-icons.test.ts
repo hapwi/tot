@@ -135,3 +135,15 @@ test("queued icons keep their machine and persisted icons paint before revalidat
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+test("a remote project's icon never reads a host icon with the same project id", () => {
+  const remote = {
+    id: "a",
+    title: "Remote A",
+    faviconPath: "/a/favicon.png",
+    environmentId: "remote",
+    location: "remote" as const,
+  };
+  prefetchProjectIcons([remote]);
+  assert.equal(peekProjectIcon(remote).status, "missing");
+});

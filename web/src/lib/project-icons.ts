@@ -51,7 +51,13 @@ function writePersisted(key: string, url: string | null) {
 // Project ids are only unique within one T3 environment, and a changed favicon path means a new asset.
 function iconKey(project: Project) {
   const machine = currentMachine();
-  return JSON.stringify([machine?.instanceId, machine?.endpoint, project.id, project.faviconPath]);
+  return JSON.stringify([
+    machine?.instanceId,
+    machine?.endpoint,
+    project.environmentId,
+    project.id,
+    project.faviconPath,
+  ]);
 }
 
 function set(key: string, entry: ProjectIconEntry) {
@@ -139,7 +145,7 @@ function pump() {
 
 /** Starts at most one fetch per project icon; a transient failure is retried after a short wait. */
 export function requestProjectIcon(project: Project | undefined) {
-  if (!project?.faviconPath) return;
+  if (!project?.faviconPath || project.location === "remote") return;
   const key = iconKey(project);
   if (inflight.has(key) || settled.has(key)) return;
   const entry = entryFor(key);
@@ -163,13 +169,15 @@ function subscribe(listener: () => void) {
 
 /** `missing` means the project has no usable icon, so callers show the folder fallback at once. */
 export function peekProjectIcon(project: Project | undefined): ProjectIconEntry {
-  return project?.faviconPath ? (entryFor(iconKey(project)) ?? LOADING) : NONE;
+  return project?.faviconPath && project.location !== "remote"
+    ? (entryFor(iconKey(project)) ?? LOADING)
+    : NONE;
 }
 
 export function useProjectIcon(project: Project | undefined): ProjectIconEntry {
   useEffect(() => {
     requestProjectIcon(project);
-  }, [project?.id, project?.faviconPath]);
+  }, [project?.id, project?.faviconPath, project?.environmentId, project?.location]);
   return useSyncExternalStore(subscribe, () => peekProjectIcon(project));
 }
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import type { ReleaseEvent } from "../web/src/lib/api.ts";
 import type { Settings } from "./shared/settings.ts";
+import type { T3 } from "./t3.ts";
 
 // A proposed delivery is never a verified release. Register its closing obligations
 // before network verification so a recording failure cannot make them disappear.
@@ -46,7 +47,21 @@ function verifiedRelease(store: Read, id: string) {
     );
   });
 }
-export function closeoutSubjects(store: Read, environmentId?: string) {
+/** The connected project-worker client (this host's T3 or another computer's) for an environment. */
+export function environmentClient(t3: T3, environmentId: string | null | undefined) {
+  if (!environmentId) return null;
+  return t3.connection()?.environmentId === environmentId
+    ? t3
+    : (t3.roles?.workerEnvironmentClient(environmentId) ?? null);
+}
+/** Every project-worker environment currently connected, primary first. */
+export function workerEnvironmentIds(t3: T3) {
+  return [t3, ...(t3.roles?.remotes.values() ?? [])].flatMap((client) => {
+    const id = client.connection()?.environmentId;
+    return id ? [id] : [];
+  });
+}
+export function closeoutSubjects(store: Read, environmentId?: string | readonly string[]) {
   const subjects = new Map(
     store
       .get("shipment-closeouts", [])
@@ -58,7 +73,8 @@ export function closeoutSubjects(store: Read, environmentId?: string) {
   for (const release of store.get("release-events", [])) subjects.set(release.id, release);
   return [...subjects.values()].filter(
     (subject) =>
-      !environmentId || closeoutSource(store, subject.id)?.environmentId === environmentId,
+      !environmentId ||
+      [environmentId].flat().includes(closeoutSource(store, subject.id)?.environmentId as string),
   );
 }
 export function closeoutSource(

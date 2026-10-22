@@ -45,6 +45,9 @@ export type Provider = {
 export type Project = {
   id: string;
   title: string;
+  environmentId?: string;
+  location?: "local" | "remote";
+  remoteWorkspaceRoot?: string;
   workspaceRoot?: string;
   faviconPath?: string | null;
 };
@@ -145,6 +148,7 @@ export type Worker = {
   runId?: string | null;
 };
 export type Agent = {
+  environmentId?: string | null;
   targetVersion?: string | null;
   resumable?: boolean;
   /** T3's thread role (for example 'research'), only when T3 reports one. */
@@ -333,6 +337,7 @@ export type TotState = {
   service?: { version: string; sourceCommit?: string | null; sourceDigest?: string };
   coordinator?: CoordinatorStatus | null;
   runtime?: {
+    environments?: import("../../../src/shared/environments.ts").EnvironmentsView;
     coordinatorRole: "worker" | "managed" | "tot-chat";
     worker: Connection;
     coordinator: Connection;

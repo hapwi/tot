@@ -38,6 +38,7 @@ type VapidDetails = NonNullable<webpush.RequestOptions["vapidDetails"]>;
 import { createECDH, createHash, randomBytes } from "node:crypto";
 import webpush from "web-push";
 import { workerEnvironment } from "./connections.ts";
+import { environmentClient, workerEnvironmentIds } from "./shipment-closeout.ts";
 import { taskResumeAuthorization, taskReview } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
 import { isExplicitLink } from "./task-pull-requests.ts";
@@ -424,40 +425,41 @@ export class PushNotifications {
       return true;
     });
   }
+  /** Live worker runs on every connected computer, each identified by the environment that owns it. */
   targets() {
-    const environmentId = this.worker.connection()?.environmentId;
-    if (!environmentId) return [];
-    const discovery = this.store.get("discovery");
-    const projects = new Set(
-      discovery && discovery.environmentId === environmentId
-        ? discovery.projects.map((project) => project.id)
-        : [],
-    );
     const targets = new Map<string, PushTarget>();
-    for (const work of this.store.all("work")) {
-      if (
-        workerEnvironment(this.store, work.id) !== environmentId ||
-        this.store.get(`stop:${work.id}`) ||
-        ["cancelled", "interrupted", "rolled_back"].includes(work.status)
-      )
-        continue;
-      for (const worker of this.store.get(`workers:${work.id}`, [])) {
+    for (const environmentId of workerEnvironmentIds(this.worker)) {
+      const catalog = environmentClient(this.worker, environmentId)?.catalog();
+      const projects = new Set(
+        catalog && catalog.environmentId === environmentId
+          ? catalog.projects.map((project) => project.id)
+          : [],
+      );
+      for (const work of this.store.all("work")) {
         if (
-          worker.environmentId !== environmentId ||
-          !worker.threadId ||
-          !worker.runId ||
-          !worker.projectId ||
-          !projects.has(worker.projectId) ||
-          this.store.get(`stopped-run:${worker.runId}`)
+          workerEnvironment(this.store, work.id) !== environmentId ||
+          this.store.get(`stop:${work.id}`) ||
+          ["cancelled", "interrupted", "rolled_back"].includes(work.status)
         )
           continue;
-        targets.set(hash([environmentId, worker.threadId, worker.runId]), {
-          ...worker,
-          environmentId,
-          projectId: worker.projectId,
-          runId: worker.runId,
-          workId: work.id,
-        });
+        for (const worker of this.store.get(`workers:${work.id}`, [])) {
+          if (
+            worker.environmentId !== environmentId ||
+            !worker.threadId ||
+            !worker.runId ||
+            !worker.projectId ||
+            !projects.has(worker.projectId) ||
+            this.store.get(`stopped-run:${worker.runId}`)
+          )
+            continue;
+          targets.set(hash([environmentId, worker.threadId, worker.runId]), {
+            ...worker,
+            environmentId,
+            projectId: worker.projectId,
+            runId: worker.runId,
+            workId: work.id,
+          });
+        }
       }
     }
     return [...targets.values()];
@@ -494,8 +496,10 @@ export class PushNotifications {
       if (++checked > 16) break;
       this.store.set(key, { ...previous, status: target.status, checkedAt: this.now() });
       try {
+        const client = environmentClient(this.worker, target.environmentId);
+        if (!client) continue;
         // eslint-disable-next-line react-doctor/async-await-in-loop -- activity checks are capped at sixteen reads and each check is recorded before the next
-        const page = await this.worker.call("t3_thread_read", {
+        const page = await client.call("t3_thread_read", {
           threadId: target.threadId,
           view: "activity",
           limit: 1,

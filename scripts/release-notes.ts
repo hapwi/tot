@@ -8,7 +8,7 @@ const pending = changelog
   .trim();
 if (!pending) throw new Error("Add release notes under Unreleased before tagging.");
 console.log(`${pending}\n
-Install the Linux x64 AppImage or the Apple Silicon Mac Electron app. On either platform, choose **Host on this computer** or **Connect to existing Tot**. Linux AppImage installs support in-app download and restart updates. Mac builds are unsigned and require manual installation; automatic Mac installation is disabled until signing is configured.
+Install the Linux x64 AppImage or the Apple Silicon Mac Electron app. On either platform, choose **Host on this computer** or **Connect to existing Tot**. Both apps update from inside Tot: the top-left update button downloads the exact release, then installs and restarts on a second click. Mac builds are unsigned and unnotarized; Tot verifies the release archive, manifest, checksums and bundle before replacing the app, keeps the previous app as a backup, and never changes macOS security settings.
 
 To reuse your existing Tot, open a private one-use pairing link from its host. Release downloads contain clean host program code, not a conversation database, accounts, credentials or preset host address. Existing Linux desktop users select **Host on this computer** once in connection settings to adopt their development service. Existing users keep their state on their selected host; Linux host adoption creates a private backup and verifies the same instance and conversation. Selected hosts and device pairing persist across updates. Browser and phone/PWA clients open their host's private HTTPS address and pair once.
 

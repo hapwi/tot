@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { DesktopUpdates } from "../desktop/updates.ts";
+import { DesktopUpdates, releaseNotes } from "../desktop/updates.ts";
 import {
   alphaVersion,
   newerVersion,
@@ -82,6 +82,8 @@ function fixture(automatic = true) {
         available: true,
         version: "0.4.0-alpha.11",
         releaseUrl: "https://github.com/hapwi/tot/releases/tag/v0.4.0-alpha.11",
+        notes:
+          "- First [change](https://x.invalid) with `code`\nInstall the app.\n- Second <b>change</b>",
       }),
   });
   return { updater, updates, states, feed: () => feed };
@@ -110,4 +112,113 @@ test("unsigned Mac updates remain manual and a mismatched feed cannot install", 
   mismatch.updater.checkForUpdates = async () => ({ updateInfo: { version: "0.4.0-alpha.12" } });
   assert.equal((await mismatch.updates.check()).phase, "error");
   assert.throws(() => mismatch.updates.install());
+});
+test("background checks reuse offered and recent answers; failed downloads retry without a new check", async () => {
+  let now = 0;
+  let calls = 0;
+  const f = fixture();
+  const updates = new DesktopUpdates({
+    version: "0.4.0-alpha.10",
+    origin: "https://host.invalid",
+    automatic: true,
+    now: () => now,
+    emit: () => {},
+    createUpdater: async () => f.updater,
+    fetch: async () => {
+      calls++;
+      return Response.json({
+        available: calls === 1 ? false : true,
+        version: "0.4.0-alpha.11",
+        releaseUrl: "https://github.com/hapwi/tot/releases/tag/v0.4.0-alpha.11",
+      });
+    },
+  });
+  assert.equal((await updates.check({ background: true })).phase, "current");
+  now = 9 * 60 * 1000;
+  await updates.check({ background: true });
+  assert.equal(calls, 1);
+  now = 11 * 60 * 1000;
+  assert.equal((await updates.check({ background: true })).phase, "available");
+  await updates.check({ background: true });
+  assert.equal(calls, 2);
+  f.updater.downloadUpdate = async () => {
+    throw new Error("network");
+  };
+  assert.equal((await updates.download()).errorContext, "download");
+  f.updater.downloadUpdate = async () => {
+    f.updater.emit("update-downloaded");
+  };
+  assert.equal((await updates.download()).phase, "ready");
+  assert.equal(calls, 2);
+});
+test("release notes keep only bounded plain bullets", () => {
+  assert.deepEqual(
+    releaseNotes(
+      "Intro\n- [A](http://x.invalid) **b**\n* <img src=x> c\u202e\n  \n- " + "x".repeat(300),
+    ),
+    { items: ["A b", "c", `${"x".repeat(199)}…`], more: 0 },
+  );
+  assert.equal(releaseNotes("No bullets here."), undefined);
+  assert.equal(releaseNotes(null), undefined);
+  assert.equal(releaseNotes(Array.from({ length: 10 }, (_, i) => `- n${i}`).join("\n"))?.more, 2);
+});
+function macUpdates(unavailable: string | null, installer: { failDownload?: boolean } = {}) {
+  const log: string[] = [];
+  const requested: string[] = [];
+  const updates = new DesktopUpdates({
+    version: "0.4.0-alpha.10",
+    origin: "https://host.invalid",
+    automatic: false,
+    emit: (state) => log.push(state.phase),
+    createUpdater: async () => assert.fail("Mac must not use electron-updater"),
+    mac: {
+      unavailable,
+      create: (version, fetchAsset) => ({
+        async download(progress) {
+          assert.equal(version, "0.4.0-alpha.11");
+          await fetchAsset("a b");
+          assert.equal(
+            requested.at(-1),
+            "https://host.invalid/api/desktop-updates/v0.4.0-alpha.11/a%20b",
+          );
+          progress(40);
+          if (installer.failDownload) {
+            installer.failDownload = false;
+            throw new Error("host unreachable");
+          }
+        },
+        async install() {
+          log.push("install");
+        },
+      }),
+    },
+    fetch: async (input) =>
+      (requested.push(String(input)), String(input)).includes("/v0.4.0-alpha.11/")
+        ? new Response("")
+        : Response.json({
+            available: true,
+            version: "0.4.0-alpha.11",
+            releaseUrl: "https://github.com/hapwi/tot/releases/tag/v0.4.0-alpha.11",
+          }),
+  });
+  return { updates, log };
+}
+test("Mac updates download first and install only on the second explicit action", async () => {
+  const { updates, log } = macUpdates(null, { failDownload: true });
+  assert.equal(updates.state.mode, "automatic");
+  assert.throws(() => updates.install());
+  assert.equal((await updates.check()).phase, "available");
+  assert.equal((await updates.download()).errorContext, "download");
+  assert.equal(updates.state.version, "0.4.0-alpha.11");
+  assert.equal((await updates.download()).phase, "ready");
+  assert.equal(log.includes("install"), false);
+  await updates.install();
+  assert.equal(log.at(-1), "install");
+});
+test("a Mac that cannot replace itself opens the release page and says why", async () => {
+  const { updates } = macUpdates("Move Tot.app to Applications.");
+  assert.equal(updates.state.mode, "download");
+  assert.equal(updates.state.manualReason, "Move Tot.app to Applications.");
+  assert.equal((await updates.check()).phase, "available");
+  await assert.rejects(updates.download());
 });

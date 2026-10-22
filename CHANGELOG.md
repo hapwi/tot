@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add authorized worker computers to the same Tot conversation, with a local-work switch for remote-only execution and environment-bound project routing and recovery.
+- Offer provider update notices and instance settings for the selected Tot Chat host, with explicit update actions, native progress and preserved custom configuration.
+- Add a compact desktop update control with release notes on hover, background checks and separate Download / Install and restart actions on Linux and supported Mac installations.
+- Hide empty wake replies and use message-specific timeline estimates so thread history no longer shows blank gaps or repeated task labels.
+- Show Back to bottom as soon as scrolling leaves the latest messages and avoid interrupting touch drags with redundant scroll writes or message renders.
+- Keep the native chat cookie on same-origin paired requests so accepted messages can link to that device’s work area; other hosts still receive no browser cookies.
+- Keep historical releases out of the cleanup backlog until cleanup is explicitly tracked; retain pending obligations for registered releases.
+- Read worker histories using supported non-negative cursors, refresh cached project icons from T3 and export the Pebble project favicon.
 - Keep companion mouths proportional and centred inside Settings choices; generic button icon sizing no longer enlarges the mouth SVG.
 
 ## 0.5.0-alpha.5 - 2026-10-22

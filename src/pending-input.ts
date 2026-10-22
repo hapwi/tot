@@ -462,21 +462,35 @@ export class PendingInputs {
 
 export class PendingInputConnections {
   store: Store;
-  inputs: PendingInputs[];
+  roles: Connections;
+  notify: (() => void) | undefined;
+  private byClient = new Map<T3, PendingInputs>();
 
   constructor(store: Store, roles: Connections, notify: (() => void) | undefined) {
     this.store = store;
-    this.inputs = [
-      new PendingInputs(store, roles.worker, notify),
-      new PendingInputs(store, roles.managed, notify),
-    ];
+    this.roles = roles;
+    this.notify = notify;
+  }
+  /** The primary worker, the managed runtime and every additional worker environment. */
+  get inputs() {
+    const clients = this.roles.clients();
+    for (const client of this.byClient.keys())
+      if (!clients.includes(client)) this.byClient.delete(client);
+    return clients.map((client) => {
+      let input = this.byClient.get(client);
+      if (!input)
+        this.byClient.set(client, (input = new PendingInputs(this.store, client, this.notify)));
+      return input;
+    });
   }
   view() {
     return this.inputs.flatMap((input) => input.view());
   }
+  /** Every environment refreshes; one unreachable computer does not hide another's questions. */
   async refresh() {
-    // eslint-disable-next-line react-doctor/async-await-in-loop -- worker and managed inputs share the question records, so each role refreshes in turn
-    for (const input of this.inputs) await input.refresh();
+    const results = await Promise.allSettled(this.inputs.map((input) => input.refresh()));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
   respond(input: PendingAnswerInput) {
     const record = this.store

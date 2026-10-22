@@ -70,7 +70,8 @@ import { PendingInputPanel } from "@/components/pending-input";
 import { Routines } from "@/components/routines";
 import { PreferencesProvider, usePreferences } from "@/components/preferences";
 import { SettingsDialog, type SettingsTab } from "@/components/settings-dialog";
-import { DesktopUpdateNotice } from "@/components/desktop-updates";
+import { ProviderUpdateNotice } from "@/components/provider-updates";
+import { DesktopUpdateButton } from "@/components/desktop-updates";
 import { Welcome } from "@/components/welcome";
 import { BrowserSurfaceView } from "@/components/workbench/browser-surface";
 import { closePendingBrowsers } from "@/components/workbench/browser-opening";
@@ -452,8 +453,8 @@ function useShellNavigation(
         }>(`/api/workbench/result-preview?id=${encodeURIComponent(id)}`);
         open(surfaces.file(target.projectId, target.path, target.workspace));
       },
-      thread: (threadId: string) => {
-        void resolveLocalThread(threadId)
+      thread: (threadId: string, environmentId?: string) => {
+        void resolveLocalThread(threadId, environmentId)
           .then((target) => {
             if (target.kind === "conversation") returnConversation();
             else if (target.kind !== "preview") open(surfaceForTarget(target));
@@ -472,8 +473,23 @@ function useShellNavigation(
   );
   const pushReady = useStoreSelector((state) => state.loaded && state.connected);
   const pushEnvironment = useStoreSelector((state) => state.meta?.connection?.environmentId);
+  const workerEnvironments = useStoreSelector((state) => state.meta?.runtime?.environments);
+  const pushEnvironments = useMemo(
+    () =>
+      workerEnvironments?.environments.flatMap((env) =>
+        env.environmentId ? [env.environmentId] : [],
+      ),
+    [workerEnvironments],
+  );
   const pushInstance = useStoreSelector((state) => state.meta?.instanceId);
-  usePushNavigation(pushReady, pushEnvironment, pushInstance, navigation.thread, showNotice);
+  usePushNavigation(
+    pushReady,
+    pushEnvironment,
+    pushInstance,
+    navigation.thread,
+    showNotice,
+    pushEnvironments,
+  );
   usePushFocus(pushReady);
   return navigation;
 }
@@ -739,7 +755,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
               }
             />
-            <DesktopUpdateNotice />
             <ShellStage
               directChat={directChat}
               covered={overlay}
@@ -798,6 +813,12 @@ function ShellContent({ directChat }: { directChat: boolean }) {
             />
           )}
         </main>
+        <ProviderUpdateNotice
+          onOpenSettings={() => {
+            setSettingsTab("model");
+            setSettingsOpen(true);
+          }}
+        />
         <SettingsDialog
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
@@ -899,6 +920,7 @@ function ShellHeader({
     >
       <h1 className="sr-only">Conversation with {name}</h1>
       <SettingsButton onOpen={onOpenSettings} />
+      <DesktopUpdateButton />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
         aria-hidden

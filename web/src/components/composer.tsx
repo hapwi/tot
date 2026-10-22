@@ -369,10 +369,7 @@ export function ComposerToolbar({
           onChanged={onSent}
         />
       </div>
-      <div
-        data-tot-composer-actions=""
-        className="ml-auto flex shrink-0 items-center gap-1"
-      >
+      <div data-tot-composer-actions="" className="ml-auto flex shrink-0 items-center gap-1">
         {extra}
         <Tooltip>
           <TooltipTrigger asChild>
@@ -741,6 +738,7 @@ function useComposerStop(
         await confirmedStop("/api/agent/stop", {
           threadId: gate.agentThreadId!,
           runId: gate.agentRunId!,
+          ...(gate.agentEnvironmentId ? { environmentId: gate.agentEnvironmentId } : {}),
         });
       onSent();
     } catch (e) {

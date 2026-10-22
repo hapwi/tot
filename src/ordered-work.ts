@@ -2,7 +2,7 @@ import type { OrderedContinuationEvent } from "./shared/task-records.ts";
 import { retryWake } from "./autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { workById } from "./coordinator-source.ts";
-import { workerEnvironment } from "./connections.ts";
+import { workerEnvironment, workerEnvironmentIds, projectAuthorized } from "./connections.ts";
 import { directTaskDone } from "./task-activity.ts";
 import { lifecycleSnapshot, taskLifecycle, taskResumeAuthorization } from "./task-lifecycle.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
@@ -92,7 +92,7 @@ export function updateOrderedWork(
       workId &&
       (!work ||
         !store.get(`workers:${workId}`, []).length ||
-        workerEnvironment(store, workId) !== store.get("connection")?.environmentId)
+        !workerEnvironmentIds(store).includes(workerEnvironment(store, workId) ?? ""))
     )
       throw new Error(
         "Bind only an existing accepted assignment in the connected worker environment.",
@@ -113,9 +113,7 @@ export function updateOrderedWork(
       !Array.isArray(projectIds) ||
       projectIds.length > 16 ||
       !projectIds.every(
-        (id): id is string =>
-          typeof id === "string" &&
-          !!store.get("discovery")?.projects.some((project) => project.id === id),
+        (id): id is string => typeof id === "string" && projectAuthorized(store, id),
       )
     )
       throw new Error("Use authorized project identities for ordered scope.");
@@ -251,8 +249,11 @@ function nextTask(store: ReadStore, plan: OrderedPlan) {
   return plan.items.find((item) => item.gate !== "cancelled" && !assessed(snapshot, item));
 }
 
-async function verifyFinished(store: ReadStore, worker: T3, item: OrderedItem) {
+async function verifyFinished(store: ReadStore, primary: T3, item: OrderedItem) {
   if (!item.workId) return assessed(store, item);
+  // The item's own environment verifies it, so a finished remote task never needs the local T3.
+  const owned = workerEnvironment(store, item.workId);
+  const worker = primary.roles?.workerEnvironmentClient(owned) ?? primary;
   if (
     !item.workId ||
     !assessed(store, item) ||
