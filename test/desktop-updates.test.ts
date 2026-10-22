@@ -31,6 +31,11 @@ test("release selection ignores drafts and unrelated channels, and compares alph
   assert.equal(newerVersion("0.4.0-alpha.9", "0.4.0-alpha.10"), false);
   assert.equal(newerVersion("0.4.0-alpha.10", "0.4.0-alpha.10"), false);
   assert.equal(alphaVersion("0.4.0-alpha.01"), null);
+  const unflagged = { ...release("0.5.0-alpha.10"), prerelease: false };
+  assert.equal(publishedAlpha([release("0.5.0-alpha.9"), unflagged]), unflagged);
+  assert.equal(publishedAlpha([{ ...unflagged, draft: true }]), null);
+  assert.equal(publishedAlpha([{ ...unflagged, published_at: null }]), null);
+  assert.equal(publishedAlpha([{ ...unflagged, tag_name: "v0.5.0" }]), null);
   const r = release("0.4.0-alpha.10");
   r.assets = [{ id: 2, name: "Tot-0.4.0-alpha.10-linux-x64.AppImage", size: 10 }];
   assert.equal(releaseAsset(r, r.assets[0].name).id, 2);

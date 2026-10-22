@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent, Rectangle } from "electron";
-const httpProtocols = new Set(["http:", "https:"]);
+import { normalizeBrowserUrl } from "./browser-address.ts";
 export function serviceOrigin(value: string | URL) {
   const url = new URL(value);
   if (
@@ -22,31 +22,17 @@ export function browserUrl(value: unknown, blockedOrigin?: string) {
   if (value === "about:blank") return value;
   if (typeof value !== "string" || value.length > 8192)
     throw new Error("Enter an HTTP or HTTPS preview URL.");
-  const url = new URL(value.includes("://") ? value : `http://${value}`);
-  const host = url.hostname.replace(/\.$/, "");
+  const url = new URL(normalizeBrowserUrl(value));
+  const localHosts = ["127.0.0.1", "localhost", "[::1]"];
+  const blocked = blockedOrigin ? new URL(blockedOrigin) : null;
   if (
-    blockedOrigin?.startsWith("https:") &&
-    (host === "localhost" ||
-      host.endsWith(".localhost") ||
-      host.startsWith("127.") ||
-      /^\[::ffff:7f[0-9a-f]{2}:/.test(host) ||
-      ["[::1]", "0.0.0.0", "[::]"].includes(host))
+    blocked &&
+    (url.origin === blocked.origin ||
+      (localHosts.includes(blocked.hostname) &&
+        localHosts.includes(url.hostname) &&
+        url.port === blocked.port))
   )
-    throw new Error(
-      "This app connects to a remote Tot host. Its loopback previews are unavailable here. Enter an already reachable authorized private preview URL. No ports are forwarded.",
-    );
-  if (
-    !httpProtocols.has(url.protocol) ||
-    url.username ||
-    url.password ||
-    (blockedOrigin &&
-      (url.origin === blockedOrigin ||
-        (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) &&
-          url.port === new URL(blockedOrigin).port)))
-  )
-    throw new Error(
-      "Use an HTTP(S) project preview, without credentials. The Tot shell cannot be embedded.",
-    );
+    throw new Error("The Tot app cannot be opened inside its own browser. Choose another address.");
   return url.href;
 }
 type SenderFrame = Pick<NonNullable<IpcMainInvokeEvent["senderFrame"]>, "url">;

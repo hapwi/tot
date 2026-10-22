@@ -3,6 +3,11 @@ import type { DesktopRequest } from "./types.ts";
 const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
+  subscribeBrowserFocus: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on("tot:browser-focus-address", handler);
+    return () => ipcRenderer.removeListener("tot:browser-focus-address", handler);
+  },
   updates: (input) => invoke({ action: "updates", input }),
   subscribeUpdates: (listener) => {
     const handler = (

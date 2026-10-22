@@ -19,6 +19,10 @@ export async function verifyDesktop({
 }: DesktopVerification) {
   await mkdir(directory, { recursive: true });
   const fixture = createServer((req, res) => {
+    if (req.url === "/fail") {
+      res.destroy();
+      return;
+    }
     res.setHeader("Content-Type", "text/html");
     res.end(
       `<!doctype html><html><body style="margin:0;background:#eaf4f1;color:#183a31;font:20px system-ui;padding:40px"><h1>Tot native project preview</h1><p>${req.url === "/second" ? "Second page" : "Local browser guest"}</p><button id="count" onclick="this.textContent=Number(this.textContent)+1" style="font:inherit;padding:12px 24px">0</button><p><a href="/second">Second page</a></p></body></html>`,
@@ -41,6 +45,11 @@ export async function verifyDesktop({
         })
       : Promise.resolve();
   try {
+    if (process.env.TOT_DESKTOP_VERIFY_BROWSER === "1") {
+      const { verifyBrowser } = await import("./verify-browser.ts");
+      await verifyBrowser({ window, tabs, directory, previewOrigin: origin });
+      return;
+    }
     await js(
       `new Promise((resolve,reject)=>{const ready=()=>{if(document.querySelector('textarea')){observer.disconnect();clearTimeout(timer);resolve(true)}};const observer=new MutationObserver(ready);const timer=setTimeout(()=>{observer.disconnect();reject(new Error('Tot composer did not load'))},15000);observer.observe(document.body,{childList:true,subtree:true});ready()})`,
     );
@@ -127,6 +136,10 @@ export async function verifyDesktop({
     );
     console.log(`Desktop runtime verified. Evidence ${directory}`);
   } catch (error) {
+    await writeFile(
+      join(directory, "failure-window.png"),
+      (await window.webContents.capturePage()).toPNG(),
+    ).catch(() => {});
     await writeFile(
       join(directory, "error.txt"),
       error instanceof Error ? (error.stack ?? error.message) : String(error),

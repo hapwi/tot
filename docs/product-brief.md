@@ -72,7 +72,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 - A separately installed Tot companion service owns persistent knowledge, goals, assignments, and recovery state.
 - Tot Chat's backend owns the ongoing conversation, native provider session and event streaming independently of normal T3 Code. Its current implementation reuses T3's server code; that source lineage does not make it the user's normal T3 instance. A connected T3 supplies supported project and worker operations.
 - T3 runs coding agents and owns their threads, workspaces, and execution lifecycle.
-- Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and desktop previews. The composer stays available across those surfaces.
+- Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and its own desktop browser. Browsing opens directly and is independent of projects; project-page discovery is optional. Keep Tot's own visual design while matching T3's familiar address/search, navigation, tabs and native input behavior. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.
 
 This is a direction, not a validated integration contract. First verify external connection/authentication, coordinator-session lifecycle, access to authorized projects, and completion delivery against the installed T3 version. Do not borrow transient credentials from another agent session or depend on undocumented private database writes.

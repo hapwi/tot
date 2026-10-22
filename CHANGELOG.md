@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Detect published alpha updates by their version even when GitHub's pre-release checkbox is off. Continue to reject drafts, unpublished versions and other release channels.
+- Open Browser directly without a project picker, keep navigation and URL-or-search entry in a compact toolbar, and put optional project-page discovery behind Local development pages. Share recent pages across project contexts, support the address shortcut from native pages, and offer a new-page action after a native tab closes. Preserve isolated browser storage and native page input.
+- Allow focused browser pages to use Copy buttons, keep clipboard reads and device permissions blocked, and clear navigation failures when leaving a failed page. Explicit localhost addresses refer to the desktop computer even when Tot connects to a remote host; automatic project discovery keeps its host-locality checks.
+- Refresh host metadata when Tot returns to the foreground or its event stream reconnects, so an already-open remote client does not keep displaying an old host version after an upgrade.
+
 ## 0.5.0-alpha.10 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.10](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.10) from `37df5e7670d11e2821d5ddeb2743824648cc9027` through [release preparation PR #77](https://github.com/hapwi/tot/pull/77). [Release workflow 39766592436](https://github.com/hapwi/tot/actions/runs/39766592436) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, the Mac blockmap and archive SHA-512, Linux AppImage feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.

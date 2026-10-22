@@ -13,6 +13,8 @@ import {
   CheckIcon,
   ExternalLinkIcon,
   GlobeIcon,
+  SearchIcon,
+  ArrowUpRightIcon,
   MoreHorizontalIcon,
   RotateCwIcon,
   SquareIcon,
@@ -35,7 +37,13 @@ import { useDesktop, useDesktopTab, type DesktopRun } from "@/state/desktop-stor
 import { usePreferences } from "@/components/preferences";
 import { usePreviewBounds } from "@/hooks/use-desktop-preview";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupInput,
+  InputGroupAddon,
+  InputGroupButton,
+} from "@/components/ui/input-group";
+import { resolveBrowserAddress } from "../../../../desktop/browser-address";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,18 +79,6 @@ const hostOf = (value: string) => {
     return "";
   }
 };
-function normalized(raw: string) {
-  const value = raw.trim();
-  const host = value.split(/[/?#]/)[0];
-  const url = new URL(
-    /^[a-z][a-z0-9+.-]*:\/\//i.test(value)
-      ? value
-      : `${/^(localhost|127\.|\[::1\])|:\d+(?:[/?#]|$)/i.test(host) ? "http" : "https"}://${value}`,
-  );
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
-    throw new Error("Enter an http or https address without credentials.");
-  return url.href;
-}
 function Address({
   initial,
   onOpen,
@@ -97,13 +93,36 @@ function Address({
   const [text, setText] = useState(initial === "about:blank" ? "" : initial);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const active = useSurfaceActive();
+  const { bridge } = useDesktop();
+  useEffect(() => {
+    if (!active) return;
+    const focusAddress = () => {
+      input.current?.focus();
+      input.current?.select();
+    };
+    const stop = bridge?.subscribeBrowserFocus?.(focusAddress);
+    const focus = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        input.current?.focus();
+        input.current?.select();
+      }
+    };
+    document.addEventListener("keydown", focus);
+    if (large) input.current?.focus();
+    return () => {
+      stop?.();
+      document.removeEventListener("keydown", focus);
+    };
+  }, [active, large, bridge]);
   useEffect(() => {
     if (document.activeElement !== input.current) setText(initial === "about:blank" ? "" : initial);
   }, [initial]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     try {
-      const url = normalized(text);
+      const url = resolveBrowserAddress(text);
       setError(null);
       setText(url);
       onOpen(url);
@@ -113,13 +132,16 @@ function Address({
   };
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 gap-2">
-        <Input
+      <InputGroup className="h-8 min-w-0">
+        <InputGroupAddon>
+          <SearchIcon />
+        </InputGroupAddon>
+        <InputGroupInput
           ref={input}
-          aria-label="Address"
+          aria-label="Search or enter address"
           aria-invalid={Boolean(error)}
           value={text}
-          placeholder="Enter a website or local server address"
+          placeholder="Search or enter address"
           spellCheck={false}
           autoCapitalize="off"
           inputMode="url"
@@ -128,14 +150,21 @@ function Address({
             setText(event.target.value);
             onEdit?.(event.target.value);
           }}
-          className="h-8 min-w-0 font-mono text-ui-xs"
+          className="min-w-0"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setText(initial === "about:blank" ? "" : initial);
+              setError(null);
+              input.current?.blur();
+            }
+          }}
         />
-        {large && (
-          <Button type="submit" size="sm" disabled={!text.trim()}>
-            Open
-          </Button>
-        )}
-      </div>
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton type="submit" size="icon-xs" aria-label="Go" disabled={!text.trim()}>
+            <ArrowUpRightIcon />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
       {error && (
         <p role="alert" className="text-ui-xs text-destructive">
           {error}
@@ -155,7 +184,14 @@ function screenshotFile(dataUrl: string, url: string) {
 const recentKey = () => machineStorageKey("tot:preview-recent:v1");
 function readRecent(projectId: string | null): string[] {
   try {
-    return (JSON.parse(localStorage.getItem(recentKey()) ?? "{}")[projectId ?? "__none__"] ?? [])
+    const saved = JSON.parse(localStorage.getItem(recentKey()) ?? "{}");
+    return [
+      ...new Set<string>(
+        projectId
+          ? (saved[projectId] ?? [])
+          : (saved.__all__ ?? (Object.values(saved).filter(Array.isArray).flat() as string[])),
+      ),
+    ]
       .filter((url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url))
       .slice(0, 8);
   } catch {
@@ -166,6 +202,7 @@ function remember(projectId: string | null, url: string) {
   if (!/^https?:\/\//i.test(url)) return;
   try {
     const saved = JSON.parse(localStorage.getItem(recentKey()) ?? "{}");
+    saved.__all__ = [url, ...readRecent(null).filter((item) => item !== url)].slice(0, 8);
     saved[projectId ?? "__none__"] = [
       url,
       ...readRecent(projectId).filter((item) => item !== url),
@@ -388,37 +425,65 @@ function NewPage({
   locked: boolean;
 }) {
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto px-5 py-8">
-      <div className="m-auto flex w-full max-w-md flex-col gap-4">
-        <GlobeIcon className="size-7 text-muted-foreground" />
-        <h2 className="text-sm font-semibold">{projectId ? "Project preview" : "Open a page"}</h2>
-        <ProjectSelect
-          projectId={projectId}
-          projects={projects}
-          onProject={onProject}
-          disabled={locked}
-        />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
+        <Button variant="ghost" size="icon-sm" aria-label="Back" disabled>
+          <ArrowLeftIcon />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Forward" disabled>
+          <ArrowRightIcon />
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Reload page" disabled>
+          <RotateCwIcon />
+        </Button>
         <Address initial={address} onEdit={onEdit} onOpen={(url) => onOpen(url)} large />
-        <DiscoveryNotes discovery={discovery} canOpenLocal={canOpenLocal} onRetry={onRetry} />
-        <RunningPages
-          servers={discovery?.kind === "ready" ? discovery.data.servers : []}
-          canOpenLocal={canOpenLocal}
-          onOpen={onOpen}
-        />
-        {projectId && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onRetry}
-            disabled={discovery?.kind === "loading" || locked}
-          >
-            Refresh running pages
-          </Button>
-        )}
-        <RecentPages projectId={projectId} onOpen={onOpen} />
-        <p className="text-ui-xs text-muted-foreground">
-          Manual browser. Tot can open a page on request; agents cannot drive this browser.
-        </p>
+      </div>
+      <div className="flex min-h-0 flex-1 overflow-y-auto px-5 py-8">
+        <div className="m-auto flex w-full max-w-md flex-col gap-5">
+          <div className="flex flex-col items-center gap-2 py-5 text-center">
+            <GlobeIcon className="size-7 text-muted-foreground" />
+            <h2 className="text-sm font-medium">Browse with Tot</h2>
+            <p className="text-ui-xs text-muted-foreground">
+              Search the web or open a website above.
+            </p>
+          </div>
+          <RecentPages projectId={null} onOpen={onOpen} />
+          {projects.length > 0 && (
+            <details className="rounded-lg border p-3" open={projectId ? true : undefined}>
+              <summary className="cursor-pointer text-ui-xs text-muted-foreground">
+                Local development pages
+              </summary>
+              <div className="mt-3 flex flex-col gap-3">
+                <ProjectSelect
+                  projectId={projectId}
+                  projects={projects}
+                  onProject={onProject}
+                  disabled={locked}
+                />
+                <DiscoveryNotes
+                  discovery={discovery}
+                  canOpenLocal={canOpenLocal}
+                  onRetry={onRetry}
+                />
+                <RunningPages
+                  servers={discovery?.kind === "ready" ? discovery.data.servers : []}
+                  canOpenLocal={canOpenLocal}
+                  onOpen={onOpen}
+                />
+                {projectId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onRetry}
+                    disabled={discovery?.kind === "loading" || locked}
+                  >
+                    Refresh running pages
+                  </Button>
+                )}
+              </div>
+            </details>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -510,7 +575,6 @@ function BrowserMenu({
 
 function BrowserToolbar({
   tab,
-  projects,
   snapshot,
   run,
   command,
@@ -518,7 +582,6 @@ function BrowserToolbar({
   onCapture,
 }: {
   tab: PreviewTab;
-  projects: Project[];
   snapshot: DesktopSnapshot | null;
   run: DesktopRun;
   command: (input: PreviewCommand) => void;
@@ -533,7 +596,7 @@ function BrowserToolbar({
     <div
       role="toolbar"
       aria-label="Browser controls"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border/70 p-2 [&_svg]:size-4"
+      className="flex shrink-0 items-center gap-1 border-b border-border/70 px-2 py-1.5 [&_svg]:size-4"
     >
       <Button
         variant="ghost"
@@ -564,12 +627,6 @@ function BrowserToolbar({
         {tab.loading ? <SquareIcon /> : <RotateCwIcon />}
       </Button>
       <Address initial={tab.url} onOpen={onOpen} />
-      <ProjectSelect
-        projectId={tab.projectId}
-        projects={projects}
-        disabled={unavailable("setProject")}
-        onProject={(id) => command({ type: "setProject", tabId: tab.id, projectId: id })}
-      />
       <Button
         variant="ghost"
         size="icon-sm"
@@ -829,9 +886,17 @@ function PendingBrowser({
           kind="empty"
           title="This browser tab has closed"
           description={
-            <Button variant="outline" onClick={onClose}>
-              Close tab
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() => onRebind(surfaces.browser(`new-${crypto.randomUUID()}`, true))}
+              >
+                Open a new page
+              </Button>
+              <Button variant="ghost" onClick={onClose}>
+                Close tab
+              </Button>
+            </div>
           }
         />
       )}
@@ -842,14 +907,12 @@ function PendingBrowser({
 
 function OpenBrowser({
   tab,
-  projects,
   snapshot,
   error,
   run,
   onCapture,
 }: {
   tab: PreviewTab;
-  projects: Project[];
   snapshot: DesktopSnapshot | null;
   error: string | null;
   run: DesktopRun;
@@ -871,7 +934,6 @@ function OpenBrowser({
     <section className="flex h-full min-h-0 flex-col">
       <BrowserToolbar
         tab={tab}
-        projects={projects}
         snapshot={snapshot}
         run={run}
         command={command}
@@ -944,13 +1006,6 @@ export function BrowserSurfaceView({
       />
     );
   return (
-    <OpenBrowser
-      tab={tab}
-      projects={projects}
-      snapshot={snapshot}
-      error={error}
-      run={run}
-      onCapture={onCapture}
-    />
+    <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
   );
 }

@@ -38,7 +38,6 @@ export function publishedAlpha(releases: DesktopRelease[]) {
       .filter(
         (r) =>
           !r.draft &&
-          r.prerelease &&
           r.published_at &&
           alphaVersion(r.tag_name.slice(1)) &&
           r.tag_name.startsWith("v"),
