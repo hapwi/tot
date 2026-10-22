@@ -24,7 +24,7 @@ import { appearances, colors, companionArt, companionColors } from "@/lib/compan
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { useConnected, useHasActiveWork, useMeta } from "@/state/selectors";
+import { useHasActiveWork, useMeta } from "@/state/selectors";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
 import { HostConnections } from "@/components/host-connections";
@@ -119,7 +119,6 @@ export function SettingsDialog({
   onRoutines,
 }: SettingsDialogProps) {
   const state = useMeta();
-  const connected = useConnected();
   const client = useClientVersion();
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
@@ -162,7 +161,6 @@ export function SettingsDialog({
                 variant="ghost"
                 size="sm"
                 className="justify-start gap-2.5 px-2.5 font-medium text-muted-foreground hover:text-foreground"
-                disabled={!connected}
                 onClick={onRoutines}
               >
                 <CalendarClockIcon />
@@ -231,7 +229,6 @@ function GeneralPage({
   onRoutines: () => void;
 }) {
   const { prefs, saved } = usePreferences();
-  const connected = useConnected();
   return (
     <>
       <SettingsSection title="Conversation" icon={<MessageSquareTextIcon />}>
@@ -265,7 +262,7 @@ function GeneralPage({
           title="Routines"
           description="Scheduled work Tot runs for you."
           control={
-            <Button size="sm" variant="outline" disabled={!connected} onClick={onRoutines}>
+            <Button size="sm" variant="outline" onClick={onRoutines}>
               Open
             </Button>
           }

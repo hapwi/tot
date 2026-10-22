@@ -193,7 +193,7 @@ function CoordinatorControls({
           }
         />
       )}
-      {coordinator.pending.map((request) => (
+      {(coordinator.pending ?? []).map((request) => (
         <div key={request.key} className="px-4 py-3">
           <PendingRequestControls
             request={request}

@@ -190,28 +190,14 @@ export type AgentThreadResponse = {
     completedAt?: string | null;
   }[];
 };
-export type RoutineSchedule =
-  | { type: "interval"; everyMs: number }
-  | { type: "fixed_time"; timeOfDay: string; weekdays?: number[] }
-  | { type: "webhook" };
-/** One T3-native scheduled task, read-only in Tot. */
-export type Routine = {
-  scheduledTaskId: string;
-  title: string;
-  projectId: string;
-  enabled: boolean;
-  schedule: RoutineSchedule;
-  nextRunAt?: string | null;
-  lastRunStatus: "never" | "running" | "succeeded" | "failed";
-  boundThreadId?: string | null;
-};
-export type RoutinesResponse = {
-  checkedAt: string;
-  projects: { projectId: string; projectTitle: string; tasks: Routine[] }[];
-  errors: { projectId: string; projectTitle: string; message: string }[];
-  /** T3 does not expose its scheduler's zone; null means fixed times are T3-environment local. */
-  timezone: string | null;
-};
+export type { RoutineSchedule } from "../../../src/routines.ts";
+export type Routine = Omit<
+  import("../../../src/routines.ts").Routine,
+  "sourceWorkId" | "deletedAt"
+>;
+export type RoutinesResponse = ReturnType<
+  import("../../../src/routines.ts").RoutineScheduler["view"]
+>;
 /** The Hapstack bundle Tot pins for new requests, and its automatic update check. */
 export type HapstackInfo = {
   name?: string;

@@ -187,6 +187,7 @@ type ChatRecord17 = {
   review?: { kind: "device" | "decision" | "user-test"; needs: string } | null;
 };
 export type TotToolArguments = {
+  tot_routine: Record<string, unknown>;
   tot_task_activity: ChatRecord0;
   tot_wake: ChatRecord1;
   tot_attach_proof: ChatRecord2;

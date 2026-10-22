@@ -59,6 +59,7 @@ import { taskLifecycle } from "../task-lifecycle.ts";
 import { projectOwner } from "../project-routing.ts";
 import { assertOrderedContinuation, bindOrderedContinuation } from "../ordered-work.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
+import { isT3RoutineTool } from "../routines.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
@@ -88,8 +89,9 @@ export class WorkerMcp {
         .then((result) => {
           if (!Array.isArray(result.tools))
             throw new Error("Regular T3 did not advertise its MCP tools.");
-          this.catalog = { identity, tools: result.tools, checkedAt: Date.now() };
-          return result.tools;
+          const tools = result.tools.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
+          this.catalog = { identity, tools, checkedAt: Date.now() };
+          return tools;
         })
         .finally(() => {
           this.refreshing = null;
@@ -97,6 +99,10 @@ export class WorkerMcp {
     return this.refreshing;
   }
   async call(binding: CoordinatorBinding, name: string, input: unknown) {
+    if (isT3RoutineTool(name))
+      throw new Error(
+        "Use tot_routine: Tot owns its routines, separately from T3 scheduled tasks.",
+      );
     if (!isRecord(input)) throw new Error("T3 tool arguments must be an object.");
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const { chat } = this,

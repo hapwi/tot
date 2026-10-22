@@ -68,7 +68,8 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { agents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
-import { routines } from "./routines.ts";
+import { RoutineScheduler } from "./routines.ts";
+import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow } from "./thread-window.ts";
 import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
@@ -138,6 +139,9 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
+nativeProvider.routines = routines;
+chatProvider.routines = routines;
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
@@ -216,8 +220,6 @@ const pwaMetadataPaths = new Set([
 ]);
 let agentsCache: Awaited<ReturnType<typeof agents>> | null = null;
 let agentsRequest: ReturnType<typeof agents> | null = null;
-let routinesCache: Awaited<ReturnType<typeof routines>> | null = null;
-let routinesRequest: ReturnType<typeof routines> | null = null;
 
 for (const work of store.all("work"))
   persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`) ?? undefined);
@@ -1148,22 +1150,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
     if (url.pathname === "/api/routines") {
-      if (
-        !routinesCache ||
-        Date.now() - Date.parse(routinesCache.checkedAt) > 60000 ||
-        url.searchParams.has("refresh")
-      ) {
-        routinesRequest ??= routines(t3, store)
-          .then((data) => {
-            routinesCache = data;
-            return data;
-          })
-          .finally(() => {
-            routinesRequest = null;
-          });
-        await routinesRequest;
-      }
-      return json(res, 200, routinesCache);
+      return json(res, 200, routines.view());
     }
     if (url.pathname === "/api/media") {
       const media = readMedia(
@@ -1426,6 +1413,7 @@ const heartbeat = setInterval(() => {
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
 const recovery = setInterval(() => {
+  void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
   engine.recover();
   chatHandoff.recover();
   void workerStream.recover();

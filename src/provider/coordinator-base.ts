@@ -54,6 +54,7 @@ import { finishQueuedWork } from "../queue.ts";
 
 import { prepareTaskReport } from "../task-reports.ts";
 import type { Store } from "../store.ts";
+import type { RoutineScheduler } from "../routines.ts";
 const hash = (value: unknown) =>
   createHash("sha256")
     .update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value))
@@ -70,6 +71,7 @@ export type CoordinatorBinding = {
 };
 export type SourceAuthority = { assertCurrent: () => void; verify: () => Promise<unknown> };
 export abstract class CoordinatorBase<S extends ProviderSession> {
+  routines?: RoutineScheduler;
   store: Store;
   worker: T3;
   dataDir: string;
@@ -237,6 +239,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",
       );
+    if (rawName === "tot_routine") {
+      if (!this.routines) throw new Error("Tot routines are unavailable on this host.");
+      if (!["list", "history"].includes(String(rawArgs.action))) {
+        if (
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
+          typeof rawArgs.evidence !== "string" ||
+          !rawArgs.evidence.trim() ||
+          !work.request.includes(rawArgs.evidence)
+        )
+          throw new Error("Routine changes need the exact current user's scheduling instruction.");
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+      }
+      return this.routines.command(rawArgs, work.id);
+    }
     if (name === "tot_task_update") return prepareTaskReport(this.store, work, args);
     if (name === "tot_lifecycle") {
       if (
