@@ -31,11 +31,14 @@ await build({
 const appImage = join(output, `Tot-${artifact.version}-linux-x64.AppImage`);
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const bytes = await readFile(appImage);
+const blockMapSize = bytes.readUInt32BE(bytes.length - 4);
+if (blockMapSize < 1 || blockMapSize >= bytes.length - 4)
+  throw new Error("The AppImage is missing its differential update block map.");
 // Produce a relative, exact-version feed, with electron-updater's required SHA-512.
 const name = basename(appImage);
 await writeFile(
   join(output, "alpha-linux.yml"),
-  `version: ${artifact.version}\nfiles:\n  - url: ${name}\n    sha512: ${createHash("sha512").update(bytes).digest("base64")}\n    size: ${bytes.length}\npath: ${name}\nsha512: ${createHash("sha512").update(bytes).digest("base64")}\nreleaseDate: '${new Date().toISOString()}'\n`,
+  `version: ${artifact.version}\nfiles:\n  - url: ${name}\n    sha512: ${createHash("sha512").update(bytes).digest("base64")}\n    size: ${bytes.length}\n    blockMapSize: ${blockMapSize}\npath: ${name}\nsha512: ${createHash("sha512").update(bytes).digest("base64")}\nreleaseDate: '${new Date().toISOString()}'\n`,
 );
 const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
 manifest.appImage = name;

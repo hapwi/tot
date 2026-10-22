@@ -24,6 +24,15 @@ if (
   throw new Error("The packaged release identity does not match the source.");
 if (hash(await readFile(artifact.archive)) !== manifest.sha256)
   throw new Error("Archive checksum failed.");
+if (
+  target === "darwin-arm64" &&
+  (manifest.blockmap !== `${basename(artifact.archive)}.blockmap` ||
+    hash(await readFile(`${artifact.archive}.blockmap`)) !== manifest.blockmapSha256 ||
+    createHash("sha512")
+      .update(await readFile(artifact.archive))
+      .digest("base64") !== manifest.archiveSha512)
+)
+  throw new Error("Mac differential metadata does not match the archive.");
 execFileSync("unzip", ["-tq", artifact.archive], { stdio: "inherit" });
 const [platform, arch] = target.split("-");
 const bundle =

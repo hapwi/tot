@@ -23,6 +23,8 @@ import { serviceConnection, servicePage } from "./service-startup.ts";
 import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
+import { ReleaseDownloads, createDirectLinuxUpdater } from "./release-download.ts";
+import { downloadMacDelta } from "./mac-differential.ts";
 import {
   consumeMacUpdateResult,
   macUpdateSupport,
@@ -470,7 +472,11 @@ async function start() {
     version: app.getVersion(),
     origin,
     fetch: hostFetch,
-    automatic: app.isPackaged && process.platform === "linux" && Boolean(process.env.APPIMAGE),
+    automatic:
+      app.isPackaged &&
+      process.platform === "linux" &&
+      process.arch === "x64" &&
+      Boolean(process.env.APPIMAGE),
     emit: (state) => {
       if (window && !window.isDestroyed()) window.webContents.send("tot:updates", state);
     },
@@ -487,6 +493,8 @@ async function start() {
                   workDirectory: macUpdates,
                   fetchAsset,
                   onProgress,
+                  downloadDelta: (input) =>
+                    downloadMacDelta(input, new ReleaseDownloads(version, origin, hostFetch)),
                 });
               },
               install: async () => {
@@ -503,19 +511,8 @@ async function start() {
           },
         }
       : undefined,
-    createUpdater: async (url) => {
-      const { default: electronUpdater } = await import("electron-updater");
-      const cookies = await session.defaultSession.cookies.get({ url: origin });
-      return new electronUpdater.AppImageUpdater({
-        provider: "generic",
-        url,
-        useMultipleRangeRequest: false,
-        requestHeaders: {
-          Origin: origin,
-          Cookie: cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "),
-        },
-      });
-    },
+    createUpdater: (version) =>
+      createDirectLinuxUpdater(new ReleaseDownloads(version, origin, hostFetch), version),
   });
   const checkUpdates = async () => {
     const state = await updates.check();

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import {
   chmod,
   cp,
@@ -26,6 +27,7 @@ import {
   verifyBundleTree,
   verifyManifest,
   type MacRun,
+  type MacDelta,
 } from "../desktop/mac-update.ts";
 
 const version = "0.5.0-alpha.6";
@@ -34,6 +36,8 @@ const commit = "a".repeat(40);
 
 async function fixture(
   options: {
+    maps?: boolean;
+    delta?: (input: MacDelta) => Promise<void>;
     manifest?: Record<string, unknown>;
     checksum?: string;
     zip?: string;
@@ -51,6 +55,7 @@ async function fixture(
   await writeFile(join(appPath, "Contents/Info.plist"), "old");
   const zip = options.zip ?? "zip bytes";
   const names = macAssetNames(version);
+  const blockmap = gzipSync(JSON.stringify({ version: "2", files: [] }));
   const manifest = JSON.stringify({
     schemaVersion: 1,
     product: "Tot",
@@ -64,14 +69,23 @@ async function fixture(
     sourceTag: `v${version}`,
     sourceCommit: commit,
     sha256: sha(zip),
+    ...(options.maps
+      ? {
+          blockmap: `${names.archive}.blockmap`,
+          blockmapSha256: sha(blockmap),
+          archiveSize: Buffer.byteLength(zip),
+          archiveSha512: createHash("sha512").update(zip).digest("base64"),
+        }
+      : {}),
     ...options.manifest,
   });
   const checksums =
     options.checksum ?? `${sha(zip)}  ${names.archive}\n${sha(manifest)}  ${names.manifest}\n`;
-  const assets: Record<string, string> = {
+  const assets: Record<string, string | Buffer> = {
     [names.archive]: zip,
     [names.manifest]: manifest,
     [names.checksums]: checksums,
+    ...(options.maps ? { [`${names.archive}.blockmap`]: blockmap } : {}),
   };
   const requested: string[] = [];
   const plist = {
@@ -115,6 +129,7 @@ async function fixture(
           : new Response("no", { status: 404 });
       },
       onProgress: (percent) => progress.push(percent),
+      downloadDelta: options.delta,
       run,
       extract,
       arch: "arm64",
@@ -130,7 +145,7 @@ test("a verified release is staged beside the app without touching the installed
   assert.equal(await readFile(join(staged.app, "Contents/Info.plist"), "utf8"), "new");
   assert.equal(staged.stage.startsWith(f.applications), true);
   assert.deepEqual(f.requested.toSorted(), Object.values(macAssetNames(version)).toSorted());
-  assert.equal(f.progress.at(-1)! <= 99 && f.progress.some((p) => p >= 95), true);
+  assert.equal(f.progress.at(-1) === 100 && f.progress.some((p) => p >= 95), true);
   assert.ok(f.commands.some((c) => c.includes("codesign --verify --deep --strict")));
   assert.equal(
     f.commands.some((c) => /xattr|spctl|--sign|codesign -/.test(c) && !c.includes("--verify")),
@@ -258,7 +273,12 @@ test("extracted bundles reject escaping links and special permissions", async ()
 });
 
 async function swap(
-  options: { waitFor?: () => Promise<void>; removeStaged?: boolean; blockedMove?: boolean; failNewLaunch?: boolean } = {},
+  options: {
+    waitFor?: () => Promise<void>;
+    removeStaged?: boolean;
+    blockedMove?: boolean;
+    failNewLaunch?: boolean;
+  } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "tot-swap-"));
   const app = join(root, "Tot.app");
@@ -277,9 +297,13 @@ async function swap(
   await writeFile(script, MAC_UPDATE_SCRIPT, { mode: 0o700 });
   const launched = join(root, "launched");
   const relaunch = join(root, "relaunch.sh");
-  await writeFile(relaunch, `#!/bin/sh\n${options.failNewLaunch ? `if [ "$(cat "${app}/id")" = new ]; then exit 1; fi\n` : ""}printf '%s' "$(cat "${app}/id")" > "${launched}"\n`, {
-    mode: 0o700,
-  });
+  await writeFile(
+    relaunch,
+    `#!/bin/sh\n${options.failNewLaunch ? `if [ "$(cat "${app}/id")" = new ]; then exit 1; fi\n` : ""}printf '%s' "$(cat "${app}/id")" > "${launched}"\n`,
+    {
+      mode: 0o700,
+    },
+  );
   const parent = spawn("sleep", ["0.6"], { stdio: "ignore" });
   const exited = new Promise((done) => parent.once("exit", done));
   const backup = join(root, "Tot.app.update-backup-2");
@@ -390,4 +414,35 @@ test("the previous version is restored if the update cannot be put in place", as
 
 test("the helper script takes every path as an argument, never interpolated text", () => {
   assert.equal(/\$\{|`/.test(MAC_UPDATE_SCRIPT), false);
+});
+
+test("Mac keeps a verified archive for reconstruction and falls back after corrupt cached or reconstructed bytes", async () => {
+  let calls = 0;
+  let corrupt = false;
+  const f = await fixture({
+    maps: true,
+    delta: async (input) => {
+      calls++;
+      assert.equal(await readFile(input.oldFile, "utf8"), "zip bytes");
+      await writeFile(input.destination, corrupt ? "corrupt" : "zip bytes");
+      input.onProgress(100);
+    },
+  });
+  try {
+    await f.stage(); // First download has no old ZIP.
+    assert.equal(calls, 0);
+    await f.stage(); // Reuse the verified cache, without another full archive request.
+    assert.equal(calls, 1);
+    assert.equal(f.requested.filter((n) => n.endsWith(".zip")).length, 1);
+    corrupt = true;
+    await f.stage();
+    assert.equal(calls, 2);
+    assert.equal(f.requested.filter((n) => n.endsWith(".zip")).length, 2);
+    await writeFile(join(f.root, "work/download-cache/previous.zip"), "broken cache");
+    await f.stage();
+    assert.equal(calls, 2);
+    assert.equal(f.requested.filter((n) => n.endsWith(".zip")).length, 3);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
 });

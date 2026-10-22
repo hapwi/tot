@@ -92,7 +92,8 @@ test("Linux updates pin the selected release and require download before explici
   const f = fixture();
   assert.throws(() => f.updates.install());
   assert.equal((await f.updates.check()).phase, "available");
-  assert.equal(f.feed(), "https://host.invalid/api/desktop-updates/v0.4.0-alpha.11/");
+  assert.equal(f.feed(), "0.4.0-alpha.11");
+  assert.equal(f.updater.disableDifferentialDownload, false);
   assert.equal(f.updater.autoInstallOnAppQuit, false);
   assert.equal(f.updater.allowDowngrade, false);
   assert.equal(f.updater.autoDownload, false);
@@ -100,7 +101,14 @@ test("Linux updates pin the selected release and require download before explici
   assert.equal(f.updater.installed, false);
   f.updates.install();
   assert.equal(f.updater.installed, true);
-  assert.deepEqual(f.states, ["checking", "available", "downloading", "downloading", "ready"]);
+  assert.deepEqual(f.states, [
+    "checking",
+    "available",
+    "downloading",
+    "downloading",
+    "downloading",
+    "ready",
+  ]);
 });
 test("unsigned Mac updates remain manual and a mismatched feed cannot install", async () => {
   const f = fixture(false);
@@ -201,14 +209,9 @@ function macUpdates(unavailable: string | null, installer: { failDownload?: bool
     createUpdater: async () => assert.fail("Mac must not use electron-updater"),
     mac: {
       unavailable,
-      create: (version, fetchAsset) => ({
+      create: (version) => ({
         async download(progress) {
           assert.equal(version, "0.4.0-alpha.11");
-          await fetchAsset("a b");
-          assert.equal(
-            requested.at(-1),
-            "https://host.invalid/api/desktop-updates/v0.4.0-alpha.11/a%20b",
-          );
           progress(40);
           if (installer.failDownload) {
             installer.failDownload = false;
