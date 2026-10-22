@@ -1,3 +1,12 @@
+import { ReleaseDownloads } from "./release-download.ts";
+
+export type DownloadStage =
+  | "authorizing"
+  | "downloading"
+  | "downloading-changes"
+  | "verifying"
+  | "unpacking"
+  | "preparing";
 export type UpdateState = {
   currentVersion: string;
   phase: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
@@ -7,6 +16,7 @@ export type UpdateState = {
   version?: string;
   releaseUrl?: string;
   progress?: number;
+  downloadStage?: DownloadStage;
   /** Why this install cannot update itself and opens the release page instead. */
   manualReason?: string;
   /** Bullets from the matching GitHub release, already reduced to bounded plain text. */
@@ -87,7 +97,7 @@ type Updater = {
 };
 /** The Mac path: verified download beside the app, then a helper swaps it in after Tot quits. */
 export type MacInstaller = {
-  download(onProgress: (percent: number) => void): Promise<void>;
+  download(onProgress: (percent: number, stage?: DownloadStage) => void): Promise<void>;
   install(): Promise<void>;
 };
 export class DesktopUpdates {
@@ -99,7 +109,7 @@ export class DesktopUpdates {
     origin: string;
     automatic: boolean;
     emit: (state: UpdateState) => void;
-    createUpdater: (url: string) => Promise<Updater>;
+    createUpdater: (version: string) => Promise<Updater>;
     mac?: {
       unavailable: string | null;
       create: (version: string, fetchAsset: (name: string) => Promise<Response>) => MacInstaller;
@@ -128,7 +138,13 @@ export class DesktopUpdates {
     return this.set({
       phase: "error",
       errorContext,
-      error: error instanceof Error ? error.message : "The Tot update failed. Try again.",
+      error:
+        error instanceof Error
+          ? error.message.replace(
+              /https:\/\/(?:release-assets|objects)\.githubusercontent\.com\/[^\s]+/g,
+              "[GitHub release asset]",
+            )
+          : "The Tot update failed. Try again.",
     });
   }
   async check(options: { background?: boolean } = {}) {
@@ -173,18 +189,19 @@ export class DesktopUpdates {
       )
         throw new Error("The Tot host returned an invalid release identity.");
       if (this.options.automatic) {
-        const updater = await this.options.createUpdater(
-          `${this.options.origin}/api/desktop-updates/v${release.version}/`,
-        );
+        const updater = await this.options.createUpdater(release.version);
         updater.autoDownload = false;
         updater.autoInstallOnAppQuit = false;
         updater.allowPrerelease = true;
         updater.allowDowngrade = false;
         updater.channel = "alpha";
-        updater.disableDifferentialDownload = true;
+        updater.disableDifferentialDownload = false;
         updater.on("download-progress", (info) => {
           if (this.updater === updater)
-            this.set({ progress: Math.max(0, Math.min(100, Math.round(info.percent))) });
+            this.set({
+              progress: Math.max(0, Math.min(100, Math.round(info.percent))),
+              downloadStage: info.percent >= 100 ? "verifying" : "downloading",
+            });
         });
         updater.on("update-downloaded", () => {
           if (this.updater !== updater) return;
@@ -203,14 +220,12 @@ export class DesktopUpdates {
         if (!result || result.updateInfo.version !== release.version)
           throw new Error("The update feed does not match the selected Tot release.");
       } else if (this.options.mac && !this.options.mac.unavailable) {
-        const base = `${this.options.origin}/api/desktop-updates/v${release.version}/`;
-        this.installer = this.options.mac.create(release.version, (name) =>
-          (this.options.fetch ?? fetch)(`${base}${encodeURIComponent(name)}`, {
-            redirect: "error",
-            signal: AbortSignal.timeout(15 * 60 * 1000),
-            cache: "no-store",
-          }),
+        const downloads = new ReleaseDownloads(
+          release.version,
+          this.options.origin,
+          this.options.fetch ?? fetch,
         );
+        this.installer = this.options.mac.create(release.version, (name) => downloads.asset(name));
       }
       return this.set({
         phase: "available",
@@ -233,18 +248,29 @@ export class DesktopUpdates {
       this.downloaded
     )
       throw new Error("Check for an automatic Tot update first.");
-    this.set({ phase: "downloading", progress: 0, error: undefined, errorContext: undefined });
+    this.set({
+      phase: "downloading",
+      progress: 0,
+      downloadStage: "authorizing",
+      error: undefined,
+      errorContext: undefined,
+    });
     try {
       if (this.installer) {
         const installer = this.installer;
-        await installer.download((progress) => {
+        await installer.download((progress, downloadStage = "downloading") => {
           if (this.installer === installer && this.state.phase === "downloading")
-            this.set({ progress });
+            this.set({ progress, downloadStage });
         });
         if (this.installer !== installer) return this.state;
         this.downloaded = true;
         return this.set({ phase: "ready", progress: 100 });
       }
+      // Refresh short-lived direct URLs when Download is clicked, even hours after the check.
+      const checked = await this.updater!.checkForUpdates();
+      if (checked?.updateInfo.version !== this.state.version)
+        throw new Error("The update feed changed before the download. Check for updates again.");
+      this.set({ downloadStage: "downloading" });
       await this.updater!.downloadUpdate();
     } catch (error) {
       return this.fail(error, "download");

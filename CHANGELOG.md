@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Download app updates directly from GitHub on Linux and Mac, using short-lived authorization URLs for private releases without relaying app files through the Tot host. Enable Linux differential downloads, keep verified Mac ZIP/block-map caches for downloading changed ranges, and fall back to a direct full download when reuse is unavailable. Keep exact platform/version checks and explicit Download / Install and restart actions, and show verification and unpacking separately. The first update from an older client uses its existing updater; private-release direct downloads require the updated host authorization endpoint.
+
 ## 0.5.0-alpha.9 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.9](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.9) from `da0d2724d462b0b35ffb49705abf11eda73096d3` through [PR #70](https://github.com/hapwi/tot/pull/70). [Release workflow 39747289906](https://github.com/hapwi/tot/actions/runs/39747289906) passed Linux and Mac packaging, isolated host/backend startup checks and publication, including fresh Mac host installation and reopening. All nine downloaded asset sizes and SHA-256 digests, both source manifests, the Linux updater feed (including its AppImage SHA-512) and the tagged installer were verified.
