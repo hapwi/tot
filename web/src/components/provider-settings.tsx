@@ -14,9 +14,12 @@ import {
   checkProviders,
   refreshProviders,
   startUpdate,
+  startUpdates,
+  updatable,
+  updateAllLabel,
   useProviders,
 } from "@/lib/provider-store";
-import { currentMachine } from "@/lib/machines";
+import { currentMachine, machineEpoch } from "@/lib/machines";
 import { cn } from "@/lib/utils";
 import {
   outdated,
@@ -382,16 +385,32 @@ function AddProvider({ drivers, report }: { drivers: string[]; report: Report })
  * shows, read from and written to that host's Tot Chat backend. Sign-in stays with each provider's CLI.
  */
 export function ProviderSettings({ onError }: { onError: Report }) {
-  const { snapshot, checking } = useProviders();
+  const { snapshot, checking, requested, epoch } = useProviders();
+  const [starting, setStarting] = useState(false);
   const local = currentMachine() === null;
   useEffect(() => {
     void refreshProviders();
   }, []);
+  useEffect(() => setStarting(false), [epoch]);
   async function check() {
     try {
       await checkProviders(false);
     } catch (error) {
       onError(fail(error, "The update check did not finish."));
+    }
+  }
+  async function updateAll(rows: ProviderRow[]) {
+    const hostEpoch = machineEpoch();
+    setStarting(true);
+    try {
+      const failures = await startUpdates(rows);
+      if (hostEpoch !== machineEpoch()) return;
+      const messages = rows.flatMap((row) =>
+        failures[row.instanceId] ? [`${row.name}: ${failures[row.instanceId]}`] : [],
+      );
+      if (messages.length) onError(messages.join("\n"));
+    } finally {
+      if (hostEpoch === machineEpoch()) setStarting(false);
     }
   }
   if (snapshot.phase === "loading") return null;
@@ -420,24 +439,39 @@ export function ProviderSettings({ onError }: { onError: Report }) {
       </SettingsSection>
     );
   const { view } = snapshot;
+  const eligible = updatable(view.providers, requested);
   return (
     <SettingsSection
       title="Providers"
       icon={<ServerCogIcon />}
       action={
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={checking || !view.updateChecks}
-          onClick={() => void check()}
-        >
-          {checking ? (
-            <Spinner data-icon="inline-start" />
-          ) : (
-            <RefreshCwIcon data-icon="inline-start" />
+        <div className="flex items-center gap-2">
+          {(eligible.length >= 2 || starting) && (
+            <Button size="sm" disabled={starting} onClick={() => void updateAll(eligible)}>
+              {starting ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <DownloadIcon data-icon="inline-start" />
+              )}
+              {starting
+                ? "Updating…"
+                : updateAllLabel(eligible.length, view.providers.filter(outdated).length)}
+            </Button>
           )}
-          Check for updates
-        </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={checking || !view.updateChecks}
+            onClick={() => void check()}
+          >
+            {checking ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RefreshCwIcon data-icon="inline-start" />
+            )}
+            Check for updates
+          </Button>
+        </div>
       }
     >
       <SettingsRow

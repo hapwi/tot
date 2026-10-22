@@ -4,6 +4,7 @@ import { machineEpoch, machineStorageKey, subscribeMachines } from "@/lib/machin
 import {
   rememberDismissed,
   updateActive,
+  updateCandidate,
   updateOutcome,
   type ProviderMaintenanceView,
   type ProviderRow,
@@ -19,7 +20,7 @@ export type ProviderSnapshot =
   | { phase: "ready"; view: ReadyView };
 export type ReadyView = Extract<ProviderMaintenanceView, { available: true }>;
 
-export type Requested = { instanceId: string; version: string; since: number };
+export type Requested = { instanceId: string; version: string; since: number; queued?: boolean };
 type State = {
   epoch: number;
   snapshot: ProviderSnapshot;
@@ -71,6 +72,7 @@ function accept(next: ProviderMaintenanceView, epoch: number) {
   }
   const outcomes = { ...state.outcomes };
   const requested = state.requested.filter((request) => {
+    if (request.queued) return true;
     const row = next.providers.find((p) => p.instanceId === request.instanceId);
     const outcome = updateOutcome(row, request.since);
     if (outcome === "waiting") return Date.now() - request.since < WAIT_FOR_START_MS;
@@ -131,30 +133,81 @@ export async function checkProviders(automatic: boolean) {
   }
 }
 
-/** The one place an update starts, and only from an explicit click on a specific version. */
-export async function startUpdate(row: ProviderRow) {
-  if (!row.latestVersion) return;
-  const epoch = machineEpoch();
-  const request: Requested = {
-    instanceId: row.instanceId,
-    version: row.latestVersion,
-    since: Date.now(),
-  };
+/** Rows an Update click would start now: the same eligibility as one Update, minus updates already requested. */
+export function updatable(rows: readonly ProviderRow[], requested: readonly Requested[]) {
+  return rows.filter(
+    (row) => updateCandidate(row) && !requested.some((r) => r.instanceId === row.instanceId),
+  );
+}
+
+/** "Update all" only when it covers every row with a newer version; otherwise say how many it covers. */
+export function updateAllLabel(eligible: number, outdatedRows: number) {
+  return eligible === outdatedRows ? "Update all" : `Update ${eligible}`;
+}
+
+function markRequested(row: ProviderRow, queued = false) {
   const { [row.instanceId]: _previous, ...outcomes } = state.outcomes;
-  set({ requested: [...state.requested, request], outcomes });
+  set({
+    requested: [
+      ...state.requested,
+      { instanceId: row.instanceId, version: row.latestVersion!, since: Date.now(), queued },
+    ],
+    outcomes,
+  });
+}
+
+async function send(row: ProviderRow, epoch: number) {
+  const version = row.latestVersion!;
+  // The wait for the host to report this run starts when it is asked, not when the batch began.
+  set({
+    requested: [
+      ...state.requested.filter((item) => item.instanceId !== row.instanceId),
+      { instanceId: row.instanceId, version, since: Date.now() },
+    ],
+  });
   try {
     accept(
       await post<ProviderMaintenanceView>("/api/providers/update", {
         instanceId: row.instanceId,
-        version: row.latestVersion,
+        version,
       }),
       epoch,
     );
   } catch (error) {
     if (epoch !== machineEpoch()) return;
-    set({ requested: state.requested.filter((item) => item !== request) });
+    set({ requested: state.requested.filter((item) => item.instanceId !== row.instanceId) });
     throw error;
   }
+}
+
+/** The one place an update starts, and only from an explicit click on a specific version. */
+export async function startUpdate(row: ProviderRow) {
+  if (!row.latestVersion || state.requested.some((r) => r.instanceId === row.instanceId)) return;
+  const epoch = machineEpoch();
+  markRequested(row);
+  await send(row, epoch);
+}
+
+/**
+ * Starts the eligible updates one at a time on the selected host, from one explicit click. Every row is
+ * marked requested first, so a second click cannot repeat it. A host change drops the queued rows
+ * instead of sending them to the new host. Returns the message of each row whose update could not start.
+ */
+export async function startUpdates(rows: readonly ProviderRow[]) {
+  const epoch = machineEpoch();
+  const batch = updatable(rows, state.requested);
+  const failures: Record<string, string> = {};
+  for (const row of batch) markRequested(row, true);
+  for (const row of batch) {
+    if (epoch !== machineEpoch()) break;
+    try {
+      await send(row, epoch);
+    } catch (error) {
+      failures[row.instanceId] =
+        error instanceof Error ? error.message : "The update could not start.";
+    }
+  }
+  return failures;
 }
 
 export function clearOutcome(instanceId: string) {

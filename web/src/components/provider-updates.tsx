@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CheckIcon, DownloadIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { machineEpoch } from "@/lib/machines";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -9,11 +10,15 @@ import {
   dismissKeys,
   dismissedKeys,
   startUpdate,
+  startUpdates,
+  updatable,
+  updateAllLabel,
   useProviders,
 } from "@/lib/provider-store";
 import {
   noticeRows,
   noticeTitle,
+  outdated,
   updateActive,
   updateKey,
   updateProgress,
@@ -66,9 +71,11 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
   const { snapshot, requested, outcomes, epoch } = useProviders();
   const [dismissed, setDismissed] = useState(() => new Set(dismissedKeys()));
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [starting, setStarting] = useState(false);
   useEffect(() => {
     setDismissed(new Set(dismissedKeys()));
     setErrors({});
+    setStarting(false);
   }, [epoch]);
   const view = snapshot.phase === "ready" ? snapshot.view : null;
   const finished = Object.values(outcomes).filter((item) => item.outcome === "succeeded").length;
@@ -116,6 +123,8 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
           : "Providers updated"
         : noticeTitle(shown);
   const installable = shown.some(updateCandidate);
+  const eligible = updatable(shown, requested);
+  const outdatedShown = shown.filter(outdated).length;
   const manual = shown.filter((row) => !row.canUpdate && !updateActive(row));
 
   function close() {
@@ -139,6 +148,18 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
         ...current,
         [row.instanceId]: error instanceof Error ? error.message : "The update could not start.",
       }));
+    }
+  }
+  async function updateAll() {
+    const hostEpoch = machineEpoch();
+    setErrors({});
+    setStarting(true);
+    try {
+      const failures = await startUpdates(eligible);
+      if (hostEpoch !== machineEpoch()) return;
+      setErrors((current) => ({ ...current, ...failures }));
+    } finally {
+      if (hostEpoch === machineEpoch()) setStarting(false);
     }
   }
   function action(row: ProviderRow) {
@@ -244,6 +265,16 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
         <Button variant="outline" size="sm" onClick={openSettings}>
           Settings
         </Button>
+        {(eligible.length >= 2 || starting) && (
+          <Button size="sm" disabled={starting} onClick={() => void updateAll()}>
+            {starting ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <DownloadIcon data-icon="inline-start" />
+            )}
+            {starting ? "Updating…" : updateAllLabel(eligible.length, outdatedShown)}
+          </Button>
+        )}
         {single &&
           outdatedAction(single, false, outcomes[single.instanceId]?.outcome) &&
           action(single)}
