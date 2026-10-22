@@ -6,7 +6,7 @@ import type { agents } from "./agents.ts";
 import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
 import type { Activity } from "../web/src/lib/api.ts";
-import { normalizeAppearance, normalizeColor } from "./shared/companion.ts";
+import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 
 type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
 type ProjectorOptions = {
@@ -121,7 +121,7 @@ const fields: Record<string, string[]> = {
   pullRequests: ["pullRequests"],
   releases: ["releases"],
   knowledge: ["knowledge"],
-  preferences: ["preferences"],
+  preferences: ["preferences", "companionChoices"],
   connection: [
     "connection",
     "connectionError",
@@ -411,7 +411,11 @@ export class StateProjector {
       if (topic === "releases")
         result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
       if (topic === "knowledge") result.knowledge = store.all("knowledge");
-      if (topic === "preferences") result.preferences = this.preferences(store);
+      if (topic === "preferences") {
+        result.preferences = this.preferences(store);
+        // Lets the web app offer only what this host will accept; older hosts omit it.
+        result.companionChoices = companionChoices;
+      }
       if (topic === "discovery")
         result.discovery = this.t3.roles?.discovery() ?? store.get("discovery");
       if (topic === "hapstack") result.hapstack = this.hapstack.view();

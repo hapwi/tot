@@ -19,7 +19,7 @@
   const bodies: Record<string, string> = {
     pebble: "tot-pebble-body-v2",
     bloom: "tot-loop-body-v2",
-    drop: "tot-drop-body-v1",
+    drop: "tot-drop-body-v2",
   };
   const color = colors.includes(String(look.color)) ? String(look.color) : "blue";
   document.documentElement.dataset.totColor = color;

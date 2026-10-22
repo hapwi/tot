@@ -80,12 +80,7 @@ import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
-import {
-  defaultAppearance,
-  defaultColor,
-  parseAppearance,
-  parseColor,
-} from "./shared/companion.ts";
+import { resolveCompanionSave } from "./shared/companion.ts";
 import {
   readMedia,
   rememberMedia,
@@ -598,19 +593,11 @@ const server = createServer(async (req, res) => {
           ...input,
         };
         // Saved values from older versions fall back to a current choice; a bad request is still rejected.
-        const appearance =
-          input.appearance === undefined
-            ? (parseAppearance(stored?.appearance) ?? defaultAppearance)
-            : parseAppearance(input.appearance);
-        const color =
-          input.color === undefined
-            ? (parseColor(stored?.color) ?? defaultColor)
-            : parseColor(input.color);
+        const companion = resolveCompanionSave(stored, input);
         if (
           typeof p.hapstack !== "boolean" ||
           typeof p.motion !== "boolean" ||
-          !appearance ||
-          !color ||
+          !companion ||
           !validBotName(p.nickname)
         )
           throw new Error("Choose a Tot appearance and a name of up to 32 characters.");
@@ -651,8 +638,7 @@ const server = createServer(async (req, res) => {
         ];
         store.set("preferences", {
           hapstack: p.hapstack,
-          appearance,
-          color,
+          ...companion,
           nickname: p.nickname,
           motion: p.motion,
           theme,

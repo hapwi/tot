@@ -10,7 +10,7 @@ export const defaultAppearance: Appearance = "pebble";
 export const companionBodies: Record<Appearance, string> = {
   pebble: "tot-pebble-body-v2",
   bloom: "tot-loop-body-v2",
-  drop: "tot-drop-body-v1",
+  drop: "tot-drop-body-v2",
 };
 
 /**
@@ -97,3 +97,60 @@ export function parseColor(value: unknown): CompanionColor | undefined {
 export const normalizeAppearance = (value: unknown): Appearance =>
   parseAppearance(value) ?? defaultAppearance;
 export const normalizeColor = (value: unknown): CompanionColor => parseColor(value) ?? defaultColor;
+
+/** The appearance and colour IDs a host accepts for saving. A host advertises its own list. */
+export type CompanionChoices = { appearances: Appearance[]; colors: CompanionColor[] };
+
+/** What this build accepts, and so what its host advertises in the state projection. */
+export const companionChoices: CompanionChoices = {
+  appearances: [...appearances],
+  colors: [...companionColors],
+};
+
+/** What a host that predates advertising (0.5.0-alpha.4 and earlier) accepts. */
+export const legacyCompanionChoices: CompanionChoices = {
+  appearances: ["pebble", "bloom"],
+  colors: ["blue", "violet", "green", "rose"],
+};
+
+/**
+ * Reads a host's advertised choices. A missing or malformed list means an older host, so that list
+ * falls back to what the oldest supported host accepts; unknown IDs are ignored.
+ */
+export function resolveCompanionChoices(advertised: unknown): CompanionChoices {
+  const read = (key: "appearances" | "colors", known: readonly string[], fallback: string[]) => {
+    const list = (advertised as Record<string, unknown> | null | undefined)?.[key];
+    const accepted = Array.isArray(list)
+      ? known.filter((id) => (list as unknown[]).includes(id))
+      : [];
+    return accepted.length ? accepted : fallback;
+  };
+  return {
+    appearances: read(
+      "appearances",
+      appearances,
+      legacyCompanionChoices.appearances,
+    ) as Appearance[],
+    colors: read("colors", companionColors, legacyCompanionChoices.colors) as CompanionColor[],
+  };
+}
+
+/**
+ * The companion choice a preferences save stores. A value the request omits keeps the saved one (or
+ * the default when that is a retired ID); a value the request sends must be a current choice.
+ * Returns undefined for an invalid request.
+ */
+export function resolveCompanionSave(
+  stored: { appearance?: unknown; color?: unknown } | null | undefined,
+  input: { appearance?: unknown; color?: unknown },
+): { appearance: Appearance; color: CompanionColor } | undefined {
+  const appearance =
+    input.appearance === undefined
+      ? (parseAppearance(stored?.appearance) ?? defaultAppearance)
+      : parseAppearance(input.appearance);
+  const color =
+    input.color === undefined
+      ? (parseColor(stored?.color) ?? defaultColor)
+      : parseColor(input.color);
+  return appearance && color ? { appearance, color } : undefined;
+}

@@ -67,7 +67,7 @@ const name = () => prefs().nickname || "Tot";
 const avatarAssets = {
   pebble: "/assets/tot-pebble-face.webp",
   bloom: "/assets/tot-loop-body-v2.webp",
-  drop: "/assets/tot-drop-body-v1.webp",
+  drop: "/assets/tot-drop-body-v2.webp",
 };
 const avatarNames = { pebble: "Pebble", bloom: "Loop", drop: "Drop" };
 const avatar = (size = "", appearance = prefs().appearance, color = prefs().color) =>

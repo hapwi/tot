@@ -22,7 +22,7 @@ Built-in imagegen renders on transparent backgrounds; the exact prompts and prov
 
 - `public/assets/tot-pebble-body-v2.{png,webp}`: Pebble, the existing form with its eyes and mouth removed.
 - `public/assets/tot-loop-body-v2.{png,webp}`: Loop, a wide, soft, rounded ring with a broad lower bridge.
-- `public/assets/tot-drop-body-v1.{png,webp}`: Drop, a soft rounded drop with an off-centre curled crest.
+- `public/assets/tot-drop-body-v2.{png,webp}`: Drop, a slender upright teardrop with a centred tip.
 
 `web/src/lib/companion.ts` places a small code-drawn face on each body: two glossy navy capsule eyes with a tiny reflection and a short curved mouth. Placement is per appearance and expressed as percentages of the square artwork, so it stays adjustable.
 

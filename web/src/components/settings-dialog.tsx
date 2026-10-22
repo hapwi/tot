@@ -21,6 +21,7 @@ import {
 
 import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
 import { appearances, colors, companionArt, companionColors } from "@/lib/companion";
+import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
 import { useMediaQuery } from "@/hooks/use-media-query";
@@ -174,7 +175,13 @@ export function SettingsDialog({
             </div>
           </nav>
           {page("instructions", <GeneralPage open={open} save={save} onRoutines={onRoutines} />)}
-          {page("tot", <AppearancePage save={save} />)}
+          {page(
+            "tot",
+            <AppearancePage
+              save={save}
+              choices={resolveCompanionChoices(state.companionChoices)}
+            />,
+          )}
           {page("model", <ModelPage state={state} onError={onError} refresh={refresh} />)}
           {page("connection", <HostConnections onError={onError} />)}
           {page("workers", <T3CodePage state={state} onError={onError} />)}
@@ -347,7 +354,7 @@ function validName(name: string) {
   );
 }
 
-function AppearancePage({ save }: { save: SavePreferences }) {
+function AppearancePage({ save, choices }: { save: SavePreferences; choices: CompanionChoices }) {
   const { prefs, saved, reducedMotion } = usePreferences();
   const [name, setName] = useState(saved.nickname);
   useEffect(() => setName(saved.nickname), [saved.nickname]);
@@ -358,6 +365,13 @@ function AppearancePage({ save }: { save: SavePreferences }) {
     setName(next);
     if (next !== saved.nickname) void save({ nickname: next });
   }
+  // A host that cannot save a choice keeps its button, disabled, with one plain explanation.
+  const unavailable = [
+    ...appearances
+      .filter((appearance) => !choices.appearances.includes(appearance))
+      .map((appearance) => companionArt[appearance].label),
+    ...(colors.some((color) => !choices.colors.includes(color)) ? ["more colors"] : []),
+  ];
   return (
     <>
       <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/40 px-5 py-4">
@@ -398,6 +412,7 @@ function AppearancePage({ save }: { save: SavePreferences }) {
                 key={appearance}
                 value={appearance}
                 aria-label={companionArt[appearance].label}
+                disabled={!choices.appearances.includes(appearance)}
                 className="h-auto flex-col gap-1.5 rounded-lg border-border/60 py-3 data-[state=on]:border-primary data-[state=on]:bg-primary/5"
               >
                 <Companion appearance={appearance} className="size-12" motion={false} />
@@ -421,6 +436,7 @@ function AppearancePage({ save }: { save: SavePreferences }) {
                 value={color}
                 aria-label={companionColors[color].label}
                 title={companionColors[color].label}
+                disabled={!choices.colors.includes(color)}
                 className="size-8 min-w-8 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-[var(--swatch)] data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-card"
                 style={{ "--swatch": companionColors[color].accent } as React.CSSProperties}
               >
@@ -429,6 +445,11 @@ function AppearancePage({ save }: { save: SavePreferences }) {
             ))}
           </ToggleGroup>
         </SettingsRow>
+        {unavailable.length > 0 && (
+          <p className="px-4 py-3 text-xs text-muted-foreground">
+            {`Update Tot's host to use ${unavailable.join(" and ")}.`}
+          </p>
+        )}
         <SettingsRow
           title={<label htmlFor="motion">Motion</label>}
           description={
