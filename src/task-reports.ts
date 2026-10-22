@@ -9,6 +9,7 @@ import type { WorkerReport } from "./shared/task-records.ts";
 import type { TerminalReport } from "./shared/worker-events.ts";
 import { FACT_VISIBLE_CHARS, terminalNotes } from "./worker-facts.ts";
 import { acceptedRun } from "./accepted-runs.ts";
+import { handoffState } from "./worker-handoff.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 import { isRecord } from "./shared/json.ts";
 type ReportInput = TotToolArguments["tot_task_update"];
@@ -290,6 +291,34 @@ export function acknowledgeVisibleResult(store: Store, key: `worker-report:${str
       messageId: fact.messageId,
       acknowledgedAt: new Date().toISOString(),
     },
+  });
+  const wake = store.get<unknown>(report.key);
+  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
+  return true;
+}
+
+/**
+ * A typed handoff is the worker's own description of its result. Once the coordinator has taken it
+ * and the same run's terminal result is visible, the worker is told "delivered", so Tot must not
+ * keep re-waking the coordinator for it until the retry ceiling blocks the task.
+ */
+export function acknowledgeCoveredHandoff(store: Store, key: `worker-report:${string}`) {
+  const report = store.get(key);
+  if (!report || ["delivered", "dismissed"].includes(report.phase)) return false;
+  const { event } = report;
+  if (event.update.kind !== "worker-handoff" || !event.update.receiptId) return false;
+  const receipt = store.get(`worker-handoff:${event.update.receiptId}`);
+  if (
+    !receipt ||
+    receipt.threadId !== event.threadId ||
+    receipt.runId !== event.runId ||
+    handoffState(store, receipt) !== "delivered"
+  )
+    return false;
+  store.set(key, {
+    ...report,
+    phase: "dismissed",
+    acknowledgement: { kind: "visible-terminal-result", acknowledgedAt: new Date().toISOString() },
   });
   const wake = store.get<unknown>(report.key);
   if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });

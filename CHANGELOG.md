@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop retrying worker handoffs after Tot has accepted them and their run's result is visible. Keep tasks unfinished while a handoff still needs delivery, and classify old failed notifications so they can recover or remain historical.
 - Make composer task rows two compact lines: the title and exact status first, then project, providers and one reason, next-step or progress snippet, each truncating with the full text in the tooltip.
 - Align chat and work-area header buttons at 28px with 16px icons, 4px gaps and 8px edge insets. Remove the panel's sliding entrance so the open/hide control stays in place.
 - Say "Tot is working" in the chat footer and shimmer the text while animation is on, keeping it still with reduced motion.

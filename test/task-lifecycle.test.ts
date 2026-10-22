@@ -737,3 +737,33 @@ test("shipment attempts cannot close through default or explicit completion unti
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship")!.status, "shipped");
 });
+
+test("a worker handoff the coordinator has not taken keeps an assessed task from reconciling as done", (t) => {
+  const f = fixture(t);
+  f.accepted("handoff");
+  f.accepted("plain");
+  for (const id of ["handoff", "plain"])
+    f.store.set(`provider-outcome:${id}`, {
+      status: "completed",
+      evidence: `Assessed ${id}`,
+      assessedAt: new Date().toISOString(),
+      runtimeAssessment: 2,
+    });
+  const wake = "worker-wake:report-handoff" as const;
+  f.store.set("worker-report:handoff", {
+    key: wake,
+    phase: "pending",
+    event: { workId: "handoff", update: { kind: "worker-handoff" } },
+  } as never);
+  f.store.set(wake, { key: wake, workId: "handoff", phase: "pending" } as never);
+  f.service.refresh();
+  assert.equal(taskLifecycle(f.store, "handoff"), null, "an unsent handoff is unfinished");
+  assert.equal(taskLifecycle(f.store, "plain")?.status, "done");
+  f.store.set(wake, { key: wake, workId: "handoff", phase: "accepted" } as never);
+  f.service.refresh();
+  assert.equal(
+    taskLifecycle(f.store, "handoff")?.status,
+    "done",
+    "once the coordinator took it, its own retry path owns delivery",
+  );
+});
