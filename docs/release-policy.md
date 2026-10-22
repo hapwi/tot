@@ -19,6 +19,8 @@ Keep these sources consistent when preparing a candidate:
 
 ## Development and delivery
 
+Release packaging runs only when an authorized `vBASE-alpha.N` tag is pushed or someone explicitly starts a manual validation run. Opening, updating or merging a normal pull request does not run the Linux/Mac release workflow. Manual validation does not publish a release; publication remains restricted to the matching release-tag push. Focused local checks still apply to development changes.
+
 Keep pending changes under Unreleased without a release date or shipment claim. An alpha version in metadata, a successful build, a private review download or a development Actions artifact is not a shipped release. The development channel continues to identify an exact source commit and workflow run. Its `development` channel value and existing private branch restriction remain unchanged.
 
 Shipping still requires the user's instruction for the intended scope. Alpha policy grants no authority to ship, publish, deploy, install or restart services. Follow the existing manifest/changelog delivery flow and verify the exact delivered commit and package version before recording a dated entry or shipment receipt. Tags and host releases are separate steps only when explicitly authorized or required by the established release process. If a GitHub Release is authorized, mark it as a prerelease and retain the full `vBASE-alpha.N` tag and matching asset names.
