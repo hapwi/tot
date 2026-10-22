@@ -40,6 +40,8 @@ function boot(saved: string | null, systemDark: boolean, unavailable = false) {
     matchMedia: () => ({ matches: systemDark }),
     document: {
       documentElement: root,
+      head: { append() {} },
+      createElement: () => ({}),
       querySelectorAll: () => metas.map(element),
       querySelector: () => element(manifest),
     },

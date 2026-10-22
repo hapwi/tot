@@ -1,3 +1,9 @@
+import {
+  defaultAppearance,
+  defaultColor,
+  type Appearance,
+  type CompanionColor,
+} from "../../../src/shared/companion.ts";
 import { apiFetch } from "./machines";
 
 export type ModelOptionChoice = {
@@ -62,8 +68,7 @@ export type Selection = {
   runtimeMode?: string;
   scope?: "workspace";
 };
-export type Appearance = "orbit" | "pebble" | "bloom";
-export type CompanionColor = "blue" | "violet" | "green" | "rose";
+export type { Appearance, CompanionColor } from "../../../src/shared/companion.ts";
 export type Theme = "system" | "light" | "dark";
 export type Preferences = {
   hapstack: boolean;
@@ -561,8 +566,8 @@ export const terminalStatuses = new Set([
 
 export const defaultPreferences: Preferences = {
   hapstack: true,
-  appearance: "orbit",
-  color: "blue",
+  appearance: defaultAppearance,
+  color: defaultColor,
   nickname: "Tot",
   motion: true,
   theme: "system",

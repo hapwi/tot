@@ -6,6 +6,7 @@ import type { agents } from "./agents.ts";
 import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
 import type { Activity } from "../web/src/lib/api.ts";
+import { normalizeAppearance, normalizeColor } from "./shared/companion.ts";
 
 type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
 type ProjectorOptions = {
@@ -233,10 +234,10 @@ export class StateProjector {
       progressUpdates: true,
       favoriteModels: [],
       hapstack: true,
-      appearance: "orbit",
-      color: "blue",
       motion: true,
       ...store.get("preferences"),
+      appearance: normalizeAppearance(store.get("preferences")?.appearance),
+      color: normalizeColor(store.get("preferences")?.color),
       nickname: botName(store),
     };
   }

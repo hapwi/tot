@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Make Pebble Tot's default companion, app icon, favicon, installed-app icon and notification icon, and remove the Knot appearance everywhere. Saved Knot choices open as Pebble and keep every other setting.
+- Give Tot a real face: glossy eyes that blink naturally (with an occasional double blink) and a small mouth, drawn over face-free artwork. Idle Tot breathes, shifts its weight and glances aside; while working it stays itself, leaning in and looking down, instead of turning into dots. Motion off or reduced motion keeps it still, and it pauses while the page is hidden.
+- Improve the Loop companion's shape and add Drop. Offer twelve colors, from cool to warm to neutral, that recolor the artwork itself, in a compact named swatch grid that previews instantly.
 - Stop retrying worker handoffs after Tot has accepted them and their run's result is visible. Keep tasks unfinished while a handoff still needs delivery, and classify old failed notifications so they can recover or remain historical.
 - Make composer task rows two compact lines: the title and exact status first, then project, providers and one reason, next-step or progress snippet, each truncating with the full text in the tooltip.
 - Align chat and work-area header buttons at 28px with 16px icons, 4px gaps and 8px edge insets. Remove the panel's sliding entrance so the open/hide control stays in place.

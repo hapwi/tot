@@ -1,22 +1,59 @@
-import type { Appearance, CompanionColor } from "@/lib/api";
+import {
+  appearances,
+  companionBodies,
+  companionColors as colors,
+  companionPalette as companionColors,
+  type Appearance,
+} from "../../../src/shared/companion.ts";
 
-// Saved appearance IDs are stable; artwork filenames may change.
+export { appearances, colors, companionColors };
 
-export const companionArt: Record<Appearance, { label: string; src: string }> = {
-  orbit: { label: "Knot", src: "/assets/tot-knot-face.webp" },
-  pebble: { label: "Pebble", src: "/assets/tot-pebble-face.webp" },
-  bloom: { label: "Loop", src: "/assets/tot-loop-face.webp" },
+/**
+ * Where the code-drawn face sits on each face-free body, as percentages of the square artwork:
+ * `x` is the face centre, `eye` and `mouth` are vertical centres, `gap` the eye spacing, and
+ * `w`/`h` the eye size.
+ */
+type FacePlacement = {
+  x: number;
+  eye: number;
+  mouth: number;
+  gap: number;
+  w: number;
+  h: number;
+  mouthW: number;
 };
 
-export const companionColors: Record<
-  CompanionColor,
-  { label: string; hex: string; filter: string }
-> = {
-  blue: { label: "Cobalt", hex: "#315fdc", filter: "none" },
-  violet: { label: "Violet", hex: "#8057c9", filter: "hue-rotate(33deg) saturate(.78)" },
-  green: { label: "Green", hex: "#27836e", filter: "hue-rotate(270deg) saturate(.6)" },
-  rose: { label: "Rose", hex: "#c24e7b", filter: "hue-rotate(100deg) saturate(.68)" },
-};
-
-export const appearances = Object.keys(companionArt) as Appearance[];
-export const colors = Object.keys(companionColors) as CompanionColor[];
+export const companionArt: Record<Appearance, { label: string; src: string; face: FacePlacement }> =
+  {
+    pebble: {
+      label: "Pebble",
+      src: `/assets/${companionBodies.pebble}.webp`,
+      face: {
+        x: 56.6,
+        eye: 45.9,
+        mouth: 55,
+        gap: 19.5,
+        w: 4.9,
+        h: 8.8,
+        mouthW: 8,
+      },
+    },
+    bloom: {
+      label: "Loop",
+      src: `/assets/${companionBodies.bloom}.webp`,
+      face: { x: 51, eye: 67.5, mouth: 76.5, gap: 17, w: 4.4, h: 7.4, mouthW: 7 },
+    },
+    drop: {
+      label: "Drop",
+      src: `/assets/${companionBodies.drop}.webp`,
+      face: {
+        x: 50.5,
+        eye: 55.8,
+        mouth: 64,
+        gap: 18.5,
+        w: 4.8,
+        h: 8.4,
+        mouthW: 8,
+      },
+    },
+  };

@@ -406,38 +406,35 @@ function AppearancePage({ save }: { save: SavePreferences }) {
             ))}
           </ToggleGroup>
         </div>
-        <SettingsRow
-          title="Color"
-          control={
-            <ToggleGroup
-              type="single"
-              spacing={1}
-              value={prefs.color}
-              onValueChange={(value) =>
-                value && void save({ color: value as Preferences["color"] })
-              }
-            >
-              {colors.map((color) => (
-                <ToggleGroupItem
-                  key={color}
-                  value={color}
-                  aria-label={companionColors[color].label}
-                  title={companionColors[color].label}
-                  className="size-8 min-w-8 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-[var(--swatch)] data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-card"
-                  style={{ "--swatch": companionColors[color].hex } as React.CSSProperties}
-                >
-                  <span className="size-5 rounded-full bg-[var(--swatch)]" />
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          }
-        />
+        <SettingsRow title="Color" description={companionColors[prefs.color].label}>
+          <ToggleGroup
+            type="single"
+            spacing={2}
+            value={prefs.color}
+            onValueChange={(value) => value && void save({ color: value as Preferences["color"] })}
+            aria-label="Companion color"
+            className="grid grid-cols-6 justify-items-center gap-y-2"
+          >
+            {colors.map((color) => (
+              <ToggleGroupItem
+                key={color}
+                value={color}
+                aria-label={companionColors[color].label}
+                title={companionColors[color].label}
+                className="size-8 min-w-8 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-[var(--swatch)] data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-card"
+                style={{ "--swatch": companionColors[color].accent } as React.CSSProperties}
+              >
+                <span className="size-5 rounded-full bg-[radial-gradient(circle_at_32%_28%,color-mix(in_oklab,var(--swatch)_55%,white),var(--swatch)_62%,color-mix(in_oklab,var(--swatch)_72%,black))] shadow-[inset_0_-1px_1px_rgb(0_0_0/0.18)]" />
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </SettingsRow>
         <SettingsRow
           title={<label htmlFor="motion">Motion</label>}
           description={
             reducedMotion
               ? "Off while your system reduces motion."
-              : "An occasional hop and glance."
+              : "Gentle breathing, glances and blinks."
           }
           control={
             <Switch

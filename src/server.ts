@@ -81,6 +81,12 @@ import { stopAgent, resumeAgent } from "./job-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import {
+  defaultAppearance,
+  defaultColor,
+  parseAppearance,
+  parseColor,
+} from "./shared/companion.ts";
+import {
   readMedia,
   rememberMedia,
   artifactDocument,
@@ -585,24 +591,26 @@ const server = createServer(async (req, res) => {
         return json(res, 202, hapstackUpdates.view());
       }
       if (url.pathname === "/api/preferences") {
+        const stored = store.get("preferences");
         const p = {
           nickname: botName(store),
-          ...store.get("preferences", {
-            hapstack: true,
-            appearance: "orbit",
-            color: "blue",
-            nickname: "Tot",
-            motion: true,
-          }),
+          ...(stored ?? { hapstack: true, nickname: "Tot", motion: true }),
           ...input,
         };
+        // Saved values from older versions fall back to a current choice; a bad request is still rejected.
+        const appearance =
+          input.appearance === undefined
+            ? (parseAppearance(stored?.appearance) ?? defaultAppearance)
+            : parseAppearance(input.appearance);
+        const color =
+          input.color === undefined
+            ? (parseColor(stored?.color) ?? defaultColor)
+            : parseColor(input.color);
         if (
           typeof p.hapstack !== "boolean" ||
           typeof p.motion !== "boolean" ||
-          typeof p.appearance !== "string" ||
-          !["orbit", "pebble", "bloom"].includes(p.appearance) ||
-          typeof p.color !== "string" ||
-          !["blue", "violet", "green", "rose"].includes(p.color) ||
+          !appearance ||
+          !color ||
           !validBotName(p.nickname)
         )
           throw new Error("Choose a Tot appearance and a name of up to 32 characters.");
@@ -643,8 +651,8 @@ const server = createServer(async (req, res) => {
         ];
         store.set("preferences", {
           hapstack: p.hapstack,
-          appearance: p.appearance,
-          color: p.color,
+          appearance,
+          color,
           nickname: p.nickname,
           motion: p.motion,
           theme,
@@ -1308,7 +1316,7 @@ const server = createServer(async (req, res) => {
         req,
         res,
         200,
-        readFileSync(new URL("../public/assets/pwa/tot-v2-180.png", import.meta.url)),
+        readFileSync(new URL("../public/assets/pwa/tot-v3-180.png", import.meta.url)),
       );
     }
     if (url.pathname === "/code/manifest.webmanifest") {

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { defaultPreferences, type Preferences } from "@/lib/api";
-import { companionArt, companionColors } from "@/lib/companion";
+import { normalizeAppearance, normalizeColor } from "../../../src/shared/companion.ts";
 import { useMediaQuery, useReducedMotion } from "@/hooks/use-media-query";
 
 type PreferencesContextValue = {
@@ -28,7 +28,15 @@ export function PreferencesProvider({
 }) {
   const [preview, setPreview] = useState<Partial<Preferences> | null>(null);
   const reducedMotion = useReducedMotion();
-  const saved = useMemo(() => ({ ...defaultPreferences, ...savedInput }), [savedInput]);
+  // Older saved or served values (including retired appearance IDs) become a current choice at this boundary.
+  const saved = useMemo(() => {
+    const merged = { ...defaultPreferences, ...savedInput };
+    return {
+      ...merged,
+      appearance: normalizeAppearance(merged.appearance),
+      color: normalizeColor(merged.color),
+    };
+  }, [savedInput]);
   const prefs = useMemo(() => ({ ...saved, ...preview }), [saved, preview]);
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = prefs.theme === "dark" || (prefs.theme !== "light" && systemDark);
@@ -71,9 +79,15 @@ export function PreferencesProvider({
     document.documentElement.dataset.totColor = prefs.color;
   }, [prefs.color]);
 
+  // Companion animation clocks freeze while the page is hidden (see index.css).
   useEffect(() => {
-    updateFavicon(prefs.appearance, prefs.color);
-  }, [prefs.appearance, prefs.color]);
+    const sync = () => {
+      document.documentElement.toggleAttribute("data-tot-hidden", document.hidden);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
 
   const value = useMemo(
     () => ({ prefs, saved, reducedMotion, animate: prefs.motion && !reducedMotion, setPreview }),
@@ -86,32 +100,4 @@ export function usePreferences() {
   const value = useContext(PreferencesContext);
   if (!value) throw new Error("usePreferences needs PreferencesProvider");
   return value;
-}
-
-// The favicon is a still frame of the chosen mark, tinted like the companion.
-let faviconJob = 0;
-function updateFavicon(appearance: Preferences["appearance"], color: Preferences["color"]) {
-  const job = ++faviconJob;
-  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-  if (!link) return;
-  const src = companionArt[appearance]?.src ?? companionArt.orbit.src;
-  const image = new Image();
-  image.onload = () => {
-    if (job !== faviconJob) return;
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 64;
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("no canvas");
-      context.filter = companionColors[color].filter;
-      context.drawImage(image, 0, 0, 64, 64);
-      link.href = canvas.toDataURL("image/png");
-    } catch {
-      link.href = src;
-    }
-  };
-  image.onerror = () => {
-    if (job === faviconJob) link.href = src;
-  };
-  image.src = src;
 }

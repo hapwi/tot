@@ -1,12 +1,8 @@
 {
   "tool": "built-in imagegen",
   "transparentBackground": true,
-  "description": "Premium sculptural Tot companions with integrated eyes. Originals retained; these new filenames replace the no-eye variants in the redesigned UI.",
+  "description": "Tot Pebble, Loop and Drop companion artwork. Body plates keep faces separate for animation; Pebble is the canonical app identity.",
   "assets": [
-    {
-      "file": "public/assets/tot-knot-eyes.png",
-      "prompt": "Use case: stylized-concept / app identity. Generate one production-quality high-resolution Tot companion mark on a genuinely transparent alpha background, square canvas, centered with 12 percent clear margin, no tile. Tot is a premium personal AI developer companion. Rich cobalt-blue satin ceramic / liquid-sculpture surface, smooth topology, beautifully controlled periwinkle specular highlights and dark blue gradients, exquisite antialiasing, a tactile 3D object that is readable at 32 pixels and detailed at 256 pixels. Frontal three-quarter view but both eyes clearly visible and balanced. Give the form TWO SMALL subtle obsidian-navy vertical capsule eye insets with tiny delicate reflected highlights, integrated on one solid forward-facing surface. The eye marks are simple and restrained; no white eyeballs, pupils, eyelashes, eyebrows, mouth, human face, facial wrinkles, googly eyes or cartoon expressions. The eyes should make the object quietly attentive and personable without making it an emoji, a human, or a generic robot. Do not imitate OpenAI Dot or another AI company logo. No stars, orbit ring, letters, text, hands, feet, antenna, clothing, accessories, pedestal, background, shadow outside the object, or watermarks. The object should feel like an intentional sculptural app character, not a cheap toy. Preserve the premium detailed render quality of a polished product visualization. Form: a compact single softly folded continuous ribbon knot with three gentle broad rounded lobes and a small center opening. The forward lower lobe is a broad smooth continuous face plane with the two very small eyes side by side. Shape is organic, balanced and asymmetric, not a three-ring copy of a company logo. The knot's silhouette stays the star; the eyes are a subtle detail."
-    },
     {
       "file": "public/assets/tot-pebble-eyes.png",
       "prompt": "Use case: stylized-concept / app identity. Generate one production-quality high-resolution Tot companion mark on a genuinely transparent alpha background, square canvas, centered with 12 percent clear margin, no tile. Tot is a premium personal AI developer companion. Rich cobalt-blue satin ceramic / liquid-sculpture surface, smooth topology, beautifully controlled periwinkle specular highlights and dark blue gradients, exquisite antialiasing, a tactile 3D object that is readable at 32 pixels and detailed at 256 pixels. Frontal three-quarter view but both eyes clearly visible and balanced. Give the form TWO SMALL subtle obsidian-navy vertical capsule eye insets with tiny delicate reflected highlights, integrated on one solid forward-facing surface. The eye marks are simple and restrained; no white eyeballs, pupils, eyelashes, eyebrows, mouth, human face, facial wrinkles, googly eyes or cartoon expressions. The eyes should make the object quietly attentive and personable without making it an emoji, a human, or a generic robot. Do not imitate OpenAI Dot or another AI company logo. No stars, orbit ring, letters, text, hands, feet, antenna, clothing, accessories, pedestal, background, shadow outside the object, or watermarks. The object should feel like an intentional sculptural app character, not a cheap toy. Preserve the premium detailed render quality of a polished product visualization. Form: a beautifully asymmetrical rounded pebble/cushion, softly pinched and folded at one upper corner, with a broad smooth front plane. Two tiny attentive eye insets are centered in the upper middle of that face plane. Soft compact silhouette, no hole, no separate head or body. A refined sculptural little presence, not a blob with a huge face."
@@ -18,10 +14,6 @@
   ],
   "currentFaceAssets": [
     {
-      "file": "public/assets/tot-knot-face.png",
-      "notes": "Built-in imagegen revision with integrated eyes and a restrained line mouth; original exact edit prompt was not recovered in this handoff."
-    },
-    {
       "file": "public/assets/tot-pebble-face.png",
       "notes": "Built-in imagegen revision with integrated eyes and a restrained line mouth; original exact edit prompt was not recovered in this handoff."
     },
@@ -29,5 +21,56 @@
       "file": "public/assets/tot-loop-face.png",
       "notes": "Built-in imagegen revision with integrated eyes and a restrained line mouth; original exact edit prompt was not recovered in this handoff."
     }
-  ]
+  ],
+  "companionRefresh": {
+    "tool": "built-in imagegen",
+    "transparentBackground": true,
+    "assets": [
+      {
+        "file": "public/assets/tot-pebble-body-v2.png",
+        "webp": "public/assets/tot-pebble-body-v2.webp",
+        "role": "Pebble body plate; facial features are rendered and animated separately.",
+        "references": [
+          "public/assets/tot-pebble-face.png"
+        ],
+        "prompt": "Use case: precise-object-edit. Edit target: the attached existing Tot Pebble companion. Create a production asset for the same companion with its facial marks removed, so the application can animate the face separately. Change ONLY the two dark capsule eyes and the small curved mouth: replace those three marks with continuous seamless blue sculptural material matching their immediate surroundings. Preserve the exact existing Pebble silhouette, its asymmetric pinched upper-left corner, body proportions, camera, position, canvas size/framing, cobalt-blue material, highlights, folds, shadows and fine edges. Keep genuine transparent alpha background and no shadow outside the object. Do not redesign, rotate, recenter, crop or add anything. No face, eyes, mouth, text, accessories or extra objects. This is a body plate for a premium local-first app companion; precise identity preservation matters.",
+        "servedDerivative": {
+          "width": 512,
+          "height": 512,
+          "format": "webp",
+          "quality": 90
+        }
+      },
+      {
+        "file": "public/assets/tot-loop-body-v2.png",
+        "webp": "public/assets/tot-loop-body-v2.webp",
+        "role": "Rounder Loop body plate; facial features are rendered and animated separately.",
+        "references": [
+          "public/assets/tot-pebble-face.png"
+        ],
+        "prompt": "Use case: stylized-concept. Create the final redesigned Loop companion body plate for Tot. Attached Pebble is ONLY a material/family reference, not a geometry target. Subject: one smooth thick inflated OVAL RING, a broad bean-shaped halo whose outer silhouette is wider than tall (about 1.25:1), completely rounded with NO triangular peak, NO arch point, NO pointed corners, NO crossing knot. One small clean rounded OVAL opening in its upper middle, the lower solid bridge is thicker and broad enough for an app-rendered tiny face later. A very subtle fold on one side adds organic character; otherwise quiet simple topology. It must look distinct from an angular triangular torus and from a plain food doughnut. Premium rich cobalt-blue liquid ceramic, matching Pebble's glossy sculpted material and controlled blue-white studio highlights, fine smooth antialiased edges and deep blue dimensional shadows. Near-frontal slight three-quarter camera, centered in square canvas with transparent alpha and clear margin, no external cast shadow. Readable at 32/64px. NO eyes, mouth, face, limbs, text, accessories, pedestal, tile or background. One object only. Make the silhouette softer, rounder, calmer and more approachable than the previous triangular loop.",
+        "servedDerivative": {
+          "width": 512,
+          "height": 512,
+          "format": "webp",
+          "quality": 90
+        }
+      },
+      {
+        "file": "public/assets/tot-drop-body-v1.png",
+        "webp": "public/assets/tot-drop-body-v1.webp",
+        "role": "Drop body plate; facial features are rendered and animated separately.",
+        "references": [
+          "public/assets/tot-pebble-face.png"
+        ],
+        "prompt": "Use case: stylized-concept. Asset type: one additional Tot companion body plate named Drop. Use the attached approved Pebble only as family/material reference. Create a single compact softly sculpted drop-shaped companion on a genuine transparent alpha square canvas. Broad gently rounded base, one small off-centre soft curled crest at the top, no hole. Distinct from Pebble's lopsided cushion and from Loop, still the same premium friendly liquid-sculpture family. Rich cobalt-blue glossy ceramic with controlled blue-white highlights, deep dimensional blue gradients, smooth topology and fine antialiased edges. A broad smooth forward-facing central surface will carry a small animated face placed by the app later. NO face, eyes, mouth, limbs, hands, feet or accessories. Near-frontal three-quarter view, centered with about 10% clear margin on all sides, fills about 80% of square, clearly legible at 32/64px. No external shadow, pedestal, app tile, background, text, watermark or extra objects. Refined, soft, original and restrained; not a flame, mascot costume or busy cartoon.",
+        "servedDerivative": {
+          "width": 512,
+          "height": 512,
+          "format": "webp",
+          "quality": 90
+        }
+      }
+    ]
+  }
 }
