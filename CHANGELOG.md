@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.5.0-alpha.7
+
 - Update eligible providers together from the update notice or provider settings, keeping exact host/version targets and individual progress and failures. Preserve provider update-check defaults and saved choices during legacy chat setup.
 
 ## 0.5.0-alpha.6 - 2026-10-22
