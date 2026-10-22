@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.4
+## 0.6.0-alpha.4 - 2026-10-22
+
+Published [GitHub prerelease v0.6.0-alpha.4](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.4) from `c95a77a4232a1d5825f1b0f66d579f166e8b1e51` through [release preparation PR #86](https://github.com/hapwi/tot/pull/86). [Release workflow 39786119646](https://github.com/hapwi/tot/actions/runs/39786119646) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, Mac bundle identity and minimum OS, Mac blockmap and archive SHA-512, Linux updater feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.
+
+This records publication only; the local-host upgrade and user acceptance were left for user testing. No app/host installation, service restart or provider/task-state changes were performed. Packages are unsigned and unnotarized; CI startup and artifact identity do not validate execution on a user's target platform. Send-ack tests cover host receipts for text and attachment messages; upload, network and provider runtime latency were not benchmarked.
 
 - End the message-send spinner when Tot's host has accepted that exact message, without waiting for the provider run to start. Keep provider startup visible as chat activity and retain receipt/uncertain-delivery handling for text and attachment messages.
 
