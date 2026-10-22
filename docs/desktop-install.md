@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The current release is `0.5.0-alpha.4`. Its verified Linux host/client and Mac client installation is recorded in [the changelog](../CHANGELOG.md#050-alpha4---2026-10-21).
+The current release is `0.5.0-alpha.5`. Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050-alpha5---2026-10-22); installed hosts and apps require a separately authorized update.
 
 Releases follow the [alpha release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching tag as a GitHub prerelease. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
