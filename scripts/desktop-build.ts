@@ -8,6 +8,7 @@ import { resolve, join, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type { PathLike } from "node:fs";
+import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap.js";
 
 const root = resolve(import.meta.dirname, "..");
 const target = process.argv[2] ?? "linux-x64";
@@ -187,6 +188,8 @@ const hash = async (path: PathLike | FileHandle) =>
   createHash("sha256")
     .update(await readFile(path))
     .digest("hex");
+const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
+const differential = blockmap ? await buildBlockMap(archive, "gzip", blockmap) : undefined;
 const manifest = {
   schemaVersion: 1,
   product: "Tot",
@@ -198,6 +201,14 @@ const manifest = {
   bundleId: bundleId ?? null,
   archive: archiveName,
   sha256: await hash(archive),
+  ...(blockmap && differential
+    ? {
+        blockmap: basename(blockmap),
+        blockmapSha256: await hash(blockmap),
+        archiveSha512: differential.sha512,
+        archiveSize: differential.size,
+      }
+    : {}),
   signing: "No application signing performed",
   notarization: "Not performed",
   execution: "Not validated on target platform by packaging",

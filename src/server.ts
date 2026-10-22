@@ -384,6 +384,11 @@ const server = createServer(async (req, res) => {
         await desktopReleases.view(url.searchParams.get("current") ?? serviceVersion),
       );
     if (req.method === "GET" && url.pathname.startsWith("/api/desktop-updates/")) {
+      const direct = /^\/api\/desktop-updates\/(v[^/]+)\/direct\/([^/]+)$/.exec(url.pathname);
+      if (direct) {
+        res.setHeader("Cache-Control", "private, no-store");
+        return json(res, 200, await desktopReleases.direct(direct[1], direct[2]));
+      }
       const match = /^\/api\/desktop-updates\/(v[^/]+)\/([^/]+)$/.exec(url.pathname);
       if (!match) return json(res, 404, { error: "Unknown Tot update asset." });
       const asset = await desktopReleases.asset(match[1], match[2]);

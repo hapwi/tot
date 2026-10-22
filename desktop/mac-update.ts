@@ -12,7 +12,11 @@ import {
   readlink,
   rm,
   writeFile,
+  rename,
 } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
+import type { DownloadStage } from "./updates.ts";
+import type { BlockMap } from "builder-util-runtime/out/blockMapApi.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -33,12 +37,23 @@ export type MacUpdateOptions = {
   appPath: string;
   /** Private directory for downloaded files and the helper; never inside the app. */
   workDirectory: string;
-  /** Streams one published asset through the selected Tot host. */
+  /** Streams one published asset directly from GitHub. */
   fetchAsset: (name: string) => Promise<Response>;
-  onProgress?: (percent: number) => void;
+  onProgress?: (percent: number, stage?: DownloadStage) => void;
+  downloadDelta?: (input: MacDelta) => Promise<void>;
   run?: MacRun;
   arch?: string;
   extract?: (archive: string, destination: string) => Promise<void>;
+};
+export type MacDelta = {
+  name: string;
+  oldFile: string;
+  destination: string;
+  oldBlockMap: BlockMap;
+  newBlockMap: BlockMap;
+  size: number;
+  sha512: string;
+  onProgress: (percent: number) => void;
 };
 export type StagedMacUpdate = { version: string; stage: string; app: string };
 
@@ -244,8 +259,9 @@ async function verifyBundle(app: string, version: string, run: MacRun) {
  */
 export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedMacUpdate> {
   const run = options.run ?? defaultRun;
-  const report = (percent: number) =>
-    options.onProgress?.(Math.max(0, Math.min(99, Math.round(percent))));
+  const report = (percent: number, stage: DownloadStage = "downloading") =>
+    options.onProgress?.(Math.max(0, Math.min(100, Math.round(percent))), stage);
+  report(0, "authorizing");
   const reason = await macUpdateSupport(options.appPath, options.arch);
   if (reason) throw new Error(reason);
   const names = macAssetNames(options.version);
@@ -259,21 +275,75 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
     const checksums = join(work, names.checksums);
     await save(options.fetchAsset, names.manifest, manifest, MAX_METADATA);
     await save(options.fetchAsset, names.checksums, checksums, MAX_METADATA);
-    await save(options.fetchAsset, names.archive, archive, MAX_ARCHIVE, (fraction) =>
-      report(fraction * 85),
-    );
-    report(86);
     const expected = parseChecksums(await readFile(checksums, "utf8"), names);
-    const [archiveHash, manifestHash] = await Promise.all([sha256(archive), sha256(manifest)]);
-    if (archiveHash !== expected.archive || manifestHash !== expected.manifest)
+    if ((await sha256(manifest)) !== expected.manifest)
       throw new Error("The downloaded update failed its integrity check.");
-    verifyManifest(
-      JSON.parse(await readFile(manifest, "utf8")),
-      options.version,
-      names.archive,
-      archiveHash,
-    );
-    report(88);
+    const identity = JSON.parse(await readFile(manifest, "utf8"));
+    verifyManifest(identity, options.version, names.archive, expected.archive);
+    const cache = join(options.workDirectory, "download-cache");
+    const blockmap = join(work, "archive.blockmap");
+    let maps: BlockMap | undefined;
+    if (
+      identity.blockmap === `${names.archive}.blockmap` &&
+      /^[a-f0-9]{64}$/.test(identity.blockmapSha256 ?? "")
+    ) {
+      try {
+        await save(options.fetchAsset, identity.blockmap, blockmap, 4 * 1024 ** 2);
+        if ((await sha256(blockmap)) === identity.blockmapSha256)
+          maps = JSON.parse(
+            gunzipSync(await readFile(blockmap), { maxOutputLength: 16 * 1024 ** 2 }).toString(),
+          );
+      } catch {
+        /* Optional differential metadata may fall back to the verified full archive. */
+      }
+    }
+    let reused = false;
+    if (
+      maps &&
+      options.downloadDelta &&
+      /^[A-Za-z0-9+/]{86}==$/.test(identity.archiveSha512 ?? "") &&
+      Number.isSafeInteger(identity.archiveSize) &&
+      identity.archiveSize > 0 &&
+      identity.archiveSize <= MAX_ARCHIVE
+    ) {
+      try {
+        const previous = JSON.parse(await readFile(join(cache, "identity.json"), "utf8"));
+        const oldFile = join(cache, "previous.zip");
+        if (!/^[a-f0-9]{64}$/.test(previous.sha256) || (await sha256(oldFile)) !== previous.sha256)
+          throw new Error("The cached update changed.");
+        const oldBlockMap = JSON.parse(
+          gunzipSync(await readFile(join(cache, "previous.blockmap")), {
+            maxOutputLength: 16 * 1024 ** 2,
+          }).toString(),
+        );
+        report(0, "downloading-changes");
+        await options.downloadDelta({
+          name: names.archive,
+          oldFile,
+          destination: archive,
+          oldBlockMap,
+          newBlockMap: maps,
+          size: identity.archiveSize,
+          sha512: identity.archiveSha512,
+          onProgress: (percent) => report(percent, "downloading-changes"),
+        });
+        if ((await sha256(archive)) !== expected.archive)
+          throw new Error("Reconstructed update checksum failed.");
+        reused = true;
+      } catch {
+        await rm(archive, { force: true });
+      }
+    }
+    if (!reused) {
+      report(0);
+      await save(options.fetchAsset, names.archive, archive, MAX_ARCHIVE, (fraction) =>
+        report(fraction * 100),
+      );
+    }
+    report(100, "verifying");
+    const archiveHash = await sha256(archive);
+    if (archiveHash !== expected.archive)
+      throw new Error("The downloaded update failed its integrity check.");
     verifyArchiveEntries(
       (await run("/usr/bin/unzip", ["-Z1", archive])).split("\n").filter(Boolean),
     );
@@ -282,7 +352,7 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
     );
     if (!totals || Number(totals[2]) > MAX_UNPACKED)
       throw new Error("The update archive unpacks larger than Tot allows.");
-    report(90);
+    report(100, "unpacking");
     // Same folder as the app so the later swap is one atomic rename on one volume.
     const parent = dirname(options.appPath);
     stage = await mkdtemp(join(parent, STAGE_PREFIX));
@@ -291,10 +361,25 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
       options.extract ??
       ((zip, destination) => run("/usr/bin/ditto", ["-x", "-k", zip, destination]).then(() => {}))
     )(archive, stage);
-    report(95);
+    report(100, "preparing");
     const app = join(stage, "Tot.app");
     await verifyBundleTree(stage, app);
     await verifyBundle(app, options.version, run);
+    if (maps) {
+      try {
+        await mkdir(cache, { recursive: true, mode: 0o700 });
+        await rename(archive, join(cache, "previous.zip"));
+        await rename(blockmap, join(cache, "previous.blockmap"));
+        await writeFile(
+          join(cache, "identity.next"),
+          JSON.stringify({ version: options.version, sha256: archiveHash }),
+          { mode: 0o600 },
+        );
+        await rename(join(cache, "identity.next"), join(cache, "identity.json"));
+      } catch {
+        /* Caching is optional; an already verified staged update remains installable. */
+      }
+    }
     return { version: options.version, stage, app };
   } catch (error) {
     if (stage) await rm(stage, { recursive: true, force: true });

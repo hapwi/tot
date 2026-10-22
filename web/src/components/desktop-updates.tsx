@@ -24,7 +24,15 @@ const labels: Record<UpdateStep, string> = {
 
 export function updateTitle(state: UpdateState, step: UpdateStep) {
   if (state.phase === "error") return step === "install" ? "Restart failed" : "Download failed";
-  if (step === "downloading") return "Downloading update";
+  if (step === "downloading")
+    return {
+      authorizing: "Preparing download",
+      downloading: "Downloading update",
+      "downloading-changes": "Downloading changes",
+      verifying: "Verifying update",
+      unpacking: "Unpacking update",
+      preparing: "Preparing installation",
+    }[state.downloadStage ?? "downloading"];
   if (step === "install") return "Ready to install";
   return "Update available";
 }
@@ -34,6 +42,9 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
   const manual = state.mode !== "automatic";
   const version = state.version ? `v${state.version}` : null;
   const progress = Math.round(state.progress ?? 0);
+  const transferring = ["downloading", "downloading-changes"].includes(
+    state.downloadStage ?? "downloading",
+  );
   return (
     <section aria-label="Tot update" className="flex min-w-0 flex-col gap-2 text-left">
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -50,11 +61,17 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
           Installed v{state.currentVersion}
         </div>
       </div>
-      {step === "downloading" && (
+      {step === "downloading" && !transferring && (
+        <div className="flex h-4 items-center gap-2 text-xs text-muted-foreground" role="status">
+          <Spinner className="size-3" />
+          <span>{updateTitle(state, step)}…</span>
+        </div>
+      )}
+      {step === "downloading" && transferring && (
         <div className="flex items-center gap-2">
           <div
             role="progressbar"
-            aria-label="Download progress"
+            aria-label={updateTitle(state, step)}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progress}

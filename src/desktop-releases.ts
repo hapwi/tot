@@ -4,6 +4,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-security.ts";
 
 const exec = promisify(execFile);
 const repository = "hapwi/tot";
@@ -62,6 +63,7 @@ export function releaseAsset(release: DesktopRelease, name: string) {
     `Tot-${version}-darwin-arm64.zip`,
     `Tot-${version}-darwin-arm64.manifest.json`,
     `Tot-${version}-darwin-arm64.sha256`,
+    `Tot-${version}-darwin-arm64.zip.blockmap`,
   ];
   if (!allowed.includes(name)) throw new Error("Unknown Tot release asset.");
   const asset = release.assets.find((a) => a.name === name);
@@ -75,6 +77,50 @@ export function releaseAsset(release: DesktopRelease, name: string) {
   )
     throw new Error("This Tot release does not include the requested app.");
   return asset;
+}
+
+/** Broker authorization only. No binary body is downloaded or forwarded by the host. */
+export async function directAssetTicket(
+  release: DesktopRelease,
+  name: string,
+  options: { fetch?: typeof fetch; authorize?: () => Promise<string> } = {},
+): Promise<DownloadTicket> {
+  const asset = releaseAsset(release, name);
+  const request = async (token?: string) =>
+    (options.fetch ?? fetch)(
+      `https://api.github.com/repos/${repository}/releases/assets/${asset.id}`,
+      {
+        headers: {
+          accept: "application/octet-stream",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(20000),
+        cache: "no-store",
+      },
+    );
+  let response = await request();
+  if ([401, 403, 404].includes(response.status)) {
+    await response.body?.cancel();
+    const token = await (
+      options.authorize ??
+      (async () =>
+        (
+          await exec("gh", ["auth", "token", "--hostname", "github.com"], {
+            timeout: 10000,
+            maxBuffer: 16000,
+          })
+        ).stdout.trim())
+    )();
+    response = await request(token);
+  }
+  const location = response.headers.get("location");
+  await response.body?.cancel();
+  if (![301, 302, 303, 307, 308].includes(response.status) || !location)
+    throw new Error(
+      "GitHub could not authorize a direct update download. Check the host's GitHub access.",
+    );
+  return { name, url: releaseDownloadUrl(location).href, size: asset.size, digest: asset.digest };
 }
 
 /** Private GitHub access stays on the host. Only published Tot alpha assets are exposed. */
@@ -166,6 +212,13 @@ export class DesktopReleases {
       size: asset.size,
       type: name.endsWith(".yml") ? "application/yaml" : "application/octet-stream",
     };
+  }
+  async direct(tag: string, name: string) {
+    if (!tag.startsWith("v") || !alphaVersion(tag.slice(1)))
+      throw new Error("Choose an exact Tot alpha release.");
+    const release = publishedAlpha([await this.api(`releases/tags/${tag}`)]);
+    if (!release) throw new Error("This Tot release is not published.");
+    return directAssetTicket(release, name);
   }
   private async download(release: DesktopRelease, asset: Asset) {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
