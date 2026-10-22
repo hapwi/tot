@@ -1,4 +1,3 @@
-import { usePrefetchProjectIcons } from "@/lib/project-icons";
 import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary } from "@/components/work-summary";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
@@ -60,7 +59,7 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
-import { AgentsPopover, RunningAgents } from "@/components/running-agents";
+import { AgentsPopover } from "@/components/running-agents";
 import { Companion } from "@/components/companion";
 import { SettingsButton } from "@/components/settings-menu";
 import { prefetchSettings } from "@/lib/settings-data";
@@ -630,7 +629,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   // One derived activity value drives both the header companion and the chat's working line.
   const working = useTotWorking();
   const projects = useDiscoveryProjects();
-  usePrefetchProjectIcons(projects);
   const openWork = useCallback((workId: string) => open(surfaces.work(workId)), [open]);
   const openAgent = useCallback((agent: Agent) => open(surfaces.agent(agent)), [open]);
   const retryMessage = useCallback(
@@ -743,8 +741,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               onDismissNotice={() => setNotice(null)}
               name={name}
               showNotice={showNotice}
-              onOpenAgent={openAgent}
-              onOpenWork={openWork}
               composerRef={composerRef}
               attachRef={attachRef}
               onSubmitted={onSubmitted}
@@ -995,7 +991,6 @@ function ShellComposerDock({
   onDismissNotice,
   name,
   showNotice,
-  onOpenAgent,
   composerRef,
   attachRef,
   onSubmitted,
@@ -1008,8 +1003,6 @@ function ShellComposerDock({
   onDismissNotice: () => void;
   name: string;
   showNotice: (message: string) => void;
-  onOpenAgent: (agent: Agent) => void;
-  onOpenWork: (workId: string) => void;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   attachRef: RefObject<((files: File[]) => void) | null>;
   onSubmitted: () => void;
@@ -1022,10 +1015,6 @@ function ShellComposerDock({
     (state) => state.meta?.connection?.environmentId ?? "disconnected",
   );
   const pendingInputs = usePendingInputs();
-  const projects = useDiscoveryProjects();
-  const onAgentsChanged = useCallback(async () => {
-    await Promise.all([store.loadAgents(), store.refresh()]);
-  }, [store]);
   const onSent = useCallback(() => void store.refresh(), [store]);
   return (
     // One composer node for every surface: the draft, caret, attachments and reply target never remount.
@@ -1059,7 +1048,6 @@ function ShellComposerDock({
         <div
           className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
         >
-          <RunningAgents projects={projects} onOpen={onOpenAgent} onChanged={onAgentsChanged} />
           {directChat && <WorkSummary />}
           {directChat ? (
             <DirectComposer

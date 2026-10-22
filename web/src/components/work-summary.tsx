@@ -1,4 +1,4 @@
-// Tot's todo-style view of the user's T3 work, in the same attached strip as the agent bar.
+// Tot's task panel attaches to the composer; agents live in the header popover.
 import { useState } from "react";
 import {
   ChevronDownIcon,
@@ -215,7 +215,7 @@ export function WorkSummary() {
     <section
       aria-label="Tasks"
       data-slot="work-summary"
-      className="pointer-events-auto px-1 text-xs"
+      className="pointer-events-auto mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 py-0.5 text-xs sm:mx-7"
     >
       <button
         type="button"

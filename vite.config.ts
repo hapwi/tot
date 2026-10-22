@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { extname, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzip } from "node:zlib";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
@@ -18,6 +19,66 @@ import { defineConfig, type Plugin } from "vite";
 const root = fileURLToPath(new URL(".", import.meta.url));
 const output = process.env.TOT_BUILD_DIR ? resolve(process.env.TOT_BUILD_DIR) : `${root}dist`;
 const backend = `http://127.0.0.1:${process.env.TOT_PORT ?? 4317}`;
+
+/** Vite's uncompressed modules and inline source maps are expensive over a private remote link. */
+function devCompression(): Plugin {
+  return {
+    name: "tot-dev-compression",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        // Leave authenticated API responses, event streams and already compressed artwork alone.
+        if (req.method !== "GET" || !/^\/(?:src\/|@|node_modules\/)/.test(req.url ?? "")) {
+          next();
+          return;
+        }
+        const acceptsGzip = req.headers["accept-encoding"]?.split(",").some((value) => {
+          const [encoding, quality] = value
+            .trim()
+            .toLowerCase()
+            .split(/;\s*q=/);
+          return encoding === "gzip" && Number(quality ?? 1) > 0;
+        });
+        const end = res.end.bind(res);
+        res.end = ((chunk, encoding, callback) => {
+          const done = typeof encoding === "function" ? encoding : callback;
+          const body =
+            typeof chunk === "string"
+              ? Buffer.from(chunk, typeof encoding === "string" ? encoding : "utf8")
+              : chunk;
+          if (
+            res.headersSent ||
+            res.statusCode !== 200 ||
+            !body ||
+            body.length < 1024 ||
+            res.hasHeader("content-encoding") ||
+            !/^(?:text\/(?:javascript|css)|application\/javascript)\b/.test(
+              String(res.getHeader("content-type")),
+            )
+          )
+            return end(chunk, typeof encoding === "string" ? encoding : undefined, done);
+          res.setHeader(
+            "Vary",
+            [res.getHeader("Vary"), "Accept-Encoding"].filter(Boolean).join(", "),
+          );
+          if (!acceptsGzip) return end(body, done);
+          gzip(body, { level: 1 }, (error, compressed) => {
+            if (res.destroyed) return;
+            if (error) {
+              end(body, done);
+              return;
+            }
+            res.setHeader("Content-Encoding", "gzip");
+            res.setHeader("Content-Length", compressed.length);
+            end(compressed, done);
+          });
+          return res;
+        }) as typeof res.end;
+        next();
+      });
+    },
+  };
+}
 
 // Dev only: present proxied requests as same-origin to the local Tot service,
 // which accepts only its own host and origin.
@@ -154,7 +215,7 @@ export default defineConfig({
   },
   root: "web",
   publicDir: false,
-  plugins: [react(), tailwindcss(), companionAssets()],
+  plugins: [devCompression(), react(), tailwindcss(), companionAssets()],
   resolve: { alias: { "@": `${root}web/src` } },
   build: { outDir: output, emptyOutDir: false, assetsDir: "static", chunkSizeWarningLimit: 1000 },
   server: {
