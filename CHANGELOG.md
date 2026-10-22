@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.1
+Candidate: 0.6.0-alpha.2
 
+- Reserve extra space below the iOS standalone status-bar fade so the top corner controls stay clear. Keep chat and work-area spacing aligned without changing the document height used by the keyboard. Native iPhone confirmation remains required.
+- Include the browser address helper in packaged hosts, fixing the missing-module startup failure that prevented the first 0.6.0-alpha.1 release attempt from publishing on Linux and Mac.
 - Detect published alpha updates by their version even when GitHub's pre-release checkbox is off. Continue to reject drafts, unpublished versions and other release channels.
 - Open Browser directly without a project picker, keep navigation and URL-or-search entry in a compact toolbar, and put optional project-page discovery behind Local development pages. Share recent pages across project contexts, support the address shortcut from native pages, and offer a new-page action after a native tab closes. Preserve isolated browser storage and native page input.
 - Allow focused browser pages to use Copy buttons, keep clipboard reads and device permissions blocked, and clear navigation failures when leaving a failed page. Explicit localhost addresses refer to the desktop computer even when Tot connects to a remote host; automatic project discovery keeps its host-locality checks.

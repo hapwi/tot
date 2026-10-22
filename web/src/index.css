@@ -265,7 +265,14 @@
   }
   /* The home-indicator inset is covered by the on-screen keyboard, so it is dropped while that is open. */
   :root {
-    --tot-safe-top: max(0px, calc(env(safe-area-inset-top, 0px) - var(--tot-viewport-top, 0px)));
+    --tot-status-bar-clearance: 0px;
+    --tot-safe-top: max(
+      0px,
+      calc(
+        env(safe-area-inset-top, 0px) + var(--tot-status-bar-clearance) -
+          var(--tot-viewport-top, 0px)
+      )
+    );
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
     /* T3's root height: iOS standalone excludes the status bar from 100svh while drawing under it.
        useVisualViewport overrides this only while the keyboard is open. */
@@ -344,6 +351,13 @@
      that height while the keyboard is open to avoid changing the document's scroll bounds as iOS
      reveals the caret. */
   @media (display-mode: standalone) {
+    @supports (-webkit-touch-callout: none) {
+      :root {
+        /* iOS's standalone status-bar blur reaches below the reported safe area. Keep the
+           floating controls below that fade without changing the document/keyboard height. */
+        --tot-status-bar-clearance: min(1.5rem, env(safe-area-inset-top, 0px));
+      }
+    }
     :root,
     body {
       min-height: calc(100svh + env(safe-area-inset-top, 0px));
