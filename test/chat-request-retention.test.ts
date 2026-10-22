@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Store } from "../src/store.ts";
+import { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { requests } from "../src/chat/requests.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
@@ -374,4 +376,138 @@ test("a verified completed worker assessment resolves intake without reopening i
   assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
   assert.equal(chat.work("first").status, "completed");
   assert.deepEqual(store.get("chat-request-review:session:run")?.workIds, ["second"]);
+});
+
+test("three requests survive a question during follow-through and a restart while one stays blocked", async (t) => {
+  const { store, directory, chat, session, overlap, message, finish, control } = fixture(t);
+  overlap();
+  chat.receiveMessage(message("third", "Deploy the approved changes after I choose the target"));
+  await chat.requestToolCall("session", {
+    action: "blocked",
+    workId: "third",
+    revision: 1,
+    reason: "Awaiting the user's deployment target; no deployment is authorized yet.",
+  });
+  finish();
+  const firstCheck = await control();
+  await chat.requestToolCall("session", {
+    action: "addressed",
+    workId: "second",
+    revision: 1,
+    reason: "Answered the README question using the current diff.",
+  });
+  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 });
+  chat.receiveMessage(message("question", "What does that version number mean?"));
+  finish();
+  assert.deepEqual(store.get("chat-request-review:session:review-run")?.workIds, ["first"]);
+  const original = store.get("work-source:first");
+  chat.close();
+  const reopened = new Store(directory);
+  const restarted = new T3ChatCoordinator(
+    reopened,
+    new T3(reopened),
+    directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
+  try {
+    t.mock.method(restarted, "refreshInstructions", async () => {});
+    let sent: any;
+    t.mock.method(restarted, "dispatch", async (work, events) => {
+      sent = { work, events };
+    });
+    assert.equal(restarted.recoverRequests(), true);
+    assert.equal(restarted.recoverRequests(), false);
+    await Promise.resolve();
+    assert.notEqual(sent.work.id, firstCheck.work.id);
+    assert.equal(sent.work.thread_id, session.threadId);
+    assert.equal(reopened.get("chat-retained-request:third")?.status, "blocked");
+    assert.match(reopened.get("chat-retained-request:third")!.reason!, /deployment target/);
+    assert.equal(reopened.get("chat-retained-request:second")?.status, "addressed");
+    assert.equal(reopened.get("chat-retained-request:question")?.status, "addressed");
+    assert.deepEqual(reopened.get("work-source:first"), original);
+  } finally {
+    restarted.close();
+    reopened.close();
+  }
+});
+
+test("a pure internal follow-through turn cannot rearm itself indefinitely", async (t) => {
+  const { store, chat, overlap, finish, control } = fixture(t);
+  overlap();
+  finish();
+  await control();
+  finish();
+  assert.equal(store.get("chat-request-review:session:review-run"), null);
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+});
+
+test("replaying an old answered turn cannot wake unrelated newer requests", (t) => {
+  const { store, chat, message, overlap, finish } = fixture(t);
+  const old = nativeRun("old-run", "thread", "running", { userMessageId: "old" });
+  chat.receiveRun(old);
+  chat.receiveMessage(message("old", "Hello", "old-run"));
+  chat.receiveRun(old);
+  chat.receiveRun({ ...old, status: "completed" });
+  overlap();
+  finish();
+  chat.receiveRun({ ...old, status: "completed" });
+  assert.equal(store.get("chat-request-review:session:old-run"), null);
+  assert.deepEqual(store.get("chat-request-review:session:run")?.workIds, ["first", "second"]);
+});
+
+test("parallel project workers keep separate owners and completion while another request is blocked", async (t) => {
+  const { store, chat, overlap, message, finish, control } = fixture(t);
+  overlap();
+  chat.receiveMessage(message("third", "Wait for my deployment target"));
+  const left = {
+    threadId: "project-a-thread",
+    runId: "project-a-run",
+    projectId: "project-a",
+    status: "running",
+  };
+  const right = {
+    threadId: "project-b-thread",
+    runId: "project-b-run",
+    projectId: "project-b",
+    status: "running",
+  };
+  store.set("workers:first", [left]);
+  store.set("workers:second", [right]);
+  await chat.requestToolCall("session", {
+    action: "blocked",
+    workId: "third",
+    revision: 1,
+    reason: "Waiting for the user's deployment target.",
+  });
+  finish();
+  assert.equal(chat.work("first").status, "waiting_for_workers");
+  assert.equal(chat.work("second").status, "waiting_for_workers");
+  await control();
+  // Simulate the separate, verified worker-assessment path finishing only project A.
+  const leftCompleted = { ...left, status: "completed" };
+  store.set("workers:first", [leftCompleted]);
+  store.set("provider-outcome:first", {
+    status: "completed",
+    evidence: "Verified project A's exact result",
+    source: { runId: "review-run" },
+  });
+  chat.update("first", { status: "completed" });
+  await chat.requestToolCall("session", {
+    action: "addressed",
+    workId: "first",
+    revision: 1,
+    reason: "Reported project A's verified completed worker result.",
+  });
+  chat.receiveMessage(message("question", "What is project B doing?"));
+  finish();
+  assert.deepEqual(store.get("workers:first"), [leftCompleted]);
+  assert.deepEqual(store.get("workers:second"), [right]);
+  assert.equal(store.get("provider-outcome:first")?.status, "completed");
+  assert.equal(store.get("provider-outcome:second"), null);
+  assert.equal(store.get("chat-retained-request:third")?.status, "blocked");
+  assert.deepEqual(store.get("chat-request-review:session:review-run")?.workIds, ["second"]);
+  assert.equal(chat.work("first").status, "completed");
+  assert.equal(chat.work("second").status, "waiting_for_workers");
 });

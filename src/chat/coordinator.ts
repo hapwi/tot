@@ -700,7 +700,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const event = {
       kind: "tot-request-review",
       runId: review.runId,
-      text: `Internal unfinished-request check. Several genuine user messages shared a model turn. Ending that turn did not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Original request IDs: ${JSON.stringify(pending.slice(0, 32).map((row) => row!.workId))}. Read additional pages if needed.`,
+      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Original request IDs: ${JSON.stringify(pending.slice(0, 32).map((row) => row!.workId))}. Read additional pages if needed.`,
     };
     this.store.transaction(() => {
       this.store.put("work", work);
@@ -1163,7 +1163,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
     if (finished) {
-      settleRequests(this.store, session, run.id, run.status);
+      settleRequests(this.store, session, run.id, run.status, input.phase !== "terminal");
       // A transport terminal is not evidence that every overlapping request was addressed.
       if (!this.store.get(`workers:${workId}`, []).length)
         this.update(workId, { status: retainedStatus(this.store, workId, run.status) });
@@ -1318,7 +1318,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     ) {
       observeRequest(this.store, session, work.id, message.runId);
       if (run?.status === "completed") {
-        settleRequests(this.store, session, run.id, run.status);
+        settleRequests(this.store, session, run.id, run.status, true);
         for (const row of requests(this.store, session).filter((row) => row.runId === run.id)) {
           const prior = this.work(row.workId);
           if (

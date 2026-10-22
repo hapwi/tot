@@ -110,6 +110,7 @@ export function settleRequests(
   session: ChatProviderSession,
   runId: string,
   status: string,
+  newUserTurn = false,
 ) {
   const group = requests(store, session).filter((row) => row.runId === runId);
   for (const row of group) {
@@ -142,8 +143,11 @@ export function settleRequests(
       });
   }
   if (status !== "completed") return;
+  // A fresh genuine user turn gives unfinished requests one new continuation opportunity.
+  // Replayed terminal events and internal-only turns cannot generate a self-sustaining loop.
+  const carryPending = newUserTurn && group.length > 0;
   const workIds = requests(store, session)
-    .filter((row) => row.runId === runId)
+    .filter((row) => row.runId === runId || carryPending)
     .filter((row) => row.retained && row.status === "pending")
     .map((row) => row.workId);
   const key = `chat-request-review:${session.id}:${runId}` as const;
