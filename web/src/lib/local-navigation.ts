@@ -1,7 +1,7 @@
 import { createContext } from "react";
 
 export const LocalNavigationContext = createContext<{
-  thread: (id: string) => void;
+  thread: (id: string, environmentId?: string) => void;
   preview: (id: string) => Promise<void>;
   activity: (workId: string) => void;
   work: (workId: string) => void;

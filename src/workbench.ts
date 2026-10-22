@@ -113,6 +113,18 @@ export function relativePath(value = "") {
   return parts.join("/");
 }
 function authorizedProject(store: WorkbenchStore, projectId: string | null) {
+  const remote = store
+    .get("environment-registry")
+    ?.remotes.some((entry) =>
+      store
+        .get(`discovery:${entry.slot}` as `discovery:env-${string}`)
+        ?.projects.some((project) => project.id === projectId),
+    );
+  if (remote)
+    fail(
+      "This project is on another computer or has an ambiguous checkout. Its files, Git changes and changelog are not available in Tot.",
+      403,
+    );
   const connection = store.get("connection"),
     discovery = store.get("discovery");
   if (!connection || discovery?.environmentId !== connection.environmentId)

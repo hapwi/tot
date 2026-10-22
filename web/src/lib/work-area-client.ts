@@ -4,7 +4,7 @@ import type { ChangeTarget } from "./workbench";
 
 export type WorkAreaTarget =
   | { kind: "conversation" }
-  | { kind: "worker"; threadId: string; agent: Agent }
+  | { kind: "worker"; threadId: string; agent: Agent; environmentId?: string }
   | { kind: "assignment" | "coordinator"; workId: string }
   | {
       kind: "project";
@@ -57,6 +57,8 @@ export async function pendingWorkAreaActions(clientToken: string): Promise<WorkA
   if (!response.ok) throw new Error(result.error ?? "Tot actions are unavailable.");
   return result.requests;
 }
-export async function resolveLocalThread(threadId: string) {
-  return getJson<WorkAreaTarget>(`/api/workbench/thread?threadId=${encodeURIComponent(threadId)}`);
+export async function resolveLocalThread(threadId: string, environmentId?: string) {
+  const query = new URLSearchParams({ threadId });
+  if (environmentId) query.set("environmentId", environmentId);
+  return getJson<WorkAreaTarget>(`/api/workbench/thread?${query}`);
 }

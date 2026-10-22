@@ -2,11 +2,45 @@ export type UpdateState = {
   currentVersion: string;
   phase: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
   mode: "automatic" | "download";
+  /** Tot publishes only alpha releases, so this is the one real update track. */
+  track: "alpha";
   version?: string;
   releaseUrl?: string;
   progress?: number;
+  /** Why this install cannot update itself and opens the release page instead. */
+  manualReason?: string;
+  /** Bullets from the matching GitHub release, already reduced to bounded plain text. */
+  notes?: { items: string[]; more: number };
+  /** When the host last answered a check, in epoch milliseconds. */
+  checkedAt?: number;
   error?: string;
+  errorContext?: "check" | "download" | "install";
 };
+const NOTE_LIMIT = 8;
+const NOTE_LENGTH = 200;
+/** Only the release's own bullet lines survive; links, markup and control characters never reach the UI. */
+export function releaseNotes(value: unknown): UpdateState["notes"] {
+  if (typeof value !== "string") return undefined;
+  const items: string[] = [];
+  for (const line of value.slice(0, 20000).split(/\r?\n/)) {
+    const bullet = /^ {0,3}[-*] +(.+)$/.exec(line);
+    if (!bullet) continue;
+    const text = bullet[1]
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/<[^>]*>/g, "")
+      .replace(/[`*_]/g, "")
+      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (text)
+      items.push(text.length > NOTE_LENGTH ? `${text.slice(0, NOTE_LENGTH - 1).trimEnd()}…` : text);
+  }
+  return items.length
+    ? { items: items.slice(0, NOTE_LIMIT), more: Math.max(0, items.length - NOTE_LIMIT) }
+    : undefined;
+}
+/** Background checks reuse a recent answer so focus and polling never hammer the host or GitHub. */
+export const BACKGROUND_CHECK_MIN_AGE_MS = 10 * 60 * 1000;
 type Updater = {
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
@@ -21,23 +55,38 @@ type Updater = {
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(silent: boolean, runAfter: boolean): void;
 };
+/** The Mac path: verified download beside the app, then a helper swaps it in after Tot quits. */
+export type MacInstaller = {
+  download(onProgress: (percent: number) => void): Promise<void>;
+  install(): Promise<void>;
+};
 export class DesktopUpdates {
   state: UpdateState;
   private updater: Updater | null = null;
+  private installer: MacInstaller | null = null;
   private options: {
     version: string;
     origin: string;
     automatic: boolean;
     emit: (state: UpdateState) => void;
     createUpdater: (url: string) => Promise<Updater>;
+    mac?: {
+      unavailable: string | null;
+      create: (version: string, fetchAsset: (name: string) => Promise<Response>) => MacInstaller;
+    };
     fetch?: typeof fetch;
+    now?: () => number;
   };
+  private downloaded = false;
   constructor(options: DesktopUpdates["options"]) {
     this.options = options;
     this.state = {
       currentVersion: options.version,
       phase: "idle",
-      mode: options.automatic ? "automatic" : "download",
+      mode:
+        options.automatic || (options.mac && !options.mac.unavailable) ? "automatic" : "download",
+      track: "alpha",
+      manualReason: options.automatic ? undefined : (options.mac?.unavailable ?? undefined),
     };
   }
   private set(patch: Partial<UpdateState>) {
@@ -45,16 +94,36 @@ export class DesktopUpdates {
     this.options.emit(this.state);
     return this.state;
   }
-  private fail(error: unknown) {
+  private fail(error: unknown, errorContext: NonNullable<UpdateState["errorContext"]>) {
     return this.set({
       phase: "error",
+      errorContext,
       error: error instanceof Error ? error.message : "The Tot update failed. Try again.",
     });
   }
-  async check() {
+  async check(options: { background?: boolean } = {}) {
     if (["checking", "downloading", "ready"].includes(this.state.phase)) return this.state;
+    if (options.background) {
+      // An offered update stays offered until the user acts, and a fresh answer is reused.
+      if (this.state.phase === "available") return this.state;
+      const now = (this.options.now ?? Date.now)();
+      if (
+        this.state.checkedAt !== undefined &&
+        now - this.state.checkedAt < BACKGROUND_CHECK_MIN_AGE_MS
+      )
+        return this.state;
+    }
     this.updater = null;
-    this.set({ phase: "checking", error: undefined, version: undefined, releaseUrl: undefined });
+    this.installer = null;
+    this.downloaded = false;
+    this.set({
+      phase: "checking",
+      error: undefined,
+      errorContext: undefined,
+      version: undefined,
+      releaseUrl: undefined,
+      notes: undefined,
+    });
     try {
       const response = await (this.options.fetch ?? fetch)(
         `${this.options.origin}/api/desktop-updates?current=${encodeURIComponent(this.options.version)}`,
@@ -65,7 +134,8 @@ export class DesktopUpdates {
           "Update checks are unavailable. Update the Tot host or check its GitHub access.",
         );
       const release = await response.json();
-      if (!release.available) return this.set({ phase: "current" });
+      const checkedAt = (this.options.now ?? Date.now)();
+      if (!release.available) return this.set({ phase: "current", checkedAt });
       if (
         typeof release.version !== "string" ||
         !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(release.version) ||
@@ -87,41 +157,83 @@ export class DesktopUpdates {
             this.set({ progress: Math.max(0, Math.min(100, Math.round(info.percent))) });
         });
         updater.on("update-downloaded", () => {
-          if (this.updater === updater) this.set({ phase: "ready", progress: 100 });
+          if (this.updater !== updater) return;
+          this.downloaded = true;
+          this.set({ phase: "ready", progress: 100, error: undefined, errorContext: undefined });
         });
         updater.on("error", (error) => {
-          if (this.updater === updater) this.fail(error);
+          if (this.updater !== updater) return;
+          this.fail(
+            error,
+            this.state.phase === "downloading" ? "download" : this.downloaded ? "install" : "check",
+          );
         });
         this.updater = updater;
         const result = await updater.checkForUpdates();
         if (!result || result.updateInfo.version !== release.version)
           throw new Error("The update feed does not match the selected Tot release.");
+      } else if (this.options.mac && !this.options.mac.unavailable) {
+        const base = `${this.options.origin}/api/desktop-updates/v${release.version}/`;
+        this.installer = this.options.mac.create(release.version, (name) =>
+          (this.options.fetch ?? fetch)(`${base}${encodeURIComponent(name)}`, {
+            redirect: "error",
+            signal: AbortSignal.timeout(15 * 60 * 1000),
+            cache: "no-store",
+          }),
+        );
       }
       return this.set({
         phase: "available",
+        checkedAt,
         version: release.version,
         releaseUrl: release.releaseUrl,
+        notes: releaseNotes(release.notes),
       });
     } catch (error) {
       this.updater = null;
-      return this.fail(error);
+      this.installer = null;
+      return this.fail(error, "check");
     }
   }
   async download() {
-    if (this.state.phase !== "available" || !this.updater)
+    const retry = this.state.phase === "error" && this.state.errorContext === "download";
+    if (
+      (this.state.phase !== "available" && !retry) ||
+      !(this.updater || this.installer) ||
+      this.downloaded
+    )
       throw new Error("Check for an automatic Tot update first.");
-    this.set({ phase: "downloading", progress: 0, error: undefined });
+    this.set({ phase: "downloading", progress: 0, error: undefined, errorContext: undefined });
     try {
-      await this.updater.downloadUpdate();
+      if (this.installer) {
+        const installer = this.installer;
+        await installer.download((progress) => {
+          if (this.installer === installer && this.state.phase === "downloading")
+            this.set({ progress });
+        });
+        if (this.installer !== installer) return this.state;
+        this.downloaded = true;
+        return this.set({ phase: "ready", progress: 100 });
+      }
+      await this.updater!.downloadUpdate();
     } catch (error) {
-      return this.fail(error);
+      return this.fail(error, "download");
     }
     return this.state;
   }
-  install() {
-    if (this.state.phase !== "ready" || !this.updater)
+  install(): UpdateState | Promise<UpdateState> {
+    if (!this.downloaded || !(this.updater || this.installer))
       throw new Error("Download the Tot update before restarting.");
-    this.updater.quitAndInstall(false, true);
+    if (this.installer)
+      return this.installer.install().then(
+        () => this.state,
+        (error) => this.fail(error, "install"),
+      );
+    try {
+      this.updater!.quitAndInstall(false, true);
+    } catch (error) {
+      return this.fail(error, "install");
+    }
     return this.state;
   }
 }

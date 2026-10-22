@@ -7,6 +7,7 @@ import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
 import type { Activity } from "../web/src/lib/api.ts";
 import { companionChoices, normalizeAppearance, normalizeColor } from "./shared/companion.ts";
+import { workerEnvironmentIds } from "./shipment-closeout.ts";
 
 type ProjectionRead = ReadStore & { selections: ReturnType<typeof acceptedSelections> | null };
 type ProjectorOptions = {
@@ -409,7 +410,7 @@ export class StateProjector {
         result.workSummary = workSummary(store, this.pendingInputs.view());
       if (topic === "pullRequests") result.pullRequests = store.get("pull-request-cards", []);
       if (topic === "releases")
-        result.releases = releaseEvents(store, this.t3.connection()?.environmentId);
+        result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));
       if (topic === "knowledge") result.knowledge = store.all("knowledge");
       if (topic === "preferences") {
         result.preferences = this.preferences(store);

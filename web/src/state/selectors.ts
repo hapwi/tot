@@ -229,6 +229,7 @@ export function useComposerGate() {
         ? (liveRun?.id ?? chat?.activeRunId ?? null)
         : (activeWork?.run_id ?? null),
       agentThreadId: agent?.threadId ?? null,
+      agentEnvironmentId: agent?.environmentId ?? null,
       agentRunId: agent?.runId ?? null,
       modelLocked: native
         ? Boolean(liveRun || (chat && chat.state !== "idle"))

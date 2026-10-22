@@ -1,6 +1,7 @@
 import {
   closeoutSubjects,
   closeoutAttempt,
+  environmentClient,
   verifiedCloseoutDelivery,
 } from "./shipment-closeout.ts";
 import { retainTaskIdentity } from "./task-identity.ts";
@@ -272,40 +273,50 @@ export function verifiedShipments(store: LifecycleRead, rows: WorkRow[]) {
   });
 }
 export function taskCleanups(store: LifecycleRead, id: string) {
-  return closeoutSubjects(store)
-    .filter(
-      (release) =>
-        root(store, store.get(`task-cleanup-owner:${release.id}`)?.workId ?? release.workId) ===
-        root(store, id),
-    )
-    .map((release) => {
-      const cleanup = store.get(`shipment-cleanup:${release.id}`);
-      const attempt = closeoutAttempt(store, release.id);
-      const remaining: string[] = [];
-      if (attempt && !verifiedCloseoutDelivery(store, release.id))
-        remaining.push(`Delivery recording: ${attempt.error ?? "verification pending"}`);
-      if (
-        !cleanup ||
-        (cleanup.required &&
-          (cleanup.status !== "completed" || !cleanup.inventoryComplete || !cleanup.checkedAt))
+  return (
+    closeoutSubjects(store)
+      // Closeout tracking starts when a delivery attempt or an explicit cleanup is registered.
+      // Retained releases from before that contract must not acquire a new obligation on restart.
+      .filter(
+        (release) =>
+          closeoutAttempt(store, release.id) ||
+          store.get(`shipment-cleanup:${release.id}`) ||
+          store.get(`task-cleanup-owner:${release.id}`),
       )
-        remaining.push(cleanup?.reason ?? "Cleanup inventory pending.");
-      if (attempt && store.get(`shipment-settlement:${release.id}`)?.status !== "settled")
-        remaining.push(
-          `Thread settlement: ${store.get(`shipment-settlement:${release.id}`)?.reason ?? "pending"}`,
-        );
-      return {
-        ...cleanup,
-        releaseId: release.id,
-        required: !!remaining.length,
-        status: remaining.length ? "blocked" : "completed",
-        reason: remaining.join(" "),
-        nextAction: remaining.length
-          ? `Reconcile ${release.id} with tot_cleanup; finish each remaining closeout check independently.`
-          : "",
-      };
-    })
-    .filter((receipt) => receipt.required);
+      .filter(
+        (release) =>
+          root(store, store.get(`task-cleanup-owner:${release.id}`)?.workId ?? release.workId) ===
+          root(store, id),
+      )
+      .map((release) => {
+        const cleanup = store.get(`shipment-cleanup:${release.id}`);
+        const attempt = closeoutAttempt(store, release.id);
+        const remaining: string[] = [];
+        if (attempt && !verifiedCloseoutDelivery(store, release.id))
+          remaining.push(`Delivery recording: ${attempt.error ?? "verification pending"}`);
+        if (
+          !cleanup ||
+          (cleanup.required &&
+            (cleanup.status !== "completed" || !cleanup.inventoryComplete || !cleanup.checkedAt))
+        )
+          remaining.push(cleanup?.reason ?? "Cleanup inventory pending.");
+        if (attempt && store.get(`shipment-settlement:${release.id}`)?.status !== "settled")
+          remaining.push(
+            `Thread settlement: ${store.get(`shipment-settlement:${release.id}`)?.reason ?? "pending"}`,
+          );
+        return {
+          ...cleanup,
+          releaseId: release.id,
+          required: !!remaining.length,
+          status: remaining.length ? "blocked" : "completed",
+          reason: remaining.join(" "),
+          nextAction: remaining.length
+            ? `Reconcile ${release.id} with tot_cleanup; finish each remaining closeout check independently.`
+            : "",
+        };
+      })
+      .filter((receipt) => receipt.required)
+  );
 }
 function openParts(store: LifecycleRead, id: string) {
   return store
@@ -355,7 +366,11 @@ export class TaskLifecycle {
   t3: T3;
   unsubscribe?: () => void;
   timer: ReturnType<typeof setTimeout> | null = null;
-  readControls?: (threadId: string) => Promise<{
+  /** Reads a thread's native controls from the T3 environment that owns it. */
+  readControls?: (
+    threadId: string,
+    environmentId?: string,
+  ) => Promise<{
     thread: Pick<
       ChatProjection["thread"],
       "id" | "projectId" | "providerInstanceId" | "limitRecovery"
@@ -460,8 +475,7 @@ export class TaskLifecycle {
     if (retainedCompletion && !successful)
       throw new Error("Retained reconciliation only verifies successful completion.");
     const rows = taskRows(this.store, id),
-      workers = workersOf(this.store, rows),
-      environmentId = this.t3.connection()?.environmentId;
+      workers = workersOf(this.store, rows);
     const before = basis(this.store, id);
     if (!workers.length) throw new Error("Select an accepted task owner.");
     if (successful && held(this.store, rows)) throw new Error("Retain task holds and stops.");
@@ -473,10 +487,17 @@ export class TaskLifecycle {
     const checked = [];
     if (results.some((proof) => !workers.some((worker) => worker.threadId === proof.threadId)))
       throw new Error("Supply only exact accepted terminal results.");
+    // Each accepted worker is read through the computer that ran it, which may not be this host's T3.
+    const clientOf = (worker: (typeof current)[number]) => {
+      const client = environmentClient(this.t3, worker.environmentId);
+      if (!client) throw new Error("The accepted worker environment changed.");
+      return client;
+    };
     for (const worker of current) {
-      if (worker.environmentId !== environmentId || this.store.get(`stopped-run:${worker.runId}`))
+      const client = clientOf(worker);
+      if (this.store.get(`stopped-run:${worker.runId}`))
         throw new Error("The accepted worker environment changed.");
-      const page = await this.t3.call("t3_thread_read", {
+      const page = await client.call("t3_thread_read", {
         threadId: worker.threadId,
         limit: 1,
         runLimit: 50,
@@ -532,8 +553,8 @@ export class TaskLifecycle {
       )
         throw new Error("Retained completion needs the exact original accepted completed result.");
       const [pending, queued] = await Promise.all([
-        this.t3.call("t3_pending_request_list", { threadId: worker.threadId }),
-        this.t3.call("t3_queue_list", { threadId: worker.threadId, limit: 1 }),
+        client.call("t3_pending_request_list", { threadId: worker.threadId }),
+        client.call("t3_queue_list", { threadId: worker.threadId, limit: 1 }),
       ]);
       if (
         !Array.isArray(pending.requestIds) ||
@@ -560,7 +581,7 @@ export class TaskLifecycle {
           checked.push({ ...proof, status: run.status, terminalRunVerified: true });
           continue;
         }
-        const result = await this.t3.call("t3_thread_read", {
+        const result = await client.call("t3_thread_read", {
           threadId: worker.threadId,
           itemId: proof.itemId,
           limit: 1,
@@ -596,7 +617,9 @@ export class TaskLifecycle {
       }
     }
     if (
-      environmentId !== this.t3.connection()?.environmentId ||
+      current.some(
+        (worker) => clientOf(worker).connection()?.environmentId !== worker.environmentId,
+      ) ||
       basis(this.store, id) !== before ||
       this.store
         .get("pending-input-records", [])
@@ -687,7 +710,7 @@ export class TaskLifecycle {
         throw new Error(
           "Retain the exact authorized owner and read its native usage-limit state first.",
         );
-      const projection = await this.readControls(worker.threadId),
+      const projection = await this.readControls(worker.threadId, worker.environmentId),
         { thread } = projection;
       const latest = projection.runs
         ?.slice()

@@ -23,6 +23,13 @@ import { serviceConnection, servicePage } from "./service-startup.ts";
 import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
+import {
+  consumeMacUpdateResult,
+  macUpdateSupport,
+  stageMacUpdate,
+  startMacUpdateHelper,
+  type StagedMacUpdate,
+} from "./mac-update.ts";
 import { setupLocalHost } from "./local-host.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
@@ -443,6 +450,22 @@ async function start() {
     return fetch(input, { ...options, headers, redirect: "error" });
   };
   fetchHost = hostFetch;
+  // Unsigned Mac apps cannot use Electron's updater, so Tot verifies and swaps the exact release itself.
+  const macApp =
+    process.platform === "darwin" && app.isPackaged
+      ? dirname(dirname(dirname(process.execPath)))
+      : null;
+  const macUpdates = join(userData, "updates");
+  const macUnavailable = macApp ? await macUpdateSupport(macApp) : null;
+  if (macApp) {
+    const failure = await consumeMacUpdateResult(macUpdates);
+    if (failure)
+      void dialog.showMessageBox({
+        type: "warning",
+        message: "The last Tot update did not finish",
+        detail: `${failure} Your connection and pairing settings were kept.`,
+      });
+  }
   const updates = new DesktopUpdates({
     version: app.getVersion(),
     origin,
@@ -451,6 +474,35 @@ async function start() {
     emit: (state) => {
       if (window && !window.isDestroyed()) window.webContents.send("tot:updates", state);
     },
+    mac: macApp
+      ? {
+          unavailable: macUnavailable,
+          create: (version, fetchAsset) => {
+            let staged: StagedMacUpdate | null = null;
+            return {
+              download: async (onProgress) => {
+                staged = await stageMacUpdate({
+                  version,
+                  appPath: macApp,
+                  workDirectory: macUpdates,
+                  fetchAsset,
+                  onProgress,
+                });
+              },
+              install: async () => {
+                if (!staged) throw new Error("Download the Tot update before restarting.");
+                await startMacUpdateHelper({
+                  staged,
+                  appPath: macApp,
+                  workDirectory: macUpdates,
+                  pid: process.pid,
+                });
+                app.quit();
+              },
+            };
+          },
+        }
+      : undefined,
     createUpdater: async (url) => {
       const { default: electronUpdater } = await import("electron-updater");
       const cookies = await session.defaultSession.cookies.get({ url: origin });
@@ -474,8 +526,8 @@ async function start() {
         message: `Tot ${state.version} is available`,
         detail:
           state.mode === "automatic"
-            ? "Download the update, then restart Tot when you are ready. Your connected Tot host keeps running."
-            : "Download this release to update your app. Connect it to your existing Tot host to keep your conversation and settings.",
+            ? "Download the update, then restart Tot when you are ready. A local Tot host updates when it can safely restart; a remote host keeps running its current version."
+            : `${state.manualReason ?? "This build is installed manually."} Download this release to update your app. Remote Tot hosts update separately.`,
         buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
         defaultId: 0,
         cancelId: 1,
@@ -488,11 +540,12 @@ async function start() {
       const result = await dialog.showMessageBox(window, {
         type: "info",
         message: `Tot ${state.version} is ready`,
-        detail: "Restart this app to finish updating. Your Linux host keeps your existing state.",
+        detail:
+          "Restart this app to finish updating. Your settings stay in place. A local Tot host updates when it can safely restart; remote hosts update separately.",
         buttons: ["Restart to update", "Later"],
         cancelId: 1,
       });
-      if (result.response === 0) updates.install();
+      if (result.response === 0) void updates.install();
     } else
       await dialog.showMessageBox(window, {
         type: state.phase === "error" ? "error" : "info",
@@ -660,15 +713,11 @@ async function start() {
     tabs.clear();
     window = null;
   });
-  const updateStartup = setTimeout(() => {
-    void updates.check();
-  }, 15000);
-  const updatePoll = setInterval(
-    () => {
-      void updates.check();
-    },
-    4 * 60 * 1000,
-  );
+  // Background checks never download or install; they reuse any answer newer than ten minutes.
+  const backgroundCheck = () => void updates.check({ background: true });
+  const updateStartup = setTimeout(backgroundCheck, 15000);
+  const updatePoll = setInterval(backgroundCheck, 30 * 60 * 1000);
+  window.on("focus", backgroundCheck);
   window.once("closed", () => {
     clearTimeout(updateStartup);
     clearInterval(updatePoll);

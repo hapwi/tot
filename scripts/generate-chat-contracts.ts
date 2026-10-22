@@ -34,6 +34,7 @@ const methods = [
   "assets.createUrl",
   "orchestration.getTurnItem",
   "orchestration.subscribeCommandOutput",
+  "server.updateProvider",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

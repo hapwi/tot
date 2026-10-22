@@ -148,7 +148,13 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
   const target = machineRequest(path);
   const response = await fetch(target.url, {
     ...options,
-    credentials: target.machine ? "omit" : "same-origin",
+    // A paired host can also be this page's origin. Its native chat session still needs cookies
+    // for work-area linking, just as its WebSocket does. Never send cookies to another host.
+    credentials:
+      target.machine &&
+      (typeof location === "undefined" || target.machine.endpoint !== location.origin)
+        ? "omit"
+        : "same-origin",
     redirect: "error",
     cache: "no-store",
     signal: options.signal ? AbortSignal.any([target.signal, options.signal]) : target.signal,

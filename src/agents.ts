@@ -1,4 +1,5 @@
 import type { T3 } from "./t3.ts";
+import type { Connections } from "./connections.ts";
 import { taskTarget, versionedTitle } from "./task-target.ts";
 import { orderAgents } from "./agent-order.ts";
 import type { Store } from "./store.ts";
@@ -18,7 +19,10 @@ const running = new Set(["preparing", "queued", "starting", "running", "waiting"
 
 export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[] = []) {
   const environmentId = t3.connection()?.environmentId ?? null;
-  const discovery = store.get("discovery");
+  // Test doubles and older callers pass a bare client; the primary keys apply then.
+  const discoveryKey = t3.discoveryKey ?? "discovery";
+  const connectionKey = t3.connectionKey ?? "connection";
+  const discovery = store.get(discoveryKey);
   const fresh =
     discovery?.environmentId === environmentId &&
     Date.now() - Date.parse(discovery.checkedAt ?? "") < 60000;
@@ -33,6 +37,15 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
     cursor = page.nextCursor;
     if (cursor == null) break;
   }
+  // The agent refresh already reads current project metadata. Keep pickers/icons in sync too,
+  // without another catalog request or replacing a different environment after a reconnect.
+  if (
+    !fresh &&
+    discovery?.environmentId === environmentId &&
+    t3.connection()?.environmentId === environmentId &&
+    JSON.stringify(discovery.projects) !== JSON.stringify(projects)
+  )
+    store.set(discoveryKey, { ...discovery, projects });
   const coordinators = new Set(
     store
       .all("coordinators")
@@ -41,7 +54,7 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   );
   const rows: AgentRow[] = [];
   const errors: { projectId: string; message: string }[] = [];
-  const providers = store.get("discovery")?.providers ?? [];
+  const providers = store.get(discoveryKey)?.providers ?? [];
   const questionThreads = new Set(
     pendingInputs.filter((input) => input.status === "pending").map((input) => input.threadId),
   );
@@ -143,7 +156,8 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
     );
   }
   const paused = [];
-  const scope = store.get("connection")?.environmentId ?? store.get("connection")?.endpoint ?? "";
+  const connection = store.get(connectionKey);
+  const scope = connection?.environmentId ?? connection?.endpoint ?? "";
   const starts = store.get("agent-run-starts", []);
   for (const row of activeRows) {
     if (!row.runId) continue;
@@ -159,7 +173,11 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
     }
   }
   store.set("agent-run-starts", starts.slice(-256));
-  const savedAgents = store.get("paused-agents", []);
+  // A stopped run can only be verified through the environment that ran it; legacy records are primary.
+  const primaryEnvironment = t3.roles?.worker.connection()?.environmentId ?? environmentId;
+  const savedAgents = store
+    .get("paused-agents", [])
+    .filter((saved) => (saved.environmentId ?? primaryEnvironment) === environmentId);
   for (let index = 0; index < savedAgents.length; index += 4) {
     const batch = await Promise.all(
       savedAgents.slice(index, index + 4).map(async (saved) => {
@@ -202,6 +220,7 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
       activeRows
         .filter((row) => running.has(row.status))
         .map((row) => ({
+          environmentId,
           threadId: row.threadId,
           title: row.title,
           targetVersion: row.targetVersion ?? null,
@@ -222,6 +241,51 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
           attention: questionThreads.has(row.threadId) ? "question" : null,
         })),
     ),
+  };
+}
+
+/**
+ * Running agents across every environment that has work, including ones turned off for new work.
+ * A remote that cannot be reached is reported in `errors` and never hides the others.
+ */
+export async function allAgents(
+  connections: Connections,
+  store: Store,
+  pendingInputs: PendingInput[] = [],
+) {
+  const clients = [connections.worker, ...connections.remotes.values()].filter((client) =>
+    client.connection(),
+  );
+  if (!clients.length) return agents(connections.worker, store, pendingInputs);
+  const settled = await Promise.allSettled(
+    clients.map((client) => agents(client, store, pendingInputs)),
+  );
+  const results = settled.flatMap((result, index) =>
+    result.status === "fulfilled" ? [{ client: clients[index], value: result.value }] : [],
+  );
+  const primary = settled[0];
+  if (clients[0] === connections.worker && primary.status === "rejected") throw primary.reason;
+  const [first] = results;
+  if (!first) throw (settled[0] as PromiseRejectedResult).reason;
+  return {
+    ...first.value,
+    errors: [
+      ...results.flatMap(({ value }) => value.errors),
+      ...settled.flatMap((result, index) =>
+        result.status === "rejected"
+          ? [
+              {
+                projectId: "",
+                environmentId: clients[index].connection()?.environmentId,
+                message: errorMessage(result.reason),
+              },
+            ]
+          : [],
+      ),
+    ],
+    paused: results.flatMap(({ value }) => value.paused),
+    agents: orderAgents(results.flatMap(({ value }) => value.agents)),
+    environments: results.map(({ value }) => value.projectActivity),
   };
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ArrowDownIcon, CopyIcon, ReplyIcon } from "lucide-react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
@@ -12,6 +12,7 @@ import {
   stripReplyLink,
 } from "@/lib/chat/reply-context";
 import { useWorkSummary } from "@/components/work-summary";
+import { useStoreSelector } from "@/state/selectors";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
 import { Activity, isActivityItem } from "./activity";
@@ -31,6 +32,7 @@ import {
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
 
+const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
 type Row =
   | { key: string; kind: "visual"; row: ProjectedItem }
@@ -43,7 +45,62 @@ function WorkingLabel() {
   return <span className={cn(animate && !reducedMotion && "shimmer")}>Tot is working</span>;
 }
 
-export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[] {
+function messageContent(item: TurnItem) {
+  const text =
+    "text" in item && typeof item.text === "string"
+      ? item.text
+      : item.type === "proposed_plan"
+        ? item.markdown
+        : "";
+  const attachments =
+    "attachments" in item && Array.isArray(item.attachments) ? item.attachments : [];
+  return { text, visibleText: stripReplyLink(taskMessage(text).text), attachments };
+}
+
+/**
+ * A message whose text is only a task reference or reply link, with nothing attached, shows no
+ * content. Wake notices that Tot answers with nothing produce these, and each would otherwise
+ * reserve a blank padded row, or a bare task chip repeated down the thread.
+ */
+function hasVisibleContent(item: TurnItem) {
+  const { visibleText, attachments } = messageContent(item);
+  return visibleText.trim() !== "" || attachments.length > 0;
+}
+
+/** Contentless assistant messages that still carry result cards, which must stay reachable. */
+function useResultOnlyMessages(items: Projection["visibleTurnItems"]) {
+  const joined = useStoreSelector(
+    useCallback(
+      (state) => {
+        const environmentId = state.meta?.coordinator?.session?.environmentId;
+        const displays = state.meta?.coordinator?.resultCardDisplays;
+        const previews = state.meta?.coordinator?.resultPreviews;
+        const ids: string[] = [];
+        for (const { item } of items) {
+          if (item.type !== "assistant_message" || hasVisibleContent(item)) continue;
+          const id = String(item.messageId);
+          const workId = state.messageById.get(`tot-chat-message:${environmentId}:${id}`)?.work_id;
+          if (!workId) continue;
+          const display = displays?.find((entry) => entry.workId === workId);
+          if (
+            display?.pullRequests.length ||
+            display?.releases.length ||
+            previews?.some((preview) => preview.displayWorkId === workId)
+          )
+            ids.push(id);
+        }
+        return ids.join("\n");
+      },
+      [items],
+    ),
+  );
+  return useMemo(() => new Set(joined ? joined.split("\n") : []), [joined]);
+}
+
+export function directTimelineRows(
+  items: Projection["visibleTurnItems"],
+  resultOnly: ReadonlySet<string> = new Set(),
+): Row[] {
   const rows: Row[] = [];
   for (const row of items) {
     const item = row.item;
@@ -58,7 +115,11 @@ export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[]
       item.type === "assistant_message" ||
       item.type === "proposed_plan"
     ) {
-      rows.push({ key: `${row.sourceThreadId}:${row.sourceItemId}`, kind: "message", row });
+      if (
+        hasVisibleContent(item) ||
+        (item.type === "assistant_message" && resultOnly.has(String(item.messageId)))
+      )
+        rows.push({ key: `${row.sourceThreadId}:${row.sourceItemId}`, kind: "message", row });
     } else if (isActivityItem(item)) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
@@ -73,18 +134,19 @@ export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[]
   return rows;
 }
 
+// LegendList estimates an unmeasured row from the running average of its type. One shared type
+// would let a few long replies inflate the estimate for one-line activity rows and blank notices.
+// Doubling-length buckets keep each average within about 2x of the rows it estimates.
+function rowType(row: Row) {
+  if (row.kind !== "message") return row.kind;
+  const length = messageContent(row.row.item).visibleText.length;
+  return `message:${row.row.item.type}:${Math.max(0, Math.floor(Math.log2(Math.max(length, 1) / 500)))}`;
+}
+
 function MessageItem({ item, showResults }: { item: TurnItem; showResults: boolean }) {
   const session = useDirectChat()!;
   const { pending } = useDirectChatState();
-  const text =
-    "text" in item && typeof item.text === "string"
-      ? item.text
-      : item.type === "proposed_plan"
-        ? item.markdown
-        : "";
-  const visibleText = stripReplyLink(taskMessage(text).text);
-  const attachments =
-    "attachments" in item && Array.isArray(item.attachments) ? item.attachments : [];
+  const { text, visibleText, attachments } = messageContent(item);
   const user = item.type === "user_message";
   const streaming = item.type === "assistant_message" && item.streaming;
   const body = (
@@ -162,6 +224,28 @@ function MessageItem({ item, showResults }: { item: TurnItem; showResults: boole
   );
 }
 
+// Memoized so the jump button and follow state, which change as the reader starts scrolling, do
+// not re-render every visible message (and its markdown) in the middle of a touch scroll.
+const TimelineRow = memo(function TimelineRow({
+  row,
+  showResults,
+}: {
+  row: Row;
+  showResults: boolean;
+}) {
+  return (
+    <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
+      {row.kind === "message" ? (
+        <MessageItem item={row.row.item} showResults={showResults} />
+      ) : row.kind === "visual" ? (
+        <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
+      ) : (
+        <Activity rows={row.rows} />
+      )}
+    </div>
+  );
+});
+
 export function DirectTimeline({
   composerInset,
   scrollToEndRef,
@@ -176,10 +260,9 @@ export function DirectTimeline({
   const [loading, setLoading] = useState(false);
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection));
-  const rows = useMemo(
-    () => directTimelineRows(state.projection?.visibleTurnItems ?? []),
-    [state.projection?.visibleTurnItems],
-  );
+  const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
+  const resultOnly = useResultOnlyMessages(items);
+  const rows = useMemo(() => directTimelineRows(items, resultOnly), [items, resultOnly]);
   const tasks = useWorkSummary();
   useEffect(() => {
     setTotTaskContext(
@@ -193,20 +276,17 @@ export function DirectTimeline({
           label: task.label,
         })),
     );
-    for (const row of rows)
-      if (
-        row.kind === "message" &&
-        (row.row.item.type === "user_message" || row.row.item.type === "assistant_message")
-      ) {
-        const item = row.row.item;
+    // Read every message, including ones the timeline hides: a task reference can arrive on a
+    // message with no visible text and still name the task its run's replies belong to.
+    for (const { item } of items)
+      if (item.type === "user_message" || item.type === "assistant_message")
         rememberTotTask({
           id: item.messageId,
           runId: item.runId,
           role: item.type === "user_message" ? "user" : "assistant",
           text: item.text,
         });
-      }
-  }, [rows, tasks]);
+  }, [items, tasks]);
   const lastAssistant = useMemo(
     () =>
       new Map(
@@ -231,13 +311,18 @@ export function DirectTimeline({
         !reply ||
         reply.payload.environmentId !== session.environmentId ||
         reply.payload.threadId !== session.thread.threadId
-      ) return;
+      )
+        return;
       const index = rows.findIndex(
-        (row) => row.kind === "message" && row.row.item.type === "assistant_message" &&
+        (row) =>
+          row.kind === "message" &&
+          row.row.item.type === "assistant_message" &&
           row.row.item.messageId === reply.payload.messageId,
       );
       if (index < 0) {
-        onError("The original message is outside the loaded history. Load earlier messages to find it.");
+        onError(
+          "The original message is outside the loaded history. Load earlier messages to find it.",
+        );
         return;
       }
       pauseFollow();
@@ -270,6 +355,15 @@ export function DirectTimeline({
       setLoading(false);
     }
   }
+  const renderItem = useCallback(
+    ({ item }: { item: Row }) => (
+      <TimelineRow
+        row={item}
+        showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
+      />
+    ),
+    [lastAssistant],
+  );
   const pending = state.pending;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation">
@@ -286,6 +380,7 @@ export function DirectTimeline({
           ref={listRef}
           data={rows}
           keyExtractor={(row) => row.key}
+          getItemType={rowType}
           estimatedItemSize={100}
           initialScrollOffset={initialScrollOffset}
           initialScrollAtEnd={initialScrollOffset === undefined}
@@ -303,20 +398,7 @@ export function DirectTimeline({
               )}
             </div>
           }
-          renderItem={({ item }) => (
-            <div key={item.key} className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
-              {item.kind === "message" ? (
-                <MessageItem
-                  item={item.row.item}
-                  showResults={lastAssistant.get(item.row.item.runId) === item.key}
-                />
-              ) : item.kind === "visual" ? (
-                <PublishedVisual item={item.row.item} sourceThreadId={item.row.sourceThreadId} />
-              ) : (
-                <Activity rows={item.rows} />
-              )}
-            </div>
-          )}
+          renderItem={renderItem}
           ListFooterComponent={
             <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
               {pending && (

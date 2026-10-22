@@ -66,7 +66,7 @@ import { recordReleaseCoverage } from "./release-coverage.ts";
 import { localExecutables } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
-import { agents } from "./agents.ts";
+import { allAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler } from "./routines.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
@@ -80,6 +80,9 @@ import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
+import { ProviderMaintenance } from "./provider-maintenance.ts";
+import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.ts";
+import { EnvironmentStreams } from "./environment-streams.ts";
 import { resolveCompanionSave } from "./shared/companion.ts";
 import {
   readMedia,
@@ -140,6 +143,26 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const providerMaintenance = new ProviderMaintenance({
+  store,
+  rpc: chatProvider.rpc,
+  hostName: hostname(),
+  inUse: () =>
+    [store.get("chat-selection")?.providerId, chatProvider.session()?.selection.providerId].filter(
+      (id): id is string => typeof id === "string",
+    ),
+  busy: () => {
+    const session = chatProvider.session();
+    return Boolean(
+      session &&
+      (session.activeInputId ||
+        session.activeRunId ||
+        session.state !== "idle" ||
+        chatProvider.blockingPending().length),
+    );
+  },
+  notify,
+});
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
@@ -153,8 +176,23 @@ engine.provider = provider;
 provider.engine = engine;
 provider.router = projectRouter;
 const workerStream = new WorkerStream(store, t3, provider, notify);
-shipmentSettlement.readControls = (threadId) => workerStream.threadControls(threadId);
-taskLifecycle.readControls = (threadId) => workerStream.threadControls(threadId);
+const environmentStreams = new EnvironmentStreams(connections, (client, slot) => {
+  const stream = new WorkerStream(store, client, provider, notify, slot);
+  stream.followthrough = workerStream.followthrough;
+  stream.pendingInputs = pendingInputs;
+  return stream;
+});
+const readWorkerControls = (threadId: string, environmentId?: string) => {
+  if (!environmentId || environmentId === t3.connection()?.environmentId)
+    return workerStream.threadControls(threadId);
+  const match = [...connections.remotes.entries()].find(
+    ([, client]) => client.connection()?.environmentId === environmentId,
+  );
+  if (!match) throw new Error("This worker has no authorized event connection.");
+  return environmentStreams.stream(match[0]).threadControls(threadId);
+};
+shipmentSettlement.readControls = readWorkerControls;
+taskLifecycle.readControls = readWorkerControls;
 taskLifecycle.start();
 shipmentSettlement.start();
 workerStream.followthrough = new OrderedFollowThrough(store, t3, provider);
@@ -219,8 +257,8 @@ const pwaMetadataPaths = new Set([
   "/manifest-light.webmanifest",
   "/code/manifest.webmanifest",
 ]);
-let agentsCache: Awaited<ReturnType<typeof agents>> | null = null;
-let agentsRequest: ReturnType<typeof agents> | null = null;
+let agentsCache: Awaited<ReturnType<typeof allAgents>> | null = null;
+let agentsRequest: ReturnType<typeof allAgents> | null = null;
 
 for (const work of store.all("work"))
   persistArtifactMessages(store, work, store.get(`work-environment:${work.id}`) ?? undefined);
@@ -253,7 +291,7 @@ stateFeed = new StateFeed(projector, (frame) => {
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
 async function refreshAgents() {
-  agentsRequest ??= agents(t3, store, pendingInputs.view())
+  agentsRequest ??= allAgents(connections, store, pendingInputs.view())
     .then((data) => {
       agentsCache = data;
       notify(["agents"]);
@@ -361,6 +399,32 @@ const server = createServer(async (req, res) => {
       !access.device &&
       [new URL(origin).host, `localhost:${port}`].includes(req.headers.host ?? "") &&
       (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    const environmentContext = {
+      connections,
+      streams: environmentStreams,
+      hostControls,
+      redirectOrigin: access.device
+        ? publicOrigin
+        : (req.headers.origin ?? requestOrigin ?? origin),
+      changed: () => notify(["connection", "agents"]),
+    };
+    if (req.method === "GET") {
+      const result = await handleEnvironmentRequest(
+        "GET",
+        url.pathname,
+        null,
+        url.searchParams,
+        environmentContext,
+      );
+      if (result) {
+        if ("redirect" in result) {
+          res.writeHead(303, { location: result.redirect });
+          res.end();
+          return;
+        }
+        return json(res, result.status, result.body);
+      }
+    }
     if (req.method === "GET" && url.pathname === "/api/push") {
       const clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
       return json(
@@ -436,6 +500,15 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/prompt-stash")
         return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
       const input = await body(req);
+      const environmentResult = await handleEnvironmentRequest(
+        "POST",
+        url.pathname,
+        input,
+        url.searchParams,
+        environmentContext,
+      );
+      if (environmentResult && "body" in environmentResult)
+        return json(res, environmentResult.status, environmentResult.body);
       if (url.pathname === "/api/push/focus")
         return json(
           res,
@@ -574,6 +647,7 @@ const server = createServer(async (req, res) => {
         );
       if (url.pathname === "/api/discover") {
         await t3.discover();
+        await connections.discoverEnvironments();
         if (connections.current() !== t3) await connections.current().discover();
         const data = connections.discovery();
         store.set("connectionError", null);
@@ -743,6 +817,50 @@ const server = createServer(async (req, res) => {
         return json(res, 200, chatHandoff.cancel(strings(input, ["epoch"])));
       if (url.pathname === "/api/chat/pause")
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
+      if (url.pathname === "/api/providers/check")
+        return json(res, 200, await providerMaintenance.check(input.automatic === true));
+      if (url.pathname === "/api/providers/update") {
+        const { instanceId, version } = strings(input, ["instanceId", "version"]);
+        return json(res, 202, await providerMaintenance.update(instanceId, version));
+      }
+      if (url.pathname === "/api/providers/update-checks") {
+        if (typeof input.enabled !== "boolean") throw new Error("Choose whether to check.");
+        return json(res, 200, await providerMaintenance.setUpdateChecks(input.enabled));
+      }
+      if (url.pathname === "/api/providers/settings")
+        return json(
+          res,
+          200,
+          await providerMaintenance.configure(
+            {
+              ...strings(
+                input,
+                ["instanceId"],
+                ["displayName", "binaryPath", "homePath", "launchArgs"],
+              ),
+              ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
+            },
+            !access.device,
+          ),
+        );
+      if (url.pathname === "/api/providers/create")
+        return json(
+          res,
+          200,
+          await providerMaintenance.create(
+            strings(input, ["instanceId", "driver"], ["displayName"]),
+            !access.device,
+          ),
+        );
+      if (url.pathname === "/api/providers/remove")
+        return json(
+          res,
+          200,
+          await providerMaintenance.remove(
+            strings(input, ["instanceId"]).instanceId,
+            !access.device,
+          ),
+        );
       if (url.pathname === "/api/coordinator/reconcile") {
         await provider.reconcile(strings(input, ["sessionId"]).sessionId);
         return json(res, 200, provider.view());
@@ -954,7 +1072,11 @@ const server = createServer(async (req, res) => {
         return json(res, 200, result);
       }
       if (url.pathname === "/api/agent/resume") {
-        const accepted = await resumeAgent(store, t3, strings(input, ["threadId", "runId"]));
+        const accepted = await resumeAgent(
+          store,
+          t3,
+          strings(input, ["threadId", "runId"], ["environmentId"]),
+        );
         agentsCache = null;
         engine.recover();
         notify();
@@ -985,7 +1107,11 @@ const server = createServer(async (req, res) => {
       return json(
         res,
         200,
-        await workArea.target({ kind: "worker", threadId: url.searchParams.get("threadId") }),
+        await workArea.target({
+          kind: "worker",
+          threadId: url.searchParams.get("threadId"),
+          environmentId: url.searchParams.get("environmentId") ?? undefined,
+        }),
       );
     if (url.pathname === "/api/coordinator/activity") {
       const position = (key: string) => {
@@ -1009,6 +1135,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/coordinator/status")
       return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
+    if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
     if (url.pathname === "/api/runtime/workers") {
       const catalog = await t3.discover();
@@ -1130,7 +1257,11 @@ const server = createServer(async (req, res) => {
       const result = await stopAgent(
         store,
         t3,
-        { threadId: url.searchParams.get("threadId"), runId: url.searchParams.get("runId") },
+        {
+          threadId: url.searchParams.get("threadId"),
+          runId: url.searchParams.get("runId"),
+          environmentId: url.searchParams.get("environmentId") ?? undefined,
+        },
         false,
       );
       agentsCache = null;
@@ -1226,6 +1357,9 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/agent") {
       const threadId = url.searchParams.get("threadId");
+      const environmentId = url.searchParams.get("environmentId");
+      const client = environmentId ? connections.workerEnvironmentClient(environmentId) : t3;
+      if (!client) throw new Error("This worker computer is no longer connected.");
       if (
         !threadId ||
         threadId.length > 1000 ||
@@ -1238,7 +1372,7 @@ const server = createServer(async (req, res) => {
         return value;
       };
       const data = await readThreadWindow(
-        t3,
+        client,
         threadId,
         url.searchParams.has("itemId")
           ? {
@@ -1253,15 +1387,17 @@ const server = createServer(async (req, res) => {
                 ? { afterPosition: nonnegative("afterPosition") }
                 : {},
       );
-      if (!store.get("discovery")?.projects.some((p) => p.id === data.thread.projectId))
+      if (!client.catalog()?.projects.some((p) => p.id === data.thread.projectId))
         throw new Error(
           "This thread is outside your connected project inventory. Refresh the T3 connection.",
         );
-      for (const item of data.items)
-        if (item.type === "assistant_message")
-          rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
-      await readPublishedArtifacts(store, t3, `thread:${threadId}`, threadId, data.items);
-      data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+      if (client === t3) {
+        for (const item of data.items)
+          if (item.type === "assistant_message")
+            rememberMedia(store, `${threadId}:${item.itemId}`, item.text ?? "");
+        await readPublishedArtifacts(store, client, `thread:${threadId}`, threadId, data.items);
+        data.artifacts = store.get(`artifacts:thread:${threadId}`, []);
+      } else data.artifacts = [];
       return json(res, 200, data);
     }
     if (url.pathname === "/api/events") {
@@ -1413,15 +1549,18 @@ const recovery = setInterval(() => {
   void workerStream.recover();
   workerTransport.recover();
   void workerStream.wake();
+  environmentStreams.tick();
   void pendingInputs.refresh();
   void push.poll().catch(() => {});
   void shipmentCleanup.reconcile();
-  if (clients.size && t3.connection()) void refreshAgents().catch(() => {});
+  if (clients.size && connections.clients().some((client) => client.connection()))
+    void refreshAgents().catch(() => {});
 }, 5000);
 const hapstackRefresh = setInterval(() => {
   void hapstackUpdates.check();
 }, HAPSTACK_CHECK_MS);
 hapstackRefresh.unref();
+const stopEnvironments = watchEnvironments(connections, () => notify(["connection", "agents"]));
 // Tot Chat's own thread lists its linked pull requests through its backend, like any T3 thread.
 const readTotThread = async () => (await chatProvider.ownPullRequests()?.list()) ?? [];
 let refreshingPullRequests = false;
@@ -1447,6 +1586,8 @@ const pullRequestRefresh = setInterval(async () => {
   }
 }, 60000);
 function close() {
+  stopEnvironments();
+  environmentStreams.close();
   taskLifecycle.close();
   shipmentSettlement.close();
   push.close();

@@ -66,6 +66,23 @@ Alternatively, download these three files from that directory into one folder:
 
 Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of `--from-url`. You can also verify the files with `shasum -a 256 -c Tot-0.4.0-darwin-arm64.sha256`, extract the ZIP in Finder, and move `Tot.app` into Applications yourself. Preserve an unrelated existing app with the same name.
 
+## Update the app from inside Tot
+
+When a newer published alpha exists, a download icon appears at the top left of Tot. Hover or focus it (tap once on a touch screen) to see the current and new version and the release's own change list. Click it to download. When the download is verified, the same button becomes **Install and restart**; a second click installs. Nothing downloads, installs or restarts without your click. Tot checks after start, when its window regains focus and about every 30 minutes, and reuses any answer under ten minutes old. **Settings → General → About** shows the app and host versions, the last check and a manual check. Tot publishes only alpha releases, so there is one update track.
+
+Remote Tot hosts keep their version and are updated separately. An app configured to host Tot on this computer updates its local host at the guarded idle boundary when it reopens.
+
+On Linux the AppImage updates through an update feed served by your host and pinned to the exact release. On Apple Silicon Macs Tot cannot use Electron's updater, which requires a signed app ([Electron autoUpdater](https://www.electronjs.org/docs/latest/api/auto-updater)). Tot instead downloads the exact release through its host and checks, before anything changes, that:
+
+- the checksum file lists exactly the archive and manifest, and both digests match;
+- the manifest names this version, `darwin-arm64`, bundle `com.hapwi.tot`, channel `release`, source `hapwi/tot` at tag `v` plus the version, and an exact commit;
+- every archive path stays inside `Tot.app`, the file and unpacked sizes are within limits, and no link leaves the app or file has set-user/group-ID permissions;
+- the bundle's identifier, version, executable, arm64 architecture and minimum macOS match, and `codesign --verify` finds the bundle's own signature intact.
+
+The verified app is unpacked next to the installed app. On the second click a small helper waits for Tot's exact process to exit, renames the old app to `Tot.app.update-backup-…`, renames the new one into place and reopens it. If any step fails the old app is restored and reopened, and Tot reports what happened on its next start. Settings, the selected host, device pairing and the browser profile live in `~/Library/Application Support/tot-desktop` and are untouched. Previous app backups are retained.
+
+Limits. The in-app update never signs, notarizes, removes quarantine or other attributes, or changes Gatekeeper or system settings. Files Tot writes are not downloaded by a browser, so macOS does not add a quarantine mark to them. This is not a Developer ID signature or notarization, and the update cannot prove one. Each build has a different ad hoc signature, so macOS may ask again before letting the new app read items it stored in Keychain; this was not observed. If Tot runs from a disk image or a translocated location, or cannot write to its folder, the button opens the release page and explains why. Move Tot.app to Applications and reopen it to use in-app updates.
+
 ## Choose a host or connect to an existing Tot
 
 On first launch on Linux or Mac, choose **Host on this computer** or **Connect to existing Tot**. Hosting installs clean program files into a versioned application directory and keeps private state separately. A Mac can host Tot without a Linux machine. Provider installation and supported authentication stay explicit on the selected host. New-host setup asks for the regular T3 Code MCP address and authorization before model selection.
@@ -86,11 +103,19 @@ Use **Tot → Connection…** to change the selected address. Saving a new conne
 
 A connection failure offers Retry, Change connection, and Close Tot after bounded readiness attempts. Check your private network and the Tot host's Linux service. A client connection never starts a replacement server. Expired T3 authorization is renewed through the existing Tot connection controls.
 
+### Worker computers
+
+One Tot host owns the conversation. In **Settings → Connections → Worker computers** on that host, add another computer's exact T3 HTTPS address and approve its T3 connection. Finish live updates with that computer's supported orchestration-read pairing code so results can return to the same Tot conversation. Pairing a phone or desktop as a Tot client only grants access to the conversation; it does not make that device a worker computer.
+
+Turn **Local environment** off to send new project work only to enabled remote computers. Tot Chat keeps running, and existing runs remain attached to their original computer. Turning a worker computer off blocks new work without discarding its history. Each assignment uses one worker environment; a second environment is refused before dispatch. A remote project with an ambiguous ID requires its environment ID. The host never treats a remote checkout path as its own local files, Git checkout or changelog.
+
 Native project previews run on the Mac. Linux `127.0.0.1` and `::1` listeners are unavailable from this client. Discovery retains the `tot-project-previews-v1` service-host identity and disables those automatic choices for remote clients. Enter an already reachable authorized private preview URL when one exists. No address rewriting, forwarding, proxy, or port exposure is provided. Files and Changes remain views of the authorized Linux checkout.
 
 ## Signing and Mac validation limits
 
-Mac release bundles receive an ad hoc signature on the Mac runner, but have no Tot Developer ID signature or Apple notarization. Historical review and development downloads have no Tot distribution signature. No user Mac launch, installation, or Gatekeeper acceptance has been observed. An upstream runtime signature is not a signature of the complete renamed Tot app. The Linux-produced private review bundle also lacks framework ASAR integrity-digest enforcement because `codesign` is unavailable on Linux. Packaging on a GitHub Mac runner does not establish launch or distribution-signature acceptance.
+Mac release bundles receive an ad hoc signature on the Mac runner, but have no Tot Developer ID signature or Apple notarization. The published alpha.5 app was installed and launched on the authorized Mac, retained its pairing and reconnected to the Linux host. This does not establish the browser-download Gatekeeper flow. An upstream runtime signature is not a signature of the complete renamed Tot app. The Linux-produced private review bundle also lacks framework ASAR integrity-digest enforcement because `codesign` is unavailable on Linux. Packaging on a GitHub Mac runner does not establish launch or distribution-signature acceptance.
+
+The replacement helper was also exercised on that Mac using the same verified alpha.5 release: real extraction and strict signature validation passed, the app was replaced with a retained backup and relaunched, and the saved connection file stayed identical. This is a helper check with the same version, not an observed upgrade between two different released versions.
 
 If macOS blocks the app, retain the exact message. Follow [Apple's app opening guidance](https://support.apple.com/en-us/102445). This build does not require or provide a security bypass. A damaged or invalid-signature error may require a Mac build/signing environment. Do not disable Gatekeeper or change system security settings to make the build run.
 
@@ -123,7 +148,7 @@ The legacy source-built Linux shell uses its existing Tot loopback service and m
 
 The current GitHub installer supports Linux x64 without a development checkout or separately installed Node: it validates the ZIP and AppImage and uses the clean bundled installer runtime. Installing the client does not start or replace a host. Choose the role in onboarding. Legacy ZIP-only releases still require their matching built checkout. Existing provider/profile and worker configuration remain on the selected host.
 
-Linux AppImage clients check for published Tot alpha releases through their selected host, announce an available version, download it on request, and restart only when the user selects **Restart to update**. A selected local host updates at its guarded idle boundary; remote clients keep their existing pairing. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Unsigned Mac clients show a newer release and open its download; automatic Mac installation is disabled until signing is configured.
+Linux AppImage and Apple Silicon Mac clients check for published Tot alpha releases through their selected host, announce an available version with its release notes, download it on request, and restart only when the user selects **Install and restart**. A selected local host updates at its guarded idle boundary; remote clients keep their existing pairing. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Mac clients verify and swap the unsigned app themselves as described above; one that cannot write to its own folder opens the release download instead.
 
 ## Package assets locally
 

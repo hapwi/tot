@@ -5229,6 +5229,13 @@ type ChatOutput11_Objects_ = ChatRecord294;
 export type ChatOutput11 = ChatRecord302;
 export type ChatInput12 = { [key: string]: unknown; threadId: string; itemId: string };
 export type ChatEvent12 = ChatRecord303;
+export type ChatInput13 = {
+  [key: string]: unknown;
+  provider: string;
+  targetVersion?: string;
+  instanceId?: string;
+};
+export type ChatOutput13 = { [key: string]: unknown; providers: Array<ChatRecord25 | null> };
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.refreshProviders": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -5243,4 +5250,5 @@ export type ChatMethods = {
   "assets.createUrl": { input: ChatInput10; output: ChatOutput10; event: never };
   "orchestration.getTurnItem": { input: ChatInput11; output: ChatOutput11; event: never };
   "orchestration.subscribeCommandOutput": { input: ChatInput12; output: void; event: ChatEvent12 };
+  "server.updateProvider": { input: ChatInput13; output: ChatOutput13; event: never };
 };

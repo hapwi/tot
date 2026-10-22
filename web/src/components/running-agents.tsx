@@ -198,9 +198,13 @@ function AgentRows({
     setPending(new Set(pendingRef.current));
     setActionError("");
     try {
-      if (agent.resumable)
-        await post("/api/agent/resume", { threadId: agent.threadId, runId: agent.runId });
-      else await confirmedStop("/api/agent/stop", { threadId: agent.threadId, runId: agent.runId });
+      const input = {
+        threadId: agent.threadId,
+        runId: agent.runId,
+        ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
+      };
+      if (agent.resumable) await post("/api/agent/resume", input);
+      else await confirmedStop("/api/agent/stop", input);
       await onChanged();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "The run could not be updated.");

@@ -1,4 +1,10 @@
-import { closeoutSubjects, closeoutSource, closeoutAttempt } from "./shipment-closeout.ts";
+import {
+  closeoutSubjects,
+  closeoutSource,
+  closeoutAttempt,
+  environmentClient,
+  workerEnvironmentIds,
+} from "./shipment-closeout.ts";
 import type { ReleaseEvent } from "../web/src/lib/api.ts";
 import type {
   CleanupReceipt,
@@ -248,10 +254,10 @@ export class ShipmentCleanup {
         "Wait for the current exact cleanup reconciliation before changing its scope.",
       );
     const release = closeoutSubjects(this.store).find((release) => release.id === releaseId);
-    const environmentId = this.t3.connection()?.environmentId;
+    const environmentId = closeoutSource(this.store, releaseId)?.environmentId;
     if (
       !release ||
-      closeoutSource(this.store, releaseId)?.environmentId !== environmentId ||
+      !environmentClient(this.t3, environmentId) ||
       !Array.isArray(scope) ||
       scope.length > 20
     )
@@ -296,11 +302,9 @@ export class ShipmentCleanup {
     });
   }
   async reconcile(releaseId?: string) {
-    const environmentId = this.t3.connection()?.environmentId;
-    const releases = closeoutSubjects(this.store).filter(
-      (release) =>
-        (releaseId ? release.id === releaseId : this.store.get(`shipment-cleanup:${release.id}`)) &&
-        closeoutSource(this.store, release.id)?.environmentId === environmentId,
+    const environments = workerEnvironmentIds(this.t3);
+    const releases = closeoutSubjects(this.store, environments).filter((release) =>
+      releaseId ? release.id === releaseId : this.store.get(`shipment-cleanup:${release.id}`),
     );
     const results = [];
     for (const release of releases) {
@@ -317,9 +321,11 @@ export class ShipmentCleanup {
     return results;
   }
   async perform(release: ReleaseEvent) {
-    const { store, t3 } = this,
+    const { store } = this,
       source = closeoutSource(store, release.id),
-      environmentId = t3.connection()?.environmentId;
+      environmentId = source?.environmentId;
+    // Inventory is read through the computer that ran the release; host files only when it is local.
+    const t3 = environmentClient(this.t3, environmentId);
     const old = cleanupReceipt(store, release),
       candidates = structuredClone(old.candidates),
       retained = new Set<string>();
@@ -341,16 +347,14 @@ export class ShipmentCleanup {
         !("verification" in source) ||
         source.verification !== "github_default_branch_and_package_version") &&
         !closeoutAttempt(store, release.id)) ||
-      source.environmentId !== environmentId
+      !t3
     )
       return save({
         status: "blocked",
         reason: "Exact shipment verification or environment ownership is unavailable.",
         nextAction: "Restore the original verified connection and delivery receipt.",
       });
-    const project = store
-      .get("discovery")
-      ?.projects.find((project) => project.id === release.projectId);
+    const project = t3.catalog()?.projects.find((project) => project.id === release.projectId);
     if (!project?.workspaceRoot)
       return save({
         status: "blocked",

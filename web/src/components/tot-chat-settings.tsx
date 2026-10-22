@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { MessagesSquareIcon } from "lucide-react";
 import { post, type CoordinatorStatus, type TotChatSetup } from "@/lib/api";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
-import { cn } from "@/lib/utils";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { useMeta } from "@/state/selectors";
 import { Input } from "@/components/ui/input";
@@ -259,7 +258,6 @@ export function TotChatSettings({
   const coordinator = meta.coordinator;
   const ownsConversation = coordinator?.backend === "tot-t3";
   const failure = migration?.error || status?.chat.error;
-  const providers = status?.chat.providerAccess?.filter((provider) => provider.enabled) ?? [];
   return (
     <SettingsSection title="Tot Chat" icon={<MessagesSquareIcon />}>
       <SettingsRow
@@ -282,23 +280,6 @@ export function TotChatSettings({
           />
         }
       />
-      {providers.map((provider) => (
-        <SettingsRow
-          key={provider.instanceId}
-          title={provider.name}
-          description={provider.version ?? (provider.installed ? "Installed" : "Not installed")}
-          control={
-            <span
-              className={cn(
-                "text-xs",
-                provider.auth === "authenticated" ? "text-muted-foreground" : "text-destructive",
-              )}
-            >
-              {provider.auth === "authenticated" ? "Signed in" : provider.auth}
-            </span>
-          }
-        />
-      ))}
       {ownsConversation && coordinator && (
         <CoordinatorControls
           coordinator={coordinator}

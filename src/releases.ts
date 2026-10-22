@@ -1,6 +1,6 @@
 import type { T3 } from "./t3.ts";
 import { verifyFocusedReadiness } from "./autonomous-coordination.ts";
-import { workerEnvironment } from "./connections.ts";
+import { workerEnvironment, workerClient } from "./connections.ts";
 import { shipmentId, closeoutAttempt } from "./shipment-closeout.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -18,14 +18,15 @@ async function verifyRelease(
   store: Store,
   t3: T3,
   input: TotToolArguments["tot_record_shipment"],
-  {
+  options: {
+    readRepository?: (project: Project) => Promise<string>;
+    readGithub?: (path: string) => Promise<unknown>;
+  } = {},
+) {
+  const {
     readRepository = async (project: Project) => {
       if (!project.workspaceRoot)
         throw new Error("The authorized project has no local checkout root.");
-      if (!localWorkerConnection(t3.connection()))
-        throw new Error(
-          "Repository verification requires a local Tot-host checkout. Remote T3 filesystem paths cannot be read here.",
-        );
       return (
         await execute("git", ["-C", project.workspaceRoot, "remote", "get-url", "origin"], {
           timeout: 5000,
@@ -36,20 +37,16 @@ async function verifyRelease(
       JSON.parse(
         (await execute("gh", ["api", path], { timeout: 15000, maxBuffer: 1000000 })).stdout,
       ),
-  }: {
-    readRepository?: (project: Project) => Promise<string>;
-    readGithub?: (path: string) => Promise<unknown>;
-  } = {},
-) {
-  const work = store.all("work", "id=?", input.workId)[0],
-    environmentId = t3.connection()?.environmentId;
-  if (
-    !work ||
-    !environmentId ||
-    workerEnvironment(store, work.id) !== environmentId ||
-    store.get(`stop:${work.id}`)
-  )
+  } = options;
+  const work = store.all("work", "id=?", input.workId)[0];
+  // The assignment's own computer verifies its worker, which may not be this host's T3.
+  let route: ReturnType<typeof workerClient> | undefined;
+  try {
+    route = workerClient(store, t3, input.workId);
+  } catch {}
+  if (!work || !route || store.get(`stop:${work.id}`))
     throw new Error("The release assignment is unavailable or belongs to another environment.");
+  const { client, environmentId } = route;
   const worker = store
     .get(`workers:${work.id}`, [])
     .find(
@@ -58,9 +55,7 @@ async function verifyRelease(
         worker.runId === input.runId &&
         worker.projectId === input.projectId,
     );
-  const project = store
-    .get("discovery")
-    ?.projects.find((project) => project.id === input.projectId);
+  const project = client.catalog()?.projects.find((project) => project.id === input.projectId);
   if (!worker || !project || (worker.environmentId && worker.environmentId !== environmentId))
     throw new Error("This release has no tracked worker in the authorized project.");
   if (
@@ -69,6 +64,12 @@ async function verifyRelease(
     !/^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,79}$/.test(input.version ?? "")
   )
     throw new Error("Provide an exact repository, commit and version.");
+  // The repository binding is read from a checkout on this host. A project on another computer has
+  // none here, so refuse before registering a closeout that could never be verified or settled.
+  if (!options.readRepository && !localWorkerConnection(client.connection()))
+    throw new Error(
+      "Repository verification requires a local Tot-host checkout. This project's files and Git are on another computer, so Tot cannot verify or record its shipment here.",
+    );
   if (
     !shortText(input.summary, 500) ||
     ![input.changes, input.checks].every(
@@ -112,8 +113,8 @@ async function verifyRelease(
       ]);
       store.set(`shipment-cleanup:${id}`, cleanupReceipt(store, { id }));
     });
-  const readiness = await verifyFocusedReadiness(store, t3, work.id);
-  const data = await t3.call("t3_thread_read", {
+  const readiness = await verifyFocusedReadiness(store, client, work.id);
+  const data = await client.call("t3_thread_read", {
     threadId: worker.threadId,
     itemId: input.itemId,
     runLimit: 50,
@@ -198,12 +199,12 @@ async function verifyRelease(
     commit: input.commit,
     commitUrl,
   };
-  if (readiness !== (await verifyFocusedReadiness(store, t3, work.id)))
+  if (readiness !== (await verifyFocusedReadiness(store, client, work.id)))
     throw new Error("The focused contribution owners changed during release verification.");
   store.transaction(() => {
     if (
       store.get(`stop:${work.id}`) ||
-      workerEnvironment(store, work.id) !== t3.connection()?.environmentId
+      workerEnvironment(store, work.id) !== client.connection()?.environmentId
     )
       throw new Error("The assignment stopped or changed environment during verification.");
     const events = store.get("release-events", []);
@@ -231,7 +232,10 @@ export async function recordRelease(...args: Parameters<typeof verifyRelease>) {
     return await verifyRelease(...args);
   } catch (error) {
     const [store, t3, input] = args;
-    const environmentId = t3.connection()?.environmentId;
+    let environmentId: string | undefined;
+    try {
+      environmentId = workerClient(store, t3, input.workId).environmentId;
+    } catch {}
     const id = environmentId
       ? shipmentId(environmentId, input.projectId, input.repository, input.commit, input.version)
       : undefined;
@@ -255,11 +259,32 @@ export async function recordRelease(...args: Parameters<typeof verifyRelease>) {
   }
 }
 
-export function releaseEvents(store: Pick<Store, "get">, environmentId: string | undefined) {
-  const projects = new Set(store.get("discovery")?.projects.map((project) => project.id));
+/**
+ * Verified releases from the given T3 environment(s), each checked against that environment's own
+ * project catalog. Pass every connected worker environment to show work from other computers.
+ */
+export function releaseEvents(
+  store: Pick<Store, "get">,
+  environmentId: string | readonly string[] | undefined,
+) {
+  const allowed = new Set([environmentId ?? []].flat());
+  const catalogs = [
+    store.get("discovery"),
+    ...(store.get("environment-registry")?.remotes ?? []).map((entry) =>
+      store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
+    ),
+  ];
+  const listed = (environmentId: string, projectId: string) =>
+    catalogs.some(
+      (catalog) =>
+        (!catalog?.environmentId || catalog.environmentId === environmentId) &&
+        catalog?.projects.some((project) => project.id === projectId),
+    );
   return store.get("release-events", []).flatMap((event) => {
     const source = store.get(`release-source:${event.id}`);
-    return source && source.environmentId === environmentId && projects.has(event.projectId)
+    return source &&
+      allowed.has(source.environmentId) &&
+      listed(source.environmentId, event.projectId)
       ? [
           {
             ...event,
