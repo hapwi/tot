@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep companion mouths proportional and centred inside Settings choices; generic button icon sizing no longer enlarges the mouth SVG.
+
 ## 0.5.0-alpha.5 - 2026-10-22
 
 Published [GitHub prerelease v0.5.0-alpha.5](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.5) from `28a6bb3e6d1a94c551f6d026d378d36e8e070625` through [release preparation PR #59](https://github.com/hapwi/tot/pull/59), including the merged chat, work-area, follow-through and companion changes through [PR #58](https://github.com/hapwi/tot/pull/58). [Release workflow 39723750599](https://github.com/hapwi/tot/actions/runs/39723750599) passed both platform packages, packaged client/host source checks, isolated host/backend smoke checks and publication.
