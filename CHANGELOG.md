@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove chat queue controls and always steer an active response when sending. Show the pending message and clear the editor immediately while retaining the saved draft until acceptance; restore it on rejection. Display referenced tasks as attachment cards with their title, project and an open/remove action.
+- Restore Ctrl+S and Command+S to stash the composer draft, including task/context references and attachments, and clear it only after saving. Preserve any edits made while files are being saved.
 - Restore the opaque Tasks panel attached to the composer, keep agents in the header, and center the return-to-bottom button. Compress development modules and load project icons and syntax highlighting only when needed to reduce cold-load downloads.
 - Match T3 Code's compact 4:3 attachment thumbnails, reserve their space while loading, and reuse valid signed image URLs when scrolling away and back. Expand still opens the original image.
 

@@ -19,13 +19,13 @@ import {
 import { contextId } from "@/lib/chat/draft-context";
 import { attachTaskReference, parseTaskReference, taskMessage } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
-import { QueueControls } from "./queue";
-import { XIcon } from "lucide-react";
+import { ListChecksIcon, XIcon } from "lucide-react";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import { isPasteAsTextShortcut } from "@/lib/text-paste";
 import { PastedTextViewer } from "@/components/pasted-text-viewer";
 import type { DraftPhoto } from "@/components/composer-attachments";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 
 export function DirectComposer({
   editorRef,
@@ -95,8 +95,8 @@ export function DirectComposer({
   }, [keys.task, editorRef]);
   const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState<string | null>(null);
-  const [queue, setQueue] = useState(false);
   const [viewing, setViewing] = useState<DraftPhoto | null>(null);
+  const savePrompt = useRef<(() => Promise<void>) | null>(null);
   const pasteAsTextUntil = useRef(0);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const lastCleared = useRef<string | null>(null);
@@ -111,7 +111,18 @@ export function DirectComposer({
   );
   const { photos, setAttachments, readingFiles, fileInput, attach, removePhoto, retry } =
     attachments;
-  useComposerSize(editorRef, draft);
+  const submitted = state.pending?.draft;
+  // Keep the durable draft until acceptance, but move its presentation into the pending message
+  // immediately. A definite rejection restores the editor without reconstructing attachments.
+  const showingSubmitted = Boolean(
+    submitted &&
+    draft === submitted.text &&
+    JSON.stringify(photos.map((photo) => photo.id)) === JSON.stringify(submitted.photoIds) &&
+    task?.taskId === submitted.taskId &&
+    JSON.stringify(records) === submitted.context,
+  );
+  const editorDraft = showingSubmitted ? "" : draft;
+  useComposerSize(editorRef, editorDraft);
   useEffect(() => {
     attachRef.current = (files) => void attach(files);
     return () => {
@@ -234,7 +245,6 @@ export function DirectComposer({
         text: attachTaskReference(draft, task),
         attachments: uploaded,
         activeRunId: active?.id,
-        queue,
       });
       if (records.length)
         command.context = {
@@ -253,13 +263,14 @@ export function DirectComposer({
             })),
           ],
         };
-      await session.send(command, {
+      const delivery = session.send(command, {
         text: draft,
         photoIds: photos.map((photo) => photo.id),
         taskId: task?.taskId,
         context: JSON.stringify(records),
       });
-      onSubmitted();
+      if (session.getState().pending?.command.commandId === command.commandId) onSubmitted();
+      await delivery;
       void shell.refresh();
     } catch (error) {
       report(error);
@@ -316,6 +327,25 @@ export function DirectComposer({
       records,
     };
   }
+  const onStashed = useStableCallback((entry: StashedPrompt) => {
+    const saved = taskMessage(entry.prompt);
+    const savedIds = [...entry.attachments, ...(entry.files ?? [])]
+      .map((item) => (item as { id: string }).id)
+      .sort();
+    // Saving files can take time. Leave any newer draft intact.
+    if (
+      draft !== saved.text ||
+      task?.taskId !== saved.reference?.taskId ||
+      JSON.stringify(photos.map((photo) => photo.id).sort()) !== JSON.stringify(savedIds) ||
+      JSON.stringify(records) !== JSON.stringify(entry.records ?? [])
+    )
+      return;
+    update("");
+    setAttachments([]);
+    changeTask(null);
+    changeRecords([]);
+    editorRef.current?.focus({ preventScroll: true });
+  });
   function restoreStash(entry: StashedPrompt) {
     if (draft.trim() || photos.length || records.length)
       throw new Error("Save or clear your current draft before restoring another prompt.");
@@ -391,29 +421,6 @@ export function DirectComposer({
           </Button>
         </div>
       )}
-      <QueueControls onError={onError} />
-      {active && (
-        <div className="mb-1 flex justify-end gap-1 text-xs">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-pressed={!queue}
-            onClick={() => setQueue(false)}
-          >
-            Steer
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-pressed={queue}
-            onClick={() => setQueue(true)}
-          >
-            Queue
-          </Button>
-        </div>
-      )}
       {photos.some((photo) => (photo.photo as NativeDraftPhoto | undefined)?.needsReattach) && (
         <p role="status" className="mb-2 text-xs text-muted-foreground">
           Reattach files without saved upload data before sending. Their original draft records are
@@ -422,6 +429,19 @@ export function DirectComposer({
       )}
       <form
         data-chat-composer-form
+        onKeyDown={(event) => {
+          if (
+            (event.ctrlKey || event.metaKey) &&
+            event.key.toLowerCase() === "s" &&
+            !event.shiftKey &&
+            !event.altKey &&
+            !event.nativeEvent.isComposing
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) void savePrompt.current?.();
+          }
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           void send();
@@ -449,7 +469,7 @@ export function DirectComposer({
           data-chat-composer-main-surface
           className="tot-composer-main rounded-3xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
         >
-          {records.length > 0 && (
+          {!showingSubmitted && records.length > 0 && (
             <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
               {records.map((record, index) => (
                 <span
@@ -479,22 +499,45 @@ export function DirectComposer({
               ))}
             </div>
           )}
-          {task && (
-            <div className="flex items-center gap-2 px-4 pt-3 text-xs text-muted-foreground">
-              <span className="min-w-0 flex-1 truncate">Regarding {task.title}</span>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label="Remove task reference"
-                onClick={() => changeTask(null)}
+          {!showingSubmitted && task && (
+            <div className="w-full px-4 pt-3">
+              <div
+                data-slot="composer-task"
+                className="flex min-h-16 w-72 max-w-full items-center gap-2.5 rounded-xl border border-border/80 bg-muted/40 py-2 pr-1.5 pl-2"
               >
-                <XIcon />
-              </Button>
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-background text-muted-foreground ring-1 ring-border/70">
+                  <ListChecksIcon aria-hidden className="size-4" />
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Open task: ${task.title}`}
+                  title={task.title}
+                  onClick={() => navigation?.work(task.taskId)}
+                  className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-sm text-left leading-tight outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+                >
+                  <span className="line-clamp-2 text-ui font-medium text-foreground">
+                    {task.title}
+                  </span>
+                  <span className="max-w-full truncate text-xs text-muted-foreground">
+                    {task.project ? `${task.project} · Task` : "Task"}
+                  </span>
+                </button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Remove task reference"
+                  disabled={busy}
+                  className="shrink-0 text-muted-foreground"
+                  onClick={() => changeTask(null)}
+                >
+                  <XIcon />
+                </Button>
+              </div>
             </div>
           )}
           <ComposerAttachments
-            photos={photos}
+            photos={showingSubmitted ? [] : photos}
             sending={busy}
             onRemove={removePhoto}
             onRetry={retry}
@@ -507,7 +550,8 @@ export function DirectComposer({
             id="composer"
             data-testid="composer-editor"
             ref={editorRef}
-            value={draft}
+            value={editorDraft}
+            readOnly={showingSubmitted}
             onChange={(event) => update(event.target.value)}
             onBlur={flushDraft}
             rows={1}
@@ -530,6 +574,7 @@ export function DirectComposer({
               }
             }}
             onPaste={(event) => {
+              if (showingSubmitted) return;
               const files = [...event.clipboardData.files];
               if (files.length) {
                 event.preventDefault();
@@ -553,6 +598,8 @@ export function DirectComposer({
               <PromptStash
                 canSave={ready && !state.pending}
                 onSave={stash}
+                onSaved={onStashed}
+                saveRef={savePrompt}
                 onRestore={restoreStash}
                 onError={onError}
               />
@@ -570,7 +617,7 @@ export function DirectComposer({
             stopping={Boolean(stopping)}
             canSend={ready}
             onStop={() => void stop()}
-            label={active ? (queue ? "Queue message" : "Steer Tot") : "Send message"}
+            label={active && !draft.trim() && !photos.length ? "Stop response" : "Send message"}
             editorRef={editorRef}
           />
         </InputGroup>
