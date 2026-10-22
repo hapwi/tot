@@ -9,8 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/store.ts";
 import { serviceStop as realServiceStop } from "../src/host-service.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
+import { HostUpdateBusyError } from "../src/shared/host-update.ts";
 
-test("Linux rollback tolerates a missing native unit and restores state before the native install succeeds", async (t) => {
+test("Linux host updates defer busy turns, recheck after stopping intake, and restore failed installs", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "tot-host-rollback-"));
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { value: "linux" });
@@ -77,10 +78,12 @@ test("Linux rollback tolerates a missing native unit and restores state before t
   let owner: DatabaseSync | null = new DatabaseSync(ownerPath);
   owner.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;");
   const calls: string[] = [];
+  let hostState = "active";
+  let activeRunId: string | null = "busy-run";
+  let statusInstance = identity.instanceId;
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
-    serviceStatus: async (unit: string) =>
-      unit === "tot-local.service" ? "activating" : "inactive",
+    serviceStatus: async (unit: string) => (unit === "tot-local.service" ? hostState : "inactive"),
     serviceStart: async (unit: string) => {
       calls.push(`start:${unit}`);
     },
@@ -91,7 +94,8 @@ test("Linux rollback tolerates a missing native unit and restores state before t
     serviceReload: async () => {},
     launchAgent: () => "new host",
   };
-  let refuseBoundary = false;
+  let refuseBoundary: false | "busy" | "invalid" = false;
+  let installAttempts = 0;
   class Runtime {
     store: Store;
     constructor(value: Store) {
@@ -100,10 +104,12 @@ test("Linux rollback tolerates a missing native unit and restores state before t
     async updateBoundary() {
       if (refuseBoundary) {
         this.store.set("retained-fixture", "migration-before-refusal");
+        if (refuseBoundary === "busy") throw new HostUpdateBusyError("Waiting for current turn");
         throw new Error("Not at an idle boundary");
       }
     }
     async install() {
+      installAttempts++;
       assert.ok(calls.includes("stop:tot-local.service"), "inactive launchd job must be unloaded");
       owner?.close();
       owner = null;
@@ -148,11 +154,50 @@ test("Linux rollback tolerates a missing native unit and restores state before t
     else process.env.PATH = oldPath;
     await rm(home, { recursive: true, force: true });
   });
-  t.mock.method(globalThis, "fetch", async () => {
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (hostState === "active") {
+      if (String(url).endsWith("/api/machines")) return Response.json(identity);
+      return Response.json({
+        instanceId: statusInstance,
+        coordinator: {
+          backend: "tot-t3",
+          session: {
+            environmentId: identity.chatEnvironmentId,
+            state: activeRunId ? "running" : "idle",
+            activeRunId,
+          },
+        },
+      });
+    }
     throw new TypeError("No listener");
   });
   const { installHost } = await import("../scripts/host-install.ts");
+  const busy = await installHost(bundle);
+  assert.deepEqual(busy.deferred, {
+    version: "0.4.0-alpha.10",
+    reason: "Waiting for Tot to finish its current turn.",
+  });
+  assert.deepEqual(calls, [], "busy preflight must not stop either service");
+  await assert.rejects(lstat(join(base, "releases")), { code: "ENOENT" });
+  statusInstance = "other-host";
+  await assert.rejects(installHost(bundle), /identity could not be verified/);
+  assert.deepEqual(calls, [], "unverified host must stay untouched");
+  statusInstance = identity.instanceId;
+  activeRunId = null;
+  refuseBoundary = "busy";
+  const raced = await installHost(bundle);
+  assert.equal(raced.deferred?.reason, "Waiting for current turn");
+  assert.equal(installAttempts, 0, "a new turn after preflight must prevent native replacement");
+  assert.ok(calls.includes("stop:tot-local.service"));
+  assert.ok(calls.includes("start:tot-local.service"));
+  assert.equal(calls.includes("stop:tot-chat.service"), false);
+  const racedStore = new Store(dataDir);
+  assert.equal(racedStore.get("retained-fixture"), "original");
+  racedStore.db.close();
+  refuseBoundary = false;
+  hostState = "activating";
   await assert.rejects(installHost(bundle), /Native install failed/);
+  assert.equal(installAttempts, 1, "idle retry reaches the native installer");
   assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");
   await assert.rejects(readFile(units["tot-chat.service"]), { code: "ENOENT" });
   assert.equal(await readFile(join(base, "host.env"), "utf8"), "PRIVATE_SETTING=preserved\n");
@@ -166,7 +211,7 @@ test("Linux rollback tolerates a missing native unit and restores state before t
   assert.ok(calls.includes("stop:tot-chat.service"));
   assert.equal(calls.includes("start:tot-chat.service"), false);
   const stoppedNative = calls.filter((value) => value === "stop:tot-chat.service").length;
-  refuseBoundary = true;
+  refuseBoundary = "invalid";
   await assert.rejects(installHost(bundle), /idle boundary/);
   const unchanged = new Store(dataDir);
   assert.equal(unchanged.get("retained-fixture"), "original");

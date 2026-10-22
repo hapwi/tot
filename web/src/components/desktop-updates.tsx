@@ -220,8 +220,10 @@ export function DesktopUpdateButton({
     ? view.providers.filter((row) => (outdated(row) && !row.incompatible) || busy(row))
     : [];
   const providersBusy = providers.some(busy);
-  if ((!state || !step) && providers.length === 0) return null;
+  const hostUpdate = state?.hostUpdate;
+  if ((!state || !step) && !hostUpdate && providers.length === 0) return null;
   const act = () => {
+    if (!step && hostUpdate) return setOpen(true);
     if (!step) return onOpenProviderSettings();
     if (step === "downloading") return;
     void run(step === "release" ? "release" : step);
@@ -240,11 +242,23 @@ export function DesktopUpdateButton({
       ? `${providers[0]!.name} update available`
       : "Provider updates available";
   const appLabel = step ? (state?.version ? `${labels[step]} ${state.version}` : labels[step]) : "";
-  const label = step
-    ? providers.length
-      ? `${appLabel}; ${providerLabel}`
-      : appLabel
-    : providerLabel;
+  const hostLabel = hostUpdate
+    ? hostUpdate.phase === "waiting"
+      ? "Waiting to update local host"
+      : "Local host update needs attention"
+    : "";
+  const label = [
+    step
+      ? providers.length
+        ? `${appLabel}; ${providerLabel}`
+        : appLabel
+      : providers.length
+        ? providerLabel
+        : "",
+    hostLabel,
+  ]
+    .filter(Boolean)
+    .join("; ");
   const working = step === "downloading" || (!step && providersBusy);
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -323,6 +337,26 @@ export function DesktopUpdateButton({
                 </Button>
               )}
             </div>
+          )}
+          {hostUpdate && (
+            <section
+              aria-label="Local host update"
+              className="flex flex-col gap-1 text-left"
+              role="status"
+            >
+              <span className="text-sm font-medium">{hostLabel}</span>
+              <span className="text-xs text-muted-foreground">v{hostUpdate.version}</span>
+              <p
+                className={cn(
+                  "text-xs break-words",
+                  hostUpdate.phase === "error" ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {hostUpdate.reason}{" "}
+                {hostUpdate.phase === "waiting" &&
+                  "You can keep using Tot; it will retry automatically."}
+              </p>
+            </section>
           )}
           {view && providers.length > 0 && (
             <ProviderUpdateSummary

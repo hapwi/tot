@@ -115,6 +115,20 @@ test("Linux updates pin the selected release and require download before explici
     "ready",
   ]);
 });
+test("local host waiting state survives independent app-update checks", async () => {
+  const { updates } = fixture();
+  const hostUpdate = {
+    phase: "waiting" as const,
+    version: "0.6.0-alpha.4",
+    reason: "Waiting for current turn",
+  };
+  updates.setHostUpdate(hostUpdate);
+  await updates.check();
+  assert.deepEqual(updates.state.hostUpdate, hostUpdate);
+  updates.setHostUpdate(undefined);
+  assert.equal(updates.state.hostUpdate, undefined);
+  assert.equal(updates.state.phase, "available");
+});
 test("unsigned Mac updates remain manual and a mismatched feed cannot install", async () => {
   const f = fixture(false);
   assert.equal((await f.updates.check()).mode, "download");

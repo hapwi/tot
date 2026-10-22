@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.4
+
+- End the message-send spinner when Tot's host has accepted that exact message, without waiting for the provider run to start. Keep provider startup visible as chat activity and retain receipt/uncertain-delivery handling for text and attachment messages.
+
+- Wait for an active Tot Chat turn before upgrading the desktop's local host, keeping the existing host available to finish the run. Retry deferred upgrades automatically, serialize installer attempts, and retain the final idle/identity checks and rollback if new work arrives during preparation. Show a waiting status instead of a startup stack trace for a busy runtime.
+
 ## 0.6.0-alpha.3 - 2026-10-22
 
 Published [GitHub prerelease v0.6.0-alpha.3](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.3) from `c74d44fe78264944b136b0331257dcb0e1d5790c` through [release preparation PR #84](https://github.com/hapwi/tot/pull/84). [Release workflow 39780559365](https://github.com/hapwi/tot/actions/runs/39780559365) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, Mac bundle identity and minimum OS, Mac blockmap and archive SHA-512, Linux updater feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.

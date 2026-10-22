@@ -814,8 +814,11 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     if (
       typeof submitting.current === "string" &&
       chatSubmissionAcknowledged(submitting.current, work, echoes, thread)
-    )
+    ) {
+      const acknowledgedId = submitting.current;
+      setDispatchId((current) => (current === acknowledgedId ? null : current));
       submitting.current = false;
+    }
     const entry = submission.current;
     if (!entry) return;
     const confirmed = (message: (typeof messages)[number]) =>
@@ -823,6 +826,8 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       message.localDelivery !== "unconfirmed" &&
       matchesOutgoingMessage(entry, message);
     if (!messages.some(confirmed) && !echoes.some(confirmed)) return;
+    setDispatchId((current) => (current === entry.id ? null : current));
+    if (submitting.current === entry.id) submitting.current = false;
     submission.current = null;
     if (localStorage.getItem(REQUEST_KEY) === entry.id) {
       localStorage.removeItem(REQUEST_KEY);

@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync, backup } from "node:sqlite";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
+import { HostUpdateBusyError, type HostInstallResult } from "../src/shared/host-update.ts";
 import { newerVersion } from "../src/desktop-releases.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { prepareDesktopService } from "./desktop-service.ts";
@@ -49,7 +50,13 @@ const quote = (value: string, argument = false) =>
     .replaceAll("$", () => (argument ? "$$" : "$"))}"`;
 
 /** Explicit host-role setup. Program versions and private state always have different locations. */
-export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
+export async function installHost(bundle = resolve(import.meta.dirname, "..")): Promise<
+  HostInstallResult & {
+    reusedState?: boolean;
+    instanceId?: string;
+    backups?: string;
+  }
+> {
   if (!((process.platform === "linux" && process.arch === "x64") || process.platform === "darwin"))
     throw new Error("This release supports Linux x64 and Mac hosting.");
   const metadata = JSON.parse(await readFile(join(bundle, "tot-host-release.json"), "utf8"));
@@ -175,6 +182,11 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
     throw new Error("Invalid existing host configuration.");
   dataDir = resolve(dataDir);
   const origin = `http://127.0.0.1:${port}`;
+  const deferred = (reason: string): HostInstallResult => ({
+    origin,
+    version: receipt?.version ?? "unknown",
+    deferred: { version: metadata.version, reason },
+  });
   if (currentState === "active") {
     const response = await fetch(`${origin}/api/machines`, {
       redirect: "error",
@@ -187,6 +199,28 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
       chatEnvironmentId: state.chatEnvironmentId,
       workerEnvironmentId: state.workerEnvironmentId,
     };
+    // Keep intake alive while native work finishes, so it can persist the terminal state.
+    // updateBoundary below repeats the authoritative checks after intake stops, closing the race
+    // with a new message arriving during preparation.
+    if (previousInstance.chatEnvironmentId) {
+      const status = await fetch(`${origin}/api/state?messages=1&native=1`, {
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!status.ok)
+        throw new Error("The current host could not confirm its chat update boundary.");
+      const view = await status.json();
+      const session = view.coordinator?.session;
+      if (
+        view.instanceId !== previousInstance.instanceId ||
+        view.coordinator?.backend !== "tot-t3" ||
+        !session ||
+        session.environmentId !== previousInstance.chatEnvironmentId
+      )
+        throw new Error("The current Tot Chat identity could not be verified for this update.");
+      if (session.activeInputId || session.activeRunId || session.state !== "idle")
+        return deferred("Waiting for Tot to finish its current turn.");
+    }
   } else {
     if (receipt?.instanceId)
       previousInstance = {
@@ -448,13 +482,19 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")) {
       await serviceReload();
       if (runtimeAttempted && nativeStateBefore === "active")
         await serviceStart("tot-chat.service");
-      if (currentState === "active") await serviceStart("tot-local.service");
+      if (
+        currentState === "active" ||
+        (error instanceof HostUpdateBusyError && previousInstance && originalUnit)
+      )
+        await serviceStart("tot-local.service");
     } catch (rollbackError) {
       throw new AggregateError(
         [error, rollbackError],
         `Host activation and automatic restoration failed. Private backups are retained at ${backups}.`,
       );
     }
+    if (error instanceof HostUpdateBusyError && previousInstance && originalUnit)
+      return deferred(error.message);
     throw error;
   }
 }

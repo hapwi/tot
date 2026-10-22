@@ -71,7 +71,7 @@ test("tool activity uses readable labels for existing and new records", () => {
   assert.equal(chatActivityLabel({ title: "Search the web" }), "Search the web");
 });
 
-test("dispatch retires on its exact server run, independently of HTTP completion or unrelated work", () => {
+test("sending ends at the exact host receipt without waiting for provider startup", () => {
   const id = "new-message";
   assert.equal(
     chatSubmissionAcknowledged(id, [], [message({ id, localDelivery: "sending" })]),
@@ -83,7 +83,7 @@ test("dispatch retires on its exact server run, independently of HTTP completion
       [work("running", { id, status: "sending", run_id: null })],
       [message({ id, localDelivery: "accepted" })],
     ),
-    false,
+    true,
   );
   assert.equal(
     chatSubmissionAcknowledged(
@@ -93,7 +93,16 @@ test("dispatch retires on its exact server run, independently of HTTP completion
     ),
     false,
   );
-  // A new turn or accepted steer releases the spinner while the HTTP response is still delayed.
+  assert.equal(
+    chatSubmissionAcknowledged(id, [], [message({ id, localDelivery: "accepted" })]),
+    true,
+  );
+  assert.equal(chatSubmissionAcknowledged(id, [work("sending", { id, run_id: null })], []), true);
+  assert.equal(
+    chatActivityPhase(false, [message({ id, localDelivery: "accepted" })], []),
+    "starting",
+  );
+  // A new turn or accepted steer also releases the spinner while the HTTP response is delayed.
   assert.equal(
     chatSubmissionAcknowledged(
       id,

@@ -41,7 +41,7 @@ export function chatActivityLabel(item: Activity) {
   return toolLabels[item.title.replaceAll("_", " ").toLowerCase()] ?? item.title;
 }
 
-/** T3 retires local dispatch when this exact submission is projected, even if HTTP is still pending. */
+/** Sending ends at this message's host receipt; provider startup has its own chat activity. */
 export function chatSubmissionAcknowledged(
   id: string,
   works: readonly Work[],
@@ -50,16 +50,10 @@ export function chatSubmissionAcknowledged(
 ) {
   // Tot's own thread stream names the run that accepted this message as soon as the backend starts it.
   if (thread?.acks.includes(id)) return true;
-  const work = works.find((work) => work.id === id);
-  if (
-    work &&
-    (work.run_id ||
-      work.error ||
-      ["completed", "failed", "interrupted", "cancelled", "blocked"].includes(work.status))
-  )
-    return true;
+  if (works.some((work) => work.id === id)) return true;
   return echoes.some(
     (message) =>
-      (message.localRequestId ?? message.id) === id && message.localDelivery === "unconfirmed",
+      (message.localRequestId ?? message.id) === id &&
+      ["accepted", "unconfirmed"].includes(message.localDelivery ?? ""),
   );
 }
