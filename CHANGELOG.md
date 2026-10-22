@@ -2,43 +2,27 @@
 
 ## Unreleased
 
-- Make Pebble Tot's default companion, app icon, favicon, installed-app icon and notification icon, and remove the Knot appearance everywhere. Saved Knot choices open as Pebble and keep every other setting.
-- Give Tot a real face: glossy eyes that blink naturally (with an occasional double blink) and a small mouth, drawn over face-free artwork. Idle Tot breathes, shifts its weight and glances aside; while working it stays itself, leaning in and looking down, instead of turning into dots. Motion off or reduced motion keeps it still, and it pauses while the page is hidden.
-- Improve the Loop companion's shape and add Drop. Offer twelve colors, from cool to warm to neutral, that recolor the artwork itself, in a compact named swatch grid that previews instantly.
-- Stop retrying worker handoffs after Tot has accepted them and their run's result is visible. Keep tasks unfinished while a handoff still needs delivery, and classify old failed notifications so they can recover or remain historical.
-- Make composer task rows two compact lines: the title and exact status first, then project, providers and one reason, next-step or progress snippet, each truncating with the full text in the tooltip.
-- Align chat and work-area header buttons at 28px with 16px icons, 4px gaps and 8px edge insets. Remove the panel's sliding entrance so the open/hide control stays in place.
-- Say "Tot is working" in the chat footer and shimmer the text while animation is on, keeping it still with reduced motion.
-- Let the work-area tab strip scroll with the mouse wheel when many tabs are open, keep the selected or newly opened tab in view, and show small previous/next controls only on the side that has hidden tabs. Horizontal touchpad scrolling, browser zoom and the scroll ends behave as before.
-- Keep a project's tools inside its one work-area tab: choose a project once, then switch between Files, Changes and Changelog without reselecting it, and keep the chosen workspace, shown as a compact branch selector that middle-truncates long branches, names each thread workspace in its menu and takes its own row in narrow panels. The add menu now offers Project, Agent, Browser and Routines; the separate Assignment, Files, Changes and Changelog entries and the project Notes tab are gone, while saved layouts and links open in the matching project view. Redesign task detail with the current status, reason and next step first, a compact plan, threads and delivery, and the stored request, report and technical identifiers collapsed under labelled details.
-- Keep task references in the composer compact with a single-line title and open/remove actions, retaining the exact task and work references.
-- Keep Tot's task bar current as its own working todo list, including direct work and unfinished next steps. Allow verified direct work to finish for its exact scope revision so it no longer remains queued or blocks the next item; worker, hold and shipment gates remain intact.
-- Show a visible saved-prompt count on the composer stash button and polish its menu with compact prompt previews, task and attachment details, clear save/delete actions and a responsive empty state.
-- Keep the centered return-to-bottom button opaque in light and dark themes, including hover. Restore replying to Tot messages with a removable, saved composer preview and the original message context.
-- Keep project selection beside the launcher action in a searchable picker, matching the tab-bar flow. Describe Routines as Tot-owned scheduled work and allow opening them without a T3 connection.
-- Hide the composer by default in the full-screen work area, with a chat-icon control to restore it without losing the draft. Use even spacing for the composer actions and hide the settings tab strip's unwanted scrollbar.
-- Keep checkpoints and empty internal events out of chat activity, and show useful tool labels and status in a compact expandable timeline.
-- Warm and retain the project-changes inventory so opening the menu shows cached results immediately, with aligned line counts and quiet refreshes that preserve the last result on failure.
-- Keep the model picker's provider rail scrolling vertically without horizontal overflow, show only connected providers and readable model names, and mark the selected model with an active row instead of a checkmark.
-- Clear the composer immediately after saving the pending send receipt, allow typing the next draft without an acknowledgement spinner, and restore rejected text and attachments. Keep the Working indicator's footprint stable when a response ends and distinguish the compact single-line reply preview from the composer.
-- Keep full reply previews local, send a message reference with a short excerpt, and let the preview jump back to its source message.
-- Keep recurring routines in Tot's own database and scheduler, with timezone-aware daily/weekday/interval schedules, durable run history, pause/resume and restart recovery. Ask Tot to manage them through `tot_routine`; each occurrence runs in Tot chat and may inspect normal T3 without creating T3 scheduled tasks.
-- Remove chat queue controls and always steer an active response when sending. Show the pending message and clear the editor immediately while retaining the saved draft until acceptance; restore it on rejection. Display referenced tasks as attachment cards with their title, project and an open/remove action.
-- Restore Ctrl+S and Command+S to stash the composer draft, including task/context references and attachments, and clear it only after saving. Preserve any edits made while files are being saved.
-- Restore the opaque Tasks panel attached to the composer, keep agents in the header, and center the return-to-bottom button. Compress development modules and load project icons and syntax highlighting only when needed to reduce cold-load downloads.
-- Match T3 Code's compact 4:3 attachment thumbnails, reserve their space while loading, and reuse valid signed image URLs when scrolling away and back. Expand still opens the original image.
+Candidate: 0.5.0-alpha.5
 
-- Render conversation, composer, queue controls, attachments, task/result links and published visuals directly in Tot. Preserve scoped drafts and shared saved prompts, and remove the framed chat application and its separate build/package.
-
-- Keep shipment closeout open even when delivery recording fails. Reconcile cleanup and thread settlement independently, and prevent task completion while delivery, cleanup or settlement remains unresolved.
-
-- Remove the embedded composer's leftover space for the former bottom-left Settings button, restoring equal margins on phones and narrow windows.
-- Open Settings directly from a top-left header button (clear of the Mac window controls) instead of a bottom-left popover, so the composer stays centered.
-- Redesign Settings in T3 Code's grouped-row style with a fixed-size dialog, shorter copy and changes that save instantly. Hapstack has its own page; Routines and the version sit at the bottom of the navigation.
-- Show the T3 Code connection as connected rather than offering a reconnect, and mention approval expiry only when it is close.
-- Load the companion artwork as small WebP images and fetch the saved one before the app starts, so it no longer paints in slowly.
-- Load Settings data when the app connects, so pages open with final content instead of loading in place.
-- Give the agents popover a header with the running count and roomier two-line rows, and keep an even gap between header controls and the open work area's controls.
+- Render Tot's conversation and composer directly, with compact activity, scoped drafts, saved prompts, attachments, task references and published visuals. Remove the framed chat application and its separate package.
+- Send plain messages immediately with a saved pending receipt, allow typing the next draft without an acknowledgement spinner, steer active responses, and restore rejected text and attachments. Keep the "Tot is working" footer's footprint stable, with shimmer when motion is enabled.
+- Restore replying to Tot messages with a compact, distinct single-line preview, a jump to its source and a short reference excerpt sent as context. Keep task references compact with open/remove actions and exact task/work references.
+- Keep checkpoints and empty internal events out of chat activity. Show useful tool labels and running status in a compact expandable timeline.
+- Restore Ctrl+S and Command+S to stash drafts with references and attachments. Preserve concurrent edits, show the saved-prompt count, and use compact previews and clear save/delete actions.
+- Keep Tot's task bar current as its own working todo list, including direct work and unfinished next steps. Verified direct work can finish for its exact scope revision; worker, hold and shipment gates remain intact. Task rows use two compact lines with title, status, project, providers and one useful progress snippet.
+- Stop retrying worker handoffs after Tot has accepted them and their result is visible. Keep tasks unfinished while a handoff still needs delivery, and classify old failed notifications for recovery or history. Reconcile shipment cleanup and thread settlement independently, keeping closeout open when any required step remains unresolved.
+- Keep recurring routines in Tot's database and scheduler, with timezone-aware daily/weekday/interval schedules, durable run history, pause/resume and restart recovery. Tot manages them through `tot_routine`; each occurrence runs in Tot chat without creating T3 scheduled tasks.
+- Choose a project once in a searchable picker, then use Files, Changes and Changelog within one work-area tab. Keep the workspace across views with a compact branch selector. Remove duplicate project labels, Notes and the separate Assignment launcher entry; preserve saved layouts and existing task links.
+- Improve task detail with status, reason and next step first, a compact plan, threads and delivery, and collapsed request, evidence and technical details.
+- Scroll overflowing work-area tabs with the mouse wheel, reveal selected/new tabs, and provide stable edge controls. Hide the composer by default in the full-screen work area, with an icon to restore it without losing the draft.
+- Align chat and work-area header icon sizes and positions, keep the open/hide control in place, balance composer actions, and remove unwanted horizontal scrollbars from settings and provider navigation.
+- Warm and retain project-change counts with aligned columns and quiet refreshes that preserve cached results on failure. Lazy-load project icons and syntax highlighting and compress development modules to reduce cold-load downloads.
+- Show only connected model providers and readable model names, with the selected model shown as an active row rather than a checkmark or accent stripe.
+- Open Settings from the top-left header and use grouped settings rows with instant saves. Show the existing T3 connection correctly, load settings data early, and give the agents popover compact two-line rows and a running count.
+- Make Pebble the default companion and permanent app, favicon, installed-app and notification logo. Remove Knot; saved Knot choices become Pebble while retaining other preferences.
+- Give companions blinking eyes and a small mouth over face-free artwork, gentle breathing and glances, and a settled working pose. Respect motion-off, reduced-motion and hidden-page states. Refine Loop, add a distinct upright teardrop-shaped Drop, and offer twelve colors in a compact swatch grid.
+- Advertise the host's supported companion choices. Older hosts keep Pebble, Loop and the original four colors available; unsupported choices are disabled with a host-update explanation instead of failing and reverting.
+- Match T3's compact 4:3 attachment thumbnails, reserve their loading space, reuse valid signed image URLs when scrolling, and retain original-image expansion. Keep the centered return-to-bottom control opaque in light and dark themes.
 
 ## 0.5.0-alpha.4 - 2026-10-21
 

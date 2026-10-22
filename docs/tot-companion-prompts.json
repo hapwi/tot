@@ -57,13 +57,13 @@
         }
       },
       {
-        "file": "public/assets/tot-drop-body-v1.png",
-        "webp": "public/assets/tot-drop-body-v1.webp",
-        "role": "Drop body plate; facial features are rendered and animated separately.",
+        "file": "public/assets/tot-drop-body-v2.png",
+        "webp": "public/assets/tot-drop-body-v2.webp",
+        "role": "Distinct upright teardrop body plate; facial features are rendered and animated separately.",
         "references": [
-          "public/assets/tot-pebble-face.png"
+          "public/assets/tot-pebble-body-v2.png"
         ],
-        "prompt": "Use case: stylized-concept. Asset type: one additional Tot companion body plate named Drop. Use the attached approved Pebble only as family/material reference. Create a single compact softly sculpted drop-shaped companion on a genuine transparent alpha square canvas. Broad gently rounded base, one small off-centre soft curled crest at the top, no hole. Distinct from Pebble's lopsided cushion and from Loop, still the same premium friendly liquid-sculpture family. Rich cobalt-blue glossy ceramic with controlled blue-white highlights, deep dimensional blue gradients, smooth topology and fine antialiased edges. A broad smooth forward-facing central surface will carry a small animated face placed by the app later. NO face, eyes, mouth, limbs, hands, feet or accessories. Near-frontal three-quarter view, centered with about 10% clear margin on all sides, fills about 80% of square, clearly legible at 32/64px. No external shadow, pedestal, app tile, background, text, watermark or extra objects. Refined, soft, original and restrained; not a flame, mascot costume or busy cartoon.",
+        "prompt": "Use case: stylized-concept. Asset type: redesigned Drop body plate for Tot, designed to look clearly DIFFERENT from the attached Pebble even at a 48px thumbnail. Use the attached image ONLY for glossy blue material and lighting. Do not copy its outline, pinched corner, asymmetry, folds or squashed body. Create a TALL SLENDER SYMMETRIC UPRIGHT RAINDROP: a single clear gently rounded pointed tip centred at the top, smooth narrow shoulders, one uninterrupted pear-shaped silhouette flowing to a smoothly rounded lower belly. Object height about 1.5 times its width. No curled crest, no bent tip, no folds, no lobes, no hole, no appendages. Center it in the square canvas with 10% clear margin top/bottom. Near-frontal restrained 3D rendering, rich deep cobalt glossy liquid ceramic, controlled blue-white highlight along upper-left, refined dark blue volume; retain a broad smooth frontal lower-middle plane where the app will add eyes. NO face, eyes, mouth or marks. True transparent alpha background, no floor, pedestal, cast shadow outside object, app tile, text, watermark or extra objects. The silhouette must read as a graceful vertical drop, immediately distinguishable from a wide lopsided pebble.",
         "servedDerivative": {
           "width": 512,
           "height": 512,

@@ -2,6 +2,7 @@ import {
   defaultAppearance,
   defaultColor,
   type Appearance,
+  type CompanionChoices,
   type CompanionColor,
 } from "../../../src/shared/companion.ts";
 import { apiFetch } from "./machines";
@@ -363,6 +364,8 @@ export type TotState = {
   discovery: Discovery | null;
   selection: Selection | null;
   preferences: Partial<Preferences>;
+  /** The companion choices this host accepts. Absent on hosts older than the capability. */
+  companionChoices?: CompanionChoices;
   messages: ChatMessage[];
   work: Work[];
   knowledge: Knowledge[];
