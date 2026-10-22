@@ -22,6 +22,7 @@ import { activeChatRun } from "@/lib/chat/session";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { usePreferences } from "@/components/preferences";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import {
   useTimelineFollow,
@@ -35,6 +36,13 @@ type Row =
   | { key: string; kind: "visual"; row: ProjectedItem }
   | { key: string; kind: "message"; row: ProjectedItem }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
+
+/** Shimmers while animation is on; plain muted text when it is off or reduced. */
+function WorkingLabel() {
+  const { animate, reducedMotion } = usePreferences();
+  return <span className={cn(animate && !reducedMotion && "shimmer")}>Tot is working</span>;
+}
+
 export function directTimelineRows(items: Projection["visibleTurnItems"]): Row[] {
   const rows: Row[] = [];
   for (const row of items) {
@@ -334,7 +342,7 @@ export function DirectTimeline({
                 {activeChatRun(state.projection) && (
                   <>
                     <Spinner />
-                    Working
+                    <WorkingLabel />
                   </>
                 )}
               </div>

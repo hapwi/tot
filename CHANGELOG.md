@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Make composer task rows two compact lines: the title and exact status first, then project, providers and one reason, next-step or progress snippet, each truncating with the full text in the tooltip.
+- Align chat and work-area header buttons at 28px with 16px icons, 4px gaps and 8px edge insets. Remove the panel's sliding entrance so the open/hide control stays in place.
+- Say "Tot is working" in the chat footer and shimmer the text while animation is on, keeping it still with reduced motion.
+- Let the work-area tab strip scroll with the mouse wheel when many tabs are open, keep the selected or newly opened tab in view, and show small previous/next controls only on the side that has hidden tabs. Horizontal touchpad scrolling, browser zoom and the scroll ends behave as before.
+- Keep a project's tools inside its one work-area tab: choose a project once, then switch between Files, Changes and Changelog without reselecting it, and keep the chosen workspace, shown as a compact branch selector that middle-truncates long branches, names each thread workspace in its menu and takes its own row in narrow panels. The add menu now offers Project, Agent, Browser and Routines; the separate Assignment, Files, Changes and Changelog entries and the project Notes tab are gone, while saved layouts and links open in the matching project view. Redesign task detail with the current status, reason and next step first, a compact plan, threads and delivery, and the stored request, report and technical identifiers collapsed under labelled details.
 - Keep task references in the composer compact with a single-line title and open/remove actions, retaining the exact task and work references.
 - Keep Tot's task bar current as its own working todo list, including direct work and unfinished next steps. Allow verified direct work to finish for its exact scope revision so it no longer remains queued or blocks the next item; worker, hold and shipment gates remain intact.
 - Show a visible saved-prompt count on the composer stash button and polish its menu with compact prompt previews, task and attachment details, clear save/delete actions and a responsive empty state.

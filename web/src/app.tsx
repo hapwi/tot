@@ -77,7 +77,6 @@ import { closePendingBrowsers } from "@/components/workbench/browser-opening";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { Launcher } from "@/components/workbench/launcher";
 import { CoordinatorActivity } from "@/components/workbench/coordinator-activity";
-import { ChangelogSurface } from "@/components/workbench/changelog-surface";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { resolveLocalThread } from "@/lib/work-area-client";
 import { useWorkAreaActions, surfaceForTarget } from "@/components/workbench/use-work-area-actions";
@@ -358,19 +357,11 @@ function ShellSurface({ surface, context }: { surface: Surface; context: ShellSu
     capabilities,
     refreshCapabilities,
     returnConversation,
-    openWork,
     onReference,
   } = context;
   switch (surface.kind) {
     case "coordinator":
       return <CoordinatorActivity workId={surface.workId} onConversation={returnConversation} />;
-    case "changelog":
-      return (
-        <ChangelogSurface
-          surface={surface}
-          project={projects.find((item) => item.id === surface.projectId)}
-        />
-      );
     case "routines":
       return (
         <div className="flex h-full min-h-0">
@@ -434,13 +425,11 @@ function ShellSurface({ surface, context }: { surface: Surface; context: ShellSu
         <ProjectSurfaceView
           surface={surface}
           project={projects.find((item) => item.id === surface.projectId)}
-          name={name}
           capabilities={capabilities}
           onRetryCapabilities={refreshCapabilities}
           onNavigate={(patch) => dispatch({ type: "navigate", id: surface.id, patch })}
           onOpenFile={(path, target) => open(surfaces.file(surface.projectId, path, target))}
           onReference={onReference}
-          onOpenWork={openWork}
         />
       );
   }
@@ -904,7 +893,7 @@ function ShellHeader({
   return (
     <header
       className={cn(
-        "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-2 px-3 pt-3",
+        "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-1 px-2 pt-2.5",
         macWindowControls && "pl-20",
       )}
     >
@@ -922,7 +911,7 @@ function ShellHeader({
         <Companion className="size-16" mood={working ? "working" : "idle"} />
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex items-center gap-1">
         {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && !bench.open && (

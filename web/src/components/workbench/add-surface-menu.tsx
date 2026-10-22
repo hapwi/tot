@@ -4,18 +4,16 @@ import {
   BotIcon,
   CalendarClockIcon,
   ChevronRightIcon,
-  FileTextIcon,
-  FlagIcon,
-  GitCompareIcon,
+  FolderIcon,
   GlobeIcon,
   PlusIcon,
 } from "lucide-react";
 
-import { terminalStatuses, type Agent, type Project, type Work } from "@/lib/api";
+import type { Agent, Project } from "@/lib/api";
 import { isDirectAdd, runDirect, surfaces, type AddContext, type AddKey } from "@/lib/workbench";
 import { isScratch } from "@/lib/scratch-project";
 import { providerLabel } from "@/lib/provider-label";
-import { useAgentList, useDiscoveryProjects, useAssignments } from "@/state/selectors";
+import { useAgentList, useDiscoveryProjects } from "@/state/selectors";
 import { useUiState } from "@/state/ui-store";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -61,67 +59,24 @@ export type AddOption = {
   run: () => void;
 };
 
-const RECENT_WORK = 8;
 const RECENT_AGENTS = 12;
-
-/** Open assignments first, then the most recently settled ones. */
-function recentWork(work: readonly Work[]) {
-  const open = work.filter((item) => !terminalStatuses.has(item.status));
-  const settled = work
-    .filter((item) => terminalStatuses.has(item.status))
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  return [...open, ...settled].slice(0, RECENT_WORK);
-}
 
 const projectLabel = (project: Project) => (isScratch(project) ? "Workspace" : project.title);
 
 /** The add actions, each with the reason it is unavailable. An unavailable action stays visible. */
 export function useAddActions(context: AddContext): AddAction[] {
   const projects = useDiscoveryProjects();
-  const work = useAssignments();
   const agents = useAgentList();
   const projectless =
     context.filesReason ?? (projects.length ? null : "No projects are authorized yet.");
   return [
     {
-      key: "browser",
-      label: "Browser",
-      hint: "Open a page beside the chat",
-      icon: <GlobeIcon />,
-      shortcut: "B",
-      reason: context.desktop ? null : "Only in the Tot desktop app.",
-    },
-    {
-      key: "files",
-      label: "Files",
-      hint: "Browse a project",
-      icon: <FileTextIcon />,
-      shortcut: "F",
+      key: "project",
+      label: "Project",
+      hint: "Files, changes and changelog",
+      icon: <FolderIcon />,
+      shortcut: "P",
       reason: projectless,
-    },
-    {
-      key: "changelog",
-      label: "Changelog",
-      hint: "Read a project’s changelog",
-      icon: <FileTextIcon />,
-      shortcut: "L",
-      reason: projectless,
-    },
-    {
-      key: "changes",
-      label: "Changes",
-      hint: "See what changed",
-      icon: <GitCompareIcon />,
-      shortcut: "C",
-      reason: projectless,
-    },
-    {
-      key: "assignment",
-      label: "Assignment",
-      hint: "Follow a piece of work",
-      icon: <FlagIcon />,
-      shortcut: "A",
-      reason: work.length ? null : "No assignments yet.",
     },
     {
       key: "agent",
@@ -130,6 +85,14 @@ export function useAddActions(context: AddContext): AddAction[] {
       icon: <BotIcon />,
       shortcut: "G",
       reason: agents.length ? null : "No agents are running or recent.",
+    },
+    {
+      key: "browser",
+      label: "Browser",
+      hint: "Open a page beside the chat",
+      icon: <GlobeIcon />,
+      shortcut: "B",
+      reason: context.desktop ? null : "Only in the Tot desktop app.",
     },
     {
       key: "routines",
@@ -151,29 +114,11 @@ export function pickerCopy(key: AddKey) {
         placeholder: "Search projects…",
         empty: "No project matches.",
       };
-    case "files":
+    case "project":
       return {
-        title: "Browse files in…",
+        title: "Open which project?",
         placeholder: "Search projects…",
         empty: "No project matches.",
-      };
-    case "changelog":
-      return {
-        title: "Read the changelog of…",
-        placeholder: "Search projects…",
-        empty: "No project matches.",
-      };
-    case "changes":
-      return {
-        title: "See changes in…",
-        placeholder: "Search projects…",
-        empty: "No project matches.",
-      };
-    case "assignment":
-      return {
-        title: "Follow which assignment?",
-        placeholder: "Search assignments…",
-        empty: "No assignment matches.",
       };
     case "agent":
       return {
@@ -186,10 +131,9 @@ export function pickerCopy(key: AddKey) {
   }
 }
 
-/** The choices behind an action that needs one (a project, an assignment or an agent), or null when it opens at once. */
+/** The choices behind an action that needs one (a project or an agent), or null when it opens at once. */
 export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | null {
   const projects = useDiscoveryProjects();
-  const work = useAssignments();
   const agents = useAgentList();
   /** A project's workspace carries over only when that same project is selected. */
   const projectOptions = (open: (project: Project, workspace: AddContext["workspace"]) => void) =>
@@ -213,25 +157,10 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
           run: () => context.newBrowser(null),
         },
       ];
-    case "changelog":
-      return projectOptions((project, workspace) =>
-        context.open(surfaces.changelog(project.id, workspace)),
-      );
-    case "files":
+    case "project":
       return projectOptions((project, workspace) =>
         context.open(surfaces.project(project.id, "files", "", null, workspace)),
       );
-    case "changes":
-      return projectOptions((project, workspace) =>
-        context.open(surfaces.project(project.id, "changes", "", null, workspace)),
-      );
-    case "assignment":
-      return recentWork(work).map((item) => ({
-        id: item.id,
-        label: item.request.split("\n")[0],
-        detail: item.status.replaceAll("_", " "),
-        run: () => context.open(surfaces.work(item.id)),
-      }));
     case "agent":
       return agents.slice(0, RECENT_AGENTS).map((agent: Agent) => ({
         id: `${agent.threadId}:${agent.runId ?? ""}`,

@@ -29,7 +29,7 @@ export function surfaceForTarget(
         target.scope,
       );
     case "changelog":
-      return surfaces.changelog(target.projectId, target.workspace);
+      return surfaces.project(target.projectId, "changelog", "", null, target.workspace);
     case "file":
       return surfaces.file(target.projectId, target.path, target.workspace);
   }

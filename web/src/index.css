@@ -827,13 +827,11 @@
 @keyframes tot-bench-in {
   from {
     opacity: 0;
-    translate: 12px 0;
   }
 }
 @keyframes tot-bench-cover {
   from {
     opacity: 0;
-    translate: 0 8px;
   }
 }
 @keyframes tot-station-pulse {

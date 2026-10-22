@@ -1,15 +1,21 @@
 // Tab strip and resize edge follow T3 Code RightPanelTabs and RightPanelResizeHandle
 // (MIT, see vendor/t3/LICENSE), revision 9c161462c94f7d9d6d9169da5c841457cbadf213.
 import {
+  useCallback,
+  useEffect,
   useRef,
+  useState,
   type CSSProperties,
   type Dispatch,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { probe } from "@/lib/profile-probe";
 import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
   Maximize2Icon,
   Minimize2Icon,
   MessageSquareTextIcon,
@@ -190,23 +196,14 @@ export function WorkbenchPanel({
         </div>
       )}
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border/70 pr-2 pl-2 pt-[var(--tot-safe-top)] box-content">
-        <div
-          ref={strip}
-          role="tablist"
-          aria-label="Open in the work area"
-          className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain"
-        >
-          {state.surfaces.map((surface, index) => (
-            <WorkbenchTab
-              key={surface.id}
-              surface={surface}
-              selected={surface.id === state.activeId}
-              onActivate={() => dispatch({ type: "activate", id: surface.id })}
-              onClose={() => onCloseSurface(surface)}
-              onKeyDown={(event) => onTabKey(event, index)}
-            />
-          ))}
-        </div>
+        <TabStrip
+          stripRef={strip}
+          surfaces={state.surfaces}
+          activeId={state.activeId}
+          onActivate={(id) => dispatch({ type: "activate", id })}
+          onCloseSurface={onCloseSurface}
+          onTabKey={onTabKey}
+        />
         <AddSurfaceMenu context={add} />
         <span className="min-w-0 flex-1" />
         {overlay && onToggleComposer && (
@@ -294,6 +291,147 @@ export function WorkbenchPanel({
   );
 }
 
+const WHEEL_LINE_PX = 16;
+
+/**
+ * The tabs scroll sideways without a visible scrollbar. A vertical wheel moves them while they
+ * overflow. Once they overflow, a fixed slot on each side holds a previous/next control: a control
+ * is hidden (the slot stays) when that direction has nothing more, so the viewport never resizes
+ * as the scroll position changes.
+ */
+function TabStrip({
+  stripRef,
+  surfaces,
+  activeId,
+  onActivate,
+  onCloseSurface,
+  onTabKey,
+}: {
+  stripRef: RefObject<HTMLDivElement | null>;
+  surfaces: Surface[];
+  activeId: Surface["id"] | null;
+  onActivate: (id: Surface["id"]) => void;
+  onCloseSurface: (surface: Surface) => void;
+  onTabKey: (event: KeyboardEvent<HTMLButtonElement>, index: number) => void;
+}) {
+  const [overflowing, setOverflowing] = useState(false);
+  const [hidden, setHidden] = useState({ before: false, after: false });
+  const lastWidth = useRef(0);
+
+  // Instant and manual: never animates against the wheel, never scrolls anything but the strip.
+  const reveal = useCallback(() => {
+    const el = stripRef.current;
+    const tab = activeId
+      ? el
+          ?.querySelector<HTMLElement>(`[data-surface-id="${CSS.escape(activeId)}"]`)
+          ?.closest<HTMLElement>(".tot-tab")
+      : null;
+    if (!el || !tab) return;
+    const view = el.getBoundingClientRect();
+    const box = tab.getBoundingClientRect();
+    if (box.left < view.left) el.scrollLeft -= view.left - box.left;
+    else if (box.right > view.right) el.scrollLeft += box.right - view.right;
+  }, [stripRef, activeId]);
+
+  // Overflow is judged from the content alone, so the reserved slots cannot make it flip back.
+  const measure = useCallback(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const over = el.scrollWidth > el.clientWidth + 1;
+    const before = el.scrollLeft > 1;
+    const after = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setOverflowing((previous) => (previous === over ? previous : over));
+    setHidden((previous) =>
+      previous.before === before && previous.after === after ? previous : { before, after },
+    );
+  }, [stripRef]);
+
+  // The viewport or the tabs changed size: re-measure, and keep the selected tab in view if the
+  // viewport itself changed (slots appearing, a narrower panel).
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    measure();
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth !== lastWidth.current) {
+        lastWidth.current = el.clientWidth;
+        reveal();
+      }
+      measure();
+    });
+    observer.observe(el);
+    for (const child of Array.from(el.children)) observer.observe(child);
+    return () => observer.disconnect();
+  }, [surfaces, measure, reveal, stripRef]);
+
+  // A vertical wheel scrolls the tabs. Horizontal input, zoom gestures and the ends are left alone.
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+      if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+      const max = el.scrollWidth - el.clientWidth;
+      if (max <= 1) return;
+      const delta = event.deltaMode === 1 ? event.deltaY * WHEEL_LINE_PX : event.deltaY;
+      if ((delta < 0 && el.scrollLeft <= 0) || (delta > 0 && el.scrollLeft >= max - 1)) return;
+      event.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [stripRef]);
+
+  // The selected tab, including one just opened, is shown at once.
+  useEffect(() => {
+    reveal();
+    measure();
+  }, [activeId, surfaces.length, reveal, measure]);
+
+  const scrollBy = (direction: -1 | 1) => {
+    const el = stripRef.current;
+    if (el) el.scrollLeft += direction * Math.max(96, el.clientWidth * 0.7);
+  };
+  const slot = (direction: -1 | 1, label: string, icon: ReactNode, available: boolean) => (
+    <Button
+      variant="ghost"
+      size="icon-xs"
+      aria-label={label}
+      disabled={!available}
+      tabIndex={available ? 0 : -1}
+      className={cn("shrink-0 text-muted-foreground", !available && "invisible")}
+      onClick={() => scrollBy(direction)}
+    >
+      {icon}
+    </Button>
+  );
+
+  return (
+    <div className="flex min-w-0 items-center gap-0.5">
+      {overflowing && slot(-1, "Scroll tabs left", <ChevronLeftIcon />, hidden.before)}
+      <div
+        ref={stripRef}
+        role="tablist"
+        aria-label="Open in the work area"
+        onScroll={measure}
+        className="scrollbar-none flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain"
+      >
+        {surfaces.map((surface, index) => (
+          <WorkbenchTab
+            key={surface.id}
+            surface={surface}
+            selected={surface.id === activeId}
+            onActivate={() => onActivate(surface.id)}
+            onClose={() => onCloseSurface(surface)}
+            onKeyDown={(event) => onTabKey(event, index)}
+          />
+        ))}
+      </div>
+      {overflowing && slot(1, "Scroll tabs right", <ChevronRightIcon />, hidden.after)}
+    </div>
+  );
+}
+
 function WorkbenchTab({
   surface,
   selected,
@@ -311,7 +449,7 @@ function WorkbenchTab({
   return (
     <div
       className={cn(
-        "tot-tab group/tab relative flex h-8 max-w-[15rem] shrink-0 items-center rounded-lg",
+        "tot-tab group/tab relative flex h-8 max-w-[min(15rem,100%)] shrink-0 items-center rounded-lg",
         selected && "tot-tab-active",
       )}
     >

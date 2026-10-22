@@ -104,18 +104,11 @@ function workLabel(
 }
 
 function otherLabel(
-  surface: Extract<Surface, { kind: "routines" | "launcher" | "changelog" | "agent" }>,
-  projects: Project[],
+  surface: Extract<Surface, { kind: "routines" | "launcher" | "agent" }>,
   agents: ReturnType<typeof useAgentList>,
 ): SurfaceLabel {
   if (surface.kind === "routines") return { label: "Routines", icon: <CalendarClockIcon /> };
   if (surface.kind === "launcher") return { label: "New tab", icon: <PlusIcon /> };
-  if (surface.kind === "changelog")
-    return {
-      label: `${projects.find((p) => p.id === surface.projectId)?.title ?? "Project"} changelog`,
-      icon: <FlagIcon />,
-      live: false,
-    };
   const agent = agents.find((item) => item.threadId === surface.agent.threadId) ?? surface.agent;
   return { label: agent.title, icon: <MessageCircleIcon />, live: isAgentExecuting(agent) };
 }
@@ -147,6 +140,6 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
     case "coordinator":
       return workLabel(surface, work, taskTitle);
     default:
-      return otherLabel(surface, projects, agents);
+      return otherLabel(surface, agents);
   }
 }

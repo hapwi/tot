@@ -1,21 +1,20 @@
 import { RefreshCwIcon } from "lucide-react";
 
-import { relativeTime, type Project } from "@/lib/api";
-import { useKnowledge, useAssignments } from "@/state/selectors";
+import type { Project } from "@/lib/api";
 import type { ChangeTarget, ProjectSurface, ProjectView } from "@/lib/workbench";
 import type { CapabilityState } from "@/hooks/use-workbench-capabilities";
-import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { ProjectChangesView } from "./project-changes";
 import { ProjectFilesView } from "./project-files";
+import { ChangelogSurface } from "./changelog-surface";
 import { WorkspacePicker } from "./workspace-target";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 const views: { id: ProjectView; label: string }[] = [
   { id: "files", label: "Files" },
   { id: "changes", label: "Changes" },
-  { id: "notes", label: "Notes" },
+  { id: "changelog", label: "Changelog" },
 ];
 
 function Unavailable({
@@ -34,7 +33,7 @@ function Unavailable({
     );
   return (
     <div className="flex flex-col items-start gap-2 px-4 py-4 text-ui">
-      <p>Files and changes aren’t available from this Tot service.</p>
+      <p>Project files aren’t available from this Tot service.</p>
       <p className="text-muted-foreground">{capabilities.reason}</p>
       <Button variant="outline" size="sm" onClick={onRetry}>
         <RefreshCwIcon data-icon="inline-start" />
@@ -44,86 +43,23 @@ function Unavailable({
   );
 }
 
-/** Project-scoped notes: what Tot has recorded and the assignments that touched this project. */
-function ProjectNotes({
-  project,
-  name,
-  onOpenWork,
-}: {
-  project: Project;
-  name: string;
-  onOpenWork: (workId: string) => void;
-}) {
-  const knowledge = useKnowledge().find((item) => item.project_id === project.id);
-  const work = useAssignments().filter((item) => item.project_id === project.id);
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-6 overflow-y-auto px-4 py-4">
-      <section className="flex flex-col gap-2">
-        <h3 className="text-ui font-semibold">What {name} knows</h3>
-        {knowledge ? (
-          <>
-            <Markdown text={knowledge.text} className="text-ui" />
-            <p className="text-xs text-muted-foreground">
-              Updated {relativeTime(knowledge.updated_at)}
-            </p>
-          </>
-        ) : (
-          <p className="text-ui text-muted-foreground">
-            Nothing recorded for this project yet. {name} saves what it learns while working here.
-          </p>
-        )}
-      </section>
-      <section className="flex flex-col gap-1">
-        <h3 className="text-ui font-semibold">Assignments</h3>
-        {work.length ? (
-          <ul className="-mx-2 flex flex-col">
-            {work.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpenWork(item.id)}
-                  className="flex w-full items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-ui outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
-                >
-                  <span className="min-w-0 flex-1 truncate">{item.request}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {item.status.replaceAll("_", " ")}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-ui text-muted-foreground">
-            No assignments here yet. Mention {project.title} in the conversation to put {name} on
-            it.
-          </p>
-        )}
-      </section>
-    </div>
-  );
-}
-
 export function ProjectSurfaceView({
   surface,
   project,
-  name,
   capabilities,
   onRetryCapabilities,
   onNavigate,
   onReference,
-  onOpenWork,
   onOpenFile,
 }: {
   surface: ProjectSurface;
   project: Project | undefined;
-  name: string;
   capabilities: CapabilityState;
   onRetryCapabilities: () => void;
   onNavigate: (
     patch: Partial<Pick<ProjectSurface, "view" | "path" | "file" | "target" | "scope">>,
   ) => void;
   onReference: (text: string) => void;
-  onOpenWork: (workId: string) => void;
   onOpenFile: (path: string, target: ChangeTarget) => void;
 }) {
   if (!project)
@@ -134,10 +70,10 @@ export function ProjectSurfaceView({
     );
 
   const body =
-    surface.view === "notes" ? (
-      <ProjectNotes project={project} name={name} onOpenWork={onOpenWork} />
-    ) : capabilities.status !== "ready" ? (
+    capabilities.status !== "ready" ? (
       <Unavailable capabilities={capabilities} onRetry={onRetryCapabilities} />
+    ) : surface.view === "changelog" ? (
+      <ChangelogSurface projectId={project.id} target={surface.target} project={project} />
     ) : surface.view === "files" ? (
       <ProjectFilesView
         target={surface.target}
@@ -164,7 +100,7 @@ export function ProjectSurfaceView({
     );
 
   return (
-    <section aria-label={project.title} className="flex h-full min-h-0 flex-col">
+    <section aria-label={project.title} className="@container flex h-full min-h-0 flex-col">
       <Tabs
         value={surface.view}
         onValueChange={(view) => {
@@ -189,16 +125,14 @@ export function ProjectSurfaceView({
               </TabsTrigger>
             ))}
           </TabsList>
-          {surface.view !== "notes" && (
-            <div className="ml-auto min-w-0 max-w-[48%] flex-1">
-              <WorkspacePicker
-                compact
-                projectId={project.id}
-                target={surface.target}
-                onChange={(target) => onNavigate({ target, file: null, path: "" })}
-              />
-            </div>
-          )}
+          {/* Narrow panels give the workspace its own full-width row; wide ones keep it beside the tabs. */}
+          <div className="max-w-full min-w-0 basis-full pb-1 @lg:ml-auto @lg:basis-auto @lg:pb-0">
+            <WorkspacePicker
+              projectId={project.id}
+              target={surface.target}
+              onChange={(target) => onNavigate({ target, file: null, path: "" })}
+            />
+          </div>
         </div>
         <TabsContent value={surface.view} className="min-h-0 flex-1">
           {body}

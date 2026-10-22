@@ -38,23 +38,23 @@ const focusRing =
 const parentOf = (path: string) => path.split("/").slice(0, -1).join("/");
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
+/** The project tab already names the project, so the root shows no path until something is opened. */
 function Breadcrumb({
-  project,
   path,
   file,
   onNavigate,
 }: {
-  project: Project;
   path: string;
   file: string | null;
   onNavigate: (next: { path: string; file: string | null }) => void;
 }) {
   const segments = path ? path.split("/") : [];
   const crumbs = [
-    { label: project.title, path: "" },
+    { label: "Root", path: "" },
     ...segments.map((label, index) => ({ label, path: segments.slice(0, index + 1).join("/") })),
   ];
   const last = file === null ? crumbs.length - 1 : -1;
+  if (!path && file === null) return null;
   return (
     <nav aria-label="Path" className="shrink-0 border-b border-border">
       <ol className="flex h-10 items-center gap-0.5 overflow-x-auto px-2 text-ui whitespace-nowrap">
@@ -401,7 +401,7 @@ export function ProjectFilesView({
   );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col text-ui">
-      <Breadcrumb project={project} path={path} file={file} onNavigate={onNavigate} />
+      <Breadcrumb path={path} file={file} onNavigate={onNavigate} />
       {file === null ? (
         <FolderPane
           project={project}
