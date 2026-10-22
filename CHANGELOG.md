@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep Tot's task bar current as its own working todo list, including direct work and unfinished next steps. Allow verified direct work to finish for its exact scope revision so it no longer remains queued or blocks the next item; worker, hold and shipment gates remain intact.
 - Show a visible saved-prompt count on the composer stash button and polish its menu with compact prompt previews, task and attachment details, clear save/delete actions and a responsive empty state.
 - Keep the centered return-to-bottom button opaque in light and dark themes, including hover. Restore replying to Tot messages with a removable, saved composer preview and the original message context.
 - Keep project selection beside the launcher action in a searchable picker, matching the tab-bar flow. Describe Routines as Tot-owned scheduled work and allow opening them without a T3 connection.

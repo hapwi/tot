@@ -73,11 +73,11 @@ const tools = [
   {
     name: "tot_task_activity",
     description:
-      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. With workerThreadId, working instead follows that live accepted worker thread: use it when one worker is advancing several tasks. The association owns nothing, transfers no ownership and ends when the worker stops being live. Select the exact task being worked on, never every queued task. Read first for revision. Rename uses a concise outcome title and preserves the original request/history. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
+      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. With workerThreadId, working instead follows that live accepted worker thread: use it when one worker is advancing several tasks. The association owns nothing, transfers no ownership and ends when the worker stops being live. Select the exact task being worked on, never every queued task. Read first for revision. Rename uses a concise outcome title and preserves the original request/history. done records that you finished an unbound direct-work item from tot_followthrough, with a reason naming what you verified; it holds for that exact scope revision, idle reopens it, and worker tasks or shipments never complete this way. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
     inputSchema: schema(
       {
         taskId: string,
-        action: { enum: ["working", "idle", "rename"] },
+        action: { enum: ["working", "idle", "rename", "done"] },
         requestId: string,
         revision: { type: "integer", minimum: 0 },
         title: string,
