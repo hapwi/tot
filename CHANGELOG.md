@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-Candidate: 0.5.0-alpha.5
+## 0.5.0-alpha.5 - 2026-10-22
+
+Published [GitHub prerelease v0.5.0-alpha.5](https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.5) from `28a6bb3e6d1a94c551f6d026d378d36e8e070625` through [release preparation PR #59](https://github.com/hapwi/tot/pull/59), including the merged chat, work-area, follow-through and companion changes through [PR #58](https://github.com/hapwi/tot/pull/58). [Release workflow 39723750599](https://github.com/hapwi/tot/actions/runs/39723750599) passed both platform packages, packaged client/host source checks, isolated host/backend smoke checks and publication.
+
+Verified the annotated tag's source commit and all nine published assets' size/digest metadata. Downloaded manifests and checksum files match GitHub's digests and the archive/AppImage digests; both manifests identify the release source, the updater feed selects alpha.5, and the published installer matches the tagged source. Companion/theme contract tests passed 11/11, and focused browser fixtures covered old/new host choices, saves, rejection recovery, narrow layouts and the distinct Drop face. No full suite, lint or typecheck was rerun for release preparation.
+
+Installed hosts and desktop apps were not updated or restarted. Publication does not establish activation or new-device pairing acceptance. Mac builds remain unsigned and require manual installation.
 
 - Render Tot's conversation and composer directly, with compact activity, scoped drafts, saved prompts, attachments, task references and published visuals. Remove the framed chat application and its separate package.
 - Send plain messages immediately with a saved pending receipt, allow typing the next draft without an acknowledgement spinner, steer active responses, and restore rejected text and attachments. Keep the "Tot is working" footer's footprint stable, with shimmer when motion is enabled.
