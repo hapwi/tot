@@ -1,6 +1,12 @@
-import { useContext } from "react";
-import { ListChecksIcon, MessageCircleIcon, PaperclipIcon } from "lucide-react";
-import type { WorkSummaryItem } from "@/lib/api";
+import { useContext, type ReactNode } from "react";
+import {
+  ChevronRightIcon,
+  CircleDashedIcon,
+  GitPullRequestIcon,
+  PackageCheckIcon,
+  PaperclipIcon,
+} from "lucide-react";
+import { relativeTime, type WorkSummaryItem } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
 import { taskReference, taskWorking, taskStatus } from "@/lib/task-presentation";
 import { LocalNavigationContext } from "@/lib/local-navigation";
@@ -12,47 +18,98 @@ import { useDiscoveryProjects, useAgentList } from "@/state/selectors";
 import { Button } from "@/components/ui/button";
 import { keyedItems } from "@/lib/list-keys";
 
-function TaskNotes({ task }: { task: WorkSummaryItem }) {
+const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
+
+function Section({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children: ReactNode;
+}) {
   return (
-    <>
-      {task.reason && <p>{task.reason}</p>}
-      {(task.activity || task.progress) && (
-        <p className="text-muted-foreground">{task.activity || task.progress}</p>
-      )}
-      {task.next && <p className="text-muted-foreground">{task.next}</p>}
-      {task.nextWake && (
-        <p className="text-muted-foreground">
-          Next check{" "}
-          {new Date(task.nextWake.at).toLocaleString([], { timeZone: task.nextWake.timeZone })} ·{" "}
-          {task.nextWake.timeZone}. {task.nextWake.reason}
+    <section aria-label={title} className="flex flex-col gap-1.5">
+      <h3 className="flex items-baseline gap-1.5 text-xs font-medium text-muted-foreground">
+        {title}
+        {count !== undefined && <span className="font-normal tabular-nums">{count}</span>}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+/** Closed by default: the content stays complete and readable once opened. */
+function Disclosure({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="group min-w-0">
+      <summary
+        className={`flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-xs text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden ${focusRing}`}
+      >
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+        />
+        {title}
+      </summary>
+      <div className="mt-2 min-w-0">{children}</div>
+    </details>
+  );
+}
+
+/** What is true now, what is in the way and what comes next, before any detail. */
+function TaskOutlook({ task }: { task: WorkSummaryItem }) {
+  const now = task.activity || task.progress;
+  const nextCheck = task.nextWake
+    ? new Date(task.nextWake.at).toLocaleString([], {
+        timeZone: task.nextWake.timeZone,
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : null;
+  if (!task.reason && !now && !task.next && !nextCheck) return null;
+  return (
+    <div className="flex flex-col gap-1.5 [overflow-wrap:anywhere]">
+      {task.reason && <p className="text-base leading-snug font-medium">{task.reason}</p>}
+      {now && now !== task.reason && <p className="text-ui text-muted-foreground">{now}</p>}
+      {task.next && (
+        <p className="text-ui">
+          <span className="mr-1.5 text-xs text-muted-foreground">Next</span>
+          {task.next}
         </p>
       )}
-      {task.asked && (
-        <details>
-          <summary className="cursor-pointer text-muted-foreground">Your request</summary>
-          <p className="mt-2 whitespace-pre-wrap">{task.asked}</p>
-        </details>
+      {task.nextWake && (
+        <p className="text-ui text-muted-foreground" title={task.nextWake.timeZone}>
+          Next check {nextCheck}
+          {task.nextWake.reason ? ` · ${task.nextWake.reason}` : ""}
+        </p>
       )}
-    </>
+    </div>
   );
 }
 
 function TaskRemaining({ remaining }: { remaining: WorkSummaryItem["remaining"] }) {
   if (!remaining.length) return null;
   return (
-    <ul className="space-y-2">
-      {keyedItems(remaining, (item) => `${item.title}\u0000${item.gate}`).map(({ key, item }) => (
-        <li key={key} className="flex items-start gap-2">
-          <ListChecksIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-          <span>
-            {item.title}
-            <span className="ml-2 text-xs text-muted-foreground">
-              {item.gate.replaceAll("-", " ")}
-            </span>
-          </span>
-        </li>
-      ))}
-    </ul>
+    <Section title="Plan" count={remaining.length}>
+      <ul className="flex flex-col">
+        {keyedItems(remaining, (item) => `${item.title}\u0000${item.gate}`).map(
+          ({ key, item }) => (
+            <li key={key} className="flex min-h-8 items-start gap-2 py-1 text-ui">
+              <CircleDashedIcon
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{item.title}</span>
+              <span className="shrink-0 pt-px text-xs text-muted-foreground">
+                {item.gate.replaceAll("-", " ")}
+              </span>
+            </li>
+          ),
+        )}
+      </ul>
+    </Section>
   );
 }
 
@@ -61,91 +118,120 @@ function TaskThreads({ threads }: { threads: WorkSummaryItem["threads"] }) {
   const agents = useAgentList();
   if (!threads.length) return null;
   return (
-    <section aria-label="Worker threads" className="space-y-1">
-      <h3 className="text-xs font-medium text-muted-foreground">Threads</h3>
-      {threads.map((thread) => {
-        const known = agents.find((agent) => agent.threadId === thread.threadId);
-        const providerName =
-          thread.provider?.name ??
-          (known?.driverKind ? providerLabel(known.driverKind) : "Provider not reported");
-        return (
-          <button
-            key={thread.threadId}
-            type="button"
-            onClick={() => navigation?.thread(thread.threadId)}
-            className="flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <MessageCircleIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate">
-                {thread.title || known?.title || "Worker thread"}
-              </span>
-              <span className="block truncate text-xs text-muted-foreground">
-                {[providerName, thread.model ?? known?.model, thread.status.replaceAll("_", " ")]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            </span>
-            <ProviderIcon
-              driverKind={thread.provider?.driverKind ?? known?.driverKind ?? null}
-              label={providerName}
-              className="size-4"
-            />
-          </button>
-        );
-      })}
-    </section>
+    <Section title="Threads" count={threads.length}>
+      <ul className="-mx-2 flex flex-col">
+        {threads.map((thread) => {
+          const known = agents.find((agent) => agent.threadId === thread.threadId);
+          const providerName =
+            thread.provider?.name ??
+            (known?.driverKind ? providerLabel(known.driverKind) : "Provider not reported");
+          const title = thread.title || known?.title || "Worker thread";
+          return (
+            <li key={thread.threadId}>
+              <button
+                type="button"
+                onClick={() => navigation?.thread(thread.threadId)}
+                aria-label={`Open ${title}, ${thread.status.replaceAll("_", " ")}`}
+                className={`grid min-h-11 w-full grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent ${focusRing}`}
+              >
+                <ProviderIcon
+                  driverKind={thread.provider?.driverKind ?? known?.driverKind ?? null}
+                  label={providerName}
+                  className="size-4"
+                />
+                <span className="min-w-0">
+                  <span className="block truncate text-ui">{title}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {[providerName, thread.model ?? known?.model, thread.status.replaceAll("_", " ")]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
   );
 }
 
 function TaskDelivery({ task }: { task: WorkSummaryItem }) {
+  if (!task.pullRequests.length && !task.shipments.length) return null;
+  const linkClass = `min-w-0 flex-1 rounded-sm underline-offset-4 hover:underline [overflow-wrap:anywhere] ${focusRing}`;
   return (
-    <>
-      {task.pullRequests.length > 0 && (
-        <section aria-label="Pull requests" className="space-y-2">
-          <h3 className="text-xs font-medium text-muted-foreground">Pull requests</h3>
-          {task.pullRequests.map((pr) => (
-            <a
-              key={pr.id}
-              className="block rounded-md text-sm underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-              href={pr.url}
-              target="_blank"
-              rel="noreferrer"
-            >
+    <Section title="Delivery">
+      <ul className="flex flex-col">
+        {task.pullRequests.map((pr) => (
+          <li key={pr.id} className="flex min-h-8 items-start gap-2 py-1 text-ui">
+            <GitPullRequestIcon
+              aria-hidden
+              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+            />
+            <a className={linkClass} href={pr.url} target="_blank" rel="noreferrer">
               {pr.title || `${pr.repository} #${pr.number}`}
-              <span className="ml-2 text-xs text-muted-foreground">{pr.state}</span>
             </a>
-          ))}
-        </section>
+            <span className="shrink-0 pt-px text-xs text-muted-foreground">{pr.state}</span>
+          </li>
+        ))}
+        {keyedItems(
+          task.shipments,
+          (shipment) => `${shipment.version ?? ""}\u0000${shipment.commitUrl ?? ""}`,
+        ).map(({ key, item: shipment }) => (
+          <li key={key} className="flex min-h-8 items-start gap-2 py-1 text-ui">
+            <PackageCheckIcon
+              aria-hidden
+              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+            />
+            {shipment.commitUrl ? (
+              <a className={linkClass} href={shipment.commitUrl} target="_blank" rel="noreferrer">
+                {shipment.version || "Recorded delivery"}
+              </a>
+            ) : (
+              <span className="min-w-0 flex-1">{shipment.version || "Recorded delivery"}</span>
+            )}
+            <span className="shrink-0 pt-px text-xs text-muted-foreground">
+              {shipment.shippedAt ? "Shipped" : "Not shipped"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+/** The stored report and the identifiers behind this task, exactly as recorded. */
+function TaskDetails({ task }: { task: WorkSummaryItem }) {
+  const ids: [string, string][] = [
+    ["Task", task.id],
+    ...task.workIds.filter((id) => id !== task.id).map((id): [string, string] => ["Work", id]),
+    ...task.threads.map((thread): [string, string] => ["Thread", thread.threadId]),
+  ];
+  return (
+    <div className="flex flex-col gap-2.5 border-t border-border/70 pt-3">
+      {task.asked && (
+        <Disclosure title="Your request">
+          <p className="text-ui whitespace-pre-wrap [overflow-wrap:anywhere]">{task.asked}</p>
+        </Disclosure>
       )}
-      {task.shipments.length > 0 && (
-        <section aria-label="Versions" className="space-y-2">
-          <h3 className="text-xs font-medium text-muted-foreground">Versions</h3>
-          {keyedItems(
-            task.shipments,
-            (shipment) => `${shipment.version ?? ""}\u0000${shipment.commitUrl ?? ""}`,
-          ).map(({ key, item: shipment }) => (
-            <p key={key}>
-              {shipment.commitUrl ? (
-                <a
-                  href={shipment.commitUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="hover:underline"
-                >
-                  {shipment.version || "Recorded delivery"}
-                </a>
-              ) : (
-                shipment.version || "Recorded delivery"
-              )}
-              <span className="ml-2 text-xs text-muted-foreground">
-                {shipment.shippedAt ? "Shipped" : "Not shipped"}
-              </span>
+      <Disclosure title="Evidence and technical details">
+        <div className="flex flex-col gap-3">
+          {task.result && (
+            <p className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+              {task.result}
             </p>
-          ))}
-        </section>
-      )}
-    </>
+          )}
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+            {ids.map(([label, id]) => (
+              <div key={`${label}:${id}`} className="contents">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="font-mono [overflow-wrap:anywhere]">{id}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </Disclosure>
+    </div>
   );
 }
 
@@ -167,24 +253,32 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
           </Button>
         }
       />
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 text-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          <StateMark state={status} />
-          <span>{task.label}</span>
-          {taskWorking(task) && !["working", "checking"].includes(status) && (
-            <>
-              <StateMark state="working" />
-              <span>Working</span>
-            </>
-          )}
-          <ProjectFavicon project={project} className="ml-auto size-4" />
-          <span>{task.project || "Workspace"}</span>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+        <div className="mx-auto flex w-full min-w-0 max-w-2xl flex-col gap-5 text-ui">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="flex items-center gap-1.5 font-medium">
+              <StateMark state={status} />
+              {task.label}
+            </span>
+            {taskWorking(task) && !["working", "checking"].includes(status) && (
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                <StateMark state="working" />
+                Working
+              </span>
+            )}
+            <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground sm:ml-auto">
+              <ProjectFavicon project={project} className="size-3.5" />
+              <span className="truncate">{task.project || "Workspace"}</span>
+              <span aria-hidden>·</span>
+              <span className="shrink-0">Updated {relativeTime(task.updatedAt)}</span>
+            </span>
+          </div>
+          <TaskOutlook task={task} />
+          <TaskRemaining remaining={task.remaining} />
+          <TaskThreads threads={task.threads} />
+          <TaskDelivery task={task} />
+          <TaskDetails task={task} />
         </div>
-        <TaskNotes task={task} />
-        <TaskRemaining remaining={task.remaining} />
-        <TaskThreads threads={task.threads} />
-        <TaskDelivery task={task} />
-        {task.result && <p className="whitespace-pre-wrap">{task.result}</p>}
       </div>
     </article>
   );

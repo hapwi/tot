@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { RefreshCwIcon } from "lucide-react";
 import { getJson, type Project } from "@/lib/api";
 import { machineStorageKey } from "@/lib/machines";
-import { targetKey, type Surface } from "@/lib/workbench";
+import { targetKey, type ChangeTarget } from "@/lib/workbench";
 import type { ProjectFile } from "@/lib/workbench-bridge";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
@@ -14,12 +14,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { SurfaceHeader } from "./surface-header";
 import { SurfaceState } from "./surface-state";
 import { workspaceQuery } from "@/lib/workbench";
 import { useSurfaceActive } from "./surface-active";
 
-type Changelog = Extract<Surface, { kind: "changelog" }>;
 type Discovery = { files: string[]; truncated: boolean };
 
 /** Finds the workspace's changelog files. */
@@ -117,28 +115,29 @@ function ChangelogPicker({
 }) {
   if (discovery && discovery.files.length > 1)
     return (
-      <div className="px-3 py-2">
-        <Select value={path ?? undefined} onValueChange={onChoose}>
-          <SelectTrigger size="sm" aria-label="Changelog file" className="w-full min-w-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {discovery.files.map((item) => (
-                <SelectItem key={item} value={item}>
-                  {item}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      </div>
+      <Select value={path ?? undefined} onValueChange={onChoose}>
+        <SelectTrigger size="sm" aria-label="Changelog file" className="w-full min-w-0 flex-1">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {discovery.files.map((item) => (
+              <SelectItem key={item} value={item}>
+                {item}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
     );
-  return path ? (
-    <p className="truncate px-4 py-2 text-xs text-muted-foreground" title={path}>
+  return (
+    <p
+      className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground"
+      title={path ?? undefined}
+    >
       {path}
     </p>
-  ) : null;
+  );
 }
 
 function ChangelogBody({
@@ -177,13 +176,22 @@ function ChangelogBody({
   );
 }
 
-export function ChangelogSurface({ surface, project }: { surface: Changelog; project?: Project }) {
+/** A project's changelog, shown as one view of its project tab in the tab's workspace. */
+export function ChangelogSurface({
+  projectId,
+  target,
+  project,
+}: {
+  projectId: string;
+  target: ChangeTarget;
+  project?: Project;
+}) {
   const active = useSurfaceActive();
-  const key = machineStorageKey(`tot:changelog:${surface.projectId}:${targetKey(surface.target)}`);
+  const key = machineStorageKey(`tot:changelog:${projectId}:${targetKey(target)}`);
   const [chosen, setChosen] = useState<string | null>(() => localStorage.getItem(key));
   const [retry, setRetry] = useState(0);
   const scroll = useRef<HTMLDivElement>(null);
-  const query = workspaceQuery(surface.projectId, surface.target);
+  const query = workspaceQuery(projectId, target);
   const enabled = active && Boolean(project);
   const { discovery, error: discoveryError } = useChangelogDiscovery(query, enabled, retry);
   // The chosen file while discovery still lists it, otherwise the first one found.
@@ -210,25 +218,17 @@ export function ChangelogSurface({ surface, project }: { surface: Changelog; pro
       data-work-area-ready={Boolean(discovery && !error && (!path || file))}
       className="flex h-full min-h-0 flex-col"
     >
-      <SurfaceHeader
-        title={`${project.title ?? "Project"} changelog`}
-        subtitle={
-          surface.target.kind === "checkout"
-            ? "Project checkout"
-            : `Worker ${surface.target.threadId}`
-        }
-        actions={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Refresh changelog and discover files"
-            onClick={again}
-          >
-            <RefreshCwIcon />
-          </Button>
-        }
-      />
-      <ChangelogPicker discovery={discovery} path={path} onChoose={choose} />
+      <div className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5">
+        <ChangelogPicker discovery={discovery} path={path} onChoose={choose} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Refresh changelog and discover files"
+          onClick={again}
+        >
+          <RefreshCwIcon />
+        </Button>
+      </div>
       <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto p-4 [overflow-anchor:auto]">
         <ChangelogBody
           error={error}

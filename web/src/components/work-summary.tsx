@@ -142,7 +142,7 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
     ? projects.find((entry) => entry.id === item.projectId)
     : undefined;
   return (
-    <span className="flex min-w-0 max-w-40 items-center gap-1.5">
+    <span className="flex min-w-0 max-w-32 shrink items-center gap-1.5">
       <ProjectFavicon project={project} className="size-3.5" />
       <span className="truncate">{item.project}</span>
     </span>
@@ -152,16 +152,23 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 const attentionStates = new Set(["needs-input", "blocked", "budget-wait", "failed"]);
 
 /**
- * Title first; status, project and providers on one quiet line beneath it. The status moves to the
- * right of the title from sm up. One reason line appears only where the task needs attention.
+ * Two lines per task. The title and its exact status share the first; project, providers and one
+ * reason, next step or progress snippet share a quiet second, each truncating on its own.
  */
 function Row({ item }: { item: WorkSummaryItem }) {
   const done = finished(item);
   const needsLook = attentionStates.has(item.state) || item.state === "held";
-  const detail = done || !needsLook ? null : (item.reason ?? item.next ?? null);
+  const detail = done
+    ? null
+    : needsLook
+      ? (item.reason ?? item.next ?? null)
+      : (item.activity ?? item.progress ?? item.next ?? null);
   const tone = attentionStates.has(item.state)
     ? cn("font-medium", stateTone[item.state])
     : "text-muted-foreground";
+  const context = [item.title, item.project, detail, item.asked ? `You asked: ${item.asked}` : null]
+    .filter(Boolean)
+    .join("\n");
   return (
     <li>
       <button
@@ -172,29 +179,35 @@ function Row({ item }: { item: WorkSummaryItem }) {
           )
         }
         onPointerDown={preserveEditorFocus}
-        title={item.asked ? `You asked: ${item.asked}` : undefined}
-        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${item.label}${taskWorking(item) ? ", working" : ""}. Attach task to draft`}
-        className="grid w-full min-w-0 grid-cols-[minmax(1.25rem,auto)_minmax(0,1fr)_auto] items-start gap-x-2.5 rounded-md px-2 py-2 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        title={context}
+        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${item.label}${taskWorking(item) ? ", working" : ""}${detail ? `. ${detail}` : ""}. Attach task to draft`}
+        className="grid min-h-11 w-full min-w-0 grid-cols-[minmax(1.25rem,auto)_minmax(0,1fr)] items-start gap-x-2.5 rounded-md px-2 py-1 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <RowState item={item} />
-        <span className="flex min-w-0 flex-col gap-1">
-          <span
-            className={cn(
-              "truncate text-[0.8125rem] leading-5",
-              done ? "text-muted-foreground" : "text-foreground",
-            )}
-          >
-            {item.title}
+        <span className="flex min-w-0 flex-col">
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-[0.8125rem] leading-5",
+                done ? "text-muted-foreground" : "text-foreground",
+              )}
+            >
+              {item.title}
+            </span>
+            <span className={cn("max-w-[45%] shrink-0 truncate leading-5", tone)}>
+              {item.label}
+            </span>
           </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-muted-foreground">
-            <span className={cn("sm:hidden", tone)}>{item.label}</span>
+          <span className="flex min-w-0 items-center gap-x-2 leading-4 text-muted-foreground">
             <RowProject item={item} />
             <RowProviders threads={item.threads} />
+            {detail && (
+              <>
+                {(item.project || item.threads.length > 0) && <span aria-hidden>·</span>}
+                <span className="min-w-0 flex-1 truncate">{detail}</span>
+              </>
+            )}
           </span>
-          {detail && <span className="truncate text-muted-foreground">{detail}</span>}
-        </span>
-        <span className={cn("hidden shrink-0 text-right leading-5 sm:block", tone)}>
-          {item.label}
         </span>
       </button>
     </li>

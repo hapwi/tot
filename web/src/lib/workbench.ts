@@ -1,7 +1,7 @@
 import type { Agent } from "./api";
 
 /** A project tab shows one of these views of the same authorized project. */
-export type ProjectView = "files" | "changes" | "notes";
+export type ProjectView = "files" | "changes" | "changelog";
 
 /**
  * Which workspace a project's files and changes come from. `checkout` is the registered project
@@ -17,7 +17,6 @@ export type ChangeScope = "branch" | "working-tree";
 
 export type Surface =
   | { id: `coordinator:${string}`; kind: "coordinator"; workId: string }
-  | { id: `changelog:${string}`; kind: "changelog"; projectId: string; target: ChangeTarget }
   | { id: "routines"; kind: "routines" }
   | { id: "launcher"; kind: "launcher" }
   /** `pending` is the new-tab page: no native tab exists until an address is opened; `projectId` is the project it will bind to. */
@@ -96,12 +95,6 @@ export const surfaces = {
     id: `coordinator:${workId}`,
     kind: "coordinator",
     workId,
-  }),
-  changelog: (projectId: string, target: ChangeTarget = CHECKOUT): Surface => ({
-    id: `changelog:${projectId}:${targetKey(target)}`,
-    kind: "changelog",
-    projectId,
-    target,
   }),
   routines: (): Surface => ({ id: "routines", kind: "routines" }),
   launcher: (): Surface => ({ id: "launcher", kind: "launcher" }),
@@ -290,9 +283,10 @@ function parseSurface(value: unknown): Surface | null {
   switch (item.kind) {
     case "coordinator":
       return text("workId") ? surfaces.coordinator(text("workId")!) : null;
+    // Changelog tabs of earlier versions are now a view of the project tab.
     case "changelog":
       return text("projectId")
-        ? surfaces.changelog(text("projectId")!, parseTarget(item.target))
+        ? surfaces.project(text("projectId")!, "changelog", "", null, parseTarget(item.target))
         : null;
     case "routines":
       return surfaces.routines();
@@ -313,7 +307,8 @@ function parseSurface(value: unknown): Surface | null {
         : null;
     }
     case "project": {
-      const view = ["files", "changes", "notes"].includes(item.view as string)
+      // A saved Notes view of earlier versions opens on Files.
+      const view = ["files", "changes", "changelog"].includes(item.view as string)
         ? (item.view as ProjectView)
         : "files";
       const scope: ChangeScope = item.scope === "branch" ? "branch" : "working-tree";
@@ -355,7 +350,11 @@ export function loadWorkbench(key: string): WorkbenchState {
     const list = parsed
       .filter((surface, index) => parsed.findIndex((other) => other.id === surface.id) === index)
       .slice(-MAX_TABS);
-    const savedActive = saved.activeId === "preview" ? "launcher" : saved.activeId;
+    const storedActive = Array.isArray(saved.surfaces)
+      ? saved.surfaces.find((surface: { id?: unknown } | null) => surface?.id === saved.activeId)
+      : null;
+    const savedActive =
+      saved.activeId === "preview" ? "launcher" : (parseSurface(storedActive)?.id ?? saved.activeId);
     const activeId = list.some((surface) => surface.id === savedActive)
       ? savedActive
       : (list.at(-1)?.id ?? null);
@@ -393,20 +392,13 @@ export type AddContext = {
   /** The Tot desktop app's native preview is available. */
   desktop: boolean;
   connected: boolean;
-  /** Why Files and Changes cannot be offered right now, or null. */
+  /** Why a project's tools cannot be offered right now, or null. */
   filesReason: string | null;
 };
 
-export type AddKey =
-  | "browser"
-  | "changelog"
-  | "files"
-  | "changes"
-  | "assignment"
-  | "agent"
-  | "routines";
+export type AddKey = "project" | "browser" | "agent" | "routines";
 
-/** Only Routines opens without a choice: every project-scoped action asks which project. */
+/** Only Routines opens without a choice. A project's tools are tabs inside its one tab. */
 export const isDirectAdd = (key: AddKey) => key === "routines";
 
 export function runDirect(key: AddKey, context: AddContext) {

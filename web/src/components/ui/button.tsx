@@ -33,9 +33,9 @@ const buttonVariants = cva(
         "icon-sm":
           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
         "icon-lg": "size-9",
-        // Matches T3's panel-header toggles: 32px touch / 28px desktop, 16px icons, 44px coarse-pointer target.
+        // The same 28px box and 16px icon as the work area's panel header buttons, with a 44px coarse-pointer target.
         floating:
-          "relative size-8 rounded-lg sm:size-7 pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4",
+          "relative size-7 rounded-[min(var(--radius-md),12px)] pointer-coarse:after:absolute pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 [&_svg:not([class*='size-'])]:size-4",
       },
     },
     defaultVariants: {

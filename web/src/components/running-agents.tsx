@@ -61,7 +61,7 @@ function barLabel(summary: AgentsSummary, open: boolean) {
   return `Running agents: ${summary.count} ${summary.count === 1 ? "agent" : "agents"}${needs ? `, ${needs}` : ""}. ${open ? "Hide" : "Show"} list`;
 }
 
-function ProviderMarks({ providers }: { providers: string[] }) {
+function ProviderMarks({ providers, compact = true }: { providers: string[]; compact?: boolean }) {
   const shown = providers.slice(0, MAX_ICONS);
   const extra = providers.length - shown.length;
   return (
@@ -70,7 +70,7 @@ function ProviderMarks({ providers }: { providers: string[] }) {
         <ProviderIcon
           key={driver}
           driverKind={driver === "unknown" ? null : driver}
-          className="size-3.5"
+          className={compact ? "size-3.5" : "size-4"}
         />
       ))}
       {extra > 0 && <span className="tabular-nums">+{extra}</span>}
@@ -414,10 +414,10 @@ export function AgentsPopover() {
         <Button
           variant="floating"
           size="floating"
-          className="w-auto min-w-8 gap-1.5 px-2 sm:w-auto sm:min-w-7 sm:px-1.5"
+          className="w-auto min-w-7 gap-1.5 px-1.5"
           aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
         >
-          <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} />
+          <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} compact={false} />
           <span className="tabular-nums">{summary.live}</span>
           {requests.length > 0 && (
             <MessageCircleQuestionIcon className="size-3.5 text-(--tot-waiting)" />
