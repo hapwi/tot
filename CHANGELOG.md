@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restore the opaque Tasks panel attached to the composer, keep agents in the header, and center the return-to-bottom button. Compress development modules and load project icons and syntax highlighting only when needed to reduce cold-load downloads.
+- Match T3 Code's compact 4:3 attachment thumbnails, reserve their space while loading, and reuse valid signed image URLs when scrolling away and back. Expand still opens the original image.
+
 - Render conversation, composer, queue controls, attachments, task/result links and published visuals directly in Tot. Preserve scoped drafts and shared saved prompts, and remove the framed chat application and its separate build/package.
 
 - Keep shipment closeout open even when delivery recording fails. Reconcile cleanup and thread settlement independently, and prevent task completion while delivery, cleanup or settlement remains unresolved.

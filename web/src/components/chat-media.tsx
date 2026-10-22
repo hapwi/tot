@@ -56,6 +56,7 @@ export function ImageView({
             src={url}
             alt={alt}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={onError}
             onLoad={(event) => onLoad?.(event.currentTarget)}

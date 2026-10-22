@@ -236,7 +236,7 @@ export function DirectTimeline({
             </div>
           }
           renderItem={({ item }) => (
-            <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
+            <div key={item.key} className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
               {item.kind === "message" ? (
                 <MessageItem
                   item={item.row.item}
@@ -290,7 +290,7 @@ export function DirectTimeline({
           variant="outline"
           size="icon-sm"
           aria-label="Scroll to end"
-          className="absolute right-5 z-20 size-8 rounded-full bg-background shadow-sm after:absolute after:-inset-1.5"
+          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-full bg-background shadow-sm after:absolute after:-inset-1.5"
           style={{ bottom: composerInset + 12 }}
           onClick={() => scrollToEnd(true)}
         >
