@@ -1,32 +1,76 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { FileDiffIcon, RefreshCwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useWorkbenchJson } from "./code-view";
+import { machineEpoch, subscribeMachines } from "@/lib/machines";
+import {
+  emptyProjectChangesState,
+  PROJECT_CHANGES_STALE_MS,
+  projectChangesScope,
+  projectChangesState,
+  refreshProjectChanges,
+  subscribeProjectChanges,
+} from "@/lib/project-changes";
+import { useStoreSelector } from "@/state/selectors";
 
-type Inventory = {
-  items: {
-    projectId: string;
-    title: string;
-    additions: number;
-    deletions: number;
-    truncated: boolean;
-  }[];
-  unavailable: { title: string; error: string }[];
-  nonGit?: { projectId: string; title: string }[];
-  truncated: boolean;
+/** Warm the inventory once the app has settled so the first open already has data. */
+const WARM_DELAY_MS = 1_500;
+
+const age = (checkedAt: number) => {
+  const seconds = Math.max(0, Math.round((Date.now() - checkedAt) / 1000));
+  if (seconds < 10) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes}m ago` : "over an hour ago";
 };
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
 export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => void }) {
   const [open, setOpen] = useState(false);
+  useSyncExternalStore(subscribeMachines, machineEpoch);
+  const environmentId = useStoreSelector((state) => state.meta?.connection?.environmentId);
+  const scope = projectChangesScope(environmentId ?? "");
+  const cached = useSyncExternalStore(subscribeProjectChanges, projectChangesState);
+  const { data, error, fetching, checkedAt } =
+    cached.scope === scope ? cached : emptyProjectChangesState(scope);
+  const ready = Boolean(environmentId);
+
+  useEffect(() => {
+    if (!ready) return;
+    const timer = window.setTimeout(
+      () => void refreshProjectChanges(scope, { staleAfter: PROJECT_CHANGES_STALE_MS }),
+      WARM_DELAY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [ready, scope]);
+  useEffect(() => {
+    if (open && ready)
+      void refreshProjectChanges(scope, {
+        staleAfter: PROJECT_CHANGES_STALE_MS,
+      });
+  }, [open, ready, scope]);
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
     window.addEventListener("tot-conversation-interaction", close);
     return () => window.removeEventListener("tot-conversation-interaction", close);
   }, [open]);
-  const { data, error, loading, reload } = useWorkbenchJson<Inventory>(
-    open ? "/api/workbench/changed-projects" : null,
-  );
+
+  const refresh = () => void refreshProjectChanges(scope);
+  const notShown = data
+    ? [
+        ...data.unavailable.map((project) => ({
+          ...project,
+          key: `u:${project.title}`,
+        })),
+        ...(data.nonGit ?? []).map((project) => ({
+          title: project.title,
+          error: "No Git repository",
+          key: `g:${project.projectId}`,
+        })),
+      ]
+    : [];
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -34,76 +78,107 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
           <FileDiffIcon />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 max-w-[calc(100vw-2rem)]">
-        <div className="flex items-center justify-between px-1 text-xs font-medium text-muted-foreground">
-          Project changes
+      <PopoverContent
+        align="end"
+        aria-busy={fetching}
+        className="w-80 max-w-[calc(100vw-2rem)] gap-1.5 p-1.5"
+      >
+        <div className="flex items-center gap-2 pr-0.5 pl-2">
+          <span className="text-ui font-medium">Project changes</span>
+          {data && data.items.length > 0 && (
+            <span className="rounded-full bg-muted px-1.5 text-ui-2xs font-medium text-muted-foreground tabular-nums">
+              {data.items.length}
+            </span>
+          )}
           <Button
             variant="ghost"
             size="icon-xs"
+            className="ml-auto"
             aria-label="Refresh project changes"
-            disabled={loading}
-            onClick={reload}
+            disabled={fetching}
+            onClick={refresh}
           >
-            <RefreshCwIcon />
+            <RefreshCwIcon className={fetching ? "animate-spin motion-reduce:animate-none" : ""} />
           </Button>
         </div>
-        {error ? (
-          <p role="alert" className="px-1 text-xs text-destructive">
-            {error}
-          </p>
+        {!data && error && !fetching ? (
+          <div role="alert" className="flex flex-col items-start gap-1.5 px-2 pb-1.5">
+            <p className="text-ui-xs text-destructive">{error}</p>
+            <Button variant="outline" size="xs" onClick={refresh}>
+              Try again
+            </Button>
+          </div>
         ) : !data ? (
-          <p role="status" className="px-1 text-xs text-muted-foreground">
-            Checking projects…
-          </p>
+          <div role="status" className="flex flex-col gap-1 px-1" aria-label="Checking projects">
+            {[0, 1, 2].map((row) => (
+              <div
+                key={row}
+                className="h-8 animate-pulse rounded-md bg-muted/60 motion-reduce:animate-none"
+              />
+            ))}
+          </div>
         ) : (
           <>
-            <div className="max-h-80 overflow-y-auto">
-              {data.items.map((project) => (
-                <button
-                  type="button"
-                  key={project.projectId}
-                  onClick={() => {
-                    onOpen(project.projectId);
-                    setOpen(false);
-                  }}
-                  className="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left text-sm hover:bg-accent focus-visible:outline-ring"
-                >
-                  <span className="min-w-0 flex-1 truncate">{project.title}</span>
-                  <span className="shrink-0 font-mono text-xs tabular-nums">
-                    <span className="text-emerald-600 dark:text-emerald-400">
+            {data.items.length > 0 ? (
+              <div className="grid max-h-80 grid-cols-[minmax(0,1fr)_auto_auto] overflow-y-auto">
+                {data.items.map((project) => (
+                  <button
+                    type="button"
+                    key={project.projectId}
+                    onClick={() => {
+                      onOpen(project.projectId);
+                      setOpen(false);
+                    }}
+                    className="focus-ring-inset col-span-3 grid min-h-9 grid-cols-subgrid items-center gap-x-3 rounded-md px-2 text-left text-ui hover:bg-accent"
+                  >
+                    <span className="truncate">{project.title}</span>
+                    <span className="text-right font-mono text-ui-xs tabular-nums text-emerald-600 dark:text-emerald-400">
                       +{project.additions.toLocaleString()}
-                    </span>{" "}
-                    <span className="text-destructive">−{project.deletions.toLocaleString()}</span>
-                    {project.truncated ? "…" : ""}
-                  </span>
-                </button>
-              ))}
-            </div>
-            {!data.items.length && (
-              <p className="px-1 text-xs text-muted-foreground">
-                No projects with added or removed lines.
+                    </span>
+                    <span
+                      className="text-right font-mono text-ui-xs tabular-nums text-destructive"
+                      title={project.truncated ? "Large change; counts may be partial" : undefined}
+                    >
+                      −{project.deletions.toLocaleString()}
+                      {project.truncated ? "…" : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="px-2 py-1.5 text-ui-xs text-muted-foreground">
+                No uncommitted line changes.
               </p>
             )}
-            {data.unavailable.length > 0 && (
-              <details className="px-1 text-xs text-muted-foreground">
-                <summary>{data.unavailable.length} projects unavailable</summary>
-                {data.unavailable.map((project) => (
-                  <p key={project.title}>
-                    {project.title}: {project.error}
-                  </p>
-                ))}
+            {notShown.length > 0 && (
+              <details className="px-2 text-ui-2xs text-muted-foreground">
+                <summary className="cursor-pointer">
+                  {plural(notShown.length, "project")} not included
+                </summary>
+                <ul className="mt-1 flex flex-col gap-0.5">
+                  {notShown.map((project) => (
+                    <li key={project.key} className="break-words">
+                      {project.title}: {project.error}
+                    </li>
+                  ))}
+                </ul>
               </details>
             )}
-            {Boolean(data.nonGit?.length) && (
-              <p className="px-1 text-xs text-muted-foreground">
-                No Git repository: {data.nonGit?.map((project) => project.title).join(", ")}.
-              </p>
+            {error && !fetching && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 px-2 text-ui-2xs text-destructive"
+              >
+                <span className="min-w-0 flex-1">Couldn’t refresh. Showing the last result.</span>
+                <Button variant="ghost" size="xs" onClick={refresh}>
+                  Retry
+                </Button>
+              </div>
             )}
-            {data.truncated && (
-              <p className="px-1 text-xs text-muted-foreground">Showing the first 100 projects.</p>
-            )}
-            <p className="px-1 text-xs text-muted-foreground">
-              Uncommitted changes in project checkouts.
+            <p className="px-2 pb-0.5 text-ui-2xs text-muted-foreground">
+              Uncommitted line changes
+              {data.truncated ? " · first 100 projects" : ""}
+              {checkedAt ? ` · checked ${age(checkedAt)}` : ""}
             </p>
           </>
         )}

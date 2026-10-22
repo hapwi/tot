@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Show a visible saved-prompt count on the composer stash button and polish its menu with compact prompt previews, task and attachment details, clear save/delete actions and a responsive empty state.
+- Keep the centered return-to-bottom button opaque in light and dark themes, including hover. Restore replying to Tot messages with a removable, saved composer preview and the original message context.
+- Keep project selection beside the launcher action in a searchable picker, matching the tab-bar flow. Describe Routines as Tot-owned scheduled work and allow opening them without a T3 connection.
+- Hide the composer by default in the full-screen work area, with a chat-icon control to restore it without losing the draft. Use even spacing for the composer actions and hide the settings tab strip's unwanted scrollbar.
+- Keep checkpoints and empty internal events out of chat activity, and show useful tool labels and status in a compact expandable timeline.
+- Warm and retain the project-changes inventory so opening the menu shows cached results immediately, with aligned line counts and quiet refreshes that preserve the last result on failure.
+- Keep the model picker's provider rail scrolling vertically without horizontal overflow, show only connected providers and readable model names, and mark the selected model with an active row instead of a checkmark.
+- Clear the composer immediately after saving the pending send receipt, allow typing the next draft without an acknowledgement spinner, and restore rejected text and attachments. Keep the Working indicator's footprint stable when a response ends and distinguish the compact single-line reply preview from the composer.
+- Keep full reply previews local, send a message reference with a short excerpt, and let the preview jump back to its source message.
 - Keep recurring routines in Tot's own database and scheduler, with timezone-aware daily/weekday/interval schedules, durable run history, pause/resume and restart recovery. Ask Tot to manage them through `tot_routine`; each occurrence runs in Tot chat and may inspect normal T3 without creating T3 scheduled tasks.
 - Remove chat queue controls and always steer an active response when sending. Show the pending message and clear the editor immediately while retaining the saved draft until acceptance; restore it on rejection. Display referenced tasks as attachment cards with their title, project and an open/remove action.
 - Restore Ctrl+S and Command+S to stash the composer draft, including task/context references and attachments, and clear it only after saving. Preserve any edits made while files are being saved.

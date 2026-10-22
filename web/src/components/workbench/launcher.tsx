@@ -1,5 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeftIcon } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/utils";
 import {
@@ -11,49 +10,54 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
-import { Button } from "@/components/ui/button";
-import { useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { pickerCopy, useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
 import { isDirectAdd, runDirect, type AddContext, type AddKey } from "@/lib/workbench";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
-function OptionPicker({
+/** The choices for one tile, anchored to it so the launcher stays in view. */
+function OptionPopover({
   action,
   context,
-  onBack,
+  onPicked,
 }: {
   action: AddAction;
   context: AddContext;
-  onBack: () => void;
+  onPicked: () => void;
 }) {
   const options = useAddOptions(action.key, context) ?? [];
+  const copy = pickerCopy(action.key);
   return (
-    <div
-      className="mx-auto flex h-full min-h-0 w-full max-w-md flex-col gap-2 overflow-hidden px-4 py-6"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onBack();
-        }
-      }}
+    <PopoverContent
+      align="start"
+      collisionPadding={8}
+      aria-label={copy.title}
+      className="w-80 max-w-[calc(100vw-1rem)] gap-1 overflow-hidden p-1"
     >
-      <div className="flex shrink-0 items-center gap-2">
-        <Button variant="ghost" size="icon-sm" aria-label="Back to all actions" onClick={onBack}>
-          <ArrowLeftIcon />
-        </Button>
-        <h2 className="text-sm font-semibold">{action.label}</h2>
-      </div>
-      <Command className="h-auto min-h-0 max-h-[28rem] rounded-xl border">
-        <CommandInput autoFocus placeholder={`Choose for ${action.label.toLowerCase()}…`} />
+      <h2 className="px-2 pt-1.5 text-xs font-medium text-muted-foreground">{copy.title}</h2>
+      <Command
+        className="h-auto min-h-0 max-h-[min(20rem,var(--radix-popover-content-available-height))]"
+        loop
+      >
+        <CommandInput
+          autoFocus
+          placeholder={copy.placeholder}
+          aria-label={copy.title}
+          className="text-base md:text-sm"
+        />
         <CommandList className="min-h-0 overscroll-contain">
-          <CommandEmpty>Nothing matches.</CommandEmpty>
+          <CommandEmpty>{copy.empty}</CommandEmpty>
           <CommandGroup>
             {options.map((option) => (
               <CommandItem
                 key={option.id}
                 value={`${option.label} ${option.detail ?? ""}`}
-                onSelect={option.run}
-                className="gap-2"
+                onSelect={() => {
+                  option.run();
+                  onPicked();
+                }}
+                className="min-h-9 gap-2"
               >
                 {option.icon}
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5 md:flex-row md:items-center md:gap-2">
@@ -69,7 +73,25 @@ function OptionPicker({
           </CommandGroup>
         </CommandList>
       </Command>
-    </div>
+    </PopoverContent>
+  );
+}
+
+const tileClass = cn(
+  "flex min-h-20 w-full flex-col items-start gap-1 rounded-xl border border-border/70 bg-card/60 p-3 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card/60 motion-reduce:transition-none data-[state=open]:bg-accent [&_svg]:size-4",
+  focusRing,
+);
+
+function TileFace({ action }: { action: AddAction }) {
+  return (
+    <>
+      <span className="flex w-full items-center gap-2 text-ui font-medium">
+        {action.icon}
+        <span className="flex-1">{action.label}</span>
+        <Kbd>{action.shortcut}</Kbd>
+      </span>
+      <span className="text-xs text-muted-foreground">{action.reason ?? action.hint}</span>
+    </>
   );
 }
 
@@ -77,12 +99,11 @@ function OptionPicker({
 export function Launcher({ context }: { context: AddContext }) {
   const actions = useAddActions(context);
   const [picking, setPicking] = useState<AddKey | null>(null);
-  const grid = useRef<HTMLDivElement>(null);
-  const chosen = actions.find((action) => action.key === picking);
+  const firstAvailable = actions.find((item) => !item.reason)?.key;
 
   const run = (action: AddAction) => {
     if (action.reason) return;
-    if (isDirectAdd(action.key, context)) runDirect(action.key, context);
+    if (isDirectAdd(action.key)) runDirect(action.key, context);
     else setPicking(action.key);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -97,17 +118,6 @@ export function Launcher({ context }: { context: AddContext }) {
     }
   };
 
-  if (chosen)
-    return (
-      <OptionPicker
-        action={chosen}
-        context={context}
-        onBack={() => {
-          setPicking(null);
-          requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>("button")?.focus());
-        }}
-      />
-    );
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" onKeyDown={onKeyDown}>
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-8">
@@ -117,27 +127,45 @@ export function Launcher({ context }: { context: AddContext }) {
             Open something beside the chat. Press a letter to choose.
           </p>
         </div>
-        <div ref={grid} className="grid grid-cols-2 gap-2">
-          {actions.map((action) => (
-            <button
-              key={action.key}
-              type="button"
-              disabled={Boolean(action.reason)}
-              onClick={() => run(action)}
-              autoFocus={action.key === actions.find((item) => !item.reason)?.key}
-              className={cn(
-                "flex min-h-20 flex-col items-start gap-1 rounded-xl border border-border/70 bg-card/60 p-3 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card/60 motion-reduce:transition-none [&_svg]:size-4",
-                focusRing,
-              )}
-            >
-              <span className="flex w-full items-center gap-2 text-ui font-medium">
-                {action.icon}
-                <span className="flex-1">{action.label}</span>
-                <Kbd>{action.shortcut}</Kbd>
-              </span>
-              <span className="text-xs text-muted-foreground">{action.reason ?? action.hint}</span>
-            </button>
-          ))}
+        <div className="grid grid-cols-2 gap-2">
+          {actions.map((action) =>
+            action.reason || isDirectAdd(action.key) ? (
+              <button
+                key={action.key}
+                type="button"
+                disabled={Boolean(action.reason)}
+                onClick={() => run(action)}
+                autoFocus={action.key === firstAvailable}
+                className={tileClass}
+              >
+                <TileFace action={action} />
+              </button>
+            ) : (
+              <Popover
+                key={action.key}
+                open={picking === action.key}
+                onOpenChange={(open) => setPicking(open ? action.key : null)}
+              >
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    autoFocus={action.key === firstAvailable}
+                    aria-haspopup="dialog"
+                    className={tileClass}
+                  >
+                    <TileFace action={action} />
+                  </button>
+                </PopoverTrigger>
+                {picking === action.key && (
+                  <OptionPopover
+                    action={action}
+                    context={context}
+                    onPicked={() => setPicking(null)}
+                  />
+                )}
+              </Popover>
+            ),
+          )}
         </div>
       </div>
     </div>

@@ -406,13 +406,9 @@ export type AddKey =
   | "agent"
   | "routines";
 
-/** Runs an action that has no choices. */
-export const isDirectAdd = (key: AddKey, context: AddContext) =>
-  key === "routines" || ((key === "changelog" || key === "browser") && Boolean(context.projectId));
+/** Only Routines opens without a choice: every project-scoped action asks which project. */
+export const isDirectAdd = (key: AddKey) => key === "routines";
 
 export function runDirect(key: AddKey, context: AddContext) {
-  if (key === "browser" && context.projectId) context.newBrowser(context.projectId);
-  if (key === "changelog" && context.projectId)
-    context.open(surfaces.changelog(context.projectId, context.workspace));
   if (key === "routines") context.open(surfaces.routines());
 }
