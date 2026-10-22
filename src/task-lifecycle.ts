@@ -1,3 +1,4 @@
+import { taskChangeCurrent } from "./task-change.ts";
 import {
   closeoutSubjects,
   closeoutAttempt,
@@ -474,11 +475,22 @@ export class TaskLifecycle {
   ) {
     if (retainedCompletion && !successful)
       throw new Error("Retained reconciliation only verifies successful completion.");
-    const rows = taskRows(this.store, id),
+    const change = taskChangeCurrent(this.store, id);
+    if (
+      successful &&
+      this.store.get(`task-change:${id}`) &&
+      !change &&
+      !this.store.get(`provider-outcome:${id}`)
+    )
+      throw new Error(
+        "The bounded change no longer has current authorization; preserve its pause, stops and decisions.",
+      );
+    const rows = change ? this.store.all("work", "id=?", id) : taskRows(this.store, id),
       workers = workersOf(this.store, rows);
     const before = basis(this.store, id);
     if (!workers.length) throw new Error("Select an accepted task owner.");
-    if (successful && held(this.store, rows)) throw new Error("Retain task holds and stops.");
+    if (successful && held(this.store, rows) && !change)
+      throw new Error("Retain task holds and stops.");
     const current = [
       ...new Map(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
@@ -621,6 +633,7 @@ export class TaskLifecycle {
         (worker) => clientOf(worker).connection()?.environmentId !== worker.environmentId,
       ) ||
       basis(this.store, id) !== before ||
+      (change && !taskChangeCurrent(this.store, id)) ||
       this.store
         .get("pending-input-records", [])
         .some(

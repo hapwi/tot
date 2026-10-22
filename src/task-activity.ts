@@ -1,3 +1,9 @@
+import {
+  taskChangeCurrent,
+  taskChangeActivity,
+  taskPauseBasis,
+  taskChangeBasis,
+} from "./task-change.ts";
 import { createHash } from "node:crypto";
 import { workById, coordinatorSource } from "./coordinator-source.ts";
 import { taskRows, taskLifecycle } from "./task-lifecycle.ts";
@@ -33,6 +39,7 @@ function liveWorker(store: ReadStore, actor: ActivityActor) {
   return null;
 }
 export interface TaskActivityReceipt {
+  changeScope?: string;
   actor?: ActivityActor;
   taskId: string;
   revision: number;
@@ -117,6 +124,10 @@ function target(store: ReadStore, taskId: string) {
 export function taskActivity(store: ReadStore, taskId: string) {
   const receipt = store.get(`task-activity:${taskId}`);
   if (!receipt || receipt.state !== "working") return null;
+  if (receipt.changeScope)
+    return taskChangeActivity(store, taskId)?.sourceWorkId === receipt.sourceWorkId
+      ? receipt
+      : null;
   try {
     const scope = target(store, taskId),
       source = workById(store, receipt.sourceWorkId);
@@ -217,6 +228,27 @@ export async function updateTaskActivity(
     throw new Error(
       "Resume only this manually held task with explicit current user instructions. Stops, decisions and cancelled scope retain their own controls.",
     );
+  const pauseBasis = input.action === "amend" ? taskPauseBasis(store, input.taskId) : null;
+  if (
+    input.action === "amend" &&
+    (!scope.resumable ||
+      scope.finished ||
+      input.taskId.startsWith("ordered:") ||
+      !pauseBasis ||
+      input.taskId === sourceWorkId ||
+      store.get(`workers:${sourceWorkId}`, []).length > 0 ||
+      (store.get(`work-goal:${sourceWorkId}`) != null &&
+        store.get(`work-goal:${sourceWorkId}`) !== input.taskId) ||
+      input.workerThreadId ||
+      typeof input.changeScope !== "string" ||
+      !input.changeScope.trim() ||
+      input.changeScope.length > 1000 ||
+      taskChangeActivity(store, input.taskId) ||
+      store.get(`task-change:${sourceWorkId}`))
+  )
+    throw new Error(
+      "Amend only one explicitly requested change on a manually paused task, preserving stops and decisions. Provide changeScope.",
+    );
   const directItem = store
     .get("ordered-work")
     ?.items.find((item) => `ordered:${item.id}` === input.taskId);
@@ -254,7 +286,7 @@ export async function updateTaskActivity(
       throw new Error("That worker is not an accepted continuation in this task's project.");
     actor = { ...candidate, runId: worker.runId ?? "", projectId: worker.projectId };
   }
-  if (!["working", "idle", "rename", "done", "resume"].includes(input.action))
+  if (!["working", "idle", "rename", "done", "resume", "amend"].includes(input.action))
     throw new Error("Unknown task activity action.");
   if (
     input.action === "rename" &&
@@ -265,6 +297,11 @@ export async function updateTaskActivity(
   )
     throw new Error("Use a concise single-line outcome title.");
   const receipt: TaskActivityReceipt = {
+    ...(input.action === "amend"
+      ? { changeScope: input.changeScope!.trim() }
+      : input.action === "rename" && current?.changeScope
+        ? { changeScope: current.changeScope }
+        : {}),
     ...(actor
       ? { actor }
       : input.action === "rename" && current?.actor
@@ -273,13 +310,15 @@ export async function updateTaskActivity(
     taskId: input.taskId,
     revision: (current?.revision ?? 0) + 1,
     state:
-      input.action === "resume"
-        ? "idle"
-        : input.action === "rename"
-          ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
-            ? "working"
-            : "idle"
-          : input.action,
+      input.action === "amend"
+        ? "working"
+        : input.action === "resume"
+          ? "idle"
+          : input.action === "rename"
+            ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
+              ? "working"
+              : "idle"
+            : input.action,
     sourceWorkId,
     runId: binding.coordinatorRunId,
     sourceBasis: hash(store.get(`work-source:${sourceWorkId}`)),
@@ -289,6 +328,30 @@ export async function updateTaskActivity(
     recordedAt: new Date().toISOString(),
   };
   store.transaction(() => {
+    if (input.action === "amend") {
+      store.set(`task-change:${sourceWorkId}`, {
+        taskId: input.taskId,
+        sourceWorkId,
+        runId: binding.coordinatorRunId,
+        sourceBasis: taskChangeBasis(store.get(`work-source:${sourceWorkId}`)),
+        pauseBasis: pauseBasis!,
+        scope: input.changeScope!.trim(),
+        evidence: input.evidence!,
+        recordedAt: receipt.recordedAt,
+      });
+      store.set(`work-goal:${sourceWorkId}`, input.taskId);
+      if (!input.taskId.startsWith("ordered:"))
+        store.set(`message-task:${sourceWorkId}`, {
+          taskId: input.taskId,
+          goalWorkId: input.taskId,
+        });
+    }
+    if (
+      input.action === "idle" &&
+      !store.get(`workers:${sourceWorkId}`, []).length &&
+      taskChangeCurrent(store, sourceWorkId, input.taskId)
+    )
+      store.set(`task-change:${sourceWorkId}`, null);
     if (input.action === "resume") {
       const plan = store.get("ordered-work")!;
       const workIds = new Set(taskRows(store, input.taskId).map((row) => row.id));

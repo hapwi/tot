@@ -1,3 +1,4 @@
+import { workSummary } from "../work-summary.ts";
 import {
   closeoutSubjects,
   closeoutAttempt,
@@ -275,6 +276,39 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         source: this.store.get(`work-source:${work.id}`),
         evidence: args.evidence,
       });
+    }
+    if (name === "tot_tasks") {
+      const offset = args.offset ?? 0;
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        (args.query != null && (typeof args.query !== "string" || args.query.length > 200))
+      )
+        throw new Error("Use a nonnegative task offset and a search query up to 200 characters.");
+      const query = args.query?.trim().toLowerCase();
+      const matches = workSummary(this.store).items.filter(
+        (item) =>
+          (!args.projectId || item.projectId === args.projectId) &&
+          (!query || `${item.title} ${item.project}`.toLowerCase().includes(query)),
+      );
+      return {
+        items: matches.slice(offset, offset + 6).map((item) => ({
+          id: item.id,
+          title: item.title,
+          projectId: item.projectId,
+          project: item.project,
+          state: item.state,
+          label: item.label,
+          isWorking: item.isWorking,
+          blocked: item.blocked,
+          reason: item.reason,
+          next: item.next,
+          activity: item.activity,
+          workIds: item.workIds.slice(-8),
+          olderWorkCount: Math.max(0, item.workIds.length - 8),
+        })),
+        nextOffset: offset + 6 < matches.length ? offset + 6 : null,
+      };
     }
     if (name === "tot_task_activity")
       return updateTaskActivity(this.store, this.worker, binding, args);

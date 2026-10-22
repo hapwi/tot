@@ -1,3 +1,4 @@
+import { taskChangeActivity } from "./task-change.ts";
 import { taskActivity, taskControlActivity, directTaskDone } from "./task-activity.ts";
 import { focusedTracks, taskWakes } from "./autonomous-coordination.ts";
 import { taskTitle } from "./goal-progress.ts";
@@ -462,13 +463,19 @@ export function workSummary(
       label = "Queued";
     }
     const directActivity = taskActivity(store, group.id) ?? taskControlActivity(store, group.id);
-    if (directActivity && !["needs-input", "held"].includes(state)) {
+    const pausedChange = holds.length ? taskChangeActivity(store, group.id) : null;
+    if (pausedChange && state === "held") {
+      state = "working";
+      label = "Applying change";
+    }
+    if (directActivity && !["needs-input", "held"].includes(state) && !pausedChange) {
       state = "working";
       label = "Working";
     }
     const isWorking =
       state !== "held" &&
-      (Boolean(directActivity) || threads.some((worker) => ACTIVE_WORKER.has(worker.status)));
+      (Boolean(directActivity || pausedChange) ||
+        threads.some((worker) => ACTIVE_WORKER.has(worker.status)));
     const blocker =
       cleanup?.reason ??
       blockedPart?.reason ??
@@ -517,8 +524,9 @@ export function workSummary(
                     ? "The run failed before reporting a reason."
                     : "The worker stopped at a blocker without a readable summary."))
                 : null);
-    const next =
-      state === "budget-wait"
+    const next = pausedChange
+      ? "Apply this change only; broader task stays paused"
+      : state === "budget-wait"
         ? nextWake
           ? "Resume the same authorized owner at reset"
           : "Await the supported native reset control"

@@ -1,3 +1,4 @@
+import { taskChangeCurrent } from "./task-change.ts";
 import { isExplicitLink } from "./task-pull-requests.ts";
 import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
@@ -54,6 +55,19 @@ export function continuationGate(store: Store, workId: string): string | null {
         canonicalTaskId(store, item.workId) === id &&
         ["deferred", "stopped", "check"].includes(item.gate),
     );
+  const change = store.get(`task-change:${workId}`);
+  if (
+    change &&
+    !taskChangeCurrent(store, workId, id) &&
+    (store.get("ordered-work")?.items ?? []).some(
+      (item) =>
+        item.workId &&
+        rows.some((row) => row.id === item.workId) &&
+        ["deferred", "stopped", "check", "cancelled"].includes(item.gate),
+    )
+  )
+    return "The bounded change ended or its pause changed. Preserve the task's current gate.";
+  if (hold?.gate === "deferred" && taskChangeCurrent(store, workId, id)) return null;
   return hold
     ? `${hold.title ?? "This scope"} is ${hold.gate === "check" ? "waiting for a user decision" : "on manual hold"}.`
     : null;

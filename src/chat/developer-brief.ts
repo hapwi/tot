@@ -1,3 +1,4 @@
+import { taskChangeCurrent } from "../task-change.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
@@ -158,9 +159,13 @@ export function prepareDeveloperBrief(
         )}`
       : "";
   const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}\n\n${workerHandoffInstructions}${reporting}`;
-  const content = peerHandoff
-    ? `${taskContent}\n\nContinuation inspection ${createHash("sha256").update(JSON.stringify(peerHandoff)).digest("hex").slice(0, 16)}: retain accepted task ${peerHandoff.workId}, original run ${peerHandoff.anchorRunId}; peer messages inspected through ${peerHandoff.latestRunId}. No independent scope is accepted.`
+  const change = taskChangeCurrent(store, assignmentWorkId);
+  const scopedContent = change
+    ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`
     : taskContent;
+  const content = peerHandoff
+    ? `${scopedContent}\n\nContinuation inspection ${createHash("sha256").update(JSON.stringify(peerHandoff)).digest("hex").slice(0, 16)}: retain accepted task ${peerHandoff.workId}, original run ${peerHandoff.anchorRunId}; peer messages inspected through ${peerHandoff.latestRunId}. No independent scope is accepted.`
+    : scopedContent;
   requestWorkflow(store, assignmentWorkId);
   const message = content;
   const record = {

@@ -1036,3 +1036,177 @@ for (const invalid of [
       );
     }
   });
+
+for (const delivery of ["launch", "send"])
+  test(`a paused README change can ${delivery} through its task and return to paused`, async (t) => {
+    const { updateTaskActivity } = await import("../src/task-activity.ts");
+    const { prepareDeveloperBrief } = await import("../src/chat/developer-brief.ts");
+    const { workSummary } = await import("../src/work-summary.ts");
+    const { TaskLifecycle } = await import("../src/task-lifecycle.ts");
+    const { store, chat, session } = fixture(t);
+    const request = "Change only the README logo and keep the rest paused";
+    chat.receiveRun(nativeRun("run", "thread", "running", { userMessageId: "user" }));
+    chat.receiveMessage(nativeMessage("user", { ...user, text: request }));
+    chat.receiveRun(nativeRun("run", "thread", "running", { userMessageId: "user" }));
+    store.put("work", {
+      ...chat.work("user"),
+      id: "readme",
+      request: "Improve README",
+      status: "blocked",
+    });
+    const changeThread = delivery === "send" ? "old-readme" : "readme-change";
+    store.set("work-worker-environment:readme", "regular");
+    const oldWorker = {
+      threadId: "old-readme",
+      runId: "old-run",
+      projectId: "project",
+      environmentId: "regular",
+      status: "completed",
+    };
+    store.set("workers:readme", [oldWorker]);
+    store.set("goal:readme", {
+      workId: "readme",
+      projectId: "project",
+      title: "Improve README",
+      version: 1,
+      revisions: [],
+      done: [],
+      next: [],
+    });
+    store.set("ordered-work", {
+      version: 1,
+      items: [
+        {
+          id: "readme-hold",
+          workId: "readme",
+          title: "Improve README",
+          gate: "deferred",
+          revision: 1,
+        },
+      ],
+    });
+    const before = store.get("ordered-work");
+    t.mock.method(chat, "source", () => ({
+      verify: async () => ({
+        thread: { runtimeMode: "approval-required" },
+        provenance: { environmentId: "tot" },
+      }),
+      assertCurrent() {},
+    }));
+    const paused = await chat.tool("session", "tot_tasks", { query: "README" });
+    assert.ok(paused && "items" in paused);
+    assert.equal(paused.items.length, 1);
+    assert.equal(paused.items[0].id, "readme");
+    assert.equal(paused.items[0].state, "held");
+    chat.worker.roles = { provider: chat } as never;
+    await updateTaskActivity(
+      store,
+      chat.worker,
+      { workId: "user", coordinatorRunId: "run" },
+      {
+        taskId: "readme",
+        action: "amend",
+        revision: 0,
+        requestId: "amend-readme",
+        evidence: request,
+        reason: "Apply the logo change only.",
+        changeScope: "Replace the obsolete README logo; leave all other README work paused.",
+      },
+    );
+    chat.worker.roles = undefined;
+    t.mock.method(chat.worker, "call", async (name: string) => {
+      if (name === "t3_pending_request_list") return { requestIds: [] };
+      if (name === "t3_queue_list") return { items: [], nextCursor: null };
+      if (name === "t3_thread_read")
+        return {
+          thread: {
+            threadId: "old-readme",
+            projectId: "project",
+            settled: delivery === "launch",
+            latestRunId: "old-run",
+            activeRunId: null,
+            pendingRequestCount: 0,
+            status: "completed",
+          },
+        };
+      return { runtimeMode: "approval-required" };
+    });
+    let launches = 0;
+    t.mock.method(chat.worker, "rpc", async (method: string) => {
+      if (method === "tools/list")
+        return { tools: [{ name: "t3_thread_launch" }, { name: "t3_thread_send" }] };
+      launches++;
+      return {
+        structuredContent: {
+          threadId: changeThread,
+          runId: "change-run",
+          projectId: "project",
+          status: "running",
+        },
+      };
+    });
+    const brief = prepareDeveloperBrief(store, chat.work("user"), {
+      projectId: "project",
+      feedbackIds: ["user"],
+      intendedBehavior: "Use the current README logo",
+      context: "The existing README task remains paused.",
+      acceptanceCriteria: ["Change only the requested logo."],
+    });
+    assert.match(brief.message, /Task readme remains paused/);
+    const listed = await chat.tool("session", "tot_tasks", { query: "README" });
+    assert.ok(listed && "items" in listed);
+    assert.equal(listed.items[0].id, "readme");
+    assert.equal(listed.items[0].label, "Applying change");
+    const bridge = new WorkerMcp(chat),
+      binding = { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" };
+    const args =
+      delivery === "launch"
+        ? { projectId: "project", title: "README logo correction", message: brief.message }
+        : { threadId: "old-readme", message: brief.message };
+    const tool = delivery === "launch" ? "t3_thread_launch" : "t3_thread_send";
+    await bridge.call(binding, tool, args);
+    await bridge.call(binding, tool, args);
+    assert.equal(launches, 1);
+    assert.equal(store.get("work-goal:user"), "readme");
+    assert.notEqual(store.get("goal:readme")?.ownerWorkId, "user");
+    assert.deepEqual(store.get("workers:readme"), [oldWorker]);
+    assert.equal(store.get("workers:user")?.[0].threadId, changeThread);
+    assert.deepEqual(store.get("ordered-work"), before);
+    assert.equal(
+      workSummary(store).items.find((row) => row.id === "readme")?.label,
+      "Applying change",
+    );
+    store.set("workers:user", [{ ...store.get("workers:user")![0], status: "completed" }]);
+    const reads: string[] = [];
+    t.mock.method(chat.worker, "call", async (name: string, input: { threadId: string }) => {
+      if (name === "t3_pending_request_list") return { requestIds: [] };
+      if (name === "t3_queue_list") return { items: [], nextCursor: null };
+      reads.push(input.threadId);
+      return {
+        thread: {
+          threadId: changeThread,
+          projectId: "project",
+          latestRunId: "change-run",
+          pendingRequestCount: 0,
+        },
+        recentRuns: [{ runId: "change-run", status: "completed" }],
+      };
+    });
+    const lifecycle = new TaskLifecycle(store, chat.worker);
+    t.after(() => lifecycle.close());
+    await lifecycle.verify("user", [], true);
+    assert.deepEqual(reads, [changeThread]);
+    await assert.rejects(lifecycle.verify("readme", [], true), /Retain task holds/);
+    store.set("provider-outcome:user", {
+      status: "completed",
+      evidence: "Verified the requested logo correction.",
+    });
+    assert.equal(workSummary(store).items.find((row) => row.id === "readme")?.state, "held");
+    const after = await chat.tool("session", "tot_tasks", { query: "README" });
+    assert.ok(after && "items" in after);
+    assert.equal(after.items.length, 1);
+    assert.equal(after.items[0].id, "readme");
+    assert.equal(after.items[0].state, "held");
+    assert.deepEqual(store.get("ordered-work"), before);
+    assert.equal(store.get("task-lifecycle:readme"), null);
+  });

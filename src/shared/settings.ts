@@ -1,6 +1,7 @@
 import type { ShipmentCloseout } from "../shipment-closeout.ts";
 import type { TaskResumption } from "../task-resumption.ts";
 import type { TaskIdentity } from "../task-identity.ts";
+import type { TaskChange } from "../task-change.ts";
 import type { TaskActivityReceipt } from "../task-activity.ts";
 import type { PendingInputRecord, PendingAnswerAttempt } from "./pending-input.ts";
 import type { ResultPreview } from "./result-preview.ts";
@@ -516,6 +517,7 @@ export interface Settings {
   [key: `coordinator-budget:${string}`]: CoordinatorBudget;
   [key: `task-resumption:${string}`]: TaskResumption;
   [key: `task-identity:${string}`]: TaskIdentity;
+  [key: `task-change:${string}`]: TaskChange;
   [key: `task-activity:${string}`]: TaskActivityReceipt;
   [key: `task-title:${string}`]: {
     title: string;

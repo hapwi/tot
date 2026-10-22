@@ -1,15 +1,28 @@
 // Generated from Tot's public MCP tool catalog by scripts/generate-tool-contracts.ts.
 type ChatRecord0 = {
+  action: "list" | "history" | "create" | "update" | "pause" | "resume" | "delete";
+  id?: string;
+  clientRequestId?: string;
+  evidence?: string;
+  title?: string;
+  prompt?: string;
+  timeZone?: string;
+  schedule?:
+    | { type: "interval"; everyMs: number }
+    | { type: "fixed_time"; timeOfDay: string; weekdays?: Array<number> };
+};
+type ChatRecord1 = {
   taskId: string;
-  action?: "working" | "idle" | "rename" | "done" | "resume";
+  action?: "working" | "idle" | "rename" | "done" | "resume" | "amend";
   requestId?: string;
   revision?: number;
   title?: string;
   reason?: string;
   evidence?: string;
   workerThreadId?: string;
+  changeScope?: string;
 };
-type ChatRecord1 = {
+type ChatRecord2 = {
   workId: string;
   threadId?: string;
   runId?: string;
@@ -20,14 +33,14 @@ type ChatRecord1 = {
   timeZone?: string;
   dependsOn?: Array<string>;
 };
-type ChatRecord2 = {
+type ChatRecord3 = {
   taskId: string;
   paths: Array<string>;
   result: { threadId: string; runId: string; itemId: string };
   prUrl?: string;
   caption?: string;
 };
-type ChatRecord3 = {
+type ChatRecord4 = {
   action:
     | "complete"
     | "supersede"
@@ -50,12 +63,12 @@ type ChatRecord3 = {
   results?: Array<{ threadId: string; runId: string; itemId?: string }>;
   transfers?: Array<{ workId: string; scope: string }>;
 };
-type ChatRecord4 = {
+type ChatRecord5 = {
   kind: "review" | "input" | "result" | "progress" | "no-change";
   status: "needs-input" | "completed" | "blocked" | "failed" | "local-review" | "running";
   summary: string;
 };
-type ChatRecord5 = {
+type ChatRecord6 = {
   id: string;
   title: string;
   request: string;
@@ -65,7 +78,7 @@ type ChatRecord5 = {
   projectIds?: Array<string>;
   workId?: string | null;
 };
-type ChatRecord6 = {
+type ChatRecord7 = {
   releaseId: string;
   workId: string;
   threadId: string;
@@ -74,7 +87,7 @@ type ChatRecord6 = {
   commit: string;
   reason: string;
 };
-type ChatRecord7 = {
+type ChatRecord8 = {
   workId: string;
   projectId: string;
   threadId: string;
@@ -87,13 +100,13 @@ type ChatRecord7 = {
   changes: Array<string>;
   checks: Array<string>;
 };
-type ChatRecord8 = {
+type ChatRecord9 = {
   releaseId: string;
   workId?: string;
   evidence?: string;
   workers?: Array<{ workId: string; threadId: string; runId: string }>;
 };
-type ChatRecord9 = {
+type ChatRecord10 = {
   workId: string;
   threadId: string;
   anchorRunId: string;
@@ -102,23 +115,23 @@ type ChatRecord9 = {
   scopeEvidence: string;
   links: Array<{ runId: string; itemId: string; senderThreadId: string }>;
 };
-type ChatRecord10 = {
+type ChatRecord11 = {
   key: string;
   files: Array<string>;
   integrationOwnerWorkId: string;
   dependsOn: Array<string>;
 };
-type ChatRecord11 = {
-  peerHandoff?: ChatRecord9;
+type ChatRecord12 = {
+  peerHandoff?: ChatRecord10;
   intendedBehavior: string;
   context: string;
   acceptanceCriteria: Array<string>;
   projectId?: string;
   targetVersion?: string;
   feedbackIds?: Array<string>;
-  coordination?: ChatRecord10;
+  coordination?: ChatRecord11;
 };
-type ChatRecord12 = {
+type ChatRecord13 = {
   kind:
     | "current"
     | "memory"
@@ -134,7 +147,7 @@ type ChatRecord12 = {
   before?: string;
   limit?: number;
 };
-type ChatRecord13 = {
+type ChatRecord14 = {
   routeId: string;
   projectId: string;
   workspaceRoot: string;
@@ -146,10 +159,10 @@ type ChatRecord13 = {
   assignmentWorkId?: string;
   purpose?: "shipment";
   workspaceStrategy?: { [key: string]: unknown };
-  coordination?: ChatRecord10;
+  coordination?: ChatRecord11;
   modelSelection?: { [key: string]: unknown };
 };
-type ChatRecord14 = {
+type ChatRecord15 = {
   id: string;
   label: string;
   state: string;
@@ -157,7 +170,7 @@ type ChatRecord14 = {
   ownerWorkId?: string;
   evidenceItemId?: string;
 };
-type ChatRecord15 = {
+type ChatRecord16 = {
   requestId: string;
   goalWorkId: string;
   projectId: string;
@@ -167,9 +180,9 @@ type ChatRecord15 = {
   stage: string;
   done: Array<{ text: string; evidence: { threadId: string; runId: string; itemId: string } }>;
   next: Array<string>;
-  parts?: Array<ChatRecord14>;
+  parts?: Array<ChatRecord15>;
 };
-type ChatRecord16 = {
+type ChatRecord17 = {
   workId: string;
   threadId: string;
   runId: string;
@@ -179,7 +192,7 @@ type ChatRecord16 = {
   itemId?: string;
   textOffset?: number;
 };
-type ChatRecord17 = {
+type ChatRecord18 = {
   status: "completed" | "blocked" | "failed";
   evidence: string;
   workId?: string;
@@ -187,45 +200,46 @@ type ChatRecord17 = {
   review?: { kind: "device" | "decision" | "user-test"; needs: string } | null;
 };
 export type TotToolArguments = {
-  tot_routine: Record<string, unknown>;
-  tot_task_activity: ChatRecord0;
-  tot_wake: ChatRecord1;
-  tot_attach_proof: ChatRecord2;
+  tot_routine: ChatRecord0;
+  tot_tasks: { query?: string; projectId?: string; offset?: number };
+  tot_task_activity: ChatRecord1;
+  tot_wake: ChatRecord2;
+  tot_attach_proof: ChatRecord3;
   tot_attach_image: { paths: Array<string>; caption?: string };
   tot_task_pr: { action: "link" | "unlink" | "read"; taskId?: string; url?: string };
-  tot_lifecycle: ChatRecord3;
-  tot_task_update: ChatRecord4;
+  tot_lifecycle: ChatRecord4;
+  tot_task_update: ChatRecord5;
   tot_followthrough: {
     offset?: number;
     version?: number;
     evidence?: string;
-    items?: Array<ChatRecord5>;
+    items?: Array<ChatRecord6>;
   };
-  tot_release_coverage: ChatRecord6;
+  tot_release_coverage: ChatRecord7;
   tot_select_shipment_target: {
     workId: string;
     projectId: string;
     version: string;
     policyEvidence: string;
   };
-  tot_record_shipment: ChatRecord7;
-  tot_cleanup: ChatRecord8;
+  tot_record_shipment: ChatRecord8;
+  tot_cleanup: ChatRecord9;
   tot_worker_questions: {};
   tot_answer_worker_question: {
     key: string;
     schemaHash: string;
     answers: { [key: string]: unknown };
   };
-  tot_prepare_brief: ChatRecord11;
-  tot_context: ChatRecord12;
+  tot_prepare_brief: ChatRecord12;
+  tot_context: ChatRecord13;
   tot_chat_handoff_ack: { epoch: string };
-  tot_route: ChatRecord13;
+  tot_route: ChatRecord14;
   tot_route_receipt: { routeId: string };
   tot_open: { requestId: string; target: { [key: string]: unknown } };
   tot_open_receipt: { requestId: string };
-  tot_progress: ChatRecord15;
-  tot_worker_activity: ChatRecord16;
-  tot_outcome: ChatRecord17;
+  tot_progress: ChatRecord16;
+  tot_worker_activity: ChatRecord17;
+  tot_outcome: ChatRecord18;
   tot_remember: { envelope: string };
 };
 export type TotToolName = keyof TotToolArguments;

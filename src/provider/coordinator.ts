@@ -71,19 +71,30 @@ const focusSchema = schema(
 const tools = [
   ...routineTools,
   {
+    name: "tot_tasks",
+    description:
+      "Read Tot's actual Tasks bar, including matching running, blocked, paused and recent finished tasks. Use query and projectId to find an existing task before starting related project work. This is read-only and never resumes or completes anything. Page with offset; task IDs remain canonical across workers and follow-ups.",
+    inputSchema: schema({
+      query: string,
+      projectId: string,
+      offset: { type: "integer", minimum: 0 },
+    }),
+  },
+  {
     name: "tot_task_activity",
     description:
-      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. With workerThreadId, working instead follows that live accepted worker thread: use it when one worker is advancing several tasks. The association owns nothing, transfers no ownership and ends when the worker stops being live. Select the exact task being worked on, never every queued task. Read first for revision. resume releases only this task’s manual hold using explicit current user instructions, without changing workers, stops or completion. It requires no old terminal result: then record working for Tot or associate the current workerThreadId. Do not supersede the task just to replace a worker. Rename uses a concise outcome title and preserves the original request/history. done records that you finished an unbound direct-work item from tot_followthrough, with a reason naming what you verified; it holds for that exact scope revision, idle reopens it, and worker tasks or shipments never complete this way. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
+      "Read or reconcile one canonical task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. With workerThreadId, working instead follows that live accepted worker thread: use it when one worker is advancing several tasks. The association owns nothing, transfers no ownership and ends when the worker stops being live. Select the exact task being worked on, never every queued task. Read first for revision. amend authorizes only changeScope from the current genuine request on this existing paused task; it keeps the pause, shows temporary activity and does not resume the broader task. After reporting the change, ask whether to continue or leave paused; keep paused by default. Use a scoped contributor if the old worker cannot continue safely. resume releases only this task’s manual hold using explicit current user instructions, without changing workers, stops or completion. It requires no old terminal result: then record working for Tot or associate the current workerThreadId. Do not supersede the task just to replace a worker. Rename uses a concise outcome title and preserves the original request/history. done records that you finished an unbound direct-work item from tot_followthrough, with a reason naming what you verified; it holds for that exact scope revision, idle reopens it, and worker tasks or shipments never complete this way. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
     inputSchema: schema(
       {
         taskId: string,
-        action: { enum: ["working", "idle", "rename", "done", "resume"] },
+        action: { enum: ["working", "idle", "rename", "done", "resume", "amend"] },
         requestId: string,
         revision: { type: "integer", minimum: 0 },
         title: string,
         reason: string,
         evidence: string,
         workerThreadId: string,
+        changeScope: string,
       },
       ["taskId"],
     ),
