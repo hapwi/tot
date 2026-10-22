@@ -1,3 +1,4 @@
+import { taskChangeCurrent } from "./task-change.ts";
 import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
@@ -33,10 +34,33 @@ export async function verifyFreshTaskResume(
   sourceWorkId: string,
   taskId: string,
 ) {
-  if (!taskResumeCurrent(store, sourceWorkId, taskId)) return false;
+  return verifyDormantOwners(store, t3, sourceWorkId, taskId, () =>
+    taskResumeCurrent(store, sourceWorkId, taskId),
+  );
+}
+export async function verifyFreshTaskChange(
+  store: Store,
+  t3: T3,
+  sourceWorkId: string,
+  taskId: string,
+) {
+  return verifyDormantOwners(store, t3, sourceWorkId, taskId, () =>
+    Boolean(taskChangeCurrent(store, sourceWorkId, taskId)),
+  );
+}
+async function verifyDormantOwners(
+  store: Store,
+  t3: T3,
+  sourceWorkId: string,
+  taskId: string,
+  current: () => boolean,
+) {
+  if (!current()) return false;
   const rows = store
     .all("work")
-    .filter((row) => (store.get(`work-goal:${row.id}`) ?? row.id) === taskId);
+    .filter(
+      (row) => row.id !== sourceWorkId && (store.get(`work-goal:${row.id}`) ?? row.id) === taskId,
+    );
   if (rows.some((row) => store.get(`stop:${row.id}`)))
     throw new Error("Explicit task stops still require their own resumption control.");
   const workers = [
@@ -78,7 +102,6 @@ export async function verifyFreshTaskResume(
         "Keep the prior task owner until settlement, pending decisions and queued work are verified.",
       );
   }
-  if (!taskResumeCurrent(store, sourceWorkId, taskId))
-    throw new Error("The task resumption changed during owner verification.");
+  if (!current()) throw new Error("The task resumption changed during owner verification.");
   return true;
 }

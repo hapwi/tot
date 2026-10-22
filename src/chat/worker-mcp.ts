@@ -1,5 +1,10 @@
 import type { T3 } from "../t3.ts";
-import { verifyFreshTaskResume, taskResumeCurrent } from "../task-resumption.ts";
+import { taskChangeCurrent } from "../task-change.ts";
+import {
+  verifyFreshTaskResume,
+  taskResumeCurrent,
+  verifyFreshTaskChange,
+} from "../task-resumption.ts";
 import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { WorkRow } from "../shared/records.ts";
@@ -291,6 +296,14 @@ export class WorkerMcp {
     };
     assertPrepared();
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
+    const change = taskChangeCurrent(store, requestWorkId);
+    if (
+      change &&
+      (launch || send) &&
+      !store.get(`workers:${requestWorkId}`, []).length &&
+      !selectedBrief
+    )
+      throw new Error("Prepare the exact bounded paused-task change before dispatch.");
     const reference = store.get(`message-task:${requestWorkId}`);
     const referencedTask = reference?.goalWorkId && canonicalTaskId(store, reference.goalWorkId);
     const unfinishedReference =
@@ -303,7 +316,13 @@ export class WorkerMcp {
       unfinishedReference &&
       (await verifyFreshTaskResume(store, worker, requestWorkId, referencedTask!)),
     );
-    if (launch && unfinishedReference && !freshResume)
+    const freshChange = Boolean(
+      launch &&
+      unfinishedReference &&
+      !freshResume &&
+      (await verifyFreshTaskChange(store, worker, requestWorkId, referencedTask!)),
+    );
+    if (launch && unfinishedReference && !freshResume && !freshChange)
       throw new Error(
         "This follow-up selected an unfinished canonical task. Continue its suitable accepted owner instead of launching a duplicate.",
       );
@@ -314,6 +333,14 @@ export class WorkerMcp {
       assertOrderedContinuation(store, sourceWorkId);
     const requestKey =
       `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
+    if (
+      freshChange &&
+      store.get(`workers:${requestWorkId}`, []).length &&
+      store.get(requestKey)?.phase !== "accepted"
+    )
+      throw new Error(
+        "This paused-task change already has its contributor. Continue that exact worker instead of launching another.",
+      );
     const notification = store.get(`work-kind:${sourceWorkId}`) === "provider-control";
     if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name))
       throw new Error(
@@ -322,6 +349,7 @@ export class WorkerMcp {
     let peerHandoff: PeerHandoffProof | undefined;
     if (selectedBrief?.peerHandoff && !send)
       throw new Error("A peer handoff inspection can only continue its exact accepted worker.");
+    let scopedSend = false;
     let owner: WorkRow | null | undefined,
       target: T3ToolOutput<"t3_thread_read">["thread"] | undefined;
     if (send) {
@@ -351,8 +379,14 @@ export class WorkerMcp {
         throw new Error(
           "This thread has ambiguous assignment ownership. Reconcile its original owner first.",
         );
-      owner =
-        owners[0] && ownerships.includes(owners[0].id)
+      const ownsChangeThread =
+        change &&
+        store
+          .get(`workers:${requestWorkId}`, [])
+          .some((worker) => worker.threadId === threadId && worker.environmentId === environmentId);
+      owner = ownsChangeThread
+        ? chat.work(requestWorkId)
+        : owners[0] && ownerships.includes(owners[0].id)
           ? owners[0]
           : ownerships
               .map((id) => chat.work(id))
@@ -366,7 +400,8 @@ export class WorkerMcp {
       )
         throw new Error("A worker notification can continue only its exact accepted assignment.");
       if (owner) {
-        const gate = continuationGate(store, owner.id);
+        scopedSend = Boolean(change && canonicalTaskId(store, owner.id) === change.taskId);
+        const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
         if (gate) throw new Error(gate);
         await assertWriterAvailable(store, owner.id, threadId!, worker);
         const selection = selectedBrief?.peerHandoff;
@@ -441,7 +476,7 @@ export class WorkerMcp {
     let dispatchWorkflow: WorkflowPin | undefined;
     if ((launch || send) && typeof args.message === "string") {
       const content = selectedBrief?.content ?? args.message;
-      const workflowWorkId = owner?.id ?? requestWorkId;
+      const workflowWorkId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
       const priorWorker =
         send && owner
           ? store
@@ -512,7 +547,7 @@ export class WorkerMcp {
         environmentId,
         source: verified.provenance,
         tool: name,
-        assignmentWorkId: owner?.id ?? requestWorkId,
+        assignmentWorkId: scopedSend ? requestWorkId : (owner?.id ?? requestWorkId),
         threadId: threadId,
         projectId: target?.projectId ?? projectId,
         workspaceStrategy: args.workspaceStrategy ? workspaceBinding(args.workspaceStrategy) : null,
@@ -540,10 +575,14 @@ export class WorkerMcp {
       )
         throw new Error("The peer handoff exceeds the current caller runtime mode.");
       if (send && owner) {
-        const gate = continuationGate(store, owner.id);
+        if (scopedSend && !taskChangeCurrent(store, requestWorkId, change!.taskId))
+          throw new Error("The bounded paused-task change expired before dispatch.");
+        const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
         if (gate) throw new Error(gate);
         await assertWriterAvailable(store, owner.id, threadId!, worker);
       }
+      if (freshChange && !taskChangeCurrent(store, requestWorkId, referencedTask!))
+        throw new Error("The bounded paused-task change expired before dispatch.");
       if (freshResume && !taskResumeCurrent(store, requestWorkId, referencedTask!))
         throw new Error("The task resumption changed before dispatch.");
       authority.assertCurrent();
@@ -576,7 +615,7 @@ export class WorkerMcp {
             "T3 acceptance identified a different target thread. Preserve its receipt for reconciliation.",
           );
         const acceptedProjectId = accepted.projectId ?? target?.projectId ?? projectId;
-        const workId = owner?.id ?? requestWorkId;
+        const workId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
         store.transaction(() => {
           store.set(key, { ...store.get(key), phase: "accepted", accepted, result });
           const workers = store.get(`workers:${workId}`, []);
@@ -613,8 +652,8 @@ export class WorkerMcp {
               store,
               workId,
               acceptedProjectId,
-              freshResume ? referencedTask! : workId,
-              true,
+              freshResume || freshChange ? referencedTask! : workId,
+              !(freshChange || scopedSend),
             );
           const requestGoal = store.get(
             `goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`,

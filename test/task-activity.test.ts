@@ -469,3 +469,144 @@ test("task resume requires explicit current user authority and preserves stop an
   assert.equal(f.store.get("ordered-work")?.items[2].gate, "continue");
   assert.equal(f.rows().find((row) => row.id === "ordered:held")?.state, "queued");
 });
+
+function pausedReadme(t: test.TestContext) {
+  const f = fixture(t);
+  const source = f.store.all("work", "id=?", "source")[0];
+  const evidence = "Change the README logo but keep the rest on the back burner";
+  f.store.put("work", { ...source, request: evidence });
+  f.store.put("work", { ...source, id: "readme", request: "Improve README", status: "blocked" });
+  f.store.set("workers:readme", [
+    {
+      threadId: "old-readme",
+      runId: "old-run",
+      environmentId: "regular",
+      projectId: "tot",
+      status: "completed",
+    },
+  ]);
+  f.store.set("connection", { environmentId: "regular" });
+  f.store.set("discovery", { projects: [{ id: "tot", title: "Tot" }] });
+  retainTaskIdentity(f.store, "readme");
+  const plan = f.store.get("ordered-work")!;
+  plan.items[2].workId = "readme";
+  f.store.set("ordered-work", plan);
+  const amend = {
+    ...f.input,
+    taskId: "readme",
+    action: "amend",
+    requestId: "amend-readme",
+    evidence,
+    reason:
+      "Apply only the requested logo correction, then ask whether to continue or remain paused.",
+    changeScope: "Replace the obsolete logo in README only.",
+  } as const;
+  return { ...f, amend };
+}
+
+test("a bounded README correction reuses its paused task without releasing the broader pause", async (t) => {
+  const { continuationGate } = await import("../src/autonomous-coordination.ts");
+  const f = pausedReadme(t),
+    before = f.store.get("ordered-work"),
+    identity = f.store.get("task-identity:readme");
+  await updateTaskActivity(f.store, f.t3, f.binding, f.amend);
+  assert.deepEqual(f.store.get("ordered-work"), before);
+  assert.deepEqual(f.store.get("task-identity:readme"), identity);
+  assert.equal(f.store.get("work-goal:source"), "readme");
+  assert.match(continuationGate(f.store, "readme")!, /manual hold/);
+  assert.equal(continuationGate(f.store, "source"), null);
+  assert.equal(f.rows().find((row) => row.id === "readme")?.label, "Applying change");
+  assert.equal(f.rows().filter((row) => row.id === "readme").length, 1);
+  await updateTaskActivity(f.store, f.t3, f.binding, {
+    ...f.amend,
+    action: "idle",
+    requestId: "finish-readme-change",
+    revision: 1,
+  });
+  assert.equal(f.rows().find((row) => row.id === "readme")?.state, "held");
+  assert.equal(f.store.get("ordered-work")?.items[2].gate, "deferred");
+  assert.equal(f.store.get("task-lifecycle:readme"), null);
+});
+
+test("a scoped worker can finish its change while the parent task returns to paused", async (t) => {
+  const { taskChangeCurrent } = await import("../src/task-change.ts");
+  const { continuationGate } = await import("../src/autonomous-coordination.ts");
+  const f = pausedReadme(t);
+  await updateTaskActivity(f.store, f.t3, f.binding, f.amend);
+  f.store.set("workers:source", [
+    {
+      threadId: "change-only",
+      runId: "change-run",
+      environmentId: "regular",
+      projectId: "tot",
+      status: "running",
+    },
+  ]);
+  f.store.set("provider-input:source", {
+    ...f.store.get("provider-input:source"),
+    phase: "terminal",
+  });
+  f.store.set("chat-session:session", {
+    ...f.store.get("chat-session:session"),
+    state: "idle",
+    activeRunId: null,
+  });
+  assert.ok(taskChangeCurrent(f.store, "source"));
+  assert.equal(f.rows().find((row) => row.id === "readme")?.isWorking, true);
+  f.store.set("workers:source", [{ ...f.store.get("workers:source")![0], status: "completed" }]);
+  assert.equal(f.rows().find((row) => row.id === "readme")?.state, "held");
+  f.store.set("provider-outcome:source", {
+    status: "completed",
+    evidence: "Verified the requested logo change only.",
+  });
+  assert.equal(taskChangeCurrent(f.store, "source"), null);
+  assert.match(continuationGate(f.store, "source")!, /bounded change ended/);
+  assert.equal(f.store.get("ordered-work")?.items[2].gate, "deferred");
+  assert.equal(f.store.get("task-lifecycle:readme"), null);
+});
+
+for (const gate of ["stopped", "check", "cancelled"])
+  test(`paused-task amendment cannot bypass ${gate}`, async (t) => {
+    const f = pausedReadme(t),
+      plan = f.store.get("ordered-work")!;
+    plan.items[2].gate = gate;
+    f.store.set("ordered-work", plan);
+    await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, f.amend), /Amend only/);
+    assert.equal(f.store.get("task-change:source"), null);
+  });
+
+test("amendment expires when its pause changes or its worker is stopped", async (t) => {
+  const { taskChangeCurrent } = await import("../src/task-change.ts");
+  const f = pausedReadme(t);
+  await updateTaskActivity(f.store, f.t3, f.binding, f.amend);
+  const plan = f.store.get("ordered-work")!;
+  plan.items[2].revision++;
+  f.store.set("ordered-work", plan);
+  assert.equal(taskChangeCurrent(f.store, "source"), null);
+  plan.items[2].revision--;
+  f.store.set("ordered-work", plan);
+  f.store.set("stopped-run:run", true);
+  assert.equal(taskChangeCurrent(f.store, "source"), null);
+  assert.equal(f.rows().find((row) => row.id === "readme")?.state, "held");
+});
+
+test("cancelling the parent pause invalidates an in-flight change and cannot turn into normal continuation", async (t) => {
+  const { continuationGate } = await import("../src/autonomous-coordination.ts");
+  const { TaskLifecycle } = await import("../src/task-lifecycle.ts");
+  const f = pausedReadme(t);
+  await updateTaskActivity(f.store, f.t3, f.binding, f.amend);
+  const plan = f.store.get("ordered-work")!;
+  plan.items[2].gate = "cancelled";
+  plan.items[2].revision++;
+  f.store.set("ordered-work", plan);
+  assert.match(continuationGate(f.store, "source")!, /bounded change ended/);
+  const lifecycle = new TaskLifecycle(f.store, f.t3);
+  try {
+    await assert.rejects(
+      lifecycle.verify("source", [], true),
+      /no longer has current authorization/,
+    );
+  } finally {
+    lifecycle.close();
+  }
+});
