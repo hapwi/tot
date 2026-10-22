@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.2
+## 0.6.0-alpha.2 - 2026-10-22
+
+Published [GitHub prerelease v0.6.0-alpha.2](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.2) from `432952a9330ecfc07ae7b86699cd96335b66fd56` through [release preparation PR #81](https://github.com/hapwi/tot/pull/81). [Release workflow 39777300694](https://github.com/hapwi/tot/actions/runs/39777300694) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, the Mac blockmap and archive SHA-512, Linux feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.
+
+This records publication only; no app/host installation, service restart or provider changes were performed. The iOS standalone clearance was checked in Chromium with simulated safe-area values; physical iPhone confirmation remains unverified. The T3 preview snapshot timed out twice and remains unresolved.
 
 - Reserve extra space below the iOS standalone status-bar fade so the top corner controls stay clear. Keep chat and work-area spacing aligned without changing the document height used by the keyboard. Native iPhone confirmation remains required.
 - Include the browser address helper in packaged hosts, fixing the missing-module startup failure that prevented the first 0.6.0-alpha.1 release attempt from publishing on Linux and Mac.
