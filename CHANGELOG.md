@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Give Tot a read-only lookup of the same task states shown in the Tasks bar. Apply a requested change to an existing paused task without resuming its broader scope. Reuse the task identity, show temporary change activity, retain its pause afterward, and ask whether to continue or keep it paused. Preserve stops, decisions, exact worker evidence and completion gates.
+Candidate: 0.5.0-alpha.10
 
+- Give Tot a read-only lookup of the same task states shown in the Tasks bar. Apply a requested change to an existing paused task without resuming its broader scope. Reuse the task identity, show temporary change activity, retain its pause afterward, and ask whether to continue or keep it paused. Preserve stops, decisions, exact worker evidence and completion gates.
 - Keep unfinished development requests eligible for follow-through when a new question arrives during their continuation. Preserve blocked requests and avoid rearming from internal-only turns or replayed terminal history. Clarify Tot's current focus on heavy, local-first development workflows across T3 providers and parallel task-bound project threads.
 - Run Linux/Mac release packaging only for release-tag pushes or explicit manual validation, instead of automatically packaging ordinary pull requests.
 - Retain unfinished requests when messages overlap instead of treating one finished model turn as completion of every request. Reconcile each request once through the continuing conversation, preserve exact owners and stops, and keep blocked next steps across restarts without creating a thread per message.
