@@ -54,6 +54,7 @@ export async function stageHostBundle(root: string, output: string) {
       "src",
       "scripts",
       "desktop/guards.ts",
+      "desktop/browser-address.ts",
       "desktop/download-security.ts",
       "vendor/hapstack",
       "package.json",
