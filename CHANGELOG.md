@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show a visible saved-prompt count on the composer stash button and polish its menu with compact prompt previews, task and attachment details, clear save/delete actions and a responsive empty state.
 - Keep recurring routines in Tot's own database and scheduler, with timezone-aware daily/weekday/interval schedules, durable run history, pause/resume and restart recovery. Ask Tot to manage them through `tot_routine`; each occurrence runs in Tot chat and may inspect normal T3 without creating T3 scheduled tasks.
 - Remove chat queue controls and always steer an active response when sending. Show the pending message and clear the editor immediately while retaining the saved draft until acceptance; restore it on rejection. Display referenced tasks as attachment cards with their title, project and an open/remove action.
 - Restore Ctrl+S and Command+S to stash the composer draft, including task/context references and attachments, and clear it only after saving. Preserve any edits made while files are being saved.
