@@ -33,6 +33,7 @@ import {
   type StagedMacUpdate,
 } from "./mac-update.ts";
 import { setupLocalHost } from "./local-host.ts";
+import { browserPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 
@@ -116,16 +117,9 @@ async function navigate(tab: NativePreview, value: string) {
   tab.state.url = url;
   tab.state.loading = true;
   emit();
-  void tab.view.webContents.loadURL(url).catch((error) => {
-    if (
-      !tab.view.webContents.isDestroyed() &&
-      (!("code" in error) || error.code !== "ERR_ABORTED")
-    ) {
-      tab.state.error = error.message;
-      tab.state.loading = false;
-      emit();
-    }
-  });
+  // did-fail-load owns failures. A rejected promise from an older load must not overwrite
+  // a newer navigation's state (including a successful redirect or a pressed Back button).
+  void tab.view.webContents.loadURL(url).catch(() => {});
 }
 async function refreshBinding() {
   const response = await fetchHost(`${origin}/api/workbench/capabilities`, {
@@ -252,6 +246,26 @@ async function createTab(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   window.contentView.addChildView(view);
   view.setVisible(false);
   const wc = view.webContents;
+  wc.on("before-input-event", (event, input) => {
+    if (
+      input.type === "keyDown" &&
+      (input.control || input.meta) &&
+      input.key.toLowerCase() === "l"
+    ) {
+      event.preventDefault();
+      if (activeTabId === tab.state.id && window && !window.isDestroyed()) {
+        window.webContents.focus();
+        window.webContents.send("tot:browser-focus-address");
+      }
+    }
+  });
+  wc.on("did-start-navigation", (_event, url, inPlace, mainFrame) => {
+    if (!mainFrame || inPlace) return;
+    tab.state.error = null;
+    tab.state.url = url;
+    tab.state.favicon = null;
+    sync(tab);
+  });
   wc.on("page-favicon-updated", (_event, icons) => {
     tab.state.favicon =
       icons.find((value) => {
@@ -316,10 +330,16 @@ async function command(input: DesktopCommand) {
       await navigate(tab, input.url);
       break;
     case "back":
-      if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+      if (wc.navigationHistory.canGoBack()) {
+        tab.state.error = null;
+        wc.navigationHistory.goBack();
+      }
       break;
     case "forward":
-      if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+      if (wc.navigationHistory.canGoForward()) {
+        tab.state.error = null;
+        wc.navigationHistory.goForward();
+      }
       break;
     case "reload":
       tab.state.error = null;
@@ -607,8 +627,12 @@ async function start() {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu));
   const browserSession = session.fromPartition("persist:tot-project-preview");
-  browserSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  browserSession.setPermissionCheckHandler(() => false);
+  browserSession.setPermissionRequestHandler((wc, permission, callback) =>
+    callback(browserPermission(permission, wc.isFocused())),
+  );
+  browserSession.setPermissionCheckHandler((wc, permission) =>
+    browserPermission(permission, wc?.isFocused() ?? false),
+  );
   browserSession.on("will-download", (event) => event.preventDefault());
   window = new BrowserWindow({
     width: 1440,
@@ -850,6 +874,11 @@ else {
       await start();
     })
     .catch((error) => {
+      if (!app.isPackaged && process.env.TOT_DESKTOP_VERIFY_DIR) {
+        console.error(error);
+        app.exit(1);
+        return;
+      }
       dialog.showErrorBox("Tot could not open", error.message);
       app.quit();
     });

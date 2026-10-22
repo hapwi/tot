@@ -79,6 +79,7 @@ export type PreviewBounds = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 export type DesktopBridge = {
+  subscribeBrowserFocus?(listener: () => void): () => void;
   updates?(
     action: "state" | "check" | "download" | "install" | "release",
   ): Promise<import("../../../desktop/updates.ts").UpdateState>;

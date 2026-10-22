@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { resolveBrowserAddress } from "../desktop/browser-address.ts";
+import { browserUrl } from "../desktop/guards.ts";
+import { browserPermission } from "../desktop/browser-permissions.ts";
+import { isDirectAdd, runDirect } from "../web/src/lib/workbench.ts";
+
+test("Browser opens directly without selecting or inheriting a project", () => {
+  const opened: unknown[] = [];
+  assert.equal(isDirectAdd("browser"), true);
+  runDirect("browser", {
+    projectId: "selected-project",
+    newBrowser: (project) => opened.push(project),
+  } as Parameters<typeof runDirect>[1]);
+  assert.deepEqual(opened, [null]);
+});
+
+test("address bar distinguishes searches, public sites and local servers while rejecting credentials and schemes", () => {
+  assert.equal(
+    resolveBrowserAddress("how to center a div"),
+    "https://duckduckgo.com/?q=how%20to%20center%20a%20div",
+  );
+  assert.equal(resolveBrowserAddress("weather"), "https://duckduckgo.com/?q=weather");
+  assert.equal(resolveBrowserAddress("example.com/path"), "https://example.com/path");
+  assert.equal(resolveBrowserAddress("localhost:5173/path"), "http://localhost:5173/path");
+  assert.equal(resolveBrowserAddress("[::1]:3000"), "http://[::1]:3000/");
+  assert.equal(resolveBrowserAddress("https://example.com/a b"), "https://example.com/a%20b");
+  for (const input of [
+    "",
+    "file:///etc/passwd",
+    "javascript:alert(1)",
+    "data:text/plain,test",
+    "mailto:someone@example.com",
+    "ftp:21",
+    "https://user:pass@example.com",
+    "user:pass@example.com",
+  ])
+    assert.throws(() => resolveBrowserAddress(input), input);
+});
+
+test("a remote-connected browser can open this computer's explicit local page without embedding Tot", () => {
+  assert.equal(
+    browserUrl("http://localhost:5173", "https://tot.example.com"),
+    "http://localhost:5173/",
+  );
+  assert.equal(
+    browserUrl("http://127.0.0.1:3000", "https://tot.example.com"),
+    "http://127.0.0.1:3000/",
+  );
+  assert.throws(() => browserUrl("https://tot.example.com", "https://tot.example.com"));
+  assert.throws(() => browserUrl("http://localhost:4317", "http://127.0.0.1:4317"));
+});
+
+test("only the focused browser may write clipboard text; sites cannot read it or request devices", () => {
+  assert.equal(browserPermission("clipboard-sanitized-write", true), true);
+  assert.equal(browserPermission("clipboard-sanitized-write", false), false);
+  for (const permission of [
+    "clipboard-read",
+    "media",
+    "geolocation",
+    "notifications",
+    "display-capture",
+  ])
+    assert.equal(browserPermission(permission, true), false);
+});

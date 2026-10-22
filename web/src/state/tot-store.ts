@@ -207,6 +207,7 @@ export class TotStore {
   private startupGeneration = 0;
   private stopStartupWait: (() => void) | null = null;
   private stopChanges: (() => void) | null = null;
+  private stopFocus: (() => void) | null = null;
   private durableById: ReadonlyMap<string, ChatMessage> = new Map();
   /** The service's message window, and the older pages the reader loaded ahead of it (oldest first). */
   private window: ChatMessage[] = [];
@@ -267,6 +268,18 @@ export class TotStore {
   /** Starts the live connection and the first read. Safe to call again after `stop`. */
   start() {
     const generation = ++this.startupGeneration;
+    this.stopFocus?.();
+    const refreshOnReturn = () => {
+      if (document.hidden || !this.state.loaded) return;
+      this.needFull = true;
+      void this.refresh();
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    this.stopFocus = () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
     const hydrate = () => {
       if (generation !== this.startupGeneration) return;
       this.stopStartupWait?.();
@@ -278,6 +291,10 @@ export class TotStore {
         (event) => this.onChange(event),
         (live) => {
           if (this.state.live !== live) this.set({ live });
+          if (live) {
+            this.needFull = true;
+            void this.refresh();
+          }
         },
         (frame) => this.onThread(frame),
         canUseNativeClient(),
@@ -315,6 +332,8 @@ export class TotStore {
 
   stop() {
     this.startupGeneration++;
+    this.stopFocus?.();
+    this.stopFocus = null;
     this.stopStartupWait?.();
     this.stopStartupWait = null;
     this.stopChanges?.();

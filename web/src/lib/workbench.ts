@@ -404,9 +404,10 @@ export type AddContext = {
 
 export type AddKey = "project" | "browser" | "agent" | "routines";
 
-/** Only Routines opens without a choice. A project's tools are tabs inside its one tab. */
-export const isDirectAdd = (key: AddKey) => key === "routines";
+/** Browser is independent of projects; project tools keep their own picker. */
+export const isDirectAdd = (key: AddKey) => key === "routines" || key === "browser";
 
 export function runDirect(key: AddKey, context: AddContext) {
   if (key === "routines") context.open(surfaces.routines());
+  if (key === "browser") context.newBrowser(null);
 }

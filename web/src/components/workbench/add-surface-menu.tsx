@@ -148,15 +148,7 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
     });
   switch (key) {
     case "browser":
-      return [
-        ...projectOptions((project) => context.newBrowser(project.id)),
-        {
-          id: "none",
-          label: "No project",
-          detail: "A general page",
-          run: () => context.newBrowser(null),
-        },
-      ];
+      return null;
     case "project":
       return projectOptions((project, workspace) =>
         context.open(surfaces.project(project.id, "files", "", null, workspace)),
@@ -235,10 +227,12 @@ function MobileAddPicker({
   context,
   actions,
   onPicked,
+  onCloseAutoFocus,
 }: {
   context: AddContext;
   actions: AddAction[];
-  onPicked: () => void;
+  onPicked: (key?: AddKey) => void;
+  onCloseAutoFocus: (event: Event) => void;
 }) {
   const [picking, setPicking] = useState<AddKey | null>(null);
   const [query, setQuery] = useState("");
@@ -252,6 +246,7 @@ function MobileAddPicker({
   return (
     <PopoverContent
       align="end"
+      onCloseAutoFocus={onCloseAutoFocus}
       collisionPadding={8}
       aria-label={chosen ? `Choose ${chosen.label.toLowerCase()}` : "Add to work area"}
       className="tot-add-picker gap-1 overflow-hidden p-1"
@@ -309,7 +304,7 @@ function MobileAddPicker({
                     onSelect={() => {
                       if (isDirectAdd(action.key)) {
                         runDirect(action.key, context);
-                        onPicked();
+                        onPicked(action.key);
                       } else {
                         setPicking(action.key);
                         setQuery("");
@@ -319,7 +314,7 @@ function MobileAddPicker({
                   >
                     {action.icon}
                     {withReason(action)}
-                    {!action.reason && action.key !== "routines" && (
+                    {!action.reason && !isDirectAdd(action.key) && (
                       <span className="ml-auto">
                         <ChevronRightIcon />
                       </span>
@@ -340,6 +335,19 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
   const actions = useAddActions(context);
   const request = useUiState((state) => state.addMenuRequest);
   const handled = useRef(request);
+  const focusBrowser = useRef(false);
+  const onCloseAutoFocus = (event: Event) => {
+    if (!focusBrowser.current) return;
+    focusBrowser.current = false;
+    event.preventDefault();
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLInputElement>(
+          '#workbench-surface input[aria-label="Search or enter address"]',
+        )
+        ?.focus(),
+    );
+  };
   useEffect(() => {
     if (request === handled.current) return;
     handled.current = request;
@@ -360,7 +368,15 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
           </Button>
         </PopoverTrigger>
         {open && (
-          <MobileAddPicker context={context} actions={actions} onPicked={() => setOpen(false)} />
+          <MobileAddPicker
+            context={context}
+            actions={actions}
+            onPicked={(key) => {
+              focusBrowser.current = key === "browser";
+              setOpen(false);
+            }}
+            onCloseAutoFocus={onCloseAutoFocus}
+          />
         )}
       </Popover>
     );
@@ -383,6 +399,7 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
         <TooltipContent>Add to work area</TooltipContent>
       </Tooltip>
       <DropdownMenuContent
+        onCloseAutoFocus={onCloseAutoFocus}
         align="start"
         collisionPadding={8}
         className="w-60 min-w-0 max-w-[calc(100vw-1rem)]"
@@ -397,7 +414,10 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
                 {direct ? (
                   <DropdownMenuItem
                     disabled={Boolean(action.reason)}
-                    onSelect={() => runDirect(action.key, context)}
+                    onSelect={() => {
+                      focusBrowser.current = action.key === "browser";
+                      runDirect(action.key, context);
+                    }}
                     className="gap-2"
                   >
                     {action.icon}
