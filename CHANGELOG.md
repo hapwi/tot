@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.20
+## 0.6.0-alpha.20 - 2026-10-23
+
+Published [GitHub Release v0.6.0-alpha.20](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.20) from `d8c639654863c302ce02c1a4f440b5961c3c4d2c` through [PR #121](https://github.com/hapwi/tot/pull/121). [Release workflow 39974011130](https://github.com/hapwi/tot/actions/runs/39974011130) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten asset records, downloaded metadata hashes, both manifest source/archive identities and the tagged installer were independently verified. Published at `2026-10-23T15:01:01Z` and marked Latest.
+
+37 focused updater, agent-tab, browser/routing, package-import and instruction checks passed. An isolated real backend with two Electron clients verified direct clicking/typing, existing-page adoption and device-relay navigation without changing the second client. Physical Mac-to-Linux/Tailscale and a live model-driven browser operation were not exercised. One existing native-integration assertion expects reference-identical specialist-decorated worker schemas; existing scoped type diagnostics remain. No clean full-suite claim is made. No user app installation or service restart was performed; isolated test processes and merged task branches were cleaned up. Packages remain unsigned and unnotarized.
 
 - Keep desktop browser pages on the requesting Mac or Linux computer, with native clicks, typing and local logins. Route Tot and child-task automation to that exact device through Tot's authenticated connection; fail explicitly on disconnect instead of opening a Linux replacement. Web clients retain separate host-browser tabs.
 - Reuse T3's desktop CDP relay and native backend browser channel. Preserve native file pickers, reconnect after DevTools closes, publish already-loaded page state, and reuse an existing agent browser tab unless another is requested.
