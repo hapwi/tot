@@ -8,7 +8,7 @@ Usage: sh install.sh --version VERSION [--from-dir DIRECTORY|--from-url HTTPS_DI
        sh install.sh --version VERSION --development-run RUN_ID --commit FULL_SHA [--replace]
 
 Installs the matching prebuilt Tot asset. GitHub mode uses existing gh login
-for the private hapwi/tot repository and release vVERSION. No tokens in URLs.
+for the private hapwi-labs/tot repository and release vVERSION. No tokens in URLs.
 The release and its assets must already exist; this command never publishes.
 Development mode downloads an exact successful push run from the private
 feat/tot-0.4.0-local-review branch. It requires the full commit SHA and Mac arm64.
@@ -84,23 +84,23 @@ elif [ -n "$source_url" ]; then
   done
 else
   command -v gh >/dev/null || fail 'Private GitHub downloads require GitHub CLI. Use its supported gh auth login, or --from-dir with the private local assets.'
-  gh auth status --hostname github.com >/dev/null 2>&1 || fail 'GitHub login is unavailable. Use gh auth login for an account with access to hapwi/tot. Do not paste credentials into Tot chat.'
+  gh auth status --hostname github.com >/dev/null 2>&1 || fail 'GitHub login is unavailable. Use gh auth login for an account with access to hapwi-labs/tot. Do not paste credentials into Tot chat.'
   if [ -n "$development_run" ]; then
-    repository_id=$(gh api repos/hapwi/tot --jq 'select(.full_name == "hapwi/tot" and .private == true) | .id') || fail 'Cannot read the private hapwi/tot repository.'
-    [ -n "$repository_id" ] || fail 'Expected the private hapwi/tot repository.'
-    run_identity=$(gh api "repos/hapwi/tot/actions/runs/$development_run" --jq '[.head_sha, .head_branch, .status, .conclusion, .path, .event, .repository.full_name, .head_repository.full_name, (.run_attempt|tostring)] | join("|")') || fail 'Workflow run is unavailable or access was denied.'
+    repository_id=$(gh api repos/hapwi-labs/tot --jq 'select(.full_name == "hapwi-labs/tot" and .private == true) | .id') || fail 'Cannot read the private hapwi-labs/tot repository.'
+    [ -n "$repository_id" ] || fail 'Expected the private hapwi-labs/tot repository.'
+    run_identity=$(gh api "repos/hapwi-labs/tot/actions/runs/$development_run" --jq '[.head_sha, .head_branch, .status, .conclusion, .path, .event, .repository.full_name, .head_repository.full_name, (.run_attempt|tostring)] | join("|")') || fail 'Workflow run is unavailable or access was denied.'
     attempt=${run_identity##*|}
     printf '%s\n' "$attempt" | LC_ALL=C grep -Eq '^[1-9][0-9]*$' || fail 'Workflow run attempt is missing.'
-    [ "$run_identity" = "$commit|$development_branch|completed|success|.github/workflows/development-mac.yml|push|hapwi/tot|hapwi/tot|$attempt" ] || fail 'Run is pending, failed, or does not match the exact development workflow, repository, branch and commit. No fallback was attempted.'
+    [ "$run_identity" = "$commit|$development_branch|completed|success|.github/workflows/development-mac.yml|push|hapwi-labs/tot|hapwi-labs/tot|$attempt" ] || fail 'Run is pending, failed, or does not match the exact development workflow, repository, branch and commit. No fallback was attempted.'
     artifact_name="tot-development-$version-$target-$commit-$attempt"
-    artifact_identity=$(gh api --paginate "repos/hapwi/tot/actions/runs/$development_run/artifacts?per_page=100" --jq ".artifacts[] | select(.name == \"$artifact_name\") | [.id, .expired, .workflow_run.id, .workflow_run.repository_id, .workflow_run.head_repository_id, .workflow_run.head_branch, .workflow_run.head_sha] | map(tostring) | join(\"|\")") || fail 'Cannot list workflow artifacts. Check repository access.'
+    artifact_identity=$(gh api --paginate "repos/hapwi-labs/tot/actions/runs/$development_run/artifacts?per_page=100" --jq ".artifacts[] | select(.name == \"$artifact_name\") | [.id, .expired, .workflow_run.id, .workflow_run.repository_id, .workflow_run.head_repository_id, .workflow_run.head_branch, .workflow_run.head_sha] | map(tostring) | join(\"|\")") || fail 'Cannot list workflow artifacts. Check repository access.'
     artifact_id=${artifact_identity%%|*}
     printf '%s\n' "$artifact_id" | LC_ALL=C grep -Eq '^[1-9][0-9]*$' || fail 'The exact development artifact is missing or ambiguous. It may have expired or been deleted.'
     [ "$artifact_identity" = "$artifact_id|false|$development_run|$repository_id|$repository_id|$development_branch|$commit" ] || fail 'Development artifact is expired, ambiguous, or has the wrong source identity.'
-    gh run download "$development_run" --repo hapwi/tot --name "$artifact_name" --dir "$workspace" || fail 'Development artifact download failed. It may have expired or been deleted. No other build was selected.'
+    gh run download "$development_run" --repo hapwi-labs/tot --name "$artifact_name" --dir "$workspace" || fail 'Development artifact download failed. It may have expired or been deleted. No other build was selected.'
     printf 'Downloaded DEVELOPMENT commit %s from run %s, attempt %s, artifact %s.\n' "$commit" "$development_run" "$attempt" "$artifact_id"
   else
-    gh release download "v$version" --repo hapwi/tot --pattern "$asset.zip" --pattern "$asset.manifest.json" --pattern "$asset.sha256" --dir "$workspace" || fail "Private release v$version or its $target assets are unavailable or unauthorized. Local review builds are not published automatically. Use the supplied private local downloads with --from-dir."
+    gh release download "v$version" --repo hapwi-labs/tot --pattern "$asset.zip" --pattern "$asset.manifest.json" --pattern "$asset.sha256" --dir "$workspace" || fail "Private release v$version or its $target assets are unavailable or unauthorized. Local review builds are not published automatically. Use the supplied private local downloads with --from-dir."
   fi
 fi
 cd "$workspace"
@@ -180,7 +180,7 @@ else
     elif [ -n "$source_url" ]; then
       curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time 600 "${source_url%/}/$appimage" --output "$workspace/$appimage" || fail 'AppImage download failed.'
     else
-      gh release download "v$version" --repo hapwi/tot --pattern "$appimage" --dir "$workspace" || fail 'Release AppImage download failed.'
+      gh release download "v$version" --repo hapwi-labs/tot --pattern "$appimage" --dir "$workspace" || fail 'Release AppImage download failed.'
     fi
     "$node_command" --input-type=module -e 'import fs from "node:fs"; import crypto from "node:crypto"; const m=JSON.parse(fs.readFileSync(process.argv[1])); const hash=crypto.createHash("sha256").update(fs.readFileSync(process.argv[2])).digest("hex"); if(m.appImageSha256!==hash)process.exit(1)' "$asset.manifest.json" "$workspace/$appimage" || fail 'AppImage checksum failed.'
     appimage="$workspace/$appimage"

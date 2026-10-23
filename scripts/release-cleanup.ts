@@ -58,7 +58,7 @@ export function publishedBuildArtifacts(
     .map((artifact) => artifact.id);
 }
 export function cleanupPublishedRelease(runId: number, sha: string, tag: string) {
-  const repo = "repos/hapwi/tot";
+  const repo = "repos/hapwi-labs/tot";
   const api = (path: string) =>
     JSON.parse(execFileSync("gh", ["api", `${repo}/${path}`], { encoding: "utf8" }));
   const run = api(`actions/runs/${runId}`);

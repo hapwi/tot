@@ -32,6 +32,7 @@ if (development) {
   buildIdentity = {
     channel: "development",
     sourceRepository: "hapwi/tot",
+    canonicalRepository: "hapwi-labs/tot",
     sourceBranch: git("branch", "--show-current") || process.env.GITHUB_REF_NAME,
     sourceCommit: git("rev-parse", "HEAD"),
     workflowRunId: process.env.GITHUB_RUN_ID,
@@ -56,7 +57,7 @@ if (release) {
   const sourceCommit = git("rev-parse", "HEAD");
   if (
     !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(version) ||
-    process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
+    process.env.GITHUB_REPOSITORY !== "hapwi-labs/tot" ||
     process.env.GITHUB_REF !== `refs/tags/v${version}` ||
     process.env.GITHUB_SHA !== sourceCommit ||
     git("status", "--porcelain", "--untracked-files=normal")
@@ -65,6 +66,7 @@ if (release) {
   buildIdentity = {
     channel: "release",
     sourceRepository: "hapwi/tot",
+    canonicalRepository: "hapwi-labs/tot",
     sourceTag: `v${version}`,
     sourceCommit,
   };
@@ -73,7 +75,7 @@ if (process.env.TOT_BUILD_CHANNEL === "validation") {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   if (
-    process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
+    process.env.GITHUB_REPOSITORY !== "hapwi-labs/tot" ||
     process.env.GITHUB_SHA !== git("rev-parse", "HEAD") ||
     git("status", "--porcelain", "--untracked-files=normal")
   )
@@ -81,6 +83,7 @@ if (process.env.TOT_BUILD_CHANNEL === "validation") {
   buildIdentity = {
     channel: "validation",
     sourceRepository: "hapwi/tot",
+    canonicalRepository: "hapwi-labs/tot",
     sourceCommit: git("rev-parse", "HEAD"),
   };
 }

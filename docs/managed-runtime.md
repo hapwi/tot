@@ -63,10 +63,18 @@ Cancellation preserves the original conversation before activation. A post-activ
 
 Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
 
-Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.6.0-alpha.13; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
+Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.6.0-alpha.14; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
 
 ## Updating an installed Tot Chat backend
 
 After building an exact clean development commit, stop Tot intake at an idle boundary and run `npm run chat -- update`. This updates only the owned Tot Chat service. It verifies the existing environment and thread, terminal runs and native children, confirmed stops, blocking decisions and uncertain sends before changing the unit. T3's non-blocking message questions remain saved; the update does not answer them. Restart Tot and its native client after installing the matching frontend/desktop build. The normal T3 Code service and provider login are not changed.
 
 Tot's Codex coordinator uses read-only local execution with shell and native children disabled. Project work is routed through MCP to the regular T3 Code workers under their existing access grants. The model/profile selection and worker access ceiling are not silently remapped. Native acceptance of the next genuine turn remains separate from build and installation checks.
+
+## Organization transfer compatibility
+
+Tot's canonical repository is `hapwi-labs/tot` and remains private. Release API requests, installer downloads and publishing target that repository. The transition release retains `hapwi/tot` as the manifest source identity and advertised release-link namespace because existing Mac clients validate those strings exactly. Manifests also record the canonical repository. Do not create a new repository at `hapwi/tot`: that would remove GitHub's redirect used by older clients and historical links.
+
+Transferring the repository does not move local checkouts, host data, chats, provider credentials or installed app files. The local origin remote should point to `https://github.com/hapwi-labs/tot.git`. Existing host builds may require a host update before direct update downloads work against the new private API; GitHub redirects alone do not establish that compatibility. Alpha.12 has a separate desktop startup packaging defect and needs a corrected desktop replacement to finish its authorized backend update.
+
+Install Blacksmith's GitHub App for the receiving organization, grant access to Tot, confirm the organization's free-usage spending cap, and verify Actions permissions before starting the next release. Repository-level secrets transfer with the repository, but organization integration access must be checked separately.

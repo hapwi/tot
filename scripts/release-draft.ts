@@ -4,16 +4,21 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { publishedBuildArtifacts } from "./release-cleanup.ts";
-const repo = "repos/hapwi/tot";
+const repo = "repos/hapwi-labs/tot";
 const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
 function taggedRelease(tag: string, required = true) {
   // GitHub's by-tag endpoint excludes drafts; list releases with write access instead.
-  const pages = JSON.parse(gh("api", "--paginate", "--slurp", `${repo}/releases?per_page=100&check=${Date.now()}`));
+  const pages = JSON.parse(
+    gh("api", "--paginate", "--slurp", `${repo}/releases?per_page=100&check=${Date.now()}`),
+  );
   const matches = pages.flat().filter((value: { tag_name: string }) => value.tag_name === tag);
-  if (matches.length > 1) throw new Error(`Multiple drafts exist for ${tag}; select the release ID explicitly.`);
+  if (matches.length > 1)
+    throw new Error(`Multiple drafts exist for ${tag}; select the release ID explicitly.`);
   const release = matches[0];
   if (!release && required) throw new Error(`Release ${tag} was not found.`);
-  return release ? JSON.parse(gh("api", `${repo}/releases/${release.id}?check=${Date.now()}`)) : null;
+  return release
+    ? JSON.parse(gh("api", `${repo}/releases/${release.id}?check=${Date.now()}`))
+    : null;
 }
 export function assertReleaseDraft(
   release: { draft: boolean; prerelease: boolean; tag_name: string; body?: string },
@@ -75,7 +80,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       );
     }
     assertReleaseDraft(release, tag, sha);
-    gh("release", "upload", tag, "scripts/install.sh", "--clobber", "--repo", "hapwi/tot");
+    gh("release", "upload", tag, "scripts/install.sh", "--clobber", "--repo", "hapwi-labs/tot");
     if (process.env.GITHUB_OUTPUT)
       appendFileSync(process.env.GITHUB_OUTPUT, `release_id=${release.id}\n`);
     return;
@@ -93,7 +98,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       ...names(version, target).map((name) => join("out/install", target, name)),
       "--clobber",
       "--repo",
-      "hapwi/tot",
+      "hapwi-labs/tot",
     );
     return;
   }
@@ -112,7 +117,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       "download",
       tag,
       "--repo",
-      "hapwi/tot",
+      "hapwi-labs/tot",
       "--pattern",
       "*.manifest.json",
       "--dir",
@@ -143,7 +148,16 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
         )
           throw new Error("Uploaded asset digest does not match its manifest.");
     }
-    gh("api", "--method", "PATCH", `${repo}/releases/${releaseId}`, "-F", "draft=false", "-F", "prerelease=true");
+    gh(
+      "api",
+      "--method",
+      "PATCH",
+      `${repo}/releases/${releaseId}`,
+      "-F",
+      "draft=false",
+      "-F",
+      "prerelease=true",
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

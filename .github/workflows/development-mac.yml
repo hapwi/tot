@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   package:
-    if: github.repository == 'hapwi/tot' && github.event.repository.private == true
+    if: github.repository == 'hapwi-labs/tot' && github.event.repository.private == true
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 20
     steps:

@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.13
+Candidate: 0.6.0-alpha.14
 
+- Move repository API access and release publication to private `hapwi-labs/tot`. Keep the legacy release-link and manifest identity for existing Mac clients during the transition. Alpha.13 remains reserved and unpublished.
 - Include the Linux launcher and update-offer helpers in the desktop runtime itself, so the installed app can open and finish the authorized backend update. Fail packaging when the desktop entry point imports missing local modules.
 - Use the Blacksmith migration runner mappings for Linux and Mac builds, following confirmation of a $0 spending cap. Keep publication, retention and updater identities unchanged.
 
