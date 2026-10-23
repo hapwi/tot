@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep automatic request reviews, worker wakes and routines paused after stopping Tot, including across reconnects, until a newer user message arrives. Recheck the stop gate immediately before sending so an in-flight refresh cannot restart the model.
+- Allow choosing the next provider/model during a turn while keeping access-policy changes locked, preserve concurrent run updates when saving the selection, and allow retrying a failed stop.
+
 ## 0.6.0-alpha.17 - 2026-10-23
 
 Published [GitHub Release v0.6.0-alpha.17](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.17) from `1e29652ae6d7e82a35d32ecd5b644c12bb671fa3` through [PR #112](https://github.com/hapwi/tot/pull/112). [Release workflow 39946208067](https://github.com/hapwi/tot/actions/runs/39946208067) passed Linux and Mac builds, desktop import/package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. Selected regressions passed 374 checks with one unrelated baseline ordered-work wording failure; baseline typecheck errors remain. No device installation or service restart was performed. Packages remain unsigned and unnotarized; live conversation behavior after updating remains for user testing.

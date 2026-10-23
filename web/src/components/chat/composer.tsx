@@ -403,7 +403,9 @@ export function DirectComposer({
         holdQueue: true,
       });
     } catch (error) {
-      report(error); /* Retain the run identity until its stream confirms the stop. */
+      report(error);
+      // A failed transport must not leave Stop disabled forever; retry targets the live run.
+      setStopping(null);
     }
   }
   return (
@@ -675,6 +677,7 @@ export function DirectComposer({
               />
             }
             locked={active ? "Applies after the active turn finishes." : null}
+            modelLocked={blocked}
             canReconcile={false}
             onError={onError}
             onSent={() => void shell.refresh()}

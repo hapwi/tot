@@ -44,6 +44,7 @@ import { providerInstructions } from "../provider/instructions.ts";
 import { pendingPhotos } from "../photos.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
 import { finishQueuedWork } from "../queue.ts";
+import { automationPaused, observeAutomationControl } from "./automation-pause.ts";
 import { factEnvelope } from "../personal-memory.ts";
 import { rememberMedia } from "../artifacts.ts";
 import {
@@ -218,7 +219,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   async select(input: Pick<Selection, "providerId" | "modelId" | "options" | "runtimeMode">) {
     const session = this.session();
     if (
-      (session && (session.activeInputId || session.state !== "idle")) ||
+      (session && !["idle", "running", "waiting"].includes(session.state)) ||
       this.blockingPending().length
     )
       throw new Error("Finish the current Tot Chat turn and decisions before changing its model.");
@@ -255,6 +256,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       input.runtimeMode ??
       session?.selection.runtimeMode ??
       this.store.get("chat-selection")?.runtimeMode;
+    if (session && session.state !== "idle" && runtimeMode !== session.selection.runtimeMode)
+      throw new Error("Finish the current Tot Chat turn before changing its access policy.");
     if (
       runtimeMode !== "approval-required" &&
       runtimeMode !== "auto-accept-edits" &&
@@ -283,25 +286,56 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       runtimeMode,
       environmentId: catalog.environmentId,
     };
-    if (session?.threadId) {
-      await this.command({
-        type: "thread.model-selection.set",
-        commandId: randomUUID(),
-        threadId: session.threadId,
-        modelSelection: this.modelSelection(selection),
-      });
-      if (runtimeMode !== session.selection.runtimeMode)
-        await this.command({
-          type: "thread.runtime-mode.set",
-          commandId: randomUUID(),
-          threadId: session.threadId,
-          runtimeMode,
-        });
-      this.saveSession({ ...session, selection });
-    }
     this.store.set("chat-selection", selection);
+    if (session?.threadId) {
+      this.store.set(`chat-pending-selection:${session.id}`, {
+        selection,
+        commandId: randomUUID(),
+      });
+      await this.applyPendingSelection();
+    }
     this.notify(["connection"]);
     return selection;
+  }
+  private selectionApply: Promise<void> | null = null;
+  applyPendingSelection() {
+    if (this.selectionApply) return this.selectionApply;
+    this.selectionApply = (async () => {
+      while (true) {
+        const session = this.session();
+        if (
+          !session ||
+          session.state !== "idle" ||
+          session.activeInputId ||
+          this.blockingPending().length
+        )
+          return;
+        const key = `chat-pending-selection:${session.id}` as const;
+        const pending = this.store.get(key);
+        if (!pending) return;
+        const { selection, commandId } = pending;
+        // A provider change can detach its native session. Apply only after the current turn,
+        // using a durable command ID so an uncertain reply never creates a second switch.
+        await this.command({
+          type: "thread.model-selection.set",
+          commandId,
+          threadId: session.threadId,
+          modelSelection: this.modelSelection(selection),
+        });
+        if (selection.runtimeMode && selection.runtimeMode !== session.selection.runtimeMode)
+          await this.command({
+            type: "thread.runtime-mode.set",
+            commandId: `${commandId}:access`,
+            threadId: session.threadId,
+            runtimeMode: selection.runtimeMode,
+          });
+        this.saveSession({ ...this.requireSession(session.id), selection });
+        if (this.store.get(key)?.commandId === commandId) this.store.set(key, null);
+      }
+    })().finally(() => {
+      this.selectionApply = null;
+    });
+    return this.selectionApply;
   }
   composerCatalog() {
     const catalog = this.store.get("chat-catalog");
@@ -350,6 +384,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   refreshInstructions() {
     if (this.instructionRefresh) return this.instructionRefresh;
     this.instructionRefresh = (async () => {
+      await this.applyPendingSelection();
       const session = this.session(),
         policy = providerInstructions(this.store),
         runtime = this.rpc.runtime();
@@ -445,6 +480,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       updated_at: now(),
     };
     this.store.transaction(() => {
+      observeAutomationControl(this.store, session, work.created_at, false);
       this.store.put("coordinators", {
         id: work.coordinator_id,
         project_id: "__workspace__",
@@ -642,6 +678,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     }
     if (
       this.synchronized &&
+      !automationPaused(this.store, session) &&
       !session.nativeChildGate &&
       !this.blockingPending().length &&
       (session.state === "running" || session.state === "idle")
@@ -690,6 +727,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     }
     if (
       session.nativeChildGate ||
+      automationPaused(this.store, session) ||
       !this.synchronized ||
       session.activeInputId ||
       this.dispatches.size ||
@@ -712,6 +750,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   // One durable check per overlapped user turn, never a self-rearming background loop.
   recoverRequests() {
     const session = this.requireSession();
+    if (automationPaused(this.store, session)) return false;
     const saved = this.store.db
       .prepare(
         "SELECT key,value FROM settings WHERE key LIKE 'chat-request-review:%' AND json_extract(value,'$.phase')='pending' ORDER BY rowid",
@@ -930,6 +969,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("Reconcile the exact recorded T3 command before another send.");
     if (
       !this.synchronized ||
+      automationPaused(this.store, session) ||
       session.activeInputId ||
       session.state !== "idle" ||
       this.store.get(`stop:${work.id}`)
@@ -947,6 +987,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     session = this.requireSession(session.id);
     if (
       !this.synchronized ||
+      automationPaused(this.store, session) ||
       session.state !== "idle" ||
       session.activeInputId ||
       this.store.get(`stop:${work.id}`)
@@ -1152,6 +1193,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       workId = this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`),
       work = workId && this.work(workId);
     if (run.threadId !== session.threadId) return;
+    if (["interrupted", "cancelled"].includes(run.status)) {
+      this.store.set(`stopped-run:${run.id}`, true);
+      if (run.status === "interrupted" && run.completedAt)
+        observeAutomationControl(this.store, session, run.completedAt, true);
+    }
     this.store.set(`chat-run:${session.id}:${run.id}`, {
       id: run.id,
       userMessageId: run.userMessageId,
@@ -1172,8 +1218,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (native?.nativeClient && native.sessionId === session.id)
           observeRequest(this.store, session, current.id, run.id);
       }
-    if (["interrupted", "cancelled"].includes(run.status))
-      this.store.set(`stopped-run:${run.id}`, true);
     this.store.set(`provider-input:${input.id}`, {
       ...input,
       phase: finished ? "terminal" : "accepted",
@@ -1399,10 +1443,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       message.role !== "user" ||
       message.createdBy !== "user" ||
       !["web", "mobile"].includes(message.creationSource ?? "") ||
-      Date.parse(message.createdAt) < Date.parse(enabledAt) ||
-      this.store.get(`chat-message-work:${session.id}:${message.id}`)
+      Date.parse(message.createdAt) < Date.parse(enabledAt)
     )
       return;
+    observeAutomationControl(this.store, session, message.createdAt, false);
+    if (this.store.get(`chat-message-work:${session.id}:${message.id}`)) return;
     if (typeof message.text !== "string" || message.text.length > 500000 || this.work(message.id))
       throw new Error("The native user message has an invalid or conflicting identity.");
     const run = message.runId ? this.store.get(`chat-run:${session.id}:${message.runId}`) : null;
@@ -1526,7 +1571,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       runtimeMode: thread.runtimeMode,
     };
     if (hash(selection) === hash(session.selection)) return;
-    this.store.set("chat-selection", selection);
+    if (!this.store.get(`chat-pending-selection:${session.id}`))
+      this.store.set("chat-selection", selection);
     this.saveSession({ ...session, selection });
   }
   receiveMessage(message: PublicChatMessage) {
@@ -1628,6 +1674,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!message.streaming) this.update(work.id, { result: text });
   }
   receiveActivity(value: ChatTurnItem, sequence: number) {
+    if (
+      value.type === "run_interrupt_request" &&
+      value.threadId === this.requireSession().threadId &&
+      typeof value.runId === "string"
+    ) {
+      this.store.set(`stopped-run:${value.runId}`, true);
+      const at = typeof value.startedAt === "string" ? value.startedAt : value.updatedAt;
+      if (typeof at === "string")
+        observeAutomationControl(this.store, this.requireSession(), at, true);
+      return;
+    }
     const item = coordinatorTurnItem(value);
     if (!item) return;
     if (
@@ -1888,6 +1945,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const session = this.requireSession(),
       input = this.store.get(`provider-input:${session.activeInputId}`);
     if (
+      automationPaused(this.store, session) ||
       input?.kind !== "tool-result" ||
       input.phase !== "uncertain" ||
       input.runId ||
@@ -2129,6 +2187,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       }
       // Work the user stopped or put on hold is never answered with a resume.
       if (
+        automationPaused(this.store, session) ||
         this.store.get(`stopped-run:${wait.runId}`) ||
         this.store
           .all("work", "run_id=?", wait.runId)
@@ -2365,6 +2424,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.store.set(`stop:${id}`, { requestedAt: now(), runId: original.run_id, completed: false });
     this.store.set(`stop:${work.id}`, { requestedAt: now(), runId: work.run_id, completed: false });
     if (work.run_id) {
+      observeAutomationControl(this.store, this.requireSession(), now(), true);
       this.store.set(`stopped-run:${work.run_id}`, true);
       await this.command({
         type: "run.interrupt",
@@ -2648,7 +2708,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       else if (body.method === "tools/list")
         result = {
           tools: [
-            ...(child ? await this.nativeMcp.tools(claims) : await this.nativeMcp.advertised(claims)),
+            ...(child
+              ? await this.nativeMcp.tools(claims)
+              : await this.nativeMcp.advertised(claims)),
             ...(child
               ? []
               : [
