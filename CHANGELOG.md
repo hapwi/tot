@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.6
+
 - Create and revoke host pairing links from any connected client with full control access. Keep read-only clients restricted and host network administration local.
 
 ## 0.6.0-alpha.5 - 2026-10-23
