@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.6.0-alpha.16 (candidate, unpublished)
+## 0.6.0-alpha.16 - 2026-10-23
+
+Published [GitHub Release v0.6.0-alpha.16](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.16) from `c2d57554466ce03acb76e8652757d702f0598fe5` through [PR #110](https://github.com/hapwi/tot/pull/110). [Release workflow 39935067866](https://github.com/hapwi/tot/actions/runs/39935067866) passed both platform builds, desktop import/package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. The focused delayed-readiness fixture failed before the fix and passed afterward; five selected startup checks passed. No device or provider installation or restart was performed. Exact live reproduction of the installed update overlap remains unverified. Packages remain unsigned and unnotarized.
 
 - Wait for the installed backend to become ready after a transient service-start failure during updates, instead of immediately showing a connection failure dialog. Keep bounded recovery, retry and cancellation for persistent failures.
 

@@ -1,6 +1,6 @@
 # Tot Chat and normal T3 Code
 
-The latest published release is [`0.6.0-alpha.15`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.15). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#060-alpha15---2026-10-23); installed hosts and apps require a separately authorized update.
+The latest published release is [`0.6.0-alpha.16`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.16). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#060-alpha16---2026-10-23); installed hosts and apps require a separately authorized update.
 
 Releases follow the [alpha release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
