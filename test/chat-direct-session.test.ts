@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ChatSession, chatMessageCommand } from "../web/src/lib/chat/session.ts";
+import { ChatSession, chatMessageCommand, chatWorking } from "../web/src/lib/chat/session.ts";
 import { ChatAcceptanceUnknown, type ChatRpc } from "../web/src/lib/chat/rpc.ts";
-import { nativeMessage, nativeProjection, nativeThread } from "./fixtures/native-projection.ts";
+import {
+  nativeMessage,
+  nativeProjection,
+  nativeThread,
+  nativeRun,
+} from "./fixtures/native-projection.ts";
 import type { ChatCommand } from "../src/chat/contracts.ts";
 
 function setup() {
@@ -196,4 +201,74 @@ test("acknowledged optimism cannot be overwritten before its native message arri
   });
   f.session.close();
   restored.close();
+});
+
+test("a message is visible and working synchronously, across acceptance, until the timeline row arrives", async () => {
+  const f = setup();
+  const command = f.command();
+  let acknowledge!: () => void;
+  f.request(
+    () =>
+      new Promise((resolve) => {
+        acknowledge = () => resolve({ sequence: 2 });
+      }),
+  );
+  const sent = f.session.send(command);
+  assert.equal(f.session.getState().optimistic[0].command.messageId, command.messageId);
+  assert.equal(chatWorking(f.session.getState()), true);
+  acknowledge();
+  await sent;
+  f.session.thread.receive({
+    kind: "snapshot",
+    snapshotSequence: 3,
+    projection: nativeProjection({ messages: [nativeMessage(command.messageId)] }),
+  });
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.session.getState().optimistic.length, 1);
+  assert.equal(f.session.getState().optimistic[0].phase, "accepted");
+  const item = {
+    type: "user_message" as const,
+    id: "turn",
+    messageId: command.messageId,
+    threadId: "thread",
+    runId: null,
+    nodeId: null,
+    ordinal: 1,
+    status: "completed" as const,
+    text: command.text,
+    attachments: [],
+    createdAt: "2026-10-23T00:00:00Z",
+    updatedAt: "2026-10-23T00:00:00Z",
+  };
+  f.session.thread.receive({
+    kind: "snapshot",
+    snapshotSequence: 4,
+    projection: nativeProjection({
+      messages: [nativeMessage(command.messageId)],
+      visibleTurnItems: [
+        { sourceThreadId: "thread", sourceItemId: "turn", visibility: "local", item },
+      ],
+      runs: [nativeRun("run", "thread", "completed", { userMessageId: command.messageId })],
+    }),
+  });
+  assert.equal(f.session.getState().optimistic.length, 0);
+  assert.equal(chatWorking(f.session.getState()), false);
+  f.session.close();
+});
+
+test("rejected and uncertain sends do not show false ongoing work", async () => {
+  const f = setup();
+  f.request(async () => {
+    throw new Error("Rejected");
+  });
+  await assert.rejects(f.session.send(f.command()));
+  assert.equal(f.session.getState().optimistic.length, 0);
+  assert.equal(chatWorking(f.session.getState()), false);
+  f.request(async () => {
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.send(f.command()));
+  assert.equal(f.session.getState().optimistic.length, 1);
+  assert.equal(chatWorking(f.session.getState()), false);
+  f.session.close();
 });

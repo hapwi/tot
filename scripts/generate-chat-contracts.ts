@@ -35,6 +35,13 @@ const methods = [
   "orchestration.getTurnItem",
   "orchestration.subscribeCommandOutput",
   "server.updateProvider",
+  "preview.open",
+  "preview.navigate",
+  "preview.adjust",
+  "preview.refresh",
+  "preview.close",
+  "preview.list",
+  "subscribePreviewEvents",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

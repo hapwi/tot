@@ -69,11 +69,15 @@ export function usePreviewBounds(
   const { bridge } = useDesktop();
   const overlay = useOverlayOpen();
   const documentHidden = useDocumentHidden();
-  const shown = active && !overlay && !documentHidden;
+  const shown = active && !documentHidden;
   const sent = useRef(new Map<string, string>());
+  const generation = useRef(0);
+  const [frozen, setFrozen] = useState<string | null>(null);
 
   useEffect(() => {
     if (!bridge || !tabId) return;
+    const current = ++generation.current;
+    let disposed = false;
     const id = tabId;
     const push = (visible: boolean, bounds = NO_BOUNDS) => {
       const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
@@ -82,10 +86,35 @@ export function usePreviewBounds(
       bridge.setPreviewBounds({ tabId: id, visible, bounds }).catch(() => {});
     };
     const hide = () => push(false);
+    const release = () => {
+      disposed = true;
+      // An overlay transition replaces this effect synchronously. Capture before hiding
+      // the native guest; a real unmount still releases its surface.
+      queueMicrotask(() => {
+        if (generation.current === current) hide();
+      });
+    };
     if (!shown) {
       hide();
+      setFrozen(null);
       return;
     }
+    if (overlay) {
+      void bridge
+        .capturePreview({ tabId: id })
+        .then(({ dataUrl }) => {
+          if (disposed) return;
+          setFrozen(dataUrl);
+          requestAnimationFrame(() => {
+            if (!disposed) hide();
+          });
+        })
+        .catch(() => {
+          if (!disposed) hide();
+        });
+      return release;
+    }
+    setFrozen(null);
     const el = host.current;
     if (!el) {
       hide();
@@ -140,7 +169,8 @@ export function usePreviewBounds(
       document.removeEventListener("animationstart", startSettling, true);
       if (frame) cancelAnimationFrame(frame);
       if (settling) cancelAnimationFrame(settling);
-      hide();
+      release();
     };
-  }, [bridge, tabId, shown, host]);
+  }, [bridge, tabId, shown, overlay, host]);
+  return frozen;
 }

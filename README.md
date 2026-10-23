@@ -20,6 +20,8 @@ Read the [product brief](docs/product-brief.md) before implementation.
 
 The latest published release is [`0.6.0-alpha.18`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.18); its publication and package checks are recorded in [the changelog](CHANGELOG.md#060-alpha18---2026-10-23).
 
+The current unshipped candidate is `0.6.0-alpha.19`, with shared host browsing, immediate chat feedback and reusable specialist profiles.
+
 A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
 
 ## First build
@@ -61,7 +63,7 @@ npm run desktop:install
 
 Open **Tot** from the application launcher, or run `~/.local/bin/tot-desktop`. For development, `npm run desktop` opens the shell directly from this checkout. `TOT_DESKTOP_SERVICE` may select another exact loopback HTTP origin.
 
-The installed shell provides sandboxed native project browser tabs. Navigation and capture are manual controls. T3's agent browser automation remains in T3; its external MCP interface cannot register Tot's native guest as an automation host. Phone and web continue to use the same service and show native previews as desktop-only.
+Tot’s Browser work area and its agent now share tabs in Tot’s own backend, separate from the regular T3 application. Watch pages, take control, then hand them back to Tot. Paired Mac, Linux and web clients use the same host browser over Tot’s authenticated connection; Tailscale HTTPS is the recommended path between devices. A host-local development URL stays on that host even when the client is on another computer. Older manual desktop tabs offer **Share with Tot**; their logins do not migrate. See [shared browsing and specialists](docs/shared-browser-and-specialists.md).
 
 The workbench's file browser and Git changes are read-only views of authorized registered project roots on this machine. They do not imply that a remote T3 filesystem or a worker's separate worktree is available. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
 

@@ -10,10 +10,22 @@ export type PendingMessage = {
 };
 export type ChatSessionState = ChatThreadState & {
   pending: PendingMessage | null;
+  optimistic: PendingMessage[];
   accepted: MessageCommand | null;
   acceptedDraft?: PendingMessage["draft"];
 };
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
+
+/** Acceptance and visible turn rows arrive independently. Keep presentation until the row exists. */
+export function chatWorking(state: ChatSessionState) {
+  if (state.pending) return state.pending.phase !== "unconfirmed";
+  if (!state.accepted) return false;
+  const message = state.projection?.messages.find((item) => item.id === state.accepted!.messageId);
+  const run = state.projection?.runs.findLast(
+    (item) => item.id === message?.runId || item.userMessageId === state.accepted!.messageId,
+  );
+  return !run || ["queued", "preparing", "starting", "running", "waiting"].includes(run.status);
+}
 
 export function activeChatRun(projection: ChatThreadState["projection"]) {
   return (
@@ -80,7 +92,12 @@ export class ChatSession {
     } catch {
       /* Invalid local receipts never create a command. */
     }
-    this.state = { ...this.thread.getState(), pending, accepted: null };
+    this.state = {
+      ...this.thread.getState(),
+      pending,
+      optimistic: pending ? [pending] : [],
+      accepted: null,
+    };
     this.release = this.thread.subscribe(() => {
       const projection = this.thread.getState().projection;
       const command = this.state.pending?.command;
@@ -91,8 +108,20 @@ export class ChatSession {
             (row) => row.item.type === "user_message" && row.item.messageId === command.messageId,
           ));
       if (found) this.storage.removeItem(this.key);
+      const visible = new Set(
+        projection?.visibleTurnItems.flatMap(({ item }) =>
+          item.type === "user_message" ? [item.messageId] : [],
+        ),
+      );
       this.set({
         ...this.thread.getState(),
+        optimistic: this.state.optimistic
+          .filter((item) => !visible.has(item.command.messageId))
+          .map((item) =>
+            projection?.messages.some((message) => message.id === item.command.messageId)
+              ? { ...item, phase: "accepted" as const }
+              : item,
+          ),
         pending: found ? null : this.state.pending,
         accepted: found ? command : this.state.accepted,
         acceptedDraft: found ? this.state.pending?.draft : this.state.acceptedDraft,
@@ -114,7 +143,16 @@ export class ChatSession {
   private save(pending: PendingMessage) {
     // Persist before dispatch: a storage failure must not leave an untraceable send.
     this.storage.setItem(this.key, JSON.stringify(pending));
-    this.set({ ...this.state, pending });
+    this.set({
+      ...this.state,
+      pending,
+      optimistic: [
+        ...this.state.optimistic.filter(
+          (item) => item.command.messageId !== pending.command.messageId,
+        ),
+        pending,
+      ],
+    });
   }
 
   async send(command: MessageCommand, draft?: PendingMessage["draft"]) {
@@ -134,7 +172,13 @@ export class ChatSession {
         this.save({ command, phase: "unconfirmed", draft });
       else {
         this.storage.removeItem(this.key);
-        this.set({ ...this.state, pending: null });
+        this.set({
+          ...this.state,
+          pending: null,
+          optimistic: this.state.optimistic.filter(
+            (item) => item.command.messageId !== command.messageId,
+          ),
+        });
       }
       throw error;
     }
@@ -158,6 +202,11 @@ export class ChatSession {
       pending: null,
       accepted: pending.command,
       acceptedDraft: pending.draft,
+      optimistic: this.state.optimistic.map((item) =>
+        item.command.messageId === pending.command.messageId
+          ? { ...item, phase: "accepted" }
+          : item,
+      ),
     });
   }
 

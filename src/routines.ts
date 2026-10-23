@@ -1,3 +1,4 @@
+import { specialistRoutinePrompt } from "./specialists.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import { isRecord } from "./shared/json.ts";
@@ -379,7 +380,7 @@ export class RoutineScheduler {
             id: `routine-run-${digest([routine.id, scheduledFor])}`,
             routineId: routine.id,
             title: routine.title,
-            prompt: routine.prompt,
+            prompt: specialistRoutinePrompt(this.store, routine.id, routine.prompt),
             timeZone: routine.timeZone,
             scheduledFor,
             status: "pending",

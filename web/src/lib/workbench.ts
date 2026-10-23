@@ -65,6 +65,7 @@ export type WorkbenchState = {
 
 export type WorkbenchAction =
   | { type: "open"; surface: Surface }
+  | { type: "register"; surface: Surface }
   | { type: "activate"; id: Surface["id"] }
   | {
       type: "navigate";
@@ -179,6 +180,11 @@ const touch = (recent: Surface["id"][], id: Surface["id"], surfacesNow: Surface[
 
 export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
+    case "register":
+      return state.surfaces.some((item) => item.id === action.surface.id) ||
+        state.surfaces.length >= MAX_TABS
+        ? state
+        : { ...state, surfaces: [...state.surfaces, action.surface] };
     case "open": {
       let base = state.surfaces;
       // The empty launcher is where the user picks something; picking replaces it.

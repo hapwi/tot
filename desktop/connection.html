@@ -71,12 +71,12 @@
     <p>Choose where Tot lives. A host keeps its own conversation and settings. Other devices connect to that host.</p>
     <button id="host" type="button">Host on this computer</button>
     <p id="host-hint">Use an existing local Tot installation and state, or set up a new local host. Next, connect your T3 Code MCP instance. Enable Tailscale later in Settings → Connections.</p>
-    <h2>Connect to existing Tot</h2>
+    <h2>Connect to your Tot host over Tailscale</h2>
     <p>
       On the host, open Settings → Connections → Pair a device. Paste its pairing link here.
     </p>
     <form id="connection">
-      <label for="origin">Pairing link or host address</label>
+      <label for="origin">Tailscale pairing link or HTTPS host address</label>
       <input
         id="origin"
         type="url"
@@ -86,7 +86,7 @@
         aria-describedby="hint error"
       />
       <p id="hint">
-        Connect both devices to Tailscale. An already-paired device can use its saved host address.
+        Tailscale is the recommended connection between devices. Pair once; chat and the shared browser use the same saved host. Use its HTTPS address, not this device’s localhost.
       </p>
       <div id="error" role="alert"></div>
       <button type="submit">Connect</button>

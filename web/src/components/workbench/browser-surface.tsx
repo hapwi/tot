@@ -54,6 +54,8 @@ import {
 import { SurfaceState } from "./surface-state";
 import { useSurfaceActive } from "./surface-active";
 import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./browser-opening";
+import { useSharedBrowsers } from "./shared-browser-context";
+import { SharedBrowserView } from "./shared-browser-surface";
 
 import {
   Command,
@@ -71,7 +73,7 @@ const hostOf = (value: string) => {
     return "";
   }
 };
-function Address({
+export function Address({
   initial,
   onOpen,
   onEdit,
@@ -431,7 +433,7 @@ export function NewPage({
 
 const unadvertised = "This desktop version does not advertise this control.";
 
-function BrowserMenu({
+export function BrowserMenu({
   tab,
   web,
   unavailable,
@@ -850,7 +852,7 @@ function OpenBrowser({
   const active = useSurfaceActive();
   const host = useRef<HTMLDivElement>(null);
   const { prefs } = usePreferences();
-  usePreviewBounds(host, tab.id, active);
+  const frozen = usePreviewBounds(host, tab.id, active);
   useEffect(() => {
     if (active && snapshot?.activeTabId !== tab.id)
       void run((api) => api.command({ type: "activate", tabId: tab.id }));
@@ -886,7 +888,15 @@ function OpenBrowser({
         ref={host}
         className="relative min-h-0 flex-1 bg-background"
         aria-label="Native page preview"
-      />
+      >
+        {frozen && (
+          <img
+            src={frozen}
+            alt="Browser page behind the open menu"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+          />
+        )}
+      </div>
     </section>
   );
 }
@@ -902,8 +912,13 @@ export function BrowserSurfaceView({
   onClose: () => void;
   onCapture: (file: File) => void;
 }) {
+  const shared = useSharedBrowsers();
   const { bridge, snapshot, error, run } = useDesktop();
   const tab = useDesktopTab(surface.tabId);
+  const [sharing, setSharing] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  if (shared && (surface.pending || surface.tabId.startsWith("t3:")))
+    return <SharedBrowserView surface={surface} onRebind={onRebind} onCapture={onCapture} />;
   if (!bridge)
     return (
       <div className="flex h-full flex-col gap-4 p-5">
@@ -932,6 +947,39 @@ export function BrowserSurfaceView({
       />
     );
   return (
-    <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
+    <div className="flex h-full min-h-0 flex-col">
+      {shared && /^https?:/.test(tab.url) && (
+        <div className="flex shrink-0 items-center gap-2 border-b p-2 text-xs text-muted-foreground">
+          <span>
+            This older tab is local to this device. Share it with Tot; you may need to sign in
+            again.
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={sharing}
+            onClick={() => {
+              setSharing(true);
+              setShareError(null);
+              void shared
+                .open(tab.url)
+                .then((next) => onRebind(surfaces.browser(shared.key(next))))
+                .catch((reason) =>
+                  setShareError(
+                    reason instanceof Error ? reason.message : "Could not open the shared tab.",
+                  ),
+                )
+                .finally(() => setSharing(false));
+            }}
+          >
+            {sharing ? "Opening…" : "Share with Tot"}
+          </Button>
+        </div>
+      )}
+      {shareError && <SurfaceState kind="error" message={shareError} />}
+      <div className="min-h-0 flex-1">
+        <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
+      </div>
+    </div>
   );
 }

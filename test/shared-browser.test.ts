@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { SharedBrowsers } from "../web/src/lib/browser/store.ts";
+import {
+  browserKey,
+  externalBrowserAddress,
+  type BrowserTab,
+  type BrowserEvent,
+} from "../web/src/lib/browser/types.ts";
+import type { ChatRpc } from "../web/src/lib/chat/rpc.ts";
+
+const tab = (threadId = "parent", tabId = "tab"): BrowserTab => ({
+  threadId,
+  tabId,
+  runtime: "server",
+  navStatus: { _tag: "Idle" },
+  canGoBack: false,
+  canGoForward: false,
+  updatedAt: "2026-10-23T00:00:00Z",
+});
+const event = (snapshot: BrowserTab, revision: number, serverEpoch = "one"): BrowserEvent => ({
+  type: "opened",
+  threadId: snapshot.threadId,
+  tabId: snapshot.tabId,
+  snapshot,
+  serverEpoch,
+  revision,
+  createdAt: snapshot.updatedAt,
+});
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+test("remote clients keep host loopback pages inside the shared browser", () => {
+  assert.equal(
+    externalBrowserAddress("http://localhost:3000", "https://haplinux.example.ts.net"),
+    false,
+  );
+  assert.equal(externalBrowserAddress("http://127.0.0.1:3000", "http://127.0.0.1:4317"), true);
+  assert.equal(
+    externalBrowserAddress("http://haplinux:3000", "https://haplinux.example.ts.net"),
+    true,
+  );
+  assert.equal(
+    externalBrowserAddress("https://example.com", "https://haplinux.example.ts.net"),
+    true,
+  );
+});
+function fixture(t: test.TestContext) {
+  let list: (id: string) => Promise<unknown> = async () => ({
+    sessions: [],
+    serverEpoch: "one",
+    revision: 0,
+  });
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const rpc = {
+    request: async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name === "preview.list") return list(String(args.threadId));
+      if (name === "preview.open") return tab();
+      return {};
+    },
+    subscribe: () => ({ cancel() {}, done: new Promise(() => {}) }),
+  } as unknown as ChatRpc;
+  const store = new SharedBrowsers("tot-environment", "parent", rpc);
+  store.start();
+  t.after(() => store.stop());
+  return {
+    store,
+    calls,
+    list: (next: typeof list) => {
+      list = next;
+    },
+  };
+}
+test("shared tabs retain exact environment/thread identity and exclude unrelated events", async (t) => {
+  const f = fixture(t);
+  await tick();
+  f.store.receive(event(tab(), 1));
+  f.store.receive(event(tab("other"), 2));
+  assert.equal(f.store.getState().tabs.length, 1);
+  f.store.allowThreads(["child"]);
+  await tick();
+  f.store.receive(event(tab("child"), 3));
+  assert.equal(f.store.getState().tabs.length, 2);
+  assert.notEqual(f.store.key(tab()), f.store.key(tab("child")));
+  assert.notEqual(f.store.key(tab()), browserKey("regular-t3", "parent", "tab"));
+  await f.store.close(f.store.key(tab("child")));
+  assert.deepEqual(f.calls.at(-1), {
+    name: "preview.close",
+    args: { threadId: "child", tabId: "tab" },
+  });
+  assert.equal(f.store.getState().tabs[0].threadId, "parent");
+  await assert.rejects(f.store.refresh("unrelated"), /outside/);
+});
+test("slow lists cannot overwrite newer browser events or a restarted subscription", async (t) => {
+  const f = fixture(t);
+  await tick();
+  let resolve!: (value: unknown) => void;
+  f.list(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  const old = f.store.refresh();
+  f.store.receive(event(tab("parent", "new"), 5));
+  resolve({ sessions: [tab()], serverEpoch: "one", revision: 1 });
+  await old;
+  assert.equal(f.store.getState().tabs[0].tabId, "new");
+  const stale = f.store.refresh();
+  const staleReply = resolve;
+  f.store.stop();
+  f.list(async () => ({ sessions: [tab("parent", "restart")], serverEpoch: "two", revision: 1 }));
+  f.store.start();
+  await tick();
+  staleReply({ sessions: [tab()], serverEpoch: "one", revision: 100 });
+  await stale;
+  assert.equal(f.store.getState().tabs[0].tabId, "restart");
+});
+test("browser opening is one native mutation and discovers the accepted shared tab", async (t) => {
+  const f = fixture(t);
+  await tick();
+  f.list(async () => ({ sessions: [tab()], serverEpoch: "one", revision: 1 }));
+  await f.store.open("http://127.0.0.1:3000");
+  assert.deepEqual(f.calls.find((call) => call.name === "preview.open")?.args, {
+    threadId: "parent",
+    runtime: "server",
+    reveal: true,
+    url: "http://127.0.0.1:3000",
+  });
+  assert.equal(f.store.getState().tabs.length, 1);
+  assert.equal(f.calls.filter((call) => call.name === "preview.open").length, 1);
+});

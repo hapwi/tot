@@ -6,6 +6,7 @@ import type { TurnItem } from "@/lib/chat/projection";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
+import { isRecord } from "../../../../src/shared/json.ts";
 
 const statusDots: Record<ChatSubagent["status"], string> = {
   idle: "bg-muted-foreground/60",
@@ -34,11 +35,23 @@ export function SubagentActivity({
   const prompt = child?.prompt ?? item.prompt;
   const progress = child?.progress ?? item.progress;
   const result = child?.result ?? item.result;
-  const model = child?.modelSelection?.model ?? child?.model;
+  const selectionModel = child?.modelSelection?.model;
+  const model = typeof selectionModel === "string" ? selectionModel : child?.model;
   const driver = child?.driver ?? item.driver;
   const provider = child?.providerInstanceId ?? item.providerInstanceId;
-  const options = child?.modelSelection?.options
-    ?.map((option) => `${option.id}: ${String(option.value)}`)
+  const rawOptions = child?.modelSelection?.options;
+  const options = (
+    Array.isArray(rawOptions)
+      ? rawOptions.filter(isRecord).map((option) => [option.id, option.value])
+      : isRecord(rawOptions)
+        ? Object.entries(rawOptions)
+        : []
+  )
+    .filter(
+      ([id, value]) =>
+        typeof id === "string" && ["string", "boolean", "number"].includes(typeof value),
+    )
+    .map(([id, value]) => `${id}: ${String(value)}`)
     .join(", ");
   const stop = async () => {
     if (!session || !item.runId || stopping) return;

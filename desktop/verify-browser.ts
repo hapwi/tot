@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { DesktopVerification } from "./types.ts";
 import { clipboard } from "electron";
 
-/** Focused native browser acceptance check. Run with an isolated desktop profile. Never sends chat. */
+/** Focused legacy Electron browser acceptance check. Run with an isolated desktop profile. Never sends chat. */
 export async function verifyBrowser({
   window,
   tabs,
@@ -76,7 +76,10 @@ export async function verifyBrowser({
   );
   await delay(200);
   await shot("browser-new-tab.png");
-  await address(previewOrigin);
+  // Exercise the retained Electron surface explicitly; new user tabs use the shared host browser.
+  await js(
+    `window.totDesktop.createPreview({url:${JSON.stringify(previewOrigin)},origin:"popup"})`,
+  );
   await wait(
     () =>
       [...tabs.values()].some(
@@ -124,6 +127,13 @@ export async function verifyBrowser({
   await shot("browser-toolbar.png");
   await click("More browser controls");
   await wait(() => !tab.attached, "native page hides behind menu");
+  await wait(
+    async () =>
+      await js(
+        `Boolean(document.querySelector('img[alt="Browser page behind the open menu"]')?.naturalWidth)`,
+      ),
+    "browser image remains visible behind menu",
+  );
   await shot("browser-menu.png");
   await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
   await wait(() => tab.attached, "native page returns after menu");
