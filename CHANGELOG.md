@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.0-alpha.15 (candidate, unpublished)
+
+- Apply task pause and ordering changes to the explicitly focused request after later chat messages, while retaining stop and authorization checks.
+- Read a compact unfinished-task index and change one task at a time, avoiding full task-list resubmissions for a single pause or cancellation. Keep completed and cancelled tasks out of routine reads while retaining explicit history and retry records.
 - Publish Tot's alpha versions as regular GitHub Releases and mark the newest publication as Latest, keeping alpha version names and update assets unchanged.
 
 ## 0.6.0-alpha.14 - 2026-10-23

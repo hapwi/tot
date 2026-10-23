@@ -371,11 +371,21 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return this.autonomy.schedule(args);
     }
     if (name === "tot_followthrough") {
-      if (args.items == null) return readOrderedWork(this.store, args.offset);
+      if (args.items == null && args.gate == null)
+        return readOrderedWork(this.store, args.offset, args.taskId);
       const authority = this.source(binding);
       await authority.verify();
       authority.assertCurrent();
-      return updateOrderedWork(this.store, work, args);
+      const focus = this.store.get(`chat-request-focus:${work.id}`);
+      const focused = focus?.workId === binding.workId ? this.work(binding.workId) : undefined;
+      const request =
+        !this.store.get(`work-kind:${work.id}`)?.endsWith("control") &&
+        typeof args.evidence === "string" &&
+        work.request.includes(args.evidence)
+          ? work
+          : (focused ?? work);
+      if (!request) throw new Error("The focused user request is no longer available.");
+      return updateOrderedWork(this.store, request, args, work);
     }
     if (name === "tot_chat_handoff_ack") {
       if (

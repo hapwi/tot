@@ -1,3 +1,4 @@
+import { bindOrderedContinuation } from "../src/ordered-work.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/store.ts";
@@ -510,4 +511,66 @@ test("parallel project workers keep separate owners and completion while another
   assert.deepEqual(store.get("chat-request-review:session:review-run")?.workIds, ["second"]);
   assert.equal(chat.work("first").status, "completed");
   assert.equal(chat.work("second").status, "waiting_for_workers");
+});
+
+test("focused pause survives later steering without resending the plan or weakening stopped-source checks", async (t) => {
+  const { store, chat, message } = fixture(t);
+  const run = nativeRun("run", "thread", "running", { userMessageId: "first" });
+  chat.receiveRun(run);
+  chat.receiveMessage(message("first", "Put the old phone task back to paused"));
+  chat.receiveRun(run);
+  chat.receiveMessage(message("second", "Why is your response slow? Pause task-5 too."));
+  const items = Array.from({ length: 29 }, (_, i) => ({
+    id: `task-${i}`,
+    title: `Task ${i}`,
+    request: "Original requested scope ".repeat(100),
+    finishCriteria: "Verify the original result",
+    gate: "continue",
+    completion: "outcome",
+    projectIds: [],
+    workId: null,
+    revision: 1,
+    delivery: null,
+  }));
+  store.set("ordered-work", { version: 54, items });
+  const input = {
+    version: 54,
+    taskId: "ordered:task-4",
+    gate: "deferred",
+    evidence: "back to paused",
+  };
+  await assert.rejects(chat.tool("session", "tot_followthrough", input), /exact words/);
+  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 });
+  const receipt = await chat.tool("session", "tot_followthrough", input);
+  assert.equal(store.get("ordered-work")?.version, 55);
+  assert.equal(store.get("ordered-work")?.items[4].gate, "deferred");
+  assert.ok(
+    JSON.stringify(store.get("ordered-work")?.items.filter((_, i) => i !== 4)) ===
+      JSON.stringify(items.filter((_, i) => i !== 4)),
+    "unrelated tasks remain unchanged",
+  );
+  assert.equal(store.get("ordered-work")?.source?.workId, "second");
+  assert.deepEqual(await chat.tool("session", "tot_followthrough", input), receipt);
+  bindOrderedContinuation(store, "second", "accepted-worker");
+  assert.equal(store.get("ordered-work")?.items[0].workId, "accepted-worker");
+  await chat.tool("session", "tot_followthrough", {
+    ...input,
+    version: 55,
+    taskId: "task-5",
+    evidence: "Pause task-5",
+  });
+  assert.equal(store.get("ordered-work")?.items[5].gate, "deferred");
+  store.set("work-kind:second", "request-control");
+  await assert.rejects(
+    chat.tool("session", "tot_followthrough", { ...input, version: 56 }),
+    /exact words/,
+  );
+  assert.equal(store.get("ordered-work")?.version, 56);
+  store.set("work-kind:second", null);
+  store.set("stop:first", { completed: true });
+  await assert.rejects(
+    chat.tool("session", "tot_followthrough", { ...input, version: 56 }),
+    /source|stopped|selected request/,
+  );
+  assert.equal(store.get("ordered-work")?.version, 56);
 });

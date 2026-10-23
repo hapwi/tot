@@ -619,7 +619,7 @@ test("authoritative policy and generated compatibility files retain bounded orde
       finishCriteria: "f".repeat(1000),
     })),
   );
-  assert.equal(readOrderedWork(f.store).nextOffset, 4);
+  assert.equal(readOrderedWork(f.store, 0).nextOffset, 4);
   assert.equal(readOrderedWork(f.store, 4).items.length, 4);
   const policy = providerInstructions(f.store);
   assert.match(policy.text, /Record direct\/deferred work and order in tot_followthrough/);
@@ -697,4 +697,72 @@ test("a successful route binds its accepted owner without a receipt phase on the
   assert.equal(result.threadId, "accepted-owner");
   assert.equal(orderedWork(f.store).items[0].workId, "user");
   assert.equal(orderedWork(f.store).items[1].gate, "deferred");
+});
+
+test("compact task reads and single gate changes preserve other scope and reject stale revisions", (t) => {
+  const f = fixture(t);
+  f.update(
+    Array.from({ length: 29 }, (_, i) => ({ ...task(`task-${i}`), request: "r".repeat(4000) })),
+  );
+  const before = orderedWork(f.store);
+  const index = readOrderedWork(f.store);
+  assert.equal(index.items.length, 29);
+  assert.equal(index.nextOffset, null);
+  assert.equal("request" in index.items[0], false);
+  assert.ok(JSON.stringify(index).length < 6000);
+  const detail = readOrderedWork(f.store, undefined, "ordered:task-4");
+  assert.equal(detail.items.length, 1);
+  assert.equal(detail.items[0].request, "r".repeat(4000));
+  const input = {
+    version: before.version,
+    evidence: request,
+    taskId: "task-4",
+    gate: "deferred" as const,
+  };
+  const receipt = updateOrderedWork(f.store, f.source, input);
+  assert.deepEqual(updateOrderedWork(f.store, f.source, input), receipt);
+  assert.equal(orderedWork(f.store).items[4].gate, "deferred");
+  assert.deepEqual(
+    orderedWork(f.store).items.filter((_, i) => i !== 4),
+    before.items.filter((_, i) => i !== 4),
+  );
+  assert.throws(
+    () => updateOrderedWork(f.store, f.source, { ...input, taskId: "task-5" }),
+    /different content/,
+  );
+  assert.throws(() => updateOrderedWork(f.store, f.source, { ...input, version: 7 }), /changed/);
+  assert.throws(
+    () => updateOrderedWork(f.store, f.source, { ...input, version: 2, gate: "invalid" as never }),
+    /Each task/,
+  );
+  assert.equal(orderedWork(f.store).version, 2);
+});
+
+test("finished tasks stay out of the default index but retain explicit history and receipts", (t) => {
+  const f = fixture(t);
+  f.update([
+    task("done", "continue", "alpha3"),
+    task("cancelled", "cancelled"),
+    task("pending", "deferred"),
+  ]);
+  const saved = orderedWork(f.store);
+  assert.deepEqual(
+    readOrderedWork(f.store).items.map((item) => item.id),
+    ["pending"],
+  );
+  assert.equal(readOrderedWork(f.store).hiddenFinishedCount, 2);
+  assert.equal(readOrderedWork(f.store).historyOffset, 0);
+  assert.equal(readOrderedWork(f.store, undefined, "done").items[0].workId, "alpha3");
+  assert.throws(
+    () =>
+      updateOrderedWork(f.store, f.source, {
+        version: saved.version,
+        evidence: request,
+        items: [task("pending", "deferred")],
+      }),
+    /Missing ids: done, cancelled.*offset: 0/,
+  );
+  assert.equal(readOrderedWork(f.store, 0).items.length, 3);
+  assert.deepEqual(orderedWork(f.store), saved);
+  assert.equal(f.store.get("provider-outcome:alpha3")?.status, "completed");
 });
