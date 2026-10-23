@@ -758,6 +758,8 @@ export interface Settings {
   [key: `thread-position:${string}`]: number;
   [key: `work-report-position:${string}`]: number;
   [key: `chat-cursor:${string}`]: number;
+  [key: `chat-automation:${string}`]: { at: string; paused: boolean };
+  [key: `chat-pending-selection:${string}`]: { selection: Selection; commandId: string };
   [key: `message-photos:${string}`]: string[];
   [key: `photo:${string}`]: StoredPhoto;
   [key: `task-target:${string}`]: {

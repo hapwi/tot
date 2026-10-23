@@ -292,6 +292,7 @@ function ComposerSendButton({
 
 export function ComposerToolbar({
   locked,
+  modelLocked = locked,
   canReconcile,
   onError,
   onSent,
@@ -309,6 +310,7 @@ export function ComposerToolbar({
   extra,
 }: {
   locked: string | null;
+  modelLocked?: string | null;
   canReconcile: boolean;
   onError: (message: string) => void;
   onSent: () => void;
@@ -357,7 +359,7 @@ export function ComposerToolbar({
             <ModelPicker
               onError={onError}
               onChanged={onSent}
-              locked={locked}
+              locked={modelLocked}
               className="h-7 max-w-[11rem] rounded-md border-transparent bg-transparent px-1.5 text-xs font-normal text-muted-foreground shadow-none hover:bg-muted hover:text-foreground sm:max-w-56 [&>svg:last-child]:size-3"
             />
           )

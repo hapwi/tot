@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { InputReceipt } from "../shared/settings.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
+import { automationPaused } from "./automation-pause.ts";
 
 const eventFor = (run: RoutineRun) => ({
   kind: "tot-routine",
@@ -30,6 +31,7 @@ export class RoutineChatRunner implements RoutineRunner {
       this.chat.active() &&
       this.chat.synchronized &&
       session?.state === "idle" &&
+      !automationPaused(this.chat.store, session) &&
       !session.activeInputId &&
       !session.nativeChildGate &&
       !this.chat.blockingPending().length,

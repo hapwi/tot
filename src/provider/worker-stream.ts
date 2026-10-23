@@ -1,4 +1,5 @@
 import { traceHandoff } from "../handoff-timing.ts";
+import { automationPaused } from "../chat/automation-pause.ts";
 import { firstBy } from "../shared/first-by.ts";
 import type {
   TerminalReport,
@@ -1332,6 +1333,7 @@ export class WorkerStream {
     const coordinator = this.coordinator;
     if (coordinator?.active()) await this.settleResults(coordinator);
     const session = coordinator?.session();
+    if (automationPaused(this.store, session)) return;
     if (
       !coordinator?.active() ||
       session?.state !== "idle" ||
@@ -1572,6 +1574,7 @@ export class WorkerStream {
       if (!source || source.sessionId !== session.id || source.epoch !== session.epoch) continue;
       if (
         coordinator.session()?.state !== "idle" ||
+        automationPaused(this.store, coordinator.session()) ||
         coordinator
           .pending()
           .some((request) => !("blocking" in request) || request.blocking !== false)
@@ -1628,7 +1631,7 @@ export class WorkerStream {
       }
       return;
     }
-    await this.followthrough?.pump();
+    if (!automationPaused(this.store, coordinator?.session())) await this.followthrough?.pump();
   }
   close() {
     this.closed = true;
