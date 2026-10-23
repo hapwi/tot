@@ -31,7 +31,9 @@ test("private release authorization returns a CDN ticket without downloading a b
   });
   assert.equal(requests.length, 2);
   assert(
-    requests.every((r) => r.url === "https://api.github.com/repos/hapwi/tot/releases/assets/2"),
+    requests.every(
+      (r) => r.url === "https://api.github.com/repos/hapwi-labs/tot/releases/assets/2",
+    ),
   );
   assert.equal(
     new Headers(requests[1].init?.headers).get("authorization"),
@@ -256,4 +258,38 @@ test("the native Linux updater accepts the custom direct provider without any do
   const result = await updater.checkForUpdates();
   assert.equal(result?.updateInfo.version, version);
   assert.equal(updater.requestHeaders, null);
+});
+
+test("organization release discovery keeps the exact legacy identity required by existing Mac clients", async (t) => {
+  const { DesktopReleases } = await import("../src/desktop-releases.ts");
+  const { verifyManifest } = await import("../desktop/mac-update.ts");
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "https://api.github.com/repos/hapwi-labs/tot/releases?per_page=100");
+    return Response.json([release]);
+  });
+  const view = await new DesktopReleases("unused").view("0.5.0-alpha.9");
+  assert.equal(view.releaseUrl, "https://github.com/hapwi/tot/releases/tag/v0.5.0-alpha.10");
+  const hash = "a".repeat(64);
+  assert.doesNotThrow(() =>
+    verifyManifest(
+      {
+        schemaVersion: 1,
+        product: "Tot",
+        version,
+        platform: "darwin",
+        arch: "arm64",
+        archive: name,
+        bundleId: "com.hapwi.tot",
+        channel: "release",
+        sourceRepository: "hapwi/tot",
+        canonicalRepository: "hapwi-labs/tot",
+        sourceTag: `v${version}`,
+        sourceCommit: "b".repeat(40),
+        sha256: hash,
+      },
+      version,
+      name,
+      hash,
+    ),
+  );
 });
