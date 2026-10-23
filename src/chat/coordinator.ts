@@ -1104,12 +1104,35 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // Store changes already invalidate their affected views. Cursor-only events must not
     // rebuild all saved work, instructions, questions and agent state on every stream item.
   }
+  maintenanceProviders(includeParent = true) {
+    const session = this.session();
+    if (!session) return [];
+    const ids = new Set<string>(includeParent ? [session.selection.providerId] : []);
+    for (const row of this.store.db
+      .prepare("SELECT value FROM settings WHERE key LIKE ?")
+      .all(`chat-native-child:${session.id}:%`)) {
+      const child = JSON.parse(String(row.value));
+      if (
+        child.environmentId === session.environmentId &&
+        child.threadId === session.threadId &&
+        ["idle", "pending", "running", "waiting"].includes(child.status) &&
+        typeof child.providerInstanceId === "string"
+      )
+        ids.add(child.providerInstanceId);
+    }
+    return [...ids];
+  }
   receiveNativeChildren(children: ChatSubagent[], snapshot = false) {
     const session = this.requireSession();
     for (const child of children) {
       if (child.threadId !== session.threadId) continue;
+      const parentRun = child.runId && this.store.get(`chat-run:${session.id}:${child.runId}`);
+      const sourceWorkId =
+        parentRun && this.store.get(`chat-message-work:${session.id}:${parentRun.userMessageId}`);
+      if (sourceWorkId) this.nativeMcp.observeChild(child, sourceWorkId);
       this.store.set(`chat-native-child:${session.id}:${child.id}`, {
         id: child.id,
+        providerInstanceId: child.providerInstanceId,
         environmentId: session.environmentId,
         threadId: session.threadId,
         runId: child.runId,
@@ -2670,6 +2693,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           for (const current of projection.runs ?? [])
             if (!terminal.has(current.status)) this.receiveRun(current);
         }
+        this.receiveNativeChildren(projection.subagents ?? []);
         const run = projection.runs.find((run) => run.id === this.requireSession().activeRunId);
         const providerThread =
           run && projection.providerThreads.find((thread) => thread.id === run.providerThreadId);
@@ -2685,6 +2709,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);
         if (
           params.name !== requestTool.name &&
+          params.name !== "task_status" &&
           activeInput &&
           this.store.get(`work-kind:${activeInput.workId}`) === "request-control" &&
           !this.store.get(`chat-request-focus:${activeInput.workId}`)
@@ -2713,7 +2738,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             sourceWorkId: work.id,
             coordinatorRunId: run.id,
           };
-          if (this.store.get(`work-kind:${work.id}`) === "request-control")
+          if (
+            params.name !== "task_status" &&
+            this.store.get(`work-kind:${work.id}`) === "request-control"
+          )
             this.source(binding).assertCurrent();
           result = !body.params.name.startsWith("worker_")
             ? await this.nativeMcp.call(

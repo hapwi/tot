@@ -112,7 +112,7 @@ jobs:
           name: release-${{ github.sha }}-${{ matrix.target }}
           path: out/install/${{ matrix.target }}/Tot-*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'workflow_dispatch' && matrix.target == 'linux-x64'
@@ -120,6 +120,7 @@ jobs:
           name: release-${{ github.sha }}-feed
           path: out/install/linux-x64/alpha-linux.yml
           if-no-files-found: error
+          retention-days: 2
       - name: Upload verified packages into the unpublished release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         env:

@@ -26,7 +26,7 @@ export type ProviderRow = {
   auth: "authenticated" | "unauthenticated" | "unknown";
   authLabel: string | null;
   message: string | null;
-  /** The recommended repair version or latest ordinary update offered by T3. */
+  /** Newest published provider version, independent of compatibility repair recommendations. */
   latestVersion: string | null;
   /** Exact compatibility repair only; ordinary updates use the native latest action. */
   targetVersion?: string | null;
@@ -36,6 +36,7 @@ export type ProviderRow = {
   /** The newest version is known not to work with this Tot Chat build. */
   incompatible: boolean;
   versionMessage: string | null;
+  installationMethod?: string;
   checkedAt: string | null;
   update: ProviderUpdateState | null;
   /** The T3-configured fields Tot can show. Null when the host did not report the instance's settings. */
@@ -74,8 +75,8 @@ export function updateCandidate(row: ProviderRow) {
   return (
     row.enabled &&
     row.installed &&
-    row.behindLatest &&
-    row.latestVersion !== null &&
+    (row.behindLatest || Boolean(row.targetVersion && row.targetVersion !== row.version)) &&
+    (row.targetVersion != null || row.latestVersion !== null) &&
     row.canUpdate &&
     !row.incompatible &&
     !updateActive(row)

@@ -4,9 +4,19 @@ import { useDirectChat } from "./chat-context";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { TurnItem } from "@/lib/chat/projection";
 import { ProviderIcon } from "@/components/provider-icon";
-import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
+
+const statusDots: Record<ChatSubagent["status"], string> = {
+  idle: "bg-muted-foreground/60",
+  pending: "bg-muted-foreground/60",
+  running: "bg-blue-500",
+  waiting: "bg-amber-500",
+  completed: "bg-emerald-500",
+  failed: "bg-red-500",
+  cancelled: "bg-muted-foreground/60",
+  interrupted: "bg-muted-foreground/60",
+};
 
 export function SubagentActivity({
   item,
@@ -25,6 +35,7 @@ export function SubagentActivity({
   const progress = child?.progress ?? item.progress;
   const result = child?.result ?? item.result;
   const model = child?.modelSelection?.model ?? child?.model;
+  const driver = child?.driver ?? item.driver;
   const provider = child?.providerInstanceId ?? item.providerInstanceId;
   const options = child?.modelSelection?.options
     ?.map((option) => `${option.id}: ${String(option.value)}`)
@@ -48,23 +59,39 @@ export function SubagentActivity({
     }
   };
   return (
-    <details className="group my-2 min-w-0 rounded-lg border border-border/60 text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
-        <ProviderIcon driverKind={child?.driver ?? item.driver} className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium">{title}</span>
-          <span className="block truncate text-muted-foreground">
-            {[model, options, provider, status].filter(Boolean).join(" · ")}
-          </span>
+    <details className="group my-2 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-muted/20 text-xs transition-colors hover:border-border motion-reduce:transition-none">
+      <summary className="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 focus-ring [&::-webkit-details-marker]:hidden">
+        <ProviderIcon driverKind={driver} className="size-4 shrink-0" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">
+          <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
+          {(model || (provider && provider !== driver)) && (
+            <span className="flex min-w-0 shrink-0 gap-2 text-muted-foreground sm:max-w-[40%]">
+              {model && <span className="min-w-0 truncate">{model}</span>}
+              {provider && provider !== driver && provider !== model && (
+                <span className="min-w-0 truncate">{provider}</span>
+              )}
+            </span>
+          )}
         </span>
-        {active && (
-          <span role="status" aria-label={`${provider} subagent ${status}`}>
-            <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
+        <span
+          role="status"
+          className="flex shrink-0 items-center gap-1.5 rounded-full bg-background/60 px-2 py-0.5 text-muted-foreground"
+        >
+          <span aria-hidden="true" className="relative flex size-1.5">
+            {status === "running" && (
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-blue-500/70 motion-reduce:hidden" />
+            )}
+            <span className={`relative inline-flex size-1.5 rounded-full ${statusDots[status]}`} />
           </span>
-        )}
-        <ChevronRightIcon className="size-3.5 shrink-0 group-open:rotate-90" />
+          <span className="capitalize">{status}</span>
+        </span>
+        <ChevronRightIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90 motion-reduce:transition-none"
+        />
       </summary>
-      <div className="flex min-w-0 flex-col gap-2 border-t border-border/60 px-3 py-2">
+      <div className="flex min-w-0 flex-col gap-2 border-t border-border/60 px-3 py-2.5">
+        {options && <p className="break-words text-muted-foreground">{options}</p>}
         {prompt && (
           <p className="whitespace-pre-wrap break-words text-muted-foreground">{prompt}</p>
         )}

@@ -246,6 +246,10 @@ export class WorkerMcp {
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",
       );
+    if (!this.catalogClients().some((client) => client.connection()))
+      throw new Error(
+        "T3 Code is not connected. Project work is unavailable until it reconnects; Tot chat and research remain available.",
+      );
     if (!(await this.tools()).some((tool) => tool.name === name))
       throw new Error("This tool is not advertised by the connected T3 instance.");
     const args: Record<string, unknown> = { ...input };

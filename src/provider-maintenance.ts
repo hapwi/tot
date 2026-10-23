@@ -1,3 +1,8 @@
+import {
+  automaticLauncher,
+  bootstrapDiscovery,
+  type ExecutablePolicy,
+} from "./provider/executable-policy.ts";
 import type { Store } from "./store.ts";
 import type { ChatMethods } from "./shared/chat-contracts.ts";
 import type {
@@ -90,14 +95,62 @@ function updateState(provider: Native): ProviderUpdateState | null {
 
 /**
  * Update checks and explicit updates for the providers of this Tot Chat host. Everything goes through the
- * pinned native T3 server's public settings and `server.updateProvider` methods; Tot never runs a provider's
- * installer or reads its login.
+ * bundled Tot orchestration engine's settings and installer services, never the regular T3 worker
+ * connection. Provider credentials remain in their existing secure provider storage.
  */
 export class ProviderMaintenance {
   host;
   inflight = new Map<string, Promise<void>>();
   failures = new Map<string, { message: string; at: string }>();
   checking: Promise<void> | null = null;
+  reading: Promise<Config> | null = null;
+  readAt = 0;
+  settingsChanging = 0;
+  async installedSnapshot() {
+    if (this.reading) return this.reading;
+    this.reading = (async () => {
+      let config = await this.host.rpc.config();
+      if (!this.host.busy() && !this.settingsChanging) {
+        for (const provider of config.providers) {
+          if (provider.driver !== "codex") continue;
+          const instance = record(config.settings?.providerInstances)[provider.instanceId] as
+            | Instance
+            | undefined;
+          if (!instance) continue;
+          const settings = record(instance.config);
+          const key = `provider-executable-policy:${provider.instanceId}`;
+          if (
+            bootstrapDiscovery(
+              this.host.store.get("provider-config") ?? null,
+              this.host.store.get("chat-config") ?? null,
+              provider.instanceId,
+              settings,
+              this.host.store.get<ExecutablePolicy>(key),
+            )
+          ) {
+            const launcher = automaticLauncher("codex");
+            await this.mutate({
+              operation: "upsert",
+              instanceId: provider.instanceId,
+              instance: { ...instance, config: { ...settings, binaryPath: launcher } },
+            });
+            this.host.store.set(key, { mode: "automatic", launcher });
+            config = await this.host.rpc.config();
+            this.readAt = 0;
+          }
+        }
+      }
+      if (this.now() - this.readAt >= MANUAL_CHECK_MS) {
+        await this.host.rpc.request("server.refreshProviders", { fresh: false });
+        this.readAt = this.now();
+        config = await this.host.rpc.config();
+      }
+      return config;
+    })().finally(() => {
+      this.reading = null;
+    });
+    return this.reading;
+  }
   constructor(host: ProviderMaintenanceHost) {
     this.host = host;
   }
@@ -112,10 +165,7 @@ export class ProviderMaintenance {
     const compatibility = provider.compatibilityAdvisory;
     const repair = ["graceful", "unsupported", "broken"].includes(compatibility?.status ?? "");
     const recommended = repair ? compatibility?.recommendedVersion : null;
-    const target = recommended ?? advisory?.latestVersion ?? null;
-    const behind = recommended
-      ? recommended !== provider.version
-      : advisory?.status === "behind_latest";
+    const behind = advisory?.status === "behind_latest";
     const exact = advisory?.canInstallVersion === true;
     const supportedTarget = !repair || Boolean(recommended);
     const failure = this.failures.get(provider.instanceId);
@@ -143,7 +193,7 @@ export class ProviderMaintenance {
       auth: provider.auth.status,
       authLabel: provider.auth.label ?? provider.auth.email ?? null,
       message: provider.message ?? null,
-      latestVersion: target,
+      latestVersion: advisory?.latestVersion ?? null,
       targetVersion: recommended ?? null,
       behindLatest: behind,
       canUpdate:
@@ -162,6 +212,15 @@ export class ProviderMaintenance {
             : !supportedTarget
               ? "No exact supported version is currently recommended. Refresh provider settings."
               : (compatibility?.message ?? advisory?.message ?? null),
+      installationMethod: advisory?.updateCommand?.startsWith("brew ")
+        ? "Homebrew"
+        : advisory?.updateCommand?.includes("npm ")
+          ? "npm"
+          : advisory?.updateCommand?.includes("mise ")
+            ? "mise"
+            : advisory?.canUpdate
+              ? "Provider updater"
+              : "External/manual installation",
       checkedAt: advisory?.checkedAt ?? null,
       update,
       config: configured
@@ -179,7 +238,7 @@ export class ProviderMaintenance {
   }
   async view(config?: Config): Promise<ProviderMaintenanceView> {
     try {
-      config ??= await this.host.rpc.config();
+      config ??= await this.installedSnapshot();
     } catch (error) {
       return { available: false, reason: errorMessage(error) };
     }
@@ -203,7 +262,11 @@ export class ProviderMaintenance {
     const interval = automatic ? AUTOMATIC_CHECK_MS : MANUAL_CHECK_MS;
     if (!this.checking && !(Number.isFinite(last) && this.now() - last < interval)) {
       this.checking = (async () => {
-        await this.host.rpc.request("server.refreshProviders", { fresh: true });
+        await this.host.rpc.request("server.refreshProviders", {
+          fresh: true,
+          refreshModels: true,
+        });
+        this.readAt = this.now();
         this.host.store.set("provider-update-check", {
           checkedAt: new Date(this.now()).toISOString(),
         });
@@ -224,7 +287,7 @@ export class ProviderMaintenance {
   /** Starts the native update for exactly one instance, only because the user clicked Update. */
   async update(instanceId: string, version: string) {
     if (this.inflight.has(instanceId)) fail(409, "An update is already running for this provider.");
-    await this.host.rpc.request("server.refreshProviders", { fresh: true });
+    await this.host.rpc.request("server.refreshProviders", { fresh: true, refreshModels: true });
     this.host.notify(["connection"]);
     const config = await this.host.rpc.config();
     const provider = config.providers.find((candidate) => candidate.instanceId === instanceId);
@@ -234,8 +297,13 @@ export class ProviderMaintenance {
       fail(409, "An update is already running for this provider.");
     if (!row.enabled || !row.installed)
       fail(409, "Enable and install this provider on the Tot host before updating it.");
-    if (!row.behindLatest || !row.latestVersion) fail(409, "This provider is already up to date.");
-    if (row.latestVersion !== version)
+    const offered = row.targetVersion ?? row.latestVersion;
+    if (
+      (!row.behindLatest && (!row.targetVersion || row.targetVersion === row.version)) ||
+      !offered
+    )
+      fail(409, "This provider is already up to date.");
+    if (offered !== version)
       fail(409, "A different version is now available. Review it and try again.");
     if (row.incompatible)
       fail(
@@ -287,6 +355,15 @@ export class ProviderMaintenance {
   }
   /** Edits Tot Chat's own native settings for this instance; T3 Code's settings are never involved. */
   async configure(input: ConfigureInput, local: boolean) {
+    await this.reading;
+    this.settingsChanging++;
+    try {
+      return await this.configureInstance(input, local);
+    } finally {
+      this.settingsChanging--;
+    }
+  }
+  async configureInstance(input: ConfigureInput, local: boolean) {
     const config = await this.host.rpc.config();
     const provider = config.providers.find(
       (candidate) => candidate.instanceId === input.instanceId,
@@ -327,6 +404,12 @@ export class ProviderMaintenance {
       next.config = settings;
     }
     await this.mutate({ operation: "upsert", instanceId: input.instanceId, instance: next });
+    if (input.binaryPath !== undefined)
+      this.host.store.set(`provider-executable-policy:${input.instanceId}`, {
+        mode: input.binaryPath.trim() ? "pinned" : "automatic",
+        launcher: input.binaryPath.trim() || provider.driver,
+      });
+    this.readAt = 0;
     return this.view();
   }
   async create(

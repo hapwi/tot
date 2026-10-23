@@ -1,5 +1,6 @@
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
+import type { ChatSubagent } from "./contracts.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
@@ -12,9 +13,21 @@ const nativeTimeout = (args: Record<string, unknown>) =>
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
     : 60000;
 
+type ChildReceipt = {
+  taskId: string;
+  childThreadId: string;
+  sessionId: string;
+  environmentId: string;
+  threadId: string;
+  sourceWorkId: string;
+  result?: unknown;
+  projectionResult?: string;
+};
+
 export class NativeMcp {
   chat: T3ChatCoordinator;
   clients = new Map<string, T3>();
+  resultReads = new Map<string, Promise<unknown>>();
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
@@ -123,12 +136,100 @@ export class NativeMcp {
       throw new Error("This child session does not advertise that native tool.");
     return this.client(claims).rpc("tools/call", { name, arguments: args }, nativeTimeout(args));
   }
+  observeChild(child: ChatSubagent, sourceWorkId: string) {
+    const session = this.chat.requireSession();
+    if (child.origin !== "app_owned" || child.threadId !== session.threadId || !child.childThreadId)
+      return;
+    const key = `chat-child-receipt:${child.id}`;
+    const prior = this.chat.store.get<ChildReceipt>(key);
+    if (
+      prior &&
+      (prior.sessionId !== session.id ||
+        prior.environmentId !== session.environmentId ||
+        prior.threadId !== session.threadId ||
+        prior.childThreadId !== child.childThreadId)
+    )
+      return;
+    const receipt: ChildReceipt = prior ?? {
+      taskId: child.id,
+      childThreadId: child.childThreadId,
+      sessionId: session.id,
+      environmentId: session.environmentId,
+      threadId: session.threadId,
+      sourceWorkId,
+    };
+    if (child.status === "completed" && child.result !== null)
+      receipt.projectionResult = child.result;
+    this.chat.store.set(key, receipt);
+  }
+  /** Reading a retained result grants no execution or delegation authority. */
+  async retainedResult(claims: unknown, args: Record<string, unknown>) {
+    const session = this.chat.requireSession();
+    const taskId = args.taskId;
+    if (typeof taskId !== "string" || !taskId)
+      throw new Error("Select the exact retained child task ID.");
+    const receipt = this.chat.store.get<ChildReceipt>(`chat-child-receipt:${taskId}`);
+    if (
+      !receipt ||
+      !isRecord(claims) ||
+      claims.environmentId !== session.environmentId ||
+      claims.threadId !== session.threadId ||
+      receipt.sessionId !== session.id ||
+      receipt.environmentId !== session.environmentId ||
+      receipt.threadId !== session.threadId
+    )
+      throw new Error("This child result does not belong to the authorized Tot conversation.");
+    if (receipt.result) return receipt.result;
+    const running = this.resultReads.get(taskId);
+    if (running) return running;
+    const read = this.readChildResult(claims, args, receipt).finally(() =>
+      this.resultReads.delete(taskId),
+    );
+    this.resultReads.set(taskId, read);
+    return read;
+  }
+  async readChildResult(claims: unknown, args: Record<string, unknown>, receipt: ChildReceipt) {
+    const taskId = receipt.taskId;
+    let result;
+    try {
+      result = await this.client(claims).rpc(
+        "tools/call",
+        { name: "task_status", arguments: args },
+        nativeTimeout(args),
+      );
+    } catch (error) {
+      if (receipt.projectionResult === undefined) throw error;
+      // A saved result remains readable during reconnect. Do not claim a delivery acknowledgment.
+      return {
+        content: [{ type: "text", text: receipt.projectionResult }],
+        structuredContent: {
+          taskId,
+          childThreadId: receipt.childThreadId,
+          status: "completed",
+          summary: receipt.projectionResult,
+          sourceWorkId: receipt.sourceWorkId,
+          deliveryAcknowledged: false,
+        },
+      };
+    }
+    const value = isRecord(result.structuredContent) ? result.structuredContent : null;
+    if (value?.taskId !== taskId || value.childThreadId !== receipt.childThreadId)
+      throw new Error("The retained child result identity changed.");
+    if (
+      value.status === "completed" &&
+      value.hasPendingChildRuns === false &&
+      value.hasPendingQuestion === false
+    )
+      this.chat.store.set(`chat-child-receipt:${taskId}`, { ...receipt, result });
+    return result;
+  }
   async call(
     binding: CoordinatorBinding,
     claims: unknown,
     name: string,
     args: Record<string, unknown>,
   ) {
+    if (name === "task_status") return this.retainedResult(claims, args);
     if (this.chat.store?.get(`report-only:${binding.sourceWorkId}`))
       throw new Error("This pending report permits visible delivery only.");
     const authority = this.chat.source(binding);
@@ -138,6 +239,35 @@ export class NativeMcp {
         "Tot Code does not advertise this native tool for the current provider session.",
       );
     authority.assertCurrent();
-    return this.client(claims).rpc("tools/call", { name, arguments: args }, nativeTimeout(args));
+    const result = await this.client(claims).rpc(
+      "tools/call",
+      { name, arguments: args },
+      nativeTimeout(args),
+    );
+    if (name === "delegate_task" && isRecord(result.structuredContent)) {
+      const value = result.structuredContent;
+      if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {
+        const session = this.chat.requireSession();
+        const prior = this.chat.store.get<ChildReceipt>(`chat-child-receipt:${value.taskId}`);
+        const receipt: ChildReceipt = {
+          taskId: value.taskId,
+          childThreadId: value.childThreadId,
+          sessionId: session.id,
+          environmentId: session.environmentId,
+          threadId: session.threadId,
+          sourceWorkId: binding.workId,
+        };
+        if (
+          prior &&
+          (prior.sessionId !== receipt.sessionId ||
+            prior.threadId !== receipt.threadId ||
+            prior.environmentId !== receipt.environmentId ||
+            prior.childThreadId !== receipt.childThreadId)
+        )
+          throw new Error("The delegated child ownership changed.");
+        this.chat.store.set(`chat-child-receipt:${value.taskId}`, prior ?? receipt);
+      }
+    }
+    return result;
   }
 }

@@ -259,18 +259,26 @@ test("settings edits keep models and environment, including legacy copies from T
     /on its host computer/,
   );
   await maintenance.configure({ instanceId: "codex_work", enabled: false }, true);
-  assert.deepEqual(calls[1]!.payload.providerInstanceMutation, {
-    operation: "upsert",
-    instanceId: "codex_work",
-    instance: { driver: "codex", enabled: false },
-  });
+  assert.deepEqual(
+    calls.filter((call) => call.tag === "server.updateSettings")[1]!.payload
+      .providerInstanceMutation,
+    {
+      operation: "upsert",
+      instanceId: "codex_work",
+      instance: { driver: "codex", enabled: false },
+    },
+  );
   await maintenance.remove("codex_work", true);
-  assert.deepEqual(calls[2]!.payload.providerInstanceMutation, {
-    operation: "remove",
-    instanceId: "codex_work",
-  });
+  assert.deepEqual(
+    calls.filter((call) => call.tag === "server.updateSettings")[2]!.payload
+      .providerInstanceMutation,
+    {
+      operation: "remove",
+      instanceId: "codex_work",
+    },
+  );
   await assert.rejects(() => maintenance.remove("claudeAgent", true), /Built-in/);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.filter((call) => call.tag === "server.updateSettings").length, 3);
 });
 
 test("notice logic offers each version once and tells stale results from new ones", () => {
@@ -316,10 +324,14 @@ test("Claude uses the recommendation rather than latest and refuses unsupported 
   const provider = native("claudeAgent");
   provider.versionAdvisory!.latestVersion = "2.1.400";
   const { maintenance, calls } = fixture([provider]);
-  assert.equal(ready(await maintenance.view()).providers[0]!.latestVersion, "2.1.308");
+  assert.equal(ready(await maintenance.view()).providers[0]!.latestVersion, "2.1.400");
+  assert.equal(ready(await maintenance.view()).providers[0]!.targetVersion, "2.1.308");
   await maintenance.update("claudeAgent", "2.1.308");
   await Promise.all(maintenance.inflight.values());
-  assert.equal(calls[1]!.payload.targetVersion, "2.1.308");
+  assert.equal(
+    calls.find((call) => call.tag === "server.updateProvider")!.payload.targetVersion,
+    "2.1.308",
+  );
   provider.versionAdvisory!.canInstallVersion = false;
   assert.equal(ready(await maintenance.view()).providers[0]!.canUpdate, false);
   await assert.rejects(
@@ -343,7 +355,7 @@ test("Retry refreshes the catalog and rejects a changed recommendation without i
     calls.map((c) => c.tag),
     ["server.refreshProviders"],
   );
-  assert.equal(ready(await maintenance.view()).providers[0]!.latestVersion, "2.1.309");
+  assert.equal(ready(await maintenance.view()).providers[0]!.targetVersion, "2.1.309");
   await maintenance.update("claudeAgent", "2.1.309");
   await Promise.all(maintenance.inflight.values());
   assert.equal(calls.at(-1)!.payload.targetVersion, "2.1.309");
@@ -358,4 +370,57 @@ test("ordinary supported provider updates use T3 latest action without requiring
   await maintenance.update("claudeAgent", "2.1.308");
   await Promise.all(maintenance.inflight.values());
   assert.deepEqual(calls.at(-1)!.payload, { provider: "claudeAgent", instanceId: "claudeAgent" });
+});
+
+test("implicit bootstrap migration waits for idle and changes only the launcher", async () => {
+  const instance = {
+    driver: "codex",
+    enabled: true,
+    config: {
+      binaryPath: "/mise/installs/codex/0.163.0/bin/codex",
+      homePath: "/user/.codex",
+      launchArgs: "",
+      customModels: [{ id: "custom" }],
+      extraOption: true,
+    },
+    environment: [{ name: "CUSTOM", value: "preserved" }],
+  };
+  const options = { busy: true, instances: { codex: instance } };
+  const { maintenance, calls } = fixture([native("codex")], options);
+  maintenance.host.store.set("provider-config", {
+    executable: instance.config.binaryPath,
+    executableSha256: "bootstrap-hash",
+    home: instance.config.homePath,
+    launchArgv: [],
+    customModels: instance.config.customModels,
+    source: {
+      kind: "t3-public-settings",
+      settingsMode: "implicit-default",
+      providerInstanceId: "codex",
+    },
+  });
+  maintenance.host.store.set("chat-config", {
+    providerId: "codex",
+    source: "existing-Tot-authorized-CLI-profile",
+    executableSha256: "bootstrap-hash",
+  });
+  await maintenance.view();
+  assert.equal(
+    calls.some((c) => c.tag === "server.updateSettings"),
+    false,
+  );
+  options.busy = false;
+  await maintenance.view();
+  const edits = calls.filter((c) => c.tag === "server.updateSettings");
+  assert.equal(edits.length, 1);
+  const next = edits[0]!.payload.providerInstanceMutation.instance;
+  assert.notEqual(next.config.binaryPath, instance.config.binaryPath);
+  assert.deepEqual({ ...next.config, binaryPath: instance.config.binaryPath }, instance.config);
+  assert.deepEqual(next.environment, instance.environment);
+  await maintenance.view();
+  assert.equal(calls.filter((c) => c.tag === "server.updateSettings").length, 1);
+  assert.equal(
+    calls.some((c) => c.tag === "server.updateProvider"),
+    false,
+  );
 });

@@ -7,6 +7,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { automaticLauncher } from "../provider/executable-policy.ts";
 import { installedCodex } from "../provider/runtime.ts";
 import { tokenizeCliArgs } from "../provider/launch-args.ts";
 import { RuntimeTransition } from "../runtime-transition.ts";
@@ -107,7 +108,10 @@ export class TotChatHandoff {
                 enabled: true,
                 config: {
                   setupMode: "existing",
-                  binaryPath: config.executable,
+                  binaryPath:
+                    config.source.settingsMode === "implicit-default"
+                      ? automaticLauncher("codex")
+                      : config.executable,
                   homePath: config.home,
                   shadowHomePath: "",
                   launchArgs,
