@@ -143,7 +143,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
         )
           throw new Error("Uploaded asset digest does not match its manifest.");
     }
-    gh("api", "--method", "PATCH", `${repo}/releases/${releaseId}`, "-F", "draft=false", "-F", "prerelease=true");
+    gh("api", "--method", "PATCH", `${repo}/releases/${releaseId}`, "-F", "draft=false", "-F", "prerelease=false", "-f", "make_latest=true");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
