@@ -2,6 +2,7 @@ import { timeHandoffRpc } from "../handoff-timing.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { StoredPhoto } from "../shared/settings.ts";
 type PendingRpc = {
+  socket: WebSocket;
   tag: string;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
@@ -241,15 +242,17 @@ export class T3ChatClient {
         () => {
           clearTimeout(timer);
           reject(new Error("The Tot T3 connection failed."));
+          socket.close();
         },
         { once: true },
       );
-      socket.addEventListener("message", (event) => this.receive(event));
+      socket.addEventListener("message", (event) => this.receive(event, socket));
       socket.addEventListener("close", () => {
         clearTimeout(timer);
         if (!opened) reject(new Error("The Tot Chat stream closed before opening."));
         if (this.socket === socket) this.socket = null;
         for (const [id, request] of this.requests) {
+          if (request.socket !== socket) continue;
           this.requests.delete(id);
           if (request.timer) clearTimeout(request.timer);
           request.reject(
@@ -263,20 +266,21 @@ export class T3ChatClient {
       });
     });
   }
-  receive(event: MessageEvent<unknown>) {
+  receive(event: MessageEvent<unknown>, socket = this.socket) {
+    if (!socket || this.socket !== socket) return;
     try {
       if (typeof event.data !== "string" || Buffer.byteLength(event.data) > 4 * 1024 * 1024)
         throw new Error("The Tot T3 frame exceeds its bound.");
       const frame = JSON.parse(event.data) as RpcFrame;
       if (frame._tag === "Ping") {
-        this.socket!.send(JSON.stringify({ _tag: "Pong" }));
+        socket.send(JSON.stringify({ _tag: "Pong" }));
         return;
       }
       const request = this.requests.get(String(frame.requestId));
-      if (!request) return;
+      if (!request || request.socket !== socket) return;
       if (frame._tag === "Chunk" && Array.isArray(frame.values)) {
         for (const item of frame.values) request.onItem?.(item);
-        this.socket!.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
+        socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
       } else if (frame._tag === "Exit") {
         this.requests.delete(String(frame.requestId));
         if (request.timer) clearTimeout(request.timer);
@@ -298,7 +302,7 @@ export class T3ChatClient {
         }
       }
     } catch {
-      this.socket?.close();
+      socket.close();
     }
   }
   request<K extends keyof ChatMethods>(
@@ -324,6 +328,9 @@ export class T3ChatClient {
     { onItem, mutation = false, timeoutMs = 30000 }: RequestOptions<ChatMethods[K]["event"]> = {},
   ): Promise<ChatMethods[K]["output"]> {
     await this.connect();
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN)
+      throw new Error("The Tot T3 stream disconnected before the request was sent.");
     const id = String(++this.counter);
     return new Promise<ChatMethods[K]["output"]>((resolve, reject) => {
       const timer = onItem
@@ -337,8 +344,16 @@ export class T3ChatClient {
                   : "The Tot T3 request timed out.",
               ),
             );
+            // Release the server-side RPC fiber too. A mutation's acceptance remains unknown.
+            if (socket.readyState === WebSocket.OPEN)
+              try {
+                socket.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
+              } catch {
+                /* The socket is already closing. */
+              }
           }, timeoutMs);
       this.requests.set(id, {
+        socket,
         tag,
         resolve: (value) => resolve(value as ChatMethods[K]["output"]),
         reject,
@@ -347,7 +362,7 @@ export class T3ChatClient {
         mutation,
       });
       try {
-        this.socket!.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+        socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
       } catch (error) {
         if (timer) clearTimeout(timer);
         this.requests.delete(id);

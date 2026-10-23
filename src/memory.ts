@@ -19,7 +19,16 @@ export function readMemory(
     query = "",
     before,
     limit = 20,
-  }: { projectId?: string; query?: string; before?: string; limit?: number } = {},
+    includeMatchedHistory = true,
+    profileBudget = 7000,
+  }: {
+    projectId?: string;
+    query?: string;
+    before?: string;
+    limit?: number;
+    includeMatchedHistory?: boolean;
+    profileBudget?: number;
+  } = {},
 ) {
   const authorized = new Set(store.get("discovery")?.projects?.map((p) => p.id) ?? []);
   if (projectId !== WORKSPACE_ID && !authorized.has(projectId))
@@ -85,8 +94,11 @@ export function readMemory(
     results,
     hasMore,
     nextCursor: hasMore ? results.at(-1)!.id : null,
-    profile: memoryProfile(store, { projectId, query }),
-    matchedHistory: query ? searchConversation(store, { projectId, query, limit: count }) : [],
+    profile: memoryProfile(store, { projectId, query, budget: profileBudget }),
+    matchedHistory:
+      query && includeMatchedHistory
+        ? searchConversation(store, { projectId, query, limit: count })
+        : [],
   };
 }
 

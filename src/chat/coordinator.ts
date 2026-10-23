@@ -632,7 +632,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             },
           },
         )
-        .catch(() => {
+        .catch(() => {})
+        .finally(() => {
           this.catalogSubscription = false;
         });
     }
@@ -666,9 +667,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           },
           { onItem: (item) => this.receive(item) },
         )
-        .catch(() => {
+        .catch(() => {})
+        .finally(() => {
           this.subscription = false;
           this.synchronized = false;
+          if (this.closed) return;
           this.store.set(
             "chat-connection-error",
             "Tot Chat disconnected. Its accepted message IDs and stream cursor are retained.",
@@ -735,7 +738,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.blockingPending().length
     )
       return;
-    if (this.recoverRequests()) return;
     const work = this.store
       .all("work", "status='sending' ORDER BY created_at,rowid")
       .find(
@@ -746,6 +748,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !this.store.get(`stop:${work.id}`),
       );
     if (work) void this.dispatch(work).catch(() => {});
+    else this.recoverRequests();
   }
   // One durable check per overlapped user turn, never a self-rearming background loop.
   recoverRequests() {

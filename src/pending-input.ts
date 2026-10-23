@@ -10,6 +10,14 @@ import type { Store } from "./store.ts";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const stamp = () => new Date().toISOString();
+const inactiveWorkStatuses = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+  "blocked",
+]);
 
 // These are questions, never permission requests. T3's dedicated pending-request
 // tools provide that boundary; no general runtime-request/approval endpoint is used.
@@ -130,24 +138,39 @@ export class PendingInputs {
       this.targetCache.credentialId === connection.credentialId
     )
       return this.targetCache.values;
-    const messages = this.store.all("messages");
+    // Legacy message provenance is only needed for work without an environment binding.
+    // Read IDs once, not every transcript body followed by a scan for every work row.
+    let messageWorkIds: Set<string> | undefined;
+    const messageProvesEnvironment = (workId: string) => {
+      messageWorkIds ??= new Set(
+        this.store
+          .statement(
+            "SELECT DISTINCT m.work_id FROM messages m JOIN settings s ON s.key='message-environment:' || m.id WHERE m.work_id IS NOT NULL AND json_extract(s.value,'$')=?",
+          )
+          .all(connection.environmentId)
+          .map((row) => String(row.work_id)),
+      );
+      return messageWorkIds.has(workId);
+    };
     const coordinators = new Map<string, CoordinatorRow>();
     for (const coordinator of this.store.all("coordinators"))
       if (!coordinators.has(coordinator.id)) coordinators.set(coordinator.id, coordinator);
     const targets = new Map<string, QuestionTarget>();
+    const activeThreads = new Set<string>();
     for (const work of this.store.all("work")) {
+      const active = !inactiveWorkStatuses.has(work.status);
+      const addTarget = (target: QuestionTarget) => {
+        // Historical owners must not slow polling for a thread with current work.
+        if (active || !activeThreads.has(target.threadId)) targets.set(target.threadId, target);
+        if (active) activeThreads.add(target.threadId);
+      };
       const environment = this.store.get(`work-environment:${work.id}`);
       const proven = environment
         ? environment === connection.environmentId
-        : work.credential_id === connection.credentialId ||
-          messages.some(
-            (m) =>
-              m.work_id === work.id &&
-              this.store.get(`message-environment:${m.id}`) === connection.environmentId,
-          );
+        : work.credential_id === connection.credentialId || messageProvesEnvironment(work.id);
       const coordinator = coordinators.get(work.coordinator_id);
       if (proven && coordinator?.thread_id)
-        targets.set(coordinator.thread_id, {
+        addTarget({
           threadId: coordinator.thread_id,
           projectId: coordinator.project_id,
           title: "Tot conversation",
@@ -159,7 +182,7 @@ export class PendingInputs {
           worker.environmentId === connection.environmentId &&
           workerEnvironment(this.store, work.id) === connection.environmentId
         )
-          targets.set(worker.threadId, {
+          addTarget({
             threadId: worker.threadId,
             projectId: worker.projectId,
             title: worker.title ?? "Project work",
@@ -258,11 +281,7 @@ export class PendingInputs {
           ["pending", "unverified"].includes(record.status),
       );
       const work = this.store.all("work", "id=?", target.workId)[0];
-      const active =
-        work &&
-        !["completed", "failed", "cancelled", "interrupted", "rolled_back", "blocked"].includes(
-          work.status,
-        );
+      const active = work && !inactiveWorkStatuses.has(work.status);
       if (!open && !active && Date.now() - (this.checked.get(key) ?? 0) < 120000) continue;
       this.checked.set(key, Date.now());
       try {

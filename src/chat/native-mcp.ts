@@ -5,6 +5,7 @@ import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
+import type { McpTool } from "../shared/worker-mcp.ts";
 
 // Native tool names belong to Tot's own V2 backend. Explicit worker_ aliases
 // keep regular-T3 project operations on their existing authority path.
@@ -30,6 +31,10 @@ export class NativeMcp {
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
+  private toolCatalogs = new WeakMap<
+    Pick<T3, "rpc">,
+    { expiresAt: number; result: Promise<McpTool[]> }
+  >();
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
@@ -73,10 +78,26 @@ export class NativeMcp {
   }
   async tools(claims: unknown) {
     if (!isRecord(claims) || !claims.nativeAuthorizationHeader) return [];
-    const result = await this.client(claims).rpc("tools/list", {}, 10000);
-    if (!Array.isArray(result.tools))
-      throw new Error("Tot Code did not advertise its native tools.");
-    return result.tools;
+    // Match the worker catalog's short cache. The client is credential-scoped and validates
+    // the current environment on every lookup; calls still verify live source authority.
+    const client = this.client(claims);
+    const cached = this.toolCatalogs.get(client);
+    if (cached && cached.expiresAt > Date.now()) return cached.result;
+    const entry = {
+      expiresAt: Date.now() + 30000,
+      result: client.rpc("tools/list", {}, 10000).then((result) => {
+        if (!Array.isArray(result.tools))
+          throw new Error("Tot Code did not advertise its native tools.");
+        return result.tools;
+      }),
+    };
+    this.toolCatalogs.set(client, entry);
+    try {
+      return await entry.result;
+    } catch (error) {
+      if (this.toolCatalogs.get(client) === entry) this.toolCatalogs.delete(client);
+      throw error;
+    }
   }
   /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the raw list. */
   async advertised(claims: unknown) {

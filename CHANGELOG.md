@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduce repeated native tool discovery, memory retrieval and unchanged routine/work writes; keep ready worker results moving past delayed, stopped and obsolete queue entries.
+- Recover cleanly ended chat subscriptions, isolate reconnecting sockets and cancel timed-out RPC work without retrying uncertain sends. Prioritize accepted user input over automatic reviews.
+- Show questions from the assigned remote computer and keep active shared-worker questions polling promptly when older tasks finish.
 - Keep automatic request reviews, worker wakes and routines paused after stopping Tot, including across reconnects, until a newer user message arrives. Recheck the stop gate immediately before sending so an in-flight refresh cannot restart the model.
 - Allow choosing the next provider/model during a turn while keeping access-policy changes locked, preserve concurrent run updates when saving the selection, and allow retrying a failed stop.
 

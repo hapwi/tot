@@ -42,7 +42,7 @@ import { join } from "node:path";
 
 import { providerInstructions } from "./instructions.ts";
 import { readMemory } from "../memory.ts";
-import { applyMemoryCandidates, factEnvelope, memoryProfile } from "../personal-memory.ts";
+import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
 import { replyReference } from "../replies.ts";
 import { updateGoal } from "../goal-progress.ts";
 import {
@@ -134,7 +134,11 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   }
   update(id: string, fields: Partial<WorkRow>) {
     const work = this.work(id);
-    if (work) this.store.put("work", { ...work, ...fields, updated_at: now() });
+    if (
+      work &&
+      Object.entries(fields).some(([key, value]) => work[key as keyof WorkRow] !== (value ?? null))
+    )
+      this.store.put("work", { ...work, ...fields, updated_at: now() });
   }
   dispatch(work: WorkRow, eventBatch: unknown[] | null = null) {
     const session = this.session(this.store.get(`work-source:${work.id}`)?.sessionId);
@@ -508,7 +512,6 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         throw new Error("The native worker question connection is unavailable.");
       const workers = this.store.get(`workers:${binding.workId}`, []);
       const allowed = (record: Pick<PendingInput, "environmentId" | "threadId">) =>
-        record.environmentId === this.worker.connection()?.environmentId &&
         workers.some(
           (worker) =>
             worker.threadId === record.threadId && worker.environmentId === record.environmentId,
@@ -720,7 +723,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         read.afterPosition !== undefined ||
         (wholeThread && args.recent)
       );
-      const cursorKey = `worker-activity-cursor:${hash([args.workId, worker.environmentId, worker.threadId, worker.runId, wholeThread])}` as const;
+      const cursorKey =
+        `worker-activity-cursor:${hash([args.workId, worker.environmentId, worker.threadId, worker.runId, wholeThread])}` as const;
       const saved = incremental ? this.store.get(cursorKey) : undefined;
       const cursor =
         saved?.coordinatorRunId === binding.coordinatorRunId ? saved.position : undefined;
@@ -736,7 +740,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       const resumed = cursor !== undefined && read.afterPosition === cursor;
       if (incremental) {
         // An item still in progress is returned again until it settles, so its later text is not skipped.
-        const open = page.items.find((i) => ["idle", "pending", "running", "waiting"].includes(i.status));
+        const open = page.items.find((i) =>
+          ["idle", "pending", "running", "waiting"].includes(i.status),
+        );
         const position = open ? open.position - 1 : page.nextPosition;
         if (position !== null && position >= 0 && position !== cursor)
           this.store.set(cursorKey, { coordinatorRunId: binding.coordinatorRunId, position });
@@ -824,6 +830,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         query: args.query ?? "",
         before: args.before,
         limit: Math.min(args.limit ?? 3, 4),
+        includeMatchedHistory: false,
+        profileBudget: 1000,
       });
       return {
         scope: page.scope,
@@ -836,7 +844,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         hasMore: page.hasMore,
         nextCursor: page.nextCursor,
         matchedHistory: [],
-        profile: memoryProfile(this.store, { projectId, query: args.query ?? "", budget: 1000 }),
+        profile: page.profile,
         storedNotes: page.storedNotes.slice(0, 1).map((n) => ({
           projectId: n.projectId,
           text: Buffer.from(n.text).subarray(0, 600).toString("utf8"),
