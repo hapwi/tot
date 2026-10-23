@@ -199,6 +199,12 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
     }
   }
   function action(row: ProviderRow) {
+    if (row.targetVersion)
+      return (
+        <Button size="sm" variant="outline" onClick={onOpenSettings}>
+          Review compatibility
+        </Button>
+      );
     const wasActive = updateActive(row) || requested.some((r) => r.instanceId === row.instanceId);
     return (
       <Button
