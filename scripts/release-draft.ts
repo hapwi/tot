@@ -6,7 +6,13 @@ import { fileURLToPath } from "node:url";
 import { publishedBuildArtifacts } from "./release-cleanup.ts";
 const repo = "repos/hapwi/tot";
 const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
-const api = (path: string) => JSON.parse(gh("api", `${repo}/${path}`));
+function taggedRelease(tag: string) {
+  // GitHub's by-tag endpoint excludes drafts; list releases with write access instead.
+  const pages = JSON.parse(gh("api", "--paginate", "--slurp", `${repo}/releases?per_page=100`));
+  const release = pages.flat().find((value: { tag_name: string }) => value.tag_name === tag);
+  if (!release) throw new Error(`Release ${tag} was not found.`);
+  return release;
+}
 export function assertReleaseDraft(
   release: { draft: boolean; prerelease: boolean; tag_name: string; body?: string },
   tag: string,
@@ -62,13 +68,13 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch {
-      assertReleaseDraft(api(`releases/tags/${tag}`), tag, sha);
+      assertReleaseDraft(taggedRelease(tag), tag, sha);
     }
-    assertReleaseDraft(api(`releases/tags/${tag}`), tag, sha);
+    assertReleaseDraft(taggedRelease(tag), tag, sha);
     gh("release", "upload", tag, "scripts/install.sh", "--clobber", "--repo", "hapwi/tot");
     return;
   }
-  const release = api(`releases/tags/${tag}`);
+  const release = taggedRelease(tag);
   assertReleaseDraft(release, tag, sha);
   if (action === "upload" && target) {
     gh(

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.8
+Candidate: 0.6.0-alpha.9
 
 - Open a browser tab directly with an address/search bar and no project selector. Permit paired read access to running-page discovery while preserving device and origin checks.
 
