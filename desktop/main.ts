@@ -33,6 +33,14 @@ import {
   type StagedMacUpdate,
 } from "./mac-update.ts";
 import { setupLocalHost, startInstalledLocalHost, installedLocalHost } from "./local-host.ts";
+import {
+  writeUpdateIntent,
+  readUpdateIntent,
+  clearUpdateIntent,
+  matchesUpdateIntent,
+} from "./update-intent.ts";
+import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
+import { randomUUID } from "node:crypto";
 import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
@@ -490,7 +498,30 @@ async function start() {
         detail: `${failure} Your connection and pairing settings were kept.`,
       });
   }
+  const hostUpdateTransportForConnection = hostUpdateTransport(origin, hostFetch);
+  const updateRemote = async (version: string) => {
+    await updateRemoteHost({
+      version,
+      transport: hostUpdateTransportForConnection,
+      progress: (reason) => updates.setHostUpdate({ phase: "waiting", version, reason }),
+    });
+    updates.setHostUpdate(undefined);
+  };
+  const updateIntentFile = join(userData, "update-intent.json");
+  const authorizeHostUpdate = async (version: string) => {
+    if (!hostingHere) {
+      const host = await hostUpdateTransportForConnection();
+      if (host.backendVersion !== version || host.appVersion !== version)
+        await updateRemote(version);
+      return;
+    }
+    const owned = await installedLocalHost();
+    if (!owned || owned.origin !== origin || !owned.instanceId)
+      throw new Error("The owned Tot host could not be verified. The app was not updated.");
+    await writeUpdateIntent(updateIntentFile, { version, origin, instanceId: owned.instanceId });
+  };
   const updates = new DesktopUpdates({
+    beforeInstall: authorizeHostUpdate,
     version: app.getVersion(),
     origin,
     fetch: hostFetch,
@@ -545,7 +576,7 @@ async function start() {
         message: `Tot ${state.version} is available`,
         detail:
           state.mode === "automatic"
-            ? "Download the update, then restart Tot when you are ready. The local host updates separately when you choose Update Local Host; remote hosts stay unchanged."
+            ? "Download the update, then restart Tot when you are ready. On the hosting computer, Tot updates its app and backend together and waits for active work."
             : `${state.manualReason ?? "This build is installed manually."} Download this release to update your app. Remote Tot hosts update separately.`,
         buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
         defaultId: 0,
@@ -560,7 +591,7 @@ async function start() {
         type: "info",
         message: `Tot ${state.version} is ready`,
         detail:
-          "Restart this app to finish updating. Your settings stay in place. Choose Update Local Host separately when you are ready; remote hosts update separately.",
+          "Restart Tot to finish updating its app and owned backend. Tot waits for active work and verifies both versions before completing the update.",
         buttons: ["Restart to update", "Later"],
         cancelId: 1,
       });
@@ -590,7 +621,7 @@ async function start() {
     );
   let cancelHostUpdate = () => {};
   let updatingHost = false;
-  const updateLocalHost = async () => {
+  const updateLocalHost = async (resume = false) => {
     if (
       !hostingHere ||
       !app.isPackaged ||
@@ -600,27 +631,70 @@ async function start() {
       return updates.state;
     updatingHost = true;
     try {
-      const choice = await dialog.showMessageBox(window!, {
-        type: "info",
-        message: `Update the local Tot host to ${app.getVersion()}?`,
-        detail:
-          "This updates the host bundled with your installed app. Tot waits for active work before restarting the local host. Remote hosts stay unchanged.",
-        buttons: ["Update local host", "Later"],
-        defaultId: 1,
-        cancelId: 1,
-      });
-      if (choice.response !== 0) return updates.state;
+      if (!resume) {
+        const choice = await dialog.showMessageBox(window!, {
+          type: "info",
+          message: `Finish updating Tot to ${app.getVersion()}?`,
+          detail:
+            "Sync the backend with this installed Tot app. Tot waits for active work before restarting the backend and reconnecting.",
+          buttons: ["Finish Tot update", "Later"],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        if (choice.response !== 0) return updates.state;
+        await authorizeHostUpdate(app.getVersion());
+      }
       updates.setHostUpdate({
         phase: "waiting",
         version: app.getVersion(),
-        reason: "Preparing the local host update.",
+        reason: "Finishing the Tot update; syncing the app and backend.",
       });
-      const result = await setupLocalHost();
+      const install = async () => {
+        const owned = await installedLocalHost();
+        const intent = await readUpdateIntent(updateIntentFile);
+        if (
+          !owned ||
+          !intent ||
+          !matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId)
+        )
+          throw new Error(
+            "The Tot update no longer matches this app and host. Review the update before retrying.",
+          );
+        const result = await setupLocalHost();
+        if (!result.deferred && result.version !== app.getVersion())
+          throw new Error(
+            "The app and backend versions do not match. Update the older component before continuing.",
+          );
+        return result;
+      };
+      const finish = async () => {
+        const intent = await readUpdateIntent(updateIntentFile);
+        if (intent) await clearUpdateIntent(updateIntentFile, intent);
+        if (!bundledClientReady)
+          await installBundledClient(
+            session.defaultSession,
+            join(directory, "client"),
+            origin,
+            hostFetch,
+          );
+        if (window && !window.isDestroyed()) await window.loadURL(origin);
+      };
+      const result = await install();
       cancelHostUpdate();
       cancelHostUpdate = watchLocalHostUpdate({
         initial: result,
-        install: setupLocalHost,
-        emit: (status) => updates.setHostUpdate(status),
+        install,
+        emit: (status) => {
+          updates.setHostUpdate(status);
+          if (!status)
+            void finish().catch((error) =>
+              updates.setHostUpdate({
+                phase: "error",
+                version: app.getVersion(),
+                reason: error.message,
+              }),
+            );
+        },
       });
     } catch (error) {
       updates.setHostUpdate({
@@ -653,7 +727,7 @@ async function start() {
               { label: "Connection…", click: changeConnection },
               { label: "Check for Updates…", click: checkUpdates },
               {
-                label: "Update Local Host…",
+                label: "Finish Tot Update…",
                 enabled: hostingHere && app.isPackaged,
                 click: () => void updateLocalHost(),
               },
@@ -673,7 +747,7 @@ async function start() {
               { label: "Connection…", click: changeConnection },
               { label: "Check for Updates…", click: checkUpdates },
               {
-                label: "Update Local Host…",
+                label: "Finish Tot Update…",
                 enabled: hostingHere && app.isPackaged,
                 click: () => void updateLocalHost(),
               },
@@ -745,7 +819,17 @@ async function start() {
           case "check":
             return updates.check();
           case "host":
-            return updateLocalHost();
+            if (hostingHere) return updateLocalHost();
+            try {
+              await updateRemote(updates.state.hostUpdate?.version ?? app.getVersion());
+            } catch (error) {
+              updates.setHostUpdate({
+                phase: "error",
+                version: app.getVersion(),
+                reason: error instanceof Error ? error.message : "The host update failed.",
+              });
+            }
+            return updates.state;
           case "download":
             return updates.download();
           case "install":
@@ -889,6 +973,13 @@ async function start() {
   await loadService();
   if (hostingHere && !desktopWindow.isDestroyed()) {
     const installed = await installedLocalHost().catch(() => null);
+    const intent = await readUpdateIntent(updateIntentFile).catch(() => null);
+    if (
+      installed &&
+      intent &&
+      matchesUpdateIntent(intent, app.getVersion(), origin, installed.instanceId)
+    )
+      await updateLocalHost(true);
     if (
       !updates.state.hostUpdate &&
       installed &&
@@ -897,7 +988,69 @@ async function start() {
       updates.setHostUpdate({
         phase: "available",
         version: app.getVersion(),
-        reason: `Local host v${installed.version} is installed. Update it when you are ready.`,
+        reason: `App v${app.getVersion()} and backend v${installed.version} differ. Finish the Tot update to sync them.`,
+      });
+  }
+  let hostControllerBusy = false;
+  const controllerId = randomUUID();
+  const reportHostUpdate = (input: Record<string, unknown> = {}) =>
+    hostUpdateTransportForConnection({
+      action: "controller",
+      id: controllerId,
+      version: app.getVersion(),
+      ...input,
+    });
+  const controlHostUpdate = async () => {
+    if (hostControllerBusy || desktopWindow.isDestroyed()) return;
+    hostControllerBusy = true;
+    let requestId: string | undefined;
+    try {
+      const host = await reportHostUpdate();
+      const request = host.request;
+      if (request?.phase !== "queued") return;
+      requestId = request.id;
+      await reportHostUpdate({ requestId, phase: "downloading" });
+      if (request.version === app.getVersion()) {
+        await authorizeHostUpdate(request.version);
+        await reportHostUpdate({ requestId, phase: "installing" });
+        await updateLocalHost(true);
+        if (updates.state.hostUpdate?.phase === "error")
+          throw new Error(updates.state.hostUpdate.reason);
+      } else {
+        const state = await updates.check();
+        if (state.version !== request.version || state.mode !== "automatic")
+          throw new Error(
+            "The hosting app cannot install this exact release automatically. Its existing version is preserved.",
+          );
+        if (state.phase !== "ready") await updates.download();
+        if (updates.state.phase !== "ready")
+          throw new Error(updates.state.error ?? "The host app download did not complete.");
+        await reportHostUpdate({ requestId, phase: "installing" });
+        const result = await updates.install();
+        if (result.phase === "error") throw new Error(result.error);
+      }
+    } catch (error) {
+      if (requestId)
+        await reportHostUpdate({
+          requestId,
+          phase: "error",
+          error: error instanceof Error ? error.message : "The host update failed.",
+        }).catch(() => {});
+    } finally {
+      hostControllerBusy = false;
+    }
+  };
+  if (app.isPackaged && hostingHere) {
+    void controlHostUpdate();
+    const timer = setInterval(() => void controlHostUpdate(), 10000);
+    desktopWindow.once("closed", () => clearInterval(timer));
+  } else if (app.isPackaged) {
+    const host = await hostUpdateTransportForConnection().catch(() => null);
+    if (host && hostUpdateAvailable(host.backendVersion, app.getVersion()))
+      updates.setHostUpdate({
+        phase: "available",
+        version: app.getVersion(),
+        reason: `This app is v${app.getVersion()}, but the host backend is v${host.backendVersion}. Update the hosting app and backend together.`,
       });
   }
   if (!app.isPackaged && !desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {
@@ -929,7 +1082,10 @@ else {
         return;
       }
       origin = serviceOrigin(selected.origin);
-      hostingHere = selected.mode === "host";
+      const owned = await installedLocalHost().catch(() => null);
+      hostingHere =
+        selected.mode === "host" ||
+        Boolean(owned && owned.origin === origin && selected.mode === "local");
       await start();
     })
     .catch((error) => {

@@ -1,3 +1,4 @@
+import { HostUpdateSettings } from "./host-update-settings";
 import { useEffect, useState } from "react";
 import {
   CheckIcon,
@@ -196,6 +197,8 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
           )
         )}
       </SettingsSection>
+
+      <HostUpdateSettings manage={manage} onError={onError} />
 
       <WorkerEnvironments manage={manageHost} onError={onError} />
 

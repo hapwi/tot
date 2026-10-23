@@ -90,7 +90,7 @@ type Updater = {
   allowPrerelease: boolean;
   allowDowngrade: boolean;
   disableDifferentialDownload: boolean;
-  channel: string;
+  channel: string | null;
   on(event: "download-progress", listener: (info: { percent: number }) => void): unknown;
   on(event: "update-downloaded", listener: () => void): unknown;
   on(event: "error", listener: (error: Error) => void): unknown;
@@ -119,6 +119,7 @@ export class DesktopUpdates {
     };
     fetch?: typeof fetch;
     now?: () => number;
+    beforeInstall?: (version: string) => Promise<void>;
   };
   private downloaded = false;
   constructor(options: DesktopUpdates["options"]) {
@@ -293,6 +294,23 @@ export class DesktopUpdates {
   install(): UpdateState | Promise<UpdateState> {
     if (!this.downloaded || !(this.updater || this.installer))
       throw new Error("Download the Tot update before restarting.");
+    if (this.options.beforeInstall) {
+      if (this.installing) return this.installing;
+      this.installing = this.options
+        .beforeInstall(this.state.version!)
+        .then(
+          () => this.applyInstall(),
+          (error) => this.fail(error, "install"),
+        )
+        .finally(() => {
+          this.installing = null;
+        });
+      return this.installing;
+    }
+    return this.applyInstall();
+  }
+  private installing: Promise<UpdateState> | null = null;
+  private applyInstall(): UpdateState | Promise<UpdateState> {
     if (this.installer)
       return this.installer.install().then(
         () => this.state,

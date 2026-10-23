@@ -33,7 +33,11 @@ export async function readHostInstallation(
   const origin = serviceOrigin(receipt.origin);
   if (!origin.startsWith("http://127.0.0.1:"))
     throw new Error("The local host receipt has an invalid address.");
-  return { origin, version: receipt.version as string };
+  return {
+    origin,
+    version: receipt.version as string,
+    instanceId: typeof receipt.instanceId === "string" ? receipt.instanceId : "",
+  };
 }
 
 /** Start the installed service. Never invoke installation, migration or version selection on recovery. */

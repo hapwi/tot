@@ -50,7 +50,7 @@ test("release selection ignores drafts and unrelated channels, and compares alph
     assert.throws(() => releaseAsset(r, invalid));
 });
 
-function fixture(automatic = true) {
+function fixture(automatic = true, beforeInstall?: (version: string) => Promise<void>) {
   class Updater extends EventEmitter {
     autoDownload = true;
     autoInstallOnAppQuit = true;
@@ -79,6 +79,7 @@ function fixture(automatic = true) {
     version: "0.4.0-alpha.10",
     origin: "https://host.invalid",
     automatic,
+    beforeInstall,
     emit: (state) => states.push(state.phase),
     createUpdater: async (url) => {
       feed = url;
@@ -326,4 +327,32 @@ test("update notes include every published intervening alpha in version order", 
     { version: "0.6.0-alpha.4", notes: undefined },
     { version: "0.6.0-alpha.3", notes: { items: ["Change 3"], more: 0 } },
   ]);
+});
+
+test("app replacement waits for durable coordinated authorization and refuses if it cannot be saved", async () => {
+  let release!: () => void;
+  let calls = 0;
+  const f = fixture(true, async (version) => {
+    assert.equal(version, "0.4.0-alpha.11");
+    calls++;
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+  });
+  await f.updates.check();
+  await f.updates.download();
+  const installing = f.updates.install();
+  const duplicate = f.updates.install();
+  assert.equal(f.updater.installed, false);
+  assert.equal(calls, 1);
+  release();
+  await Promise.all([installing, duplicate]);
+  assert.equal(f.updater.installed, true);
+  const failed = fixture(true, async () => {
+    throw Error("Cannot save update intent");
+  });
+  await failed.updates.check();
+  await failed.updates.download();
+  assert.equal((await failed.updates.install()).phase, "error");
+  assert.equal(failed.updater.installed, false);
 });
