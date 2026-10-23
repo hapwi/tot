@@ -12,6 +12,7 @@ import { ChatRpc } from "@/lib/chat/rpc";
 import { machineStorageKey } from "@/lib/machines";
 import { importFramedDraft } from "@/lib/chat/draft";
 import { ChatSession } from "@/lib/chat/session";
+import { SharedBrowserProvider } from "@/components/workbench/shared-browser-context";
 
 const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
@@ -50,7 +51,11 @@ function ConnectedChat({
       });
     };
   }, [session]);
-  return <Context.Provider value={session}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={session}>
+      <SharedBrowserProvider session={session}>{children}</SharedBrowserProvider>
+    </Context.Provider>
+  );
 }
 
 export function DirectChatProvider({

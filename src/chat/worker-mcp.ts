@@ -1,3 +1,4 @@
+import { applySpecialist, withSpecialist } from "../specialists.ts";
 import type { T3 } from "../t3.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import {
@@ -99,7 +100,8 @@ export function topLevelThreadList(tool: McpTool): McpTool {
   return tool.name === "t3_thread_list"
     ? {
         ...tool,
-        description: `${tool.description ?? ""} Tot lists only visible top-level conversations unless includeSubagents is true; set it only to inspect child threads deliberately.`.trim(),
+        description:
+          `${tool.description ?? ""} Tot lists only visible top-level conversations unless includeSubagents is true; set it only to inspect child threads deliberately.`.trim(),
       }
     : tool;
 }
@@ -136,7 +138,10 @@ export class WorkerMcp {
     ];
   }
   async tools() {
-    const tools = (await this.rawTools()).map(topLevelThreadList).map(withFreshCatalog);
+    const tools = (await this.rawTools())
+      .map(topLevelThreadList)
+      .map(withFreshCatalog)
+      .map(withSpecialist);
     return this.chat.worker.roles?.registry().remotes.length ? withEnvironmentChoice(tools) : tools;
   }
   async rawTools() {
@@ -516,6 +521,7 @@ export class WorkerMcp {
       );
       args.message = workerWorkflowContext(content, dispatchWorkflow, initialized);
     }
+    applySpecialist(store, name, args);
     const key = requestKey;
     const slot =
       `native-mcp-pending:${requestWorkId}:${args.projectId ?? threadId ?? name}` as const;

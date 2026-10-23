@@ -41,3 +41,8 @@ Targeted fixtures, not production benchmarks:
 Tot already has persistent chat/state, scoped memory, T3 worker delegation, native browser/tool access, routines, permission boundaries and durable result receipts. This pass strengthens those engineering workflows. Tot's local-first product does not provide an equivalent hosted always-on computer, general app-integration catalog, demonstration-based workflow learning or shared multi-bot group-chat product. Those are separate capabilities, not completed bug fixes.
 
 Live acceptance still needs measured send-to-first-output and worker-completion-to-visible-result latency, model turns/tokens per completed task, and a session exercising pause → reconnect → model switch with remote workers and a burst of completions. Fixture operation counts do not establish real-world latency, cost savings or behavioral parity. Silent network stalls, very large retained histories and broader capability expansion remain outside this pass's verified coverage.
+
+
+## Browser, messaging and specialist follow-up
+
+The subsequent user-reported gaps and the Claude Duet comparison are covered in [shared browsing and specialists](shared-browser-and-specialists.md). This follow-up uses Tot’s own backend, not the regular T3 app’s browser.

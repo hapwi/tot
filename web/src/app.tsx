@@ -4,6 +4,10 @@ import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
 import { DirectChatProvider } from "@/components/chat/chat-context";
+import {
+  useSharedBrowsers,
+  useSharedBrowserState,
+} from "@/components/workbench/shared-browser-context";
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
@@ -501,6 +505,7 @@ function useShellAddContext(
   newBrowser: AddContext["newBrowser"],
   connected: boolean,
 ) {
+  const browsers = useSharedBrowsers();
   const filesReason =
     useStoreSelector((state) => (!state.connected ? "Connect T3 to browse projects." : null)) ??
     (capabilities.status === "ready"
@@ -515,11 +520,11 @@ function useShellAddContext(
       workspace: selectedWorkspace,
       open: (surface) => open(surface),
       newBrowser,
-      desktop: desktopAvailable(),
+      desktop: Boolean(browsers) || desktopAvailable(),
       connected,
       filesReason,
     }),
-    [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace],
+    [open, newBrowser, connected, filesReason, selectedProject, selectedWorkspace, browsers],
   );
   return add;
 }
@@ -529,14 +534,23 @@ function useWorkbenchTabActions(
   open: ShellSurfaceContext["open"],
   dispatch: Dispatch<WorkbenchAction>,
 ) {
+  const browsers = useSharedBrowsers();
   const closeSurface = useCallback(
     (surface: Surface) => {
       // Closing a browser tab closes the native tab it shows; a new-tab page owns nothing yet.
-      if (surface.kind === "browser" && !surface.pending)
+      if (surface.kind === "browser" && !surface.pending) {
+        if (surface.tabId.startsWith("t3:") && browsers) {
+          void browsers
+            .close(surface.tabId)
+            .then(() => dispatch({ type: "close", id: surface.id }))
+            .catch((error) => browsers.failed(error));
+          return;
+        }
         void runDesktop((bridge) => bridge.command({ type: "close", tabId: surface.tabId }));
+      }
       dispatch({ type: "close", id: surface.id });
     },
-    [dispatch],
+    [dispatch, browsers],
   );
   const newBrowser = useCallback(
     (projectId: string | null) => {
@@ -588,6 +602,19 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const { prefs } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
   const { bench, dispatch, overlay, current } = useWorkbenchFrame(narrow);
+  const browsers = useSharedBrowsers();
+  const sharedBrowserState = useSharedBrowserState();
+  const revealedBrowsers = useRef(new Set<string>());
+  useEffect(() => {
+    if (!browsers) return;
+    for (const tab of sharedBrowserState.tabs) {
+      const key = browsers.key(tab);
+      const reveal = `${key}:${tab.revealRequest?.id ?? "opened"}`;
+      if (revealedBrowsers.current.has(reveal)) continue;
+      revealedBrowsers.current.add(reveal);
+      dispatch({ type: tab.reveal ? "open" : "register", surface: surfaces.browser(key) });
+    }
+  }, [browsers, sharedBrowserState.tabs, dispatch]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("instructions");

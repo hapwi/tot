@@ -209,6 +209,17 @@ type ChatRecord19 = {
   results?: Array<{ threadId: string; runId: string; itemId: string }>;
   review?: { kind: "device" | "decision" | "user-test"; needs: string } | null;
 };
+type ChatRecord20 = {
+  action: "list" | "get" | "save" | "delete";
+  id?: string;
+  evidence?: string;
+  name?: string;
+  job?: string;
+  antiJobs?: string;
+  voice?: string;
+  wake?: "on-demand" | "routine" | "both";
+  routineIds?: Array<string>;
+};
 export type TotToolArguments = {
   tot_routine: ChatRecord0;
   tot_tasks: { query?: string; projectId?: string; offset?: number };
@@ -246,6 +257,7 @@ export type TotToolArguments = {
   tot_worker_activity: ChatRecord18;
   tot_outcome: ChatRecord19;
   tot_remember: { envelope: string };
+  tot_specialists: ChatRecord20;
 };
 export type TotToolName = keyof TotToolArguments;
 export type TotToolCall = { [K in TotToolName]: [name: K, args: TotToolArguments[K]] }[TotToolName];

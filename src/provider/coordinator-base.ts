@@ -1,3 +1,4 @@
+import { specialistCommand } from "../specialists.ts";
 import { taskVisible, taskMatches } from "../shared/task-presentation.ts";
 import { workSummary } from "../work-summary.ts";
 import {
@@ -245,6 +246,21 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",
       );
+    if (rawName === "tot_specialists") {
+      if (!["list", "get"].includes(String(rawArgs.action))) {
+        if (
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
+          typeof rawArgs.evidence !== "string" ||
+          !rawArgs.evidence.trim() ||
+          !work.request.includes(rawArgs.evidence)
+        )
+          throw new Error("Specialist changes need the exact current user's instruction.");
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+      }
+      return specialistCommand(this.store, rawArgs);
+    }
     if (rawName === "tot_routine") {
       if (!this.routines) throw new Error("Tot routines are unavailable on this host.");
       if (!["list", "history"].includes(String(rawArgs.action))) {

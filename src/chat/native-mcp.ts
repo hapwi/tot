@@ -6,6 +6,7 @@ import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
+import { applySpecialist, withSpecialist } from "../specialists.ts";
 
 // Native tool names belong to Tot's own V2 backend. Explicit worker_ aliases
 // keep regular-T3 project operations on their existing authority path.
@@ -101,7 +102,7 @@ export class NativeMcp {
   }
   /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the raw list. */
   async advertised(claims: unknown) {
-    return (await this.tools(claims)).map(withFreshCatalog);
+    return (await this.tools(claims)).map(withFreshCatalog).map(withSpecialist);
   }
   /** Children retain their native credential and can never borrow Tot's persistent head-developer tools. */
   async childScope(claims: unknown, requireActive: boolean) {
@@ -267,6 +268,7 @@ export class NativeMcp {
       );
     authority.assertCurrent();
     const forwarded = { ...args };
+    applySpecialist(this.chat.store, name, forwarded);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const result = await this.client(claims).rpc(
       "tools/call",

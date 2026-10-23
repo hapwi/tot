@@ -223,6 +223,7 @@ export default defineConfig({
     // Lets a Tailscale Serve HTTPS address reach the dev server; the native chat needs a secure context.
     allowedHosts: [".ts.net"],
     proxy: {
+      "/api/preview-stream": { ...toBackend, ws: true },
       "/api": toBackend,
       "/auth": toBackend,
       "/theme-init.js": toBackend,

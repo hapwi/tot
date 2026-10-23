@@ -20,6 +20,7 @@ import type { ThreadStartParams } from "./generated/v2/ThreadStartParams.ts";
 
 import { version } from "../version.ts";
 import { routineTools } from "../routines.ts";
+import { specialistTools } from "../specialists.ts";
 
 import { rememberStoppedAgent } from "../job-control.ts";
 import { stopRun } from "../run-stop.ts";
@@ -575,6 +576,7 @@ const tools = [
       'Save durable facts the user stated in this turn. envelope: <tot-facts>[{"key":"stable.lowercase-key","category":"preference|decision|commitment|profile|project","value":"the fact","evidence":"exact quote from the user message","projectId":"optional authorized project id"}]</tot-facts>. Never save secrets, greetings or moods.',
     inputSchema: schema({ envelope: string }, ["envelope"]),
   },
+  ...specialistTools,
 ];
 export { tools as coordinatorTools };
 

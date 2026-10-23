@@ -5111,6 +5111,205 @@ type ChatRecord303 = {
   truncated: boolean;
   running: boolean;
 };
+type ChatRecord304 = {
+  [key: string]: unknown;
+  _tag: "preset";
+  width: number;
+  height: number;
+  presetId:
+    | "iphone-se"
+    | "iphone-xr"
+    | "iphone-12-pro"
+    | "iphone-14-pro-max"
+    | "pixel-7"
+    | "samsung-galaxy-s8-plus"
+    | "samsung-galaxy-s20-ultra"
+    | "ipad-mini"
+    | "ipad-air"
+    | "ipad-pro"
+    | "surface-pro-7"
+    | "surface-duo"
+    | "galaxy-z-fold-5"
+    | "asus-zenbook-fold"
+    | "samsung-galaxy-a51-71"
+    | "nest-hub"
+    | "nest-hub-max"
+    | "desktop-1920x1080"
+    | "desktop-1440x900"
+    | "laptop-1366x768"
+    | "laptop-1280x800"
+    | "ipad-pro-11"
+    | "iphone-15-pro"
+    | "pixel-8"
+    | "galaxy-s24";
+};
+type ChatRecord305 = {
+  [key: string]: unknown;
+  threadId: string;
+  url?: string | null;
+  viewport?:
+    | (
+        | { [key: string]: unknown; _tag: "fill" }
+        | { [key: string]: unknown; _tag: "freeform"; width: number; height: number }
+        | ChatRecord304
+      )
+    | null;
+  profileId?: string | null;
+  runtime?: "desktop" | "server" | null;
+  reveal?: boolean | null;
+};
+type ChatRecord306 = {
+  [key: string]: unknown;
+  _tag: "LoadFailed";
+  url: string;
+  title: string;
+  code: number;
+  description: string;
+  download?: { [key: string]: unknown; id: string; fileName: string } | null;
+};
+type ChatRecord307 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  navStatus:
+    | { [key: string]: unknown; _tag: "Idle" }
+    | { [key: string]: unknown; _tag: "Loading"; url: string; title: string }
+    | { [key: string]: unknown; _tag: "Success"; url: string; title: string }
+    | ChatRecord306;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  viewport?:
+    | (
+        | { [key: string]: unknown; _tag: "fill" }
+        | { [key: string]: unknown; _tag: "freeform"; width: number; height: number }
+        | ChatRecord304
+      )
+    | null;
+  colorScheme?: "system" | "light" | "dark" | null;
+  zoomFactor?:
+    | 0.25
+    | 0.33
+    | 0.5
+    | 0.67
+    | 0.75
+    | 0.8
+    | 0.9
+    | 1
+    | 1.1
+    | 1.25
+    | 1.5
+    | 1.75
+    | 2
+    | 2.5
+    | 3
+    | 4
+    | 5
+    | null;
+  profileId?: string | null;
+  runtime?: "desktop" | "server" | null;
+  automationOwner?: string | null;
+  reveal?: boolean | null;
+  revealRequest?: { [key: string]: unknown; id: string; force: boolean } | null;
+  updatedAt: string;
+};
+type ChatRecord308 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  url: string;
+  resolvedTitle?: string | null;
+};
+type ChatRecord309 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  colorScheme?: "system" | "light" | "dark" | null;
+  zoomFactor?:
+    | 0.25
+    | 0.33
+    | 0.5
+    | 0.67
+    | 0.75
+    | 0.8
+    | 0.9
+    | 1
+    | 1.1
+    | 1.25
+    | 1.5
+    | 1.75
+    | 2
+    | 2.5
+    | 3
+    | 4
+    | 5
+    | null;
+  hardReload?: boolean | null;
+  clear?: "cookies" | "cache" | null;
+};
+type ChatRecord310 = {
+  [key: string]: unknown;
+  sessions: Array<ChatRecord307>;
+  serverEpoch: string;
+  revision: number;
+};
+type ChatRecord311 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
+  type: "opened";
+  snapshot: ChatRecord307;
+};
+type ChatRecord312 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
+  type: "navigated";
+  snapshot: ChatRecord307;
+};
+type ChatRecord313 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
+  type: "resized";
+  snapshot: ChatRecord307;
+  request?: {
+    [key: string]: unknown;
+    hardReload?: boolean | null;
+    clear?: "cookies" | "cache" | null;
+  } | null;
+};
+type ChatRecord314 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
+  type: "failed";
+  url: string;
+  title: string;
+  code: number;
+  description: string;
+  download?: { [key: string]: unknown; id: string; fileName: string } | null;
+};
+type ChatRecord315 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
+  type: "closed";
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -5236,6 +5435,25 @@ export type ChatInput13 = {
   instanceId?: string;
 };
 export type ChatOutput13 = { [key: string]: unknown; providers: Array<ChatRecord25 | null> };
+export type ChatInput14 = ChatRecord305;
+export type ChatOutput14 = ChatRecord307;
+export type ChatInput15 = ChatRecord308;
+export type ChatOutput15 = ChatRecord307;
+export type ChatInput16 = ChatRecord309;
+export type ChatOutput16 = ChatRecord307;
+export type ChatInput17 = { [key: string]: unknown; threadId: string; tabId: string };
+export type ChatOutput17 = null;
+export type ChatInput18 = { [key: string]: unknown; threadId: string; tabId?: string | null };
+export type ChatOutput18 = null;
+export type ChatInput19 = { [key: string]: unknown; threadId: string };
+export type ChatOutput19 = ChatRecord310;
+export type ChatInput20 = Exclude<JsonValue, null>;
+export type ChatEvent20 =
+  | ChatRecord311
+  | ChatRecord312
+  | ChatRecord313
+  | ChatRecord314
+  | ChatRecord315;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.refreshProviders": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -5251,4 +5469,11 @@ export type ChatMethods = {
   "orchestration.getTurnItem": { input: ChatInput11; output: ChatOutput11; event: never };
   "orchestration.subscribeCommandOutput": { input: ChatInput12; output: void; event: ChatEvent12 };
   "server.updateProvider": { input: ChatInput13; output: ChatOutput13; event: never };
+  "preview.open": { input: ChatInput14; output: ChatOutput14; event: never };
+  "preview.navigate": { input: ChatInput15; output: ChatOutput15; event: never };
+  "preview.adjust": { input: ChatInput16; output: ChatOutput16; event: never };
+  "preview.refresh": { input: ChatInput17; output: ChatOutput17; event: never };
+  "preview.close": { input: ChatInput18; output: ChatOutput18; event: never };
+  "preview.list": { input: ChatInput19; output: ChatOutput19; event: never };
+  subscribePreviewEvents: { input: ChatInput20; output: void; event: ChatEvent20 };
 };

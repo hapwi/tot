@@ -34,7 +34,7 @@ The generated Tot Chat MCP gateway uses `TOT_PORT`, default `4317`. Changing tha
 
 The explicitly authorized executable, user CLI home, launch arguments and custom models are configured through Tot Chat's public provider settings. No credentials, private T3 database or shadow auth overlays are copied. T3 itself merges built-in and explicitly configured custom models, supplies capability fallbacks and normalizes Standard/default separately from optional additional tiers. Catalog suggestions are not authentication or entitlement proof. Exact native provider acknowledgements/errors remain authoritative; preparing a T3 conversation does not prove a model turn was accepted.
 
-Settings → Providers and the composer read Tot Chat's own catalog. Project pickers, files, changes, browsers and workers still read normal T3's authorized environment. Source identity includes the backend namespace and exact environment/thread/run. References never route by a global environment replacement.
+Settings → Providers and the composer read Tot Chat's own catalog. Project pickers, files, changes and project workers read normal T3's authorized environment. Shared browser tabs and native specialists use Tot's own backend; connected devices view that host browser through Tot's authenticated transport. Source identity includes the backend namespace and exact environment/thread/run. References never route by a global environment replacement.
 
 ## Conversation and instructions
 
@@ -63,7 +63,7 @@ Cancellation preserves the original conversation before activation. A post-activ
 
 Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
 
-Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.6.0-alpha.18; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
+Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.6.0-alpha.19; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
 
 ## Updating an installed Tot Chat backend
 

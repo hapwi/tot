@@ -17,6 +17,8 @@ import { useAgentList, useDiscoveryProjects, useWork, useStoreSelector } from "@
 import { useDesktopTab } from "@/state/desktop-store";
 import { usePreferences } from "@/components/preferences";
 import { ProjectFavicon } from "@/components/agent-task";
+import { useSharedBrowsers, useSharedBrowserState } from "./shared-browser-context";
+import { browserTitle, browserAddress } from "@/lib/browser/types";
 
 export type SurfaceLabel = {
   label: string;
@@ -118,6 +120,8 @@ const workId = (surface: Surface) =>
 
 /** A tab's label, icon and live mark, read from the store so only that tab renders when its subject changes. */
 export function useSurfaceLabel(surface: Surface): SurfaceLabel {
+  const browsers = useSharedBrowsers();
+  const browserState = useSharedBrowserState();
   const work = useWork(workId(surface));
   const taskTitle = useStoreSelector((state) =>
     surface.kind === "work"
@@ -131,8 +135,18 @@ export function useSurfaceLabel(surface: Surface): SurfaceLabel {
   const tab = useDesktopTab(surface.kind === "browser" ? surface.tabId : "");
   const { prefs } = usePreferences();
   switch (surface.kind) {
-    case "browser":
+    case "browser": {
+      const shared = browserState.tabs.find((tab) => browsers?.key(tab) === surface.tabId);
+      if (shared)
+        return {
+          label: browserTitle(shared),
+          icon: <GlobeIcon />,
+          live: shared.navStatus._tag === "Loading",
+          title: browserAddress(shared),
+          badge: shared.threadId === browsers?.threadId ? undefined : "Specialist",
+        };
       return browserLabel(surface, tab, projects, prefs.nickname.trim() || "Tot");
+    }
     case "project":
     case "file":
       return projectLabel(surface, projects);

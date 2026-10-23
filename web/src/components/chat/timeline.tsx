@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useState, type RefObject } from 
 import { LegendList } from "@legendapp/list/react";
 import { ArrowDownIcon, CopyIcon, ReplyIcon } from "lucide-react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
+import { chatWorking, type PendingMessage } from "@/lib/chat/session";
 import { taskMessage } from "@/lib/task-context";
 import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
 import {
@@ -36,6 +37,7 @@ import { cn } from "@/lib/utils";
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
 type Row =
+  | { key: string; kind: "optimistic"; message: PendingMessage }
   | { key: string; kind: "subagent"; row: ProjectedItem; child?: ChatSubagent }
   | { key: string; kind: "visual"; row: ProjectedItem }
   | { key: string; kind: "message"; row: ProjectedItem }
@@ -122,7 +124,14 @@ export function directTimelineRows(
         hasVisibleContent(item) ||
         (item.type === "assistant_message" && resultOnly.has(String(item.messageId)))
       )
-        rows.push({ key: `${row.sourceThreadId}:${row.sourceItemId}`, kind: "message", row });
+        rows.push({
+          key:
+            item.type === "user_message"
+              ? `user:${item.messageId}`
+              : `${row.sourceThreadId}:${row.sourceItemId}`,
+          kind: "message",
+          row,
+        });
     } else if (item.type === "subagent") {
       rows.push({
         key: `subagent:${row.sourceThreadId}:${item.subagentId}`,
@@ -148,6 +157,7 @@ export function directTimelineRows(
 // would let a few long replies inflate the estimate for one-line activity rows and blank notices.
 // Doubling-length buckets keep each average within about 2x of the rows it estimates.
 function rowType(row: Row) {
+  if (row.kind === "optimistic") return "message:user_message:0";
   if (row.kind !== "message") return row.kind;
   const length = messageContent(row.row.item).visibleText.length;
   return `message:${row.row.item.type}:${Math.max(0, Math.floor(Math.log2(Math.max(length, 1) / 500)))}`;
@@ -247,6 +257,22 @@ const TimelineRow = memo(function TimelineRow({
     <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
       {row.kind === "subagent" && row.row.item.type === "subagent" ? (
         <SubagentActivity item={row.row.item} child={row.child} />
+      ) : row.kind === "optimistic" ? (
+        <div className="flex justify-end py-3">
+          <Bubble variant="muted" align="end" className="max-w-[85%]">
+            <BubbleContent className="rounded-3xl bg-muted px-4 py-3">
+              {row.message.command.attachments.map((attachment) => (
+                <ChatAttachment key={attachment.id} attachment={attachment} />
+              ))}
+              <Markdown text={stripReplyLink(taskMessage(row.message.command.text).text)} />
+              {row.message.phase === "unconfirmed" && (
+                <span role="status" className="mt-1 block text-xs text-muted-foreground">
+                  Acceptance unconfirmed
+                </span>
+              )}
+            </BubbleContent>
+          </Bubble>
+        </div>
       ) : row.kind === "message" ? (
         <MessageItem item={row.row.item} showResults={showResults} />
       ) : row.kind === "visual" ? (
@@ -269,7 +295,8 @@ export function DirectTimeline({
 }) {
   const session = useDirectChat()!;
   const state = useDirectChatState();
-  const working = useTotWorking();
+  const serverWorking = useTotWorking();
+  const working = serverWorking || chatWorking(state);
   const [loading, setLoading] = useState(false);
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection));
@@ -277,8 +304,15 @@ export function DirectTimeline({
   const resultOnly = useResultOnlyMessages(items);
   const children = state.projection?.subagents ?? [];
   const rows = useMemo(
-    () => directTimelineRows(items, resultOnly, children),
-    [items, resultOnly, children],
+    () => [
+      ...directTimelineRows(items, resultOnly, children),
+      ...state.optimistic.map((message): Row => ({
+        key: `user:${message.command.messageId}`,
+        kind: "optimistic",
+        message,
+      })),
+    ],
+    [items, resultOnly, children, state.optimistic],
   );
   const tasks = useWorkSummary();
   useEffect(() => {
@@ -381,7 +415,6 @@ export function DirectTimeline({
     ),
     [lastAssistant],
   );
-  const pending = state.pending;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation">
       {state.error && (
@@ -418,22 +451,6 @@ export function DirectTimeline({
           renderItem={renderItem}
           ListFooterComponent={
             <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
-              {pending && (
-                <div className="flex justify-end py-3">
-                  <Bubble variant="muted" align="end" className="max-w-[85%]">
-                    <BubbleContent className="rounded-3xl bg-muted px-4 py-3">
-                      <Markdown text={stripReplyLink(taskMessage(pending.command.text).text)} />
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        {pending.phase === "sending"
-                          ? "Sending…"
-                          : pending.phase === "unconfirmed"
-                            ? "Acceptance unconfirmed"
-                            : "Sent"}
-                      </span>
-                    </BubbleContent>
-                  </Bubble>
-                </div>
-              )}
               <div
                 role="status"
                 className="flex h-10 items-center gap-2 text-xs text-muted-foreground"

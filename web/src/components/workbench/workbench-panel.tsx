@@ -74,7 +74,25 @@ export function WorkbenchPanel({
   probe("WorkbenchPanel", "workbench");
   const panel = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; width: number } | null>(null);
+  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
+  const finishResize = useCallback(() => {
+    if (!drag.current) return;
+    drag.current = null;
+    if (panel.current)
+      dispatch({ type: "width", value: panel.current.getBoundingClientRect().width });
+  }, [dispatch]);
+  useEffect(() => {
+    const hidden = () => {
+      if (document.hidden) finishResize();
+    };
+    window.addEventListener("blur", finishResize);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("blur", finishResize);
+      document.removeEventListener("visibilitychange", hidden);
+      drag.current = null;
+    };
+  }, [finishResize, state.open, overlay]);
   const current = activeSurface(state);
   if (!state.open || !current) return null;
 
@@ -121,25 +139,30 @@ export function WorkbenchPanel({
 
   // The drag writes the width straight to the element and commits once on release.
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     drag.current = {
+      pointerId: event.pointerId,
       x: event.clientX,
       width: panel.current?.getBoundingClientRect().width ?? state.width,
     };
   }
   function onPointerMove(event: PointerEvent<HTMLDivElement>) {
     if (!drag.current || !panel.current) return;
+    if (event.pointerId !== drag.current.pointerId) return;
+    if (!(event.buttons & 1) || !event.currentTarget.hasPointerCapture(event.pointerId)) {
+      finishResize();
+      return;
+    }
     const next = Math.min(
       WIDTH.max,
       Math.max(WIDTH.min, drag.current.width + drag.current.x - event.clientX),
     );
     panel.current.style.setProperty("--workbench-width", `${next}px`);
   }
-  function onPointerUp() {
-    if (!drag.current || !panel.current) return;
-    drag.current = null;
-    dispatch({ type: "width", value: panel.current.getBoundingClientRect().width });
+  function onPointerUp(event: PointerEvent<HTMLDivElement>) {
+    if (event.pointerId === drag.current?.pointerId) finishResize();
   }
   function onSeparatorKey(event: KeyboardEvent<HTMLDivElement>) {
     const step = event.shiftKey ? 96 : 24;
@@ -186,6 +209,7 @@ export function WorkbenchPanel({
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
+          onLostPointerCapture={onPointerUp}
           onKeyDown={onSeparatorKey}
           className="group absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize touch-none outline-none select-none"
         >
