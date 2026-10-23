@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.22
+
+- Present host updates as one Tot update and one version across web and desktop. Keep partial installations marked incomplete, show one update card, and retry already-authorized updates without a second confirmation.
+
 ## 0.6.0-alpha.21 - 2026-10-23
 
 Published [GitHub Release v0.6.0-alpha.21](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.21) from `bd8e4ed1e9a715b9eb88392d26d584578f90ca1f` through [PR #123](https://github.com/hapwi/tot/pull/123). [Release workflow 39976673607](https://github.com/hapwi/tot/actions/runs/39976673607) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten asset records, downloaded metadata hashes, both manifest source/archive identities and the tagged installer were independently verified. Published at `2026-10-23T15:19:21Z` and marked Latest.

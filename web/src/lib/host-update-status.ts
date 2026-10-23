@@ -10,6 +10,16 @@ export function completedHostUpdate(view: HostUpdateView, id: string, instanceId
     view.appVersion === request.version
   );
 }
+/** Show one release only when the complete host confirms it. */
+export function hostUpdateVersion(view: HostUpdateView) {
+  const request = view.request;
+  if (request && !["completed", "error"].includes(request.phase))
+    return `Updating to ${request.version}`;
+  if (!view.appVersion) return "Tot version unavailable";
+  if (view.appVersion !== view.backendVersion) return "Update incomplete";
+  return `Version ${view.backendVersion}`;
+}
+
 export function hostUpdateMessage(view: HostUpdateView, connectionError: string | null) {
   if (connectionError) return connectionError;
   const request = view.request;
@@ -23,11 +33,13 @@ export function hostUpdateMessage(view: HostUpdateView, connectionError: string 
       return "Update requested. Waiting for the hosting computer to start.";
     if (request.phase === "downloading")
       return "The hosting computer is downloading and verifying the update.";
-    return "Restarting the hosting app and syncing its backend. Reconnecting…";
+    return "Restarting Tot on the hosting computer. Reconnecting…";
   }
   if (request && completedHostUpdate(view, request.id, view.instanceId))
-    return `Updated to ${request.version}. The hosting app and backend match.`;
+    return `Tot is up to date at ${request.version}.`;
+  if (view.appVersion && view.appVersion !== view.backendVersion)
+    return "The Tot update did not finish. Check for updates to retry.";
   return !view.available
-    ? "Open Tot on the hosting computer to enable coordinated updates."
-    : "Update the hosting app and backend together. Active work is allowed to finish first.";
+    ? "Open Tot on the hosting computer to enable updates."
+    : "Update Tot on the hosting computer in one step. Active work is allowed to finish first.";
 }
