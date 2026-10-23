@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.18
+
 - Reduce repeated native tool discovery, memory retrieval and unchanged routine/work writes; keep ready worker results moving past delayed, stopped and obsolete queue entries.
 - Recover cleanly ended chat subscriptions, isolate reconnecting sockets and cancel timed-out RPC work without retrying uncertain sends. Prioritize accepted user input over automatic reviews.
 - Show questions from the assigned remote computer and keep active shared-worker questions polling promptly when older tasks finish.
