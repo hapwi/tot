@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -119,3 +119,7 @@ jobs:
           cp scripts/install.sh release-assets/install.sh
           node scripts/release-notes.ts > release-notes.md
           gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --prerelease --title "Tot $GITHUB_REF_NAME" --notes-file release-notes.md
+      - name: Remove temporary packages after verified publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-cleanup.ts "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF_NAME"
