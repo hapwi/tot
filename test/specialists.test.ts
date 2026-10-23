@@ -161,5 +161,6 @@ test("native specialist tasks retain the backend task receipt and exact model op
     environmentId: "tot-own",
     threadId: "parent",
     sourceWorkId: "request",
+    accepted: true,
   });
 });

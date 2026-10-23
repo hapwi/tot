@@ -16,13 +16,11 @@ Automated file transfer between host and desktop is not implemented: uploads usi
 
 Local hosting avoids using a vendor cloud computer’s IP, but does not guarantee access to every website. Browser fingerprinting, authentication and site policy still apply. See [Cloudflare’s detection mechanisms](https://developers.cloudflare.com/bots/concepts/bot-detection-engines/).
 
-## Specialists
+## Background threads and optional specialists
 
-Create and manage roles conversationally with `tot_specialists`. Each saved profile has a short stable ID/name, one job, anti-jobs, voice and wake policy. Saving returns the persisted readback. Profiles are Tot-owned data; task execution and completion remain native orchestration state.
+Tot is the one user-facing assistant. Its default background help consists of temporary native child threads, dispatched asynchronously with bounded context and stable request identities. Do not create or name bots. Child reports and orchestration payloads stay out of the main chat; Tot supplies the useful answer. Accepted child work retains its original request across later messages and parent-turn completion; request reads expose the associated child task IDs. Tot reports results back in the main conversation and keeps unrelated requests separate.
 
-Tot passes `specialistId` to native `delegate_task` for bounded research/browser work, or to supported regular-T3 worker launch/send calls for project work. The selected profile is added to the actual assignment without changing target models/options, workspace binding, permissions or task receipts. Native children cannot borrow Tot’s persistent-state tools or regular-T3 credentials; they return project handoffs to Tot. Tot synthesizes their results and evidence. Model options in child activity accept both native array and object forms.
-
-Wake is on-demand, routine, or both. Routine profiles require existing Tot routine IDs and separate scheduling authority. The scheduler snapshots the selected profile into each future occurrence using its existing durable dispatch journal. Saving a profile creates no timer, and deleting one never deletes accepted work or a routine. No default employees, unsolicited healthchecks or additional scheduler are installed.
+The coordinator no longer advertises specialist-profile management. Existing saved profiles and routine bindings remain intact for compatibility; ordinary delegation does not need them. Native children cannot borrow Tot’s persistent-state tools or regular-T3 credentials. They return results and project handoffs to Tot, which owns synthesis and authorized project dispatch.
 
 ## Chat feedback
 

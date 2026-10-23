@@ -309,3 +309,54 @@ test("a brief offers typed reporting where it can be used, with a capability for
     "A",
   );
 });
+
+test("independent requests launch separate T3 workers and accepted retries make no catalog or launch calls", async (t) => {
+  const f = fixture(t);
+  let catalogReads = 0;
+  f.catalog(() => {
+    catalogReads++;
+  });
+  const second = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+    feedbackIds: ["B"],
+    projectId: "project",
+    intendedBehavior: "Handle the independent second request.",
+    context: "Keep the first request running.",
+    acceptanceCriteria: ["Keep separate ownership."],
+    coordination: {
+      key: "second",
+      files: ["src/second.ts"],
+      dependsOn: [],
+      integrationOwnerWorkId: "B",
+    },
+  });
+  const calls: unknown[] = [];
+  t.mock.method(f.chat.worker, "rpc", async (method, args) => {
+    if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
+    calls.push(args);
+    return {
+      structuredContent: {
+        threadId: `worker-${calls.length}`,
+        runId: `worker-run-${calls.length}`,
+        projectId: "project",
+        status: "running",
+      },
+    };
+  });
+  const bridge = new WorkerMcp(f.chat);
+  const binding = { workId: "B", sourceWorkId: "B", coordinatorRunId: "run" };
+  await bridge.call(binding, "t3_thread_launch", f.launch);
+  const secondLaunch = {
+    ...f.launch,
+    message: second.message,
+    title: "Second request",
+    workspaceStrategy: { type: "worktree", branch: "fix/second", baseRef: "base" },
+  };
+  await bridge.call(binding, "t3_thread_launch", secondLaunch);
+  assert.equal(f.store.get("workers:A", [])[0].threadId, "worker-1");
+  assert.equal(f.store.get("workers:B", [])[0].threadId, "worker-2");
+  const reads = catalogReads;
+  await bridge.call(binding, "t3_thread_launch", f.launch);
+  await bridge.call(binding, "t3_thread_launch", secondLaunch);
+  assert.equal(calls.length, 2);
+  assert.equal(catalogReads, reads, "accepted replay needs no new provider catalog lookup");
+});

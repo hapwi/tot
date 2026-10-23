@@ -17,7 +17,7 @@ export const specialistTools = [
   {
     name: "tot_specialists",
     description:
-      "Manage Tot's reusable specialists. Each has one job, anti-jobs, voice and wake policy. list/get read saved profiles; save replaces the complete profile at a stable id and returns its persisted readback; delete removes only the profile, never running tasks or routines. Changes need exact current user evidence. Use only for real requested jobs. Wake routines must already exist through tot_routine with separate scheduling authority; routineIds binds their future runs to this specialist. Pass specialistId on delegate_task for Tot-native research/browser work or supported worker thread dispatch for project work. Profiles grant no permissions and never select a model or override task ownership.",
+      "Optional saved roles, only when the user explicitly requests a reusable specialist. Normal background delegation needs no profile; use delegate_task directly. Each has one job, anti-jobs, voice and wake policy. list/get read saved profiles; save replaces the complete profile at a stable id and returns its persisted readback; delete removes only the profile, never running tasks or routines. Changes need exact current user evidence. Use only for real requested jobs. Wake routines must already exist through tot_routine with separate scheduling authority; routineIds binds their future runs to this specialist. Pass specialistId on delegate_task for Tot-native research/browser work or supported worker thread dispatch for project work. Profiles grant no permissions and never select a model or override task ownership.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -117,7 +117,7 @@ export function withSpecialist(tool: McpTool): McpTool {
         specialistId: {
           type: "string",
           description:
-            "Optional saved Tot specialist id from tot_specialists. Adds its bounded role to this task; preserves native target, options and ownership.",
+            "Existing legacy role id for a saved routine. Ordinary background tasks omit this. Preserves native target, options and ownership.",
         },
       },
     },

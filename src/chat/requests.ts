@@ -24,7 +24,7 @@ export interface RequestReview {
 export const requestTool = {
   name: "tot_requests",
   description:
-    "Retain unfinished genuine user requests independently of model turns. Read when messages overlap or earlier work is unfinished, not for ordinary chat. retain records a promise before starting work. focus selects one pending request as the owner of subsequent tools; finish it or record a real blocker before switching. addressed requires a concrete answer/result, never a promise, and does not complete worker tasks, shipments or approvals. blocked retains the next step without automatic retry. cancelled and resume require exact words from the current user; resume only reopens a blocked intake request and preserves all task gates. Each update needs the revision returned by read. New messages never cancel older requests. This creates no threads or assignments.",
+    "Retain unfinished genuine user requests independently of model turns. Read when messages overlap or earlier work is unfinished, not for ordinary chat. retain records a promise before starting work. focus selects one pending request as the owner of subsequent tools; after accepted background delegation, leave it pending and focus the next request. read includes retained child task IDs; do not launch duplicates after context loss. addressed requires a concrete answer/result, never a promise, and does not complete worker tasks, shipments or approvals. blocked retains the next step without automatic retry. cancelled and resume require exact words from the current user; resume only reopens a blocked intake request and preserves all task gates. Each update needs the revision returned by read. New messages never cancel older requests. This creates no threads or assignments.",
   inputSchema: {
     type: "object",
     properties: {
@@ -87,6 +87,26 @@ export function observeRequest(
       });
 }
 
+/** An accepted child is unfinished work even if its parent turn ends with one message. */
+export function retainDelegatedRequest(store: Store, session: ChatProviderSession, workId: string) {
+  const row = store.get(`chat-retained-request:${workId}`);
+  if (
+    !row ||
+    row.retained ||
+    row.status !== "pending" ||
+    row.sessionId !== session.id ||
+    row.epoch !== session.epoch ||
+    row.threadId !== session.threadId
+  )
+    return;
+  store.set(`chat-retained-request:${workId}`, {
+    ...row,
+    retained: true,
+    revision: row.revision + 1,
+    reason: "Background work accepted; awaiting its result.",
+  });
+}
+
 export function requestGate(store: Store, session: ChatProviderSession, row: RetainedRequest) {
   const source = store.get(`work-source:${row.workId}`);
   if (
@@ -103,6 +123,25 @@ export function requestGate(store: Store, session: ChatProviderSession, row: Ret
     continuationGate(store, row.workId) ||
     (store.get(`stopped-run:${row.runId}`) ? "The original turn was stopped." : null)
   );
+}
+
+function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
+  const receipts = store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.sourceWorkId')=? AND json_extract(value, '$.sessionId')=? AND json_extract(value, '$.environmentId')=? AND json_extract(value, '$.threadId')=?",
+    )
+    .all(workId, session.id, session.environmentId, session.threadId);
+  return receipts.some((row) => {
+    const receipt = JSON.parse(String(row.value));
+    const child = store.get<{ status: string }>(
+      `chat-native-child:${session.id}:${receipt.taskId}`,
+    );
+    const status = child?.status ?? receipt.result?.structuredContent?.status;
+    return (
+      receipt.projectionResult === undefined &&
+      !["completed", "failed", "interrupted", "cancelled"].includes(status)
+    );
+  });
 }
 
 export function settleRequests(
@@ -148,7 +187,10 @@ export function settleRequests(
   const carryPending = newUserTurn && group.length > 0;
   const workIds = requests(store, session)
     .filter((row) => row.runId === runId || carryPending)
-    .filter((row) => row.retained && row.status === "pending")
+    .filter(
+      (row) =>
+        row.retained && row.status === "pending" && !pendingChildren(store, session, row.workId),
+    )
     .map((row) => row.workId);
   const key = `chat-request-review:${session.id}:${runId}` as const;
   if (workIds.length && !store.get(key))

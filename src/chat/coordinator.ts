@@ -828,7 +828,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!source?.run_id || !input || this.store.get(`report-only:${source.id}`))
       throw new Error("There is no live user request or request check for this operation.");
     const controlRun = this.store.get(`chat-request-control:${source.id}`);
-    if ((!input.nativeClient || input.kind !== "user") && !controlRun)
+    const completion = this.store.get(`chat-native-completion:${source.id}`);
+    const completionWorkIds = completion
+      ? this.nativeMcp.completionWorkIds(completion.taskIds)
+      : [];
+    if ((!input.nativeClient || input.kind !== "user") && !controlRun && !completionWorkIds.length)
       throw new Error("Only a genuine user turn or its own request check can reconcile intake.");
     const authority = this.source({
       workId: source.id,
@@ -850,6 +854,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ...row,
           request: this.work(row.workId)?.request.slice(0, 2500),
           gate: requestGate(this.store, session, row),
+          children: this.nativeMcp.requestChildren(row.workId),
         })),
         nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
       };
@@ -863,7 +868,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       (!controlRun ||
         !this.store
           .get(`chat-request-review:${session.id}:${controlRun}`)
-          ?.workIds.includes(row.workId))
+          ?.workIds.includes(row.workId)) &&
+      !completionWorkIds.includes(row.workId)
     )
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
