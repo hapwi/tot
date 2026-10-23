@@ -657,13 +657,17 @@ async function start() {
       return updates.state;
     updatingHost = true;
     try {
-      if (!resume) {
+      const owned = await installedLocalHost();
+      const intent = await readUpdateIntent(updateIntentFile);
+      const authorized =
+        owned && intent && matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId);
+      if (!resume && !authorized) {
         const choice = await dialog.showMessageBox(window!, {
           type: "info",
-          message: `Finish updating Tot to ${app.getVersion()}?`,
+          message: `Update Tot to ${app.getVersion()}?`,
           detail:
-            "Sync the backend with this installed Tot app. Tot waits for active work before restarting the backend and reconnecting.",
-          buttons: ["Finish Tot update", "Later"],
+            "Tot will finish active work, update on this computer, then restart and reconnect.",
+          buttons: ["Update Tot", "Later"],
           defaultId: 1,
           cancelId: 1,
         });
@@ -673,7 +677,7 @@ async function start() {
       updates.setHostUpdate({
         phase: "waiting",
         version: app.getVersion(),
-        reason: "Finishing the Tot update; syncing the app and backend.",
+        reason: "Updating Tot on this computer. It will reconnect automatically.",
       });
       const install = async () => {
         const owned = await installedLocalHost();
@@ -688,9 +692,7 @@ async function start() {
           );
         const result = await setupLocalHost();
         if (!result.deferred && result.version !== app.getVersion())
-          throw new Error(
-            "The app and backend versions do not match. Update the older component before continuing.",
-          );
+          throw new Error("The Tot update did not finish. Retry the update before continuing.");
         return result;
       };
       const finish = async () => {
@@ -743,11 +745,6 @@ async function start() {
               { role: "about" },
               { label: "Connection…", click: changeConnection },
               { label: "Check for Updates…", click: checkUpdates },
-              {
-                label: "Finish Tot Update…",
-                enabled: hostingHere && app.isPackaged,
-                click: () => void updateLocalHost(),
-              },
               { type: "separator" },
               { role: "hide" },
               { role: "hideOthers" },
@@ -763,11 +760,6 @@ async function start() {
             submenu: [
               { label: "Connection…", click: changeConnection },
               { label: "Check for Updates…", click: checkUpdates },
-              {
-                label: "Finish Tot Update…",
-                enabled: hostingHere && app.isPackaged,
-                click: () => void updateLocalHost(),
-              },
               { role: "quit" },
             ],
           },
@@ -1032,7 +1024,7 @@ async function start() {
       updates.setHostUpdate({
         phase: "available",
         version: app.getVersion(),
-        reason: `App v${app.getVersion()} and backend v${installed.version} differ. Finish the Tot update to sync them.`,
+        reason: "The previous Tot update is incomplete. Retry it to finish updating this computer.",
       });
   }
   let hostControllerBusy = false;
@@ -1099,7 +1091,7 @@ async function start() {
       updates.setHostUpdate({
         phase: "available",
         version: app.getVersion(),
-        reason: `This app is v${app.getVersion()}, but the host backend is v${host.backendVersion}. Update the hosting app and backend together.`,
+        reason: `Tot ${app.getVersion()} is available for the hosting computer.`,
       });
   }
   if (!app.isPackaged && !desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {

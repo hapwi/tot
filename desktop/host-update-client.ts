@@ -76,7 +76,7 @@ export async function updateRemoteHost({
     progress(
       request.detail ??
         (request.phase === "installing"
-          ? "Restarting the hosting app and syncing its backend. Reconnecting…"
+          ? "Restarting Tot on the hosting computer. Reconnecting…"
           : "The hosting computer is preparing the Tot update."),
     );
     await wait();

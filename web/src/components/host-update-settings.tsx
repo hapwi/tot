@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { getJson, post } from "@/lib/api";
-import { completedHostUpdate, hostUpdateMessage } from "@/lib/host-update-status";
+import {
+  completedHostUpdate,
+  hostUpdateMessage,
+  hostUpdateVersion,
+} from "@/lib/host-update-status";
 import { machineEpoch, machineStorageKey } from "@/lib/machines";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -119,12 +123,10 @@ export function HostUpdateSettings({
   return (
     <SettingsSection title="Tot updates">
       <SettingsRow
-        title="Hosting app and backend"
+        title="Tot on the hosting computer"
         description={
           <>
-            <span className="block">
-              App {view.appVersion ?? "not connected"} · Backend {view.backendVersion}
-            </span>
+            <span className="block">{hostUpdateVersion(view)}</span>
             <span className="block">{hostUpdateMessage(view, connectionError)}</span>
             {offered && <span className="block">Version {offered} is available.</span>}
           </>

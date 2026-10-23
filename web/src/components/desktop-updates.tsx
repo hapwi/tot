@@ -222,7 +222,7 @@ export function DesktopUpdateButton({
   const [open, setOpen] = useState(false);
   const touched = useRef(false);
   const closing = useRef<number | undefined>(undefined);
-  const step = updateStep(state);
+  const step = state?.hostUpdate ? null : updateStep(state);
   const view = snapshot.phase === "ready" ? snapshot.view : null;
   const busy = (row: ProviderRow) =>
     updateActive(row) || requested.some((item) => item.instanceId === row.instanceId);
@@ -257,9 +257,9 @@ export function DesktopUpdateButton({
       : "";
   const hostLabel = hostUpdate
     ? hostUpdate.phase === "available"
-      ? "Finish Tot update"
+      ? "Tot update available"
       : hostUpdate.phase === "waiting"
-        ? "Waiting to finish Tot update"
+        ? "Updating Tot"
         : "Tot update needs attention"
     : "";
   const label = [
@@ -362,7 +362,7 @@ export function DesktopUpdateButton({
           )}
           {hostUpdate && (
             <section
-              aria-label="Tot app and backend update"
+              aria-label="Tot update"
               aria-busy={hostUpdate.phase === "waiting" || undefined}
               className="flex flex-col gap-1 text-left"
               role="status"
@@ -381,7 +381,7 @@ export function DesktopUpdateButton({
               </p>
               {hostUpdate.phase !== "waiting" && (
                 <Button variant="outline" size="sm" onClick={() => void run("host")}>
-                  Finish Tot update
+                  {hostUpdate.phase === "error" ? "Retry Tot update" : "Update Tot"}
                 </Button>
               )}
             </section>

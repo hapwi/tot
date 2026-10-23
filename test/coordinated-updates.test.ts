@@ -235,3 +235,22 @@ test("installer feedback preserves the actual failure instead of the command wra
   );
   assert.match(hostInstallerError(new Error("unstructured")).message, /installer failed/);
 });
+
+test("one Tot version is shown only for a complete host, including partial update recovery", async () => {
+  const { hostUpdateVersion, hostUpdateMessage, completedHostUpdate } =
+    await import("../web/src/lib/host-update-status.ts");
+  assert.equal(hostUpdateVersion(view("completed")), `Version ${target}`);
+  assert.equal(hostUpdateVersion(view("queued")), `Updating to ${target}`);
+  assert.equal(
+    hostUpdateVersion({ ...view("completed"), appVersion: null }),
+    "Tot version unavailable",
+  );
+  for (const partial of [
+    { ...view("completed"), backendVersion: old },
+    { ...view("completed"), appVersion: old },
+  ]) {
+    assert.equal(hostUpdateVersion(partial), "Update incomplete");
+    assert.match(hostUpdateMessage(partial, null), /did not finish/);
+    assert.equal(completedHostUpdate(partial, "request", "same-host"), false);
+  }
+});
