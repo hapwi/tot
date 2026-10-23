@@ -12,6 +12,7 @@ import {
   workerEnvironmentIds,
 } from "./shipment-closeout.ts";
 import { workerEnvironment } from "./connections.ts";
+import { canonicalTaskId } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
 
 const stamp = () => new Date().toISOString();
@@ -36,40 +37,61 @@ export class ShipmentSettlement {
     this.inflight = new Map();
   }
   start() {
-    const releases = () => closeoutSubjects(this.store, workerEnvironmentIds(this.t3));
-    const enqueue = (release: ReleaseEvent) => {
-      if (this.store.get(`shipment-settlement:${release.id}`)?.status === "settled") return;
-      const key = `shipment-settlement-due:${release.id}` as const,
-        previous = this.store.get(key);
-      this.store.set(key, { revision: (previous?.revision ?? 0) + 1, pending: true });
-      queueMicrotask(() => {
-        if (!this.closed) void this.flush();
-      });
-    };
     this.unsubscribe = this.store.subscribe((table: string, key = "") => {
-      if (
-        table !== "work" &&
-        !(
-          table === "settings" &&
-          /^(release-events$|release-source:|shipment-closeouts$|workers:|goal:|work-goal:|stop:|queue$|assessment-source:|worker-wake:|worker-stream-auth$|connection(?::env-[^:]+)?$)/.test(
-            key,
-          )
-        )
-      )
-        return;
-      for (const release of releases()) {
-        const goalId = this.store.get(`work-goal:${release.workId}`) ?? release.workId;
-        const goal = this.store.get(`goal:${goalId}`);
-        if (
-          table === "work" &&
-          key !== release.workId &&
-          !goal?.revisions?.some((revision) => revision.workId === key)
-        )
-          continue;
-        enqueue(release);
-      }
+      for (const release of this.affected(table, key)) this.enqueue(release);
     });
-    for (const release of releases()) enqueue(release);
+    for (const release of this.subjects()) this.enqueue(release);
+  }
+  subjects() {
+    return closeoutSubjects(this.store, workerEnvironmentIds(this.t3));
+  }
+  /** True when the work id is this release's task or one of its accepted revisions. */
+  owns(release: ReleaseEvent, workId: string) {
+    const task = canonicalTaskId(this.store, release.workId);
+    return (
+      canonicalTaskId(this.store, workId) === task ||
+      !!this.store.get(`goal:${task}`)?.revisions?.some((revision) => revision.workId === workId)
+    );
+  }
+  /** Releases whose settlement readiness a write could change; irrelevant writes never walk release history. */
+  affected(table: string, key: string) {
+    let match: (release: ReleaseEvent) => boolean;
+    if (table === "work") match = (release) => this.owns(release, key);
+    else if (table !== "settings") return [];
+    else if (
+      /^(release-events|shipment-closeouts|queue|worker-stream-auth|connection(:env-[^:]+)?)$/.test(
+        key,
+      )
+    )
+      match = () => true;
+    else if (key.startsWith("release-source:"))
+      match = (release) => release.id === key.slice("release-source:".length);
+    else {
+      const workId = key.startsWith("worker-wake:")
+        ? this.store.get(key as `worker-wake:${string}`)?.workId
+        : /^(?:workers|goal|work-goal|stop|assessment-source):(.+)$/.exec(key)?.[1];
+      if (!workId) return [];
+      match = (release) => this.owns(release, workId);
+    }
+    return this.subjects().filter(match);
+  }
+  enqueue(release: ReleaseEvent) {
+    if (this.store.get(`shipment-settlement:${release.id}`)?.status === "settled") return;
+    const key = `shipment-settlement-due:${release.id}` as const,
+      previous = this.store.get(key);
+    this.store.set(key, { revision: (previous?.revision ?? 0) + 1, pending: true });
+    queueMicrotask(() => {
+      if (!this.closed) void this.flush();
+    });
+  }
+  /**
+   * Completion bookkeeping for one task: record durable due receipts for its own releases
+   * and settle them behind the caller. A task without releases does no work at all.
+   */
+  scheduleTask(workId: string) {
+    const releases = this.subjects().filter((release) => this.owns(release, workId));
+    for (const release of releases) this.enqueue(release);
+    return releases.map((release) => release.id);
   }
   flush() {
     if (this.flushing) return this.flushing;

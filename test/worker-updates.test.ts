@@ -490,7 +490,7 @@ test("a report is delivered only after its complete visible output is persisted,
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "**Done**\n\nThe local README change is ready. No release was shipped.\n\n- Not shipped",
+    "**Done**\n> Request: Prepare the README locally\n\nThe local README change is ready. No release was shipped.\n\n- Not shipped",
   );
   const reportKey = f.deliveries[0].events[0].reportKey;
   assert.ok(reportKey);
@@ -681,7 +681,7 @@ test("a pending native question outlives an assessed completed owner and cannot 
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "**Needs your input**\n\nUse the already authorized documentation-only scope?",
+    "**Needs your input**\n> Request: Prepare the README locally\n\nUse the already authorized documentation-only scope?",
   );
 });
 
@@ -844,7 +844,7 @@ test("interleaved projects wait for the conversation and retain distinct request
     status: "failed",
     summary: "Login verification failed.",
   });
-  assert.equal(prepared.text, "**Failed**\n\nLogin verification failed.");
+  assert.equal(prepared.text, "**Failed**\n> Request: Fix login\n\nLogin verification failed.");
   chat.receiveMessage({
     id: "login-report",
     threadId: "main",
@@ -1185,7 +1185,13 @@ test("cleanup audits a release of the task the user selected without a new owner
       workId: "e680",
       evidence: quote,
     }),
-    [{ id: "release" }],
+    {
+      closeoutId: "release",
+      delivery: "unverified",
+      recordingError: undefined,
+      cleanup: [{ id: "release" }],
+      settlement: undefined,
+    },
   );
   assert.deepEqual(reconciled, ["release"]);
 });
@@ -1315,7 +1321,10 @@ test("the worker's exact final report is saved once, stays out of the prompt, an
     summary: "The local README change is ready.",
   });
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
-  assert.equal(prepared.text, "**Done**\n\nThe local README change is ready.\n\n- Not shipped");
+  assert.equal(
+    prepared.text,
+    "**Done**\n> Request: Prepare the README locally\n\nThe local README change is ready.\n\n- Not shipped",
+  );
   f.chat.receiveMessage({
     id: "visible",
     threadId: "main",
@@ -2182,6 +2191,68 @@ test("progress folds into one waiting wake with the latest text, then wakes at m
   );
 });
 
+test("a silent coordinator turn settles routine progress once, while newer progress and questions still reach it", async (t) => {
+  const f = fixture(t);
+  const at = Date.now() - 300000;
+  const finish = (index: number) =>
+    f.store.set(`provider-input:worker:${hash(f.deliveries[index].events)}`, {
+      ...f.store.get(`provider-input:worker:${hash(f.deliveries[index].events)}`),
+      phase: "terminal",
+      status: "completed",
+    });
+  reportWorker(f.store, ref, { kind: "progress", summary: "Reading the code." }, at);
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  finish(0);
+  for (let pass = 0; pass < 3; pass++) {
+    f.forceRetryDue();
+    await f.stream.wake();
+  }
+  assert.equal(f.deliveries.length, 1, "the silent turn is not repeated");
+  const [seen] = reports(f.store);
+  assert.deepEqual(
+    [seen.phase, seen.acknowledgement?.kind],
+    ["dismissed", "coordinator-turn-completed"],
+  );
+  reportWorker(f.store, ref, { kind: "progress", summary: "Editing the button." }, at + 120000);
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 2, "a distinct newer progress event is delivered");
+  assert.equal(f.deliveries[1].events[0].update.text, "Editing the button.");
+  finish(1);
+  reportWorker(f.store, ref, { kind: "needs-input", question: "Drop the old table?" }, at);
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 3);
+  finish(2);
+  for (let pass = 0; pass < 2; pass++) {
+    f.forceRetryDue();
+    await f.stream.wake();
+  }
+  const question = reports(f.store).find(
+    (report) => report.event.update.kind === "worker-needs-input",
+  );
+  assert.equal(question.phase, "pending", "a question is never settled by a silent turn");
+  assert.ok(f.deliveries.length > 3, "an unanswered question is still redelivered");
+});
+
+test("a failed coordinator turn never settles routine progress; it is delivered again", async (t) => {
+  const f = fixture(t);
+  reportWorker(f.store, ref, { kind: "progress", summary: "Reading the code." }, Date.now());
+  await f.stream.wake();
+  const id = `worker:${hash(f.deliveries[0].events)}`;
+  f.store.set(`provider-input:${id}`, {
+    ...f.store.get(`provider-input:${id}`),
+    phase: "terminal",
+    status: "failed",
+  });
+  f.forceRetryDue();
+  await f.stream.wake();
+  f.forceRetryDue();
+  await f.stream.wake();
+  assert.equal(reports(f.store)[0].phase, "pending");
+  assert.equal(reports(f.store)[0].acknowledgement, undefined);
+  assert.equal(f.deliveries.length, 2);
+});
+
 test("handoff-ready wakes Tot for assessment but completes nothing; only native terminal status plus the saved result confirms it", async (t) => {
   const f = fixture(t);
   f.setMessages([workerMessage("Final words from the worker.")]);
@@ -2597,4 +2668,117 @@ test("a screenshot follow-up report describes the symptom while preserving the o
   const report = f.store.get(f.deliveries[0].events[0].reportKey!);
   assert.equal(report?.context?.request, "also seeing this.");
   assert.equal(report?.context?.requestDescription, requestDescription);
+});
+
+test("an older run's result is not delivered again once a later run of the same worker was assessed and shown", async (t) => {
+  for (const guard of [
+    "covered",
+    "restart",
+    "unassessed",
+    "other-result",
+    "assessed-before-capture",
+    "other-thread",
+    "question",
+    "failed",
+    "handoff",
+    "stopped",
+  ] as const) {
+    await t.test(guard, async (t) => {
+      const f = fixture(t);
+      const runOne = workerMessage("Run one result.", {
+        itemId: "one",
+        runId: "run1",
+        position: 0,
+      });
+      f.setMessages([runOne]);
+      await f.receive("completed", 1);
+      const first = f.deliveries[0].events[0];
+      f.store.set(`provider-input:worker:${hash([first])}`, {
+        ...f.store.get(`provider-input:worker:${hash([first])}`),
+        phase: "terminal",
+        status: "completed",
+      });
+      f.setRun("run2");
+      const advanced = {
+        environmentId: "regular",
+        threadId: "worker",
+        runId: "run2",
+        projectId: "project",
+        status: "running",
+        assignmentWorkId: "owner",
+      };
+      f.store.set("workers:owner", [advanced]);
+      f.setMessages([
+        runOne,
+        workerMessage("Run two result.", { itemId: "two", runId: "run2", position: 1 }),
+      ]);
+      await f.receive("completed", 2);
+      const second = f.deliveries.at(-1)!.events[0];
+      f.store.set(`provider-input:worker:${hash([second])}`, {
+        ...f.store.get(`provider-input:worker:${hash([second])}`),
+        phase: "terminal",
+        status: "completed",
+      });
+      const later = f.store.get(second.reportKey!)!;
+      f.store.set(second.reportKey!, {
+        ...later,
+        fact: {
+          phase: "visible",
+          messageId: "native-run2",
+          text: "Run two result.",
+          attempts: 1,
+          visibleAt: new Date().toISOString(),
+        },
+      });
+      f.store.set("provider-outcome:owner", {
+        status: "completed",
+        runtimeAssessment: 2,
+        assessedAt:
+          guard === "assessed-before-capture" ? "2000-01-01T00:00:00Z" : new Date().toISOString(),
+        results: [
+          {
+            threadId: "worker",
+            runId: "run2",
+            itemId: later.terminal!.itemId,
+            textHash: guard === "other-result" ? "different" : later.terminal!.textHash,
+            status: "completed",
+          },
+        ],
+      });
+      if (guard === "unassessed") f.store.set("provider-outcome:owner", null);
+      const earlier = f.store.get(first.reportKey!)!;
+      if (guard === "question") earlier.event.update.kind = "question";
+      if (guard === "failed") earlier.event.update.kind = "failed";
+      if (guard === "handoff") earlier.event.update.kind = "worker-handoff";
+      if (guard === "other-thread") {
+        later.event.threadId = "other-worker";
+        f.store.set(second.reportKey!, { ...f.store.get(second.reportKey!)!, event: later.event });
+      }
+      if (guard === "stopped") f.store.set("stop:owner", true);
+      f.store.set(first.reportKey!, earlier);
+      const before = f.deliveries.length;
+      const stream =
+        guard === "restart" ? new WorkerStream(f.store, f.worker, f.chat, () => {}) : f.stream;
+      await stream.wake();
+      f.forceRetryDue();
+      await (
+        guard === "restart" ? new WorkerStream(f.store, f.worker, f.chat, () => {}) : stream
+      ).wake();
+      const redelivered = f.deliveries
+        .slice(before)
+        .filter((delivery) => delivery.events[0].reportKey === first.reportKey);
+      const old = f.store.get(first.reportKey!)!;
+      if (guard === "covered" || guard === "restart") {
+        assert.deepEqual(redelivered, []);
+        assert.equal(old.phase, "dismissed");
+        assert.equal(old.acknowledgement?.kind, "superseded-visible-result");
+        assert.equal((f.store.get(old.key) as { phase: string }).phase, "delivered");
+      } else {
+        if (guard !== "stopped")
+          assert.equal(redelivered.length > 0, true, "unproven work is still delivered");
+        assert.equal(old.phase, "pending");
+        assert.equal(old.acknowledgement, undefined);
+      }
+    });
+  }
 });

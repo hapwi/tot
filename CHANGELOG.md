@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.17
+
+- Finish task reporting promptly while settling that task's release records in the background, without scanning unrelated shipment history.
+- Limit routine thread cleanup to relevant finished top-level conversations, preserving hidden child threads and paused or active work.
+- Reduce repeated tool output with single-copy developer briefs, reusable provider catalogs and incremental worker activity reads. Full catalog recovery and explicit activity replay remain available after context loss.
+- Stop repeating handled progress updates and older completed results that a later assessed result already covers. Preserve delivery of new results, questions, failures and handoffs across restarts.
+- Identify the currently accepted worker run after a follow-up and give clearer guidance for carrying earlier context into a developer brief.
+
 ## 0.6.0-alpha.16 - 2026-10-23
 
 Published [GitHub Release v0.6.0-alpha.16](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.16) from `c2d57554466ce03acb76e8652757d702f0598fe5` through [PR #110](https://github.com/hapwi/tot/pull/110). [Release workflow 39935067866](https://github.com/hapwi/tot/actions/runs/39935067866) passed both platform builds, desktop import/package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. The focused delayed-readiness fixture failed before the fix and passed afterward; five selected startup checks passed. No device or provider installation or restart was performed. Exact live reproduction of the installed update overlap remains unverified. Packages remain unsigned and unnotarized.

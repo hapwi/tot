@@ -40,6 +40,8 @@ import { projectOwner } from "../project-routing.ts";
 import { retainUnassessedAssignment } from "../coordinator-source.ts";
 import {
   acknowledgeCoveredHandoff,
+  acknowledgeSeenProgress,
+  acknowledgeSupersededResult,
   acknowledgeVisibleResult,
   reconcileTaskReports,
 } from "../task-reports.ts";
@@ -1437,8 +1439,16 @@ export class WorkerStream {
         this.store.set(row.key, { ...wake, error: errorMessage(error) });
         continue;
       }
+      const newest = latestProgress(this.store, wake.event);
+      if (
+        input.status === "completed" &&
+        (newest === null || newest === wake.event.update?.text) &&
+        acknowledgeSeenProgress(this.store, wake.event.reportKey)
+      )
+        continue;
       if (
         acknowledgeVisibleResult(this.store, wake.event.reportKey) ||
+        acknowledgeSupersededResult(this.store, wake.event.reportKey) ||
         (input.status === "completed" &&
           acknowledgeCoveredHandoff(this.store, wake.event.reportKey)) ||
         ["delivered", "dismissed"].includes(this.store.get(wake.event.reportKey)?.phase ?? "")
@@ -1544,7 +1554,8 @@ export class WorkerStream {
         }
         if (
           event.reportKey &&
-          ["delivered", "dismissed"].includes(this.store.get(event.reportKey)?.phase ?? "")
+          (["delivered", "dismissed"].includes(this.store.get(event.reportKey)?.phase ?? "") ||
+            acknowledgeSupersededResult(this.store, event.reportKey))
         ) {
           this.store.set(row.key, { ...saved, phase: "delivered" });
           continue;

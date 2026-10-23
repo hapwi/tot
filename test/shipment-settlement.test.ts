@@ -296,3 +296,83 @@ test("rejected tracking does not prevent separately verified idle thread settlem
   assert.equal(f.count(), 1);
   assert.deepEqual(f.store.get("release-events", []), []);
 });
+
+test("completing a task without releases reads no unrelated shipment thread", async (t) => {
+  const f = fixture(t),
+    calls: string[] = [];
+  f.store.put("work", { ...f.store.all("work")[0], id: "local", status: "completed" });
+  f.t3.call = (async (name: string) => {
+    calls.push(name);
+    throw Error(name);
+  }) as typeof f.t3.call;
+  assert.deepEqual(f.settlement.scheduleTask("local"), []);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await f.settlement.flush();
+  assert.deepEqual(calls, []);
+  assert.equal(f.store.get("shipment-settlement-due:release"), null);
+  assert.equal(f.store.get("shipment-settlement:release"), null);
+});
+
+test("unrelated work writes do not queue a historic shipment", async (t) => {
+  const f = fixture(t);
+  f.store.put("work", { ...f.store.all("work")[0], status: "running" });
+  f.settlement.start();
+  t.after(() => f.settlement.close());
+  await f.settlement.flush();
+  const revision = f.store.get("shipment-settlement-due:release")?.revision;
+  f.store.set("assessment-source:other", { workId: "other-control" });
+  f.store.put("work", { ...f.store.all("work")[0], id: "other", status: "completed" });
+  f.store.set("workers:other", []);
+  await f.settlement.flush();
+  assert.equal(f.store.get("shipment-settlement-due:release")?.revision, revision);
+  assert.equal(f.count(), 0);
+});
+
+test("a task's completion settles its own release behind the caller and survives restart", async (t) => {
+  const f = fixture(t),
+    reads: string[] = [];
+  const call = f.t3.call.bind(f.t3);
+  f.t3.call = (async (name: string, input: never) => {
+    reads.push(name);
+    return call(name as never, input);
+  }) as unknown as typeof f.t3.call;
+  assert.deepEqual(f.settlement.scheduleTask("owner"), ["release"]);
+  assert.deepEqual(reads, [], "scheduling makes no external call");
+  assert.deepEqual(f.store.get("shipment-settlement-due:release"), { revision: 1, pending: true });
+  f.settlement.close();
+  const recovered = f.create();
+  recovered.start();
+  t.after(() => recovered.close());
+  await recovered.flush();
+  assert.equal(f.store.get("shipment-settlement:release")?.status, "settled");
+  assert.equal(f.store.get("shipment-settlement-due:release")?.pending, false);
+  assert.equal(f.count(), 1);
+});
+
+test("a contributing revision's completion is scoped to the shared task release", (t) => {
+  const f = fixture(t);
+  f.store.set("work-goal:revision", "owner");
+  assert.deepEqual(f.settlement.scheduleTask("revision"), ["release"]);
+  f.settlement.close();
+});
+
+test("irrelevant writes never walk release history", async (t) => {
+  const f = fixture(t);
+  f.settlement.start();
+  t.after(() => f.settlement.close());
+  await f.settlement.flush();
+  let walks = 0;
+  const subjects = f.settlement.subjects.bind(f.settlement);
+  f.settlement.subjects = () => {
+    walks++;
+    return subjects();
+  };
+  f.store.set("worker-stream-cursor:worker" as never, { cursor: 1 } as never);
+  f.store.set("shipment-settlement-due:other", { revision: 1, pending: false });
+  f.store.set("preferences" as never, {} as never);
+  f.store.set("workers:", [] as never);
+  assert.equal(walks, 0);
+  f.store.set("assessment-source:owner", { workId: "followup-control" });
+  assert.equal(walks, 1);
+  await f.settlement.flush();
+});

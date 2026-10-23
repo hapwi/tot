@@ -2648,7 +2648,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       else if (body.method === "tools/list")
         result = {
           tools: [
-            ...(await this.nativeMcp.tools(claims)),
+            ...(child ? await this.nativeMcp.tools(claims) : await this.nativeMcp.advertised(claims)),
             ...(child
               ? []
               : [

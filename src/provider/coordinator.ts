@@ -523,7 +523,7 @@ const tools = [
   {
     name: "tot_worker_activity",
     description:
-      "Read an accepted worker through T3 thread-read. Default scope run keeps exact accepted-run evidence. Use scope thread with recent true to inspect the same worker thread after a model/provider switch or later user continuation. The accepted runId remains the ownership anchor; returned latest/active run IDs and item run IDs describe current activity. Paginate with afterPosition; read truncated items with itemId and textOffset. Private reasoning is excluded.",
+      "Read an accepted worker through T3 thread-read. Default scope run keeps exact accepted-run evidence. Use scope thread with recent true to inspect the same worker thread after a model/provider switch or later user continuation. The accepted runId remains the ownership anchor; returned latest/active run IDs and item run IDs describe current activity. A default read returns only content added since this run last read the same worker, or an unchanged note; pass replay:true to read from the start again, e.g. after context loss. Paginate with afterPosition; read truncated items with itemId and textOffset. Private reasoning is excluded.",
     inputSchema: schema(
       {
         workId: string,
@@ -531,6 +531,7 @@ const tools = [
         runId: string,
         scope: { enum: ["run", "thread"] },
         recent: { type: "boolean" },
+        replay: { type: "boolean" },
         afterPosition: { type: "integer", minimum: 0 },
         itemId: string,
         textOffset: { type: "integer", minimum: 0 },

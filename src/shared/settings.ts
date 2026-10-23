@@ -713,6 +713,7 @@ export interface Settings {
   "chat-access-ceiling": string;
   [key: `work-environment:${string}`]: string;
   [key: `work-worker-environment:${string}`]: string;
+  [key: `worker-activity-cursor:${string}`]: { coordinatorRunId: string; position: number };
   [key: `coordinator-environment:${string}`]: string;
   [key: `work-goal:${string}`]: string;
   [key: `work-goal-correction:${string}`]: string;

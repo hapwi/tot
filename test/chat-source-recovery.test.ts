@@ -5,6 +5,9 @@ import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-pr
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
+import { preparedBriefForMessage } from "../src/chat/developer-brief.ts";
+import { ShipmentSettlement } from "../src/shipment-settlement.ts";
+import type { ReleaseEvent } from "../web/src/lib/api.ts";
 
 function fixture(t: test.TestContext) {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
@@ -103,6 +106,14 @@ test("a historical task-reference steer cannot disconnect current-session contro
   assert.ok(brief && "sourceWorkId" in brief && "runId" in brief);
   assert.equal(brief.sourceWorkId, current.id);
   assert.equal(brief.runId, "current-run");
+  const { message } = brief as { message: string };
+  assert.equal("content" in brief, false, "the complete brief is returned once, as message");
+  assert.match(message, /Acceptance criteria\n- Retain exact ownership/);
+  assert.equal(
+    preparedBriefForMessage(store, message)?.content,
+    message,
+    "dispatch still matches the saved record",
+  );
   await assert.rejects(
     chat.tool("session", "tot_outcome", {
       status: "completed",
@@ -129,12 +140,41 @@ test("a historical task-reference steer cannot disconnect current-session contro
     },
     recentRuns: [{ runId: "worker-run", status: "completed" }],
   }));
+  const external: string[] = [];
+  const settlement = new ShipmentSettlement(store, chat.worker);
+  t.mock.method(chat.worker, "call", async (name: string) => {
+    external.push(name);
+    return {
+      thread: {
+        threadId: "worker",
+        projectId: "project",
+        latestRunId: "worker-run",
+        activeRunId: null,
+        pendingRequestCount: 0,
+      },
+      recentRuns: [{ runId: "worker-run", status: "completed" }],
+    };
+  });
+  store.set("release-events", [
+    { id: "historic", workId: "historic-task", projectId: "project", status: "shipped" },
+  ] as ReleaseEvent[]);
+  store.set("release-source:historic", {
+    environmentId: "regular",
+    threadId: "historic-thread",
+    runId: "historic-run",
+    itemId: "historic-result",
+  });
+  chat.shipmentSettlement = settlement;
+  t.after(() => settlement.close());
   const outcome = await chat.tool("session", "tot_outcome", {
     status: "completed",
     evidence: "The exact accepted worker delivered the correction.",
   });
-  assert.ok(outcome && "recorded" in outcome);
-  assert.equal(outcome.recorded, true);
+  assert.deepEqual(outcome, { recorded: true, status: "completed" });
+  await settlement.flush();
+  assert.deepEqual(external, ["t3_thread_read"], "only the accepted worker is read");
+  assert.equal(store.get("shipment-settlement-due:historic"), null);
+  assert.equal(store.get("shipment-settlement:historic"), null);
 });
 
 test("replayed steering still rejects changed native payloads and run identities", (t) => {
