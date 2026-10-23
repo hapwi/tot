@@ -19,7 +19,6 @@ import {
   RotateCwIcon,
   SquareIcon,
 } from "lucide-react";
-import type { Project } from "@/lib/api";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { useStoreSelector } from "@/state/selectors";
 import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";
@@ -55,14 +54,7 @@ import {
 import { SurfaceState } from "./surface-state";
 import { useSurfaceActive } from "./surface-active";
 import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./browser-opening";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+
 import {
   Command,
   CommandEmpty,
@@ -254,48 +246,6 @@ function choose(scope: string, url: string) {
     );
   } catch {}
 }
-function ProjectSelect({
-  projectId,
-  projects,
-  onProject,
-  disabled = false,
-}: {
-  projectId: string | null;
-  projects: Project[];
-  onProject: (id: string | null) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <Select
-      value={projectId ?? "__none__"}
-      onValueChange={(id) => onProject(id === "__none__" ? null : id)}
-      disabled={disabled}
-    >
-      <SelectTrigger size="sm" aria-label="Preview project" className="min-w-0 max-w-full">
-        <SelectValue placeholder="Project" />
-      </SelectTrigger>
-      <SelectContent position="popper" className="max-w-[calc(100vw-2rem)]">
-        <SelectGroup>
-          <SelectItem value="__none__">No project</SelectItem>
-          {projectId && !projects.some((project) => project.id === projectId) && (
-            <SelectItem value={projectId} disabled>
-              Project unavailable
-            </SelectItem>
-          )}
-          {projects.map((project) => (
-            <SelectItem
-              key={project.id}
-              value={project.id}
-              className="whitespace-normal [overflow-wrap:anywhere]"
-            >
-              {project.title}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  );
-}
 function DiscoveryNotes({
   discovery,
   canOpenLocal,
@@ -401,10 +351,8 @@ function RecentPages({
     </div>
   );
 }
-function NewPage({
+export function NewPage({
   projectId,
-  projects,
-  onProject,
   onOpen,
   onEdit,
   address,
@@ -414,8 +362,6 @@ function NewPage({
   locked,
 }: {
   projectId: string | null;
-  projects: Project[];
-  onProject: (id: string | null) => void;
   onOpen: (url: string, explicitServer?: boolean) => void;
   onEdit: (text: string) => void;
   address: string;
@@ -448,18 +394,12 @@ function NewPage({
             </p>
           </div>
           <RecentPages projectId={null} onOpen={onOpen} />
-          {projects.length > 0 && (
-            <details className="rounded-lg border p-3" open={projectId ? true : undefined}>
+          {projectId && (
+            <details className="rounded-lg border p-3">
               <summary className="cursor-pointer text-ui-xs text-muted-foreground">
                 Local development pages
               </summary>
               <div className="mt-3 flex flex-col gap-3">
-                <ProjectSelect
-                  projectId={projectId}
-                  projects={projects}
-                  onProject={onProject}
-                  disabled={locked}
-                />
                 <DiscoveryNotes
                   discovery={discovery}
                   canOpenLocal={canOpenLocal}
@@ -714,7 +654,6 @@ function freshDiscovery(discovery: Discovery | null, project: string | null, ide
 
 function PendingBrowser({
   surface,
-  projects,
   bridge,
   snapshot,
   error,
@@ -723,7 +662,6 @@ function PendingBrowser({
   onClose,
 }: {
   surface: BrowserSurface;
-  projects: Project[];
   bridge: DesktopBridge;
   snapshot: DesktopSnapshot | null;
   error: string | null;
@@ -754,7 +692,7 @@ function PendingBrowser({
     `${localHost.instanceId}:${localHost.environmentId}` === identity &&
     hasCapability(snapshot, "idempotentCreate"),
   );
-  const [discovery, setDiscovery] = usePreviewDiscovery(
+  const [discovery] = usePreviewDiscovery(
     Boolean(surface.pending && active),
     project,
     identity,
@@ -824,13 +762,6 @@ function PendingBrowser({
     // eslint-disable-next-line react-doctor/no-pass-data-to-parent, react-doctor/no-pass-live-state-to-parent -- binds a persisted pending surface to the native tab the desktop shell reports
     settlePending();
   }, [discovery, active, canOpenLocal, project, identity, session, snapshot, surface.pending]);
-  const setProject = (id: string | null) => {
-    if (session.creation) return;
-    session.projectId = id;
-    savePendingBrowser(key, session);
-    setDiscovery(null);
-    onRebind({ ...surface, projectId: id });
-  };
   const manualOpen = (url: string, explicitServer = false) => {
     session.manual = true;
     savePendingBrowser(key, session);
@@ -864,8 +795,6 @@ function PendingBrowser({
       {surface.pending ? (
         <NewPage
           projectId={project}
-          projects={projects}
-          onProject={setProject}
           onOpen={manualOpen}
           address={session.address}
           onEdit={(text) => {
@@ -964,13 +893,11 @@ function OpenBrowser({
 
 export function BrowserSurfaceView({
   surface,
-  projects,
   onRebind,
   onClose,
   onCapture,
 }: {
   surface: BrowserSurface;
-  projects: Project[];
   onRebind: (surface: Surface) => void;
   onClose: () => void;
   onCapture: (file: File) => void;
@@ -996,7 +923,6 @@ export function BrowserSurfaceView({
     return (
       <PendingBrowser
         surface={surface}
-        projects={projects}
         bridge={bridge}
         snapshot={snapshot}
         error={error}

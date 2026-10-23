@@ -47,3 +47,15 @@ test("draft, incomplete and wrong-release uploads never authorize cleanup", () =
   ])
     assert.throws(() => publishedBuildArtifacts(run, sha, tag, value, []));
 });
+
+test("draft uploads cannot overwrite a published release or another source", async () => {
+  const { assertReleaseDraft } = await import("../scripts/release-draft.ts");
+  const draft = { draft: true, prerelease: true, tag_name: tag, body: `Source: ${sha}\n` };
+  assert.doesNotThrow(() => assertReleaseDraft(draft, tag, sha));
+  for (const invalid of [
+    { ...draft, draft: false },
+    { ...draft, prerelease: false },
+    { ...draft, body: "another source" },
+  ])
+    assert.throws(() => assertReleaseDraft(invalid, tag, sha));
+});

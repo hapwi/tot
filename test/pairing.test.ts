@@ -154,6 +154,18 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     const { record: deviceA, exchange } = await pair(a, "control");
     const { record: deviceB } = await pair(b);
     const readA = (path = "/api/state") => call(a, path, { record: deviceA });
+    const previews = await call(b, "/api/workbench/servers?projectId=fixture", { record: deviceB });
+    assert.notEqual((await previews.json()).error, "This device has not been approved for this action.");
+    assert.notEqual(previews.status, 401);
+    assert.equal(
+      (
+        await call(b, "/api/workbench/servers?projectId=fixture", {
+          record: deviceB,
+          origin: "https://wrong.example",
+        })
+      ).status,
+      403,
+    );
     // Paired read access includes pagination, with the same origin/device boundary as state.
     assert.equal((await call(b, "/api/messages?limit=1", { record: deviceB })).status, 200);
     assert.equal((await call(b, "/api/messages?limit=1")).status, 401);

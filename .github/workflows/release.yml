@@ -14,8 +14,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare an unpublished exact-source alpha draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-draft.ts prepare "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
   package:
-    if: github.repository == 'hapwi/tot'
+    needs: prepare
+    if: always() && github.repository == 'hapwi/tot' && (needs.prepare.result == 'success' || github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -82,6 +104,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: node scripts/release-smoke.ts "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'workflow_dispatch'
         with:
           name: release-${{ github.sha }}-${{ matrix.target }}
           path: out/install/${{ matrix.target }}/Tot-*
@@ -89,14 +112,20 @@ jobs:
           retention-days: 7
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.target == 'linux-x64'
+        if: github.event_name == 'workflow_dispatch' && matrix.target == 'linux-x64'
         with:
           name: release-${{ github.sha }}-feed
           path: out/install/linux-x64/alpha-linux.yml
           if-no-files-found: error
+      - name: Upload verified packages into the unpublished release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+        run: node scripts/release-draft.ts upload "$GITHUB_REF_NAME" "$GITHUB_SHA" "$TARGET"
 
   publish:
-    needs: package
+    needs: [prepare, package]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -107,18 +136,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Download both verified packages and publish prerelease
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify complete draft and publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: hapwi/tot
-        run: |
-          mkdir release-assets
-          gh run download "$GITHUB_RUN_ID" --name "release-$GITHUB_SHA-linux-x64" --dir release-assets
-          gh run download "$GITHUB_RUN_ID" --name "release-$GITHUB_SHA-darwin-arm64" --dir release-assets
-          gh run download "$GITHUB_RUN_ID" --name "release-$GITHUB_SHA-feed" --dir release-assets
-          cp scripts/install.sh release-assets/install.sh
-          node scripts/release-notes.ts > release-notes.md
-          gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --prerelease --title "Tot $GITHUB_REF_NAME" --notes-file release-notes.md
+        run: node scripts/release-draft.ts publish "$GITHUB_REF_NAME" "$GITHUB_SHA"
       - name: Remove temporary packages after verified publication
         env:
           GH_TOKEN: ${{ github.token }}
