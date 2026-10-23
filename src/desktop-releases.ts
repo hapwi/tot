@@ -1,4 +1,3 @@
-import { releaseRepository, releaseCompatibilityRepository } from "../desktop/repository.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createReadStream } from "node:fs";
@@ -8,7 +7,7 @@ import { createHash } from "node:crypto";
 import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-security.ts";
 
 const exec = promisify(execFile);
-const repository = releaseRepository;
+const repository = "hapwi/tot";
 export function alphaVersion(value: unknown): number[] | null {
   if (typeof value !== "string") return null;
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.([1-9]\d*)$/.exec(value);
@@ -204,7 +203,7 @@ export class DesktopReleases {
     return {
       available: newerVersion(release.tag_name.slice(1), current),
       version: release.tag_name.slice(1),
-      releaseUrl: `https://github.com/${releaseCompatibilityRepository}/releases/tag/${release.tag_name}`,
+      releaseUrl: `https://github.com/${repository}/releases/tag/${release.tag_name}`,
       releases: interveningReleases(this.releases, current, release.tag_name.slice(1)),
       // Retained for older desktop clients.
       notes: typeof release.body === "string" ? release.body.slice(0, 20000) : null,

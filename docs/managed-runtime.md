@@ -71,10 +71,6 @@ After building an exact clean development commit, stop Tot intake at an idle bou
 
 Tot's Codex coordinator uses read-only local execution with shell and native children disabled. Project work is routed through MCP to the regular T3 Code workers under their existing access grants. The model/profile selection and worker access ceiling are not silently remapped. Native acceptance of the next genuine turn remains separate from build and installation checks.
 
-## Organization transfer compatibility
+## Repository location
 
-Tot's canonical repository is `hapwi-labs/tot` and remains private. Release API requests, installer downloads and publishing target that repository. The transition release retains `hapwi/tot` as the manifest source identity and advertised release-link namespace because existing Mac clients validate those strings exactly. Manifests also record the canonical repository. Do not create a new repository at `hapwi/tot`: that would remove GitHub's redirect used by older clients and historical links.
-
-Transferring the repository does not move local checkouts, host data, chats, provider credentials or installed app files. The local origin remote should point to `https://github.com/hapwi-labs/tot.git`. Existing host builds may require a host update before direct update downloads work against the new private API; GitHub redirects alone do not establish that compatibility. Alpha.12 has a separate desktop startup packaging defect and needs a corrected desktop replacement to finish its authorized backend update.
-
-Install Blacksmith's GitHub App for the receiving organization, grant access to Tot, confirm the organization's free-usage spending cap, and verify Actions permissions before starting the next release. Repository-level secrets transfer with the repository, but organization integration access must be checked separately.
+Tot remains private at `hapwi/tot`. The brief transfer to `hapwi-labs/tot` was reversed at the owner's request. Builds use GitHub-hosted Ubuntu 24.04 and macOS 15 runners; Blacksmith is not required. Local checkouts, host data, chats, credentials and installed apps remain in place. The local origin remote points to `https://github.com/hapwi/tot.git`.
