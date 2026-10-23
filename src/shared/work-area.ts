@@ -28,6 +28,7 @@ export interface WorkClient {
   environmentId?: string;
   registeredAt: number;
   nativePreview: boolean;
+  browserClientId?: string;
   visible: boolean;
   open: boolean;
   projectId: string | null;

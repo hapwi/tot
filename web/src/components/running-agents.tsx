@@ -446,7 +446,7 @@ export function AgentsPopover() {
           layout="menu"
           projects={projects}
           onOpen={(agent) => {
-            navigation?.thread(agent.threadId);
+            navigation?.thread(agent.threadId, agent.environmentId ?? undefined);
             setOpen(false);
           }}
           onChanged={async () => {

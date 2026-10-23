@@ -1,0 +1,165 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ServerResponse } from "node:http";
+import { Store } from "../src/store.ts";
+import { DesktopBrowsers } from "../src/desktop-browser.ts";
+import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { WorkClientAccess } from "../src/shared/work-area.ts";
+import { readBrowserLines } from "../src/shared/browser-transport.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
+
+function fixture(t: test.TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "tot-device-browser-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const requests: { name: string; input: Record<string, unknown> }[] = [];
+  const sessions: { tabId: string }[] = [];
+  const chat = {
+    rpc: {
+      request: async (name: string, input: Record<string, unknown>) => {
+        requests.push({ name, input });
+        if (name === "preview.list") return { sessions };
+        const tab = { tabId: randomUUID() };
+        sessions.push(tab);
+        return tab;
+      },
+    },
+  } as unknown as T3ChatCoordinator;
+  const browsers = new DesktopBrowsers(store, chat);
+  const access = (deviceId: string) => ({ device: { deviceId } }) as WorkClientAccess;
+  const response = () => {
+    const frames: Record<string, unknown>[] = [];
+    const res = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writableLength: 0,
+      writeHead() {},
+      write(line: string) {
+        frames.push(JSON.parse(line));
+        return true;
+      },
+      destroy() {
+        this.destroyed = true;
+        this.emit("close");
+      },
+    });
+    t.after(() => res.destroy());
+    return { res: res as unknown as ServerResponse, frames };
+  };
+  const runtime = response();
+  browsers.attachRuntime(runtime.res);
+  const connect = (deviceId: string) => {
+    const auth = access(deviceId),
+      instanceId = randomUUID();
+    const { clientId } = browsers.register({ instanceId }, auth);
+    assert.equal(browsers.register({ instanceId }, auth).clientId, clientId);
+    const stream = response();
+    browsers.attachClient(clientId, auth, stream.res);
+    return { clientId, auth, ...stream };
+  };
+  return { browsers, requests, runtime, connect, store };
+}
+
+test("desktop browser routes automation to its exact owner, reuses a local tab, and fails closed on disconnect", async (t) => {
+  const { browsers, requests, runtime, connect } = fixture(t);
+  const mac = connect("mac"),
+    linux = connect("linux");
+  const tab = await browsers.open(mac.clientId, "parent", {
+    localTabId: "local-1",
+    url: "https://example.com",
+  });
+  assert.equal(requests[0]?.input.desktopRequired, true);
+  assert.equal(
+    (await browsers.open(mac.clientId, "parent", { localTabId: "local-1" })).tabId,
+    tab.tabId,
+  );
+  assert.equal(requests.filter((r) => r.name === "preview.open").length, 1);
+  await assert.rejects(
+    browsers.event(linux.clientId, linux.auth, { type: "attached", ...tab }),
+    /another device/,
+  );
+  assert.throws(() => browsers.client(mac.clientId, linux.auth), /another/);
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
+  browsers.command({
+    type: "cdp",
+    threadId: tab.threadId,
+    tabId: tab.tabId,
+    message: "local only",
+  });
+  assert.equal(mac.frames.at(-1)?.message, "local only");
+  assert.equal(
+    linux.frames.some((f) => f.type === "cdp"),
+    false,
+  );
+  const invoke = async () => ({
+    content: [{ type: "text", text: JSON.stringify({ tabs: [tab, { tabId: "other-device" }] }) }],
+  });
+  const result = await browsers.call(mac.clientId, "parent", "preview_status", {}, invoke);
+  assert.equal(JSON.parse(result.content[0]!.text as string).tabs.length, 1);
+  await assert.rejects(
+    browsers.call(linux.clientId, "parent", "preview_snapshot", { tabId: tab.tabId }, invoke),
+    /requesting computer/,
+  );
+  await assert.rejects(
+    browsers.call(mac.clientId, "child", "preview_snapshot", { tabId: tab.tabId }, invoke),
+    /requesting computer/,
+  );
+  mac.res.destroy();
+  assert.equal(runtime.frames.at(-1)?.type, "detached");
+  await assert.rejects(
+    browsers.open(mac.clientId, "parent", { url: "https://example.org" }),
+    /disconnected/,
+  );
+  assert.equal(requests.filter((r) => r.name === "preview.open").length, 1);
+});
+
+test("browser command transport handles split UTF-8 messages and rejects malformed messages", async () => {
+  const encoded = new TextEncoder().encode('{"type":"cdp","message":"✓"}\n{"type":"heartbeat"}\n');
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      for (const byte of encoded) c.enqueue(Uint8Array.of(byte));
+      c.close();
+    },
+  });
+  const events: Record<string, unknown>[] = [];
+  await readBrowserLines(stream, (event) => {
+    events.push(event);
+  });
+  assert.deepEqual(events, [{ type: "cdp", message: "✓" }, { type: "heartbeat" }]);
+  await assert.rejects(
+    readBrowserLines(new Response("[]\n").body!, () => {}),
+    /Invalid browser message/,
+  );
+});
+
+test("an existing backend grant without browser permission is renewed", (t) => {
+  const { store } = fixture(t);
+  store.set("chat-t3-runtime", {
+    endpoint: "http://127.0.0.1:4319",
+    environmentId: "owned",
+  } as never);
+  const auth = {
+    environmentId: "owned",
+    expiresAt: Date.now() + 60000,
+    scopes: [
+      "orchestration:read",
+      "orchestration:operate",
+      "settings:write",
+      "providers:manage",
+      "filesystem:read",
+      "filesystem:write",
+    ],
+  };
+  store.set("chat-t3-auth", auth as never);
+  const client = new T3ChatClient(store);
+  assert.equal(client.authorized(), false);
+  store.set("chat-t3-auth", { ...auth, scopes: [...auth.scopes, "preview:operate"] } as never);
+  assert.equal(client.authorized(), true);
+});

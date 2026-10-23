@@ -606,7 +606,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const sharedBrowserState = useSharedBrowserState();
   const revealedBrowsers = useRef(new Set<string>());
   useEffect(() => {
-    if (!browsers) return;
+    if (!browsers || desktopAvailable()) return;
     for (const tab of sharedBrowserState.tabs) {
       const key = browsers.key(tab);
       const reveal = `${key}:${tab.revealRequest?.id ?? "opened"}`;
@@ -656,7 +656,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
 
   const { notice, setNotice, showNotice } = useShellNotice();
 
-  const open = useCallback((surface: Surface) => dispatch({ type: "open", surface }), [dispatch]);
+  const primaryEnvironmentId = useStoreSelector((state) => state.meta?.connection?.environmentId);
+  const open = useCallback(
+    (surface: Surface) => dispatch({ type: "open", surface, primaryEnvironmentId }),
+    [dispatch, primaryEnvironmentId],
+  );
   const returnToComposer = useCallback(
     () => composerRef.current?.focus({ preventScroll: true }),
     [],

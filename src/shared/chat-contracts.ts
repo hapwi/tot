@@ -5156,6 +5156,7 @@ type ChatRecord305 = {
     | null;
   profileId?: string | null;
   runtime?: "desktop" | "server" | null;
+  desktopRequired?: boolean | null;
   reveal?: boolean | null;
 };
 type ChatRecord306 = {
@@ -5207,6 +5208,7 @@ type ChatRecord307 = {
     | null;
   profileId?: string | null;
   runtime?: "desktop" | "server" | null;
+  desktopRequired?: boolean | null;
   automationOwner?: string | null;
   reveal?: boolean | null;
   revealRequest?: { [key: string]: unknown; id: string; force: boolean } | null;

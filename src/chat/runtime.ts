@@ -17,6 +17,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile, writeFile, mkdir, cp, rename, readlink } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { T3ChatClient } from "./t3-client.ts";
 import { providerInstructions } from "../provider/instructions.ts";
@@ -229,7 +230,8 @@ export class TotChatRuntime {
       `tot-chat-${artifact.sourceCommit.slice(0, 12)}-${artifact.entrySha256.slice(0, 12)}`,
     );
     const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(entry)} "$@"\n`;
+    const browserRuntime = fileURLToPath(new URL("./browser-runtime.ts", import.meta.url));
+    const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(browserRuntime)} ${shellQuote(entry)} "$@"\n`;
     await writeFile(executable, launcher, { mode: 0o700 });
     const unitPath = serviceFile(unit);
     const directory = dirname(unitPath);

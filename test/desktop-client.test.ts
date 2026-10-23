@@ -287,3 +287,44 @@ test("reloading after a host update stops serving every bundled chunk", async (t
     "host interface",
   );
 });
+
+test("repeated and concurrent update completion reuse one protocol registration", async (t) => {
+  const { root, output } = await fixture(t);
+  await stageDesktopClient(root, output);
+  let registered = false;
+  let registrations = 0;
+  let handle!: (request: Request) => Promise<Response>;
+  let changed = false;
+  const session = {
+    protocol: {
+      handle(_scheme: string, callback: typeof handle) {
+        if (registered) throw new Error("Failed to register protocol: http");
+        registered = true;
+        registrations++;
+        handle = callback;
+      },
+      unhandle() {
+        assert.equal(registered, true);
+        registered = false;
+      },
+    },
+    fetch: async () => new Response("host"),
+  } as unknown as Parameters<typeof installBundledClient>[0];
+  const host: typeof fetch = (input, options) =>
+    changed ? Promise.resolve(new Response("different build")) : matchingHost(input, options);
+  const install = () =>
+    installBundledClient(session, join(output, "client"), "http://127.0.0.1:4317", host);
+  assert.deepEqual(await Promise.all([install(), install(), install()]), [true, true, true]);
+  assert.equal(await install(), true);
+  assert.equal(registrations, 1);
+  changed = true;
+  await Promise.all([
+    handle(new Request("http://127.0.0.1:4317/")),
+    handle(new Request("http://127.0.0.1:4317/")),
+  ]);
+  assert.equal(registered, false);
+  assert.equal(await install(), false);
+  changed = false;
+  assert.equal(await install(), true);
+  assert.equal(registrations, 2);
+});

@@ -38,7 +38,7 @@ export class SharedBrowsers {
     for (const listener of this.listeners) listener();
   }
   private adopt(tab: BrowserTab) {
-    if (!this.threads.has(tab.threadId) || tab.runtime !== "server") return;
+    if (!this.threads.has(tab.threadId) || tab.runtime !== "server" || tab.desktopRequired) return;
     const key = this.key(tab);
     this.set({ tabs: [...this.state.tabs.filter((item) => this.key(item) !== key), tab] });
   }
@@ -99,7 +99,9 @@ export class SharedBrowsers {
       error: null,
       tabs: [
         ...this.state.tabs.filter((tab) => tab.threadId !== threadId),
-        ...list.sessions.filter((tab) => tab.threadId === threadId && tab.runtime === "server"),
+        ...list.sessions.filter(
+          (tab) => tab.threadId === threadId && tab.runtime === "server" && !tab.desktopRequired,
+        ),
       ],
     });
   }
@@ -145,7 +147,7 @@ export class SharedBrowsers {
       { threadId: this.threadId, runtime: "server", reveal: true, ...(url ? { url } : {}) },
       { mutation: true },
     );
-    if (tab.threadId !== this.threadId || tab.runtime !== "server")
+    if (tab.threadId !== this.threadId || tab.runtime !== "server" || tab.desktopRequired)
       throw new Error("The browser returned another thread's tab.");
     // An event may have navigated or closed this tab while its open reply was in flight.
     await this.refresh().catch((error) => this.failed(error));

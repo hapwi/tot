@@ -129,3 +129,21 @@ test("browser opening is one native mutation and discovers the accepted shared t
   assert.equal(f.store.getState().tabs.length, 1);
   assert.equal(f.calls.filter((call) => call.name === "preview.open").length, 1);
 });
+
+test("web browser lists and events do not import another desktop's tabs", async (t) => {
+  const f = fixture(t);
+  await tick();
+  const local = { ...tab("parent", "mac"), desktopRequired: true };
+  f.store.receive(event(local, 1));
+  assert.equal(f.store.getState().tabs.length, 0);
+  f.list(async () => ({
+    sessions: [local, tab("parent", "host")],
+    serverEpoch: "one",
+    revision: 2,
+  }));
+  await f.store.refresh();
+  assert.deepEqual(
+    f.store.getState().tabs.map((t) => t.tabId),
+    ["host"],
+  );
+});

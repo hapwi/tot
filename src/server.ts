@@ -1,3 +1,4 @@
+import { DesktopBrowsers } from "./desktop-browser.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity } from "./task-activity.ts";
@@ -172,6 +173,8 @@ const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.p
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
+const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
+chatProvider.nativeMcp.browsers = desktopBrowsers;
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider;
 engine.provider = provider;
@@ -367,6 +370,15 @@ const server = createServer(async (req, res) => {
         return json(res, 405, { error: "Use the scoped provider tool transport." });
       return await nativeProvider.handleMcp(req, res, await body(req));
     }
+    if (url.pathname === "/chat/browser-runtime") {
+      await desktopBrowsers.authorizeRuntime(req);
+      if (req.method === "GET") return desktopBrowsers.attachRuntime(res);
+      if (req.method === "POST") {
+        desktopBrowsers.command((await body(req, 32 * 1024 * 1024)).command);
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 405, { error: "Unsupported browser transport." });
+    }
     if (url.pathname === "/chat/mcp") {
       if (req.method !== "POST")
         return json(res, 405, { error: "Use the scoped Tot Chat tool transport." });
@@ -414,6 +426,29 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (url.pathname === "/api/desktop-browser" || url.pathname === "/api/desktop-browser/stream") {
+      if (!deviceControls)
+        return json(res, 403, { error: "Desktop automation requires full control access." });
+      if (req.method === "GET" && url.pathname.endsWith("/stream"))
+        return desktopBrowsers.attachClient(url.searchParams.get("clientId"), access, res);
+      if (req.method !== "POST")
+        return json(res, 405, { error: "Use the desktop browser transport." });
+      const input = await body(req, 32 * 1024 * 1024);
+      if (input.action === "register")
+        return json(res, 200, desktopBrowsers.register(input, access));
+      const client = desktopBrowsers.client(input.clientId, access);
+      if (input.action === "open")
+        return json(
+          res,
+          200,
+          await desktopBrowsers.open(client.id, chatProvider.requireSession().threadId, input),
+        );
+      if (input.action === "events" && Array.isArray(input.events) && input.events.length <= 64) {
+        for (const event of input.events) await desktopBrowsers.event(client.id, access, event);
+        return json(res, 200, { ok: true });
+      }
+      return json(res, 400, { error: "Unknown desktop browser action." });
+    }
     if (req.method === "GET" && url.pathname === "/api/host-app-update")
       return json(res, 200, hostAppUpdates.view());
     const environmentContext = {
@@ -950,8 +985,11 @@ const server = createServer(async (req, res) => {
         notify(["work"]);
         return json(res, 200, receipt);
       }
-      if (url.pathname === "/api/workbench/client")
+      if (url.pathname === "/api/workbench/client") {
+        if (input.browserClientId !== undefined)
+          desktopBrowsers.client(input.browserClientId, access);
         return json(res, 200, workArea.register(input, access));
+      }
       if (url.pathname === "/api/workbench/action")
         return json(
           res,

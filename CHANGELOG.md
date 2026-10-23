@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.20
+
+- Keep desktop browser pages on the requesting Mac or Linux computer, with native clicks, typing and local logins. Route Tot and child-task automation to that exact device through Tot's authenticated connection; fail explicitly on disconnect instead of opening a Linux replacement. Web clients retain separate host-browser tabs.
+- Reuse T3's desktop CDP relay and native backend browser channel. Preserve native file pickers, reconnect after DevTools closes, publish already-loaded page state, and reuse an existing agent browser tab unless another is requested.
+- Finish a coordinated desktop/backend update once. Reuse the registered HTTP protocol handler, retain retry intent until the updated interface reconnects, and refresh the installed receipt before offering another completion step.
+- Remove Agents from the work-area Add menu. The top-right agents control reuses one tab per distinct agent/environment; multiple browser tabs remain available.
+- Explain device-local browsing and remote development addresses in Tot's runtime instructions. Older streamed tabs can reopen locally; host cookies do not migrate. Automated cross-device file transfer and desktop downloads remain unsupported.
+
 ## 0.6.0-alpha.19 - 2026-10-23
 
 Published [GitHub Release v0.6.0-alpha.19](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.19) from `70d1e65a7676879f41e79d745a38dd5c80525118` through [implementation PR #118](https://github.com/hapwi/tot/pull/118) and [release metadata PR #119](https://github.com/hapwi/tot/pull/119). [Release workflow 39964954280](https://github.com/hapwi/tot/actions/runs/39964954280) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. The earlier candidate attempt stopped before draft creation because its candidate marker was missing; the same unpublished version was corrected before this successful run.

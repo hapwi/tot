@@ -54,7 +54,7 @@ import {
 import { SurfaceState } from "./surface-state";
 import { useSurfaceActive } from "./surface-active";
 import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./browser-opening";
-import { useSharedBrowsers } from "./shared-browser-context";
+import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-context";
 import { SharedBrowserView } from "./shared-browser-surface";
 
 import {
@@ -913,11 +913,10 @@ export function BrowserSurfaceView({
   onCapture: (file: File) => void;
 }) {
   const shared = useSharedBrowsers();
+  const sharedState = useSharedBrowserState();
   const { bridge, snapshot, error, run } = useDesktop();
   const tab = useDesktopTab(surface.tabId);
-  const [sharing, setSharing] = useState(false);
-  const [shareError, setShareError] = useState<string | null>(null);
-  if (shared && (surface.pending || surface.tabId.startsWith("t3:")))
+  if (shared && !bridge && (surface.pending || surface.tabId.startsWith("t3:")))
     return <SharedBrowserView surface={surface} onRebind={onRebind} onCapture={onCapture} />;
   if (!bridge)
     return (
@@ -934,6 +933,17 @@ export function BrowserSurfaceView({
         />
       </div>
     );
+  if (surface.tabId.startsWith("t3:")) {
+    const previous = sharedState.tabs.find((item) => shared?.key(item) === surface.tabId);
+    const status = previous?.navStatus;
+    return (
+      <LocalBrowserMigration
+        bridge={bridge}
+        initial={status && "url" in status && typeof status.url === "string" ? status.url : ""}
+        onRebind={onRebind}
+      />
+    );
+  }
   if (!tab)
     return (
       <PendingBrowser
@@ -948,38 +958,56 @@ export function BrowserSurfaceView({
     );
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {shared && /^https?:/.test(tab.url) && (
-        <div className="flex shrink-0 items-center gap-2 border-b p-2 text-xs text-muted-foreground">
-          <span>
-            This older tab is local to this device. Share it with Tot; you may need to sign in
-            again.
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={sharing}
-            onClick={() => {
-              setSharing(true);
-              setShareError(null);
-              void shared
-                .open(tab.url)
-                .then((next) => onRebind(surfaces.browser(shared.key(next))))
-                .catch((reason) =>
-                  setShareError(
-                    reason instanceof Error ? reason.message : "Could not open the shared tab.",
-                  ),
-                )
-                .finally(() => setSharing(false));
-            }}
-          >
-            {sharing ? "Opening…" : "Share with Tot"}
-          </Button>
-        </div>
+      {snapshot?.browserError && (
+        <p role="status" className="border-b p-2 text-xs text-muted-foreground">
+          Tot browser connection: {snapshot.browserError}
+        </p>
       )}
-      {shareError && <SurfaceState kind="error" message={shareError} />}
       <div className="min-h-0 flex-1">
         <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
       </div>
+    </div>
+  );
+}
+
+function LocalBrowserMigration({
+  bridge,
+  initial,
+  onRebind,
+}: {
+  bridge: DesktopBridge;
+  initial: string;
+  onRebind: (surface: Surface) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const open = async (url: string) => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      const next = await bridge.createPreview({ url, activate: true });
+      if (!next.activeTabId) throw new Error("The local tab did not open.");
+      onRebind(surfaces.browser(next.activeTabId));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not open this page.");
+    } finally {
+      setOpening(false);
+    }
+  };
+  return (
+    <div className="flex h-full flex-col gap-4 p-5">
+      <SurfaceState
+        kind="empty"
+        title="Open this page on this computer"
+        description="This older tab ran on your Tot host. Reopen its address here to browse locally with this computer's logins."
+      />
+      <Address initial={initial} onOpen={(url) => void open(url)} large />
+      {initial && (
+        <Button disabled={opening} onClick={() => void open(initial)}>
+          Open on this computer
+        </Button>
+      )}
+      {error && <p role="alert">{error}</p>}
     </div>
   );
 }

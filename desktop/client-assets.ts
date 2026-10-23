@@ -4,13 +4,52 @@ import { extname, join } from "node:path";
 import { serviceOrigin } from "./guards.ts";
 import type { Session } from "electron";
 
-export async function installBundledClient(
+type ClientRegistration = { origin: string; directory: string; pending: Promise<boolean> };
+const registrations = new WeakMap<Session, Map<string, ClientRegistration>>();
+
+/** Repeated completion/reconnect attempts share this session's existing protocol owner. */
+export function installBundledClient(
   session: Session,
   directory: string,
   origin: string,
   fetchHost: typeof fetch = fetch,
-) {
+): Promise<boolean> {
   origin = serviceOrigin(origin);
+  const scheme = new URL(origin).protocol.slice(0, -1);
+  let entries = registrations.get(session);
+  if (!entries) registrations.set(session, (entries = new Map()));
+  const existing = entries.get(scheme);
+  if (existing) {
+    if (existing.origin !== origin || existing.directory !== directory)
+      return Promise.reject(new Error("This session already serves a different Tot client."));
+    return existing.pending;
+  }
+  let entry: ClientRegistration;
+  const forget = () => {
+    if (entries.get(scheme) === entry) entries.delete(scheme);
+  };
+  const pending = registerBundledClient(session, directory, origin, fetchHost, forget).then(
+    (ready) => {
+      if (!ready) forget();
+      return ready;
+    },
+    (error) => {
+      forget();
+      throw error;
+    },
+  );
+  entry = { origin, directory, pending };
+  entries.set(scheme, entry);
+  return pending;
+}
+
+async function registerBundledClient(
+  session: Session,
+  directory: string,
+  origin: string,
+  fetchHost: typeof fetch,
+  forget: () => void,
+) {
   const localClient = await bundledClient(directory, origin);
   // The host tracks main independently. Compare the single UI entry document
   // before intercepting; older installed clients fall back when their entry differs.
@@ -40,20 +79,26 @@ export async function installBundledClient(
   };
   if (!(await matchesHost())) return false;
   let useBundle = true;
+  let registered = true;
   // Keep the real host origin so native T3 cookies, uploads and WebSockets retain their guards.
   session.protocol.handle(new URL(origin).protocol.slice(0, -1), async (request) => {
     const url = new URL(request.url);
     // Recheck on full app reloads too; a host update must not pin an old installed interface.
     if (useBundle && url.origin === origin && url.pathname === "/" && request.method === "GET") {
       useBundle = await matchesHost();
-      if (!useBundle) session.protocol.unhandle(new URL(origin).protocol.slice(0, -1));
+      if (!useBundle && registered) {
+        registered = false;
+        session.protocol.unhandle(new URL(origin).protocol.slice(0, -1));
+        forget();
+      }
     }
     const local = useBundle ? await localClient(request) : null;
     if (local) return local;
     const headers = new Headers(request.headers);
     // Electron omits Origin from intercepted requests. Restore Chromium's trusted initiator,
     // including foreign/opaque origins, rather than granting every request the host's origin.
-    if (request.initiatorOrigin !== undefined) headers.set("origin", request.initiatorOrigin);
+    const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin;
+    if (initiator !== undefined) headers.set("origin", initiator);
     // Electron's fetch cannot relay manual 3xx responses (it cancels them). Reject redirects
     // instead of following one in main and presenting another site's body at this trusted origin.
     return session.fetch(request, {

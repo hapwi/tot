@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftIcon,
-  BotIcon,
   CalendarClockIcon,
   ChevronRightIcon,
   FolderIcon,
@@ -9,15 +8,13 @@ import {
   PlusIcon,
 } from "lucide-react";
 
-import type { Agent, Project } from "@/lib/api";
+import type { Project } from "@/lib/api";
 import { isDirectAdd, runDirect, surfaces, type AddContext, type AddKey } from "@/lib/workbench";
 import { isScratch } from "@/lib/scratch-project";
-import { providerLabel } from "@/lib/provider-label";
-import { useAgentList, useDiscoveryProjects } from "@/state/selectors";
+import { useDiscoveryProjects } from "@/state/selectors";
 import { useUiState } from "@/state/ui-store";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { ProjectFavicon } from "@/components/agent-task";
-import { ProviderIcon } from "@/components/provider-icon";
 import {
   Command,
   CommandEmpty,
@@ -59,14 +56,11 @@ export type AddOption = {
   run: () => void;
 };
 
-const RECENT_AGENTS = 12;
-
 const projectLabel = (project: Project) => (isScratch(project) ? "Workspace" : project.title);
 
 /** The add actions, each with the reason it is unavailable. An unavailable action stays visible. */
 export function useAddActions(context: AddContext): AddAction[] {
   const projects = useDiscoveryProjects();
-  const agents = useAgentList();
   const projectless =
     context.filesReason ?? (projects.length ? null : "No projects are authorized yet.");
   return [
@@ -77,14 +71,6 @@ export function useAddActions(context: AddContext): AddAction[] {
       icon: <FolderIcon />,
       shortcut: "P",
       reason: projectless,
-    },
-    {
-      key: "agent",
-      label: "Agent",
-      hint: "Read a worker’s thread",
-      icon: <BotIcon />,
-      shortcut: "G",
-      reason: agents.length ? null : "No agents are running or recent.",
     },
     {
       key: "browser",
@@ -120,21 +106,14 @@ export function pickerCopy(key: AddKey) {
         placeholder: "Search projects…",
         empty: "No project matches.",
       };
-    case "agent":
-      return {
-        title: "Read which agent?",
-        placeholder: "Search agents…",
-        empty: "No agent matches.",
-      };
     default:
       return { title: "Choose", placeholder: "Search…", empty: "Nothing matches." };
   }
 }
 
-/** The choices behind an action that needs one (a project or an agent), or null when it opens at once. */
+/** The choices behind an action that needs one (a project), or null when it opens at once. */
 export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | null {
   const projects = useDiscoveryProjects();
-  const agents = useAgentList();
   /** A project's workspace carries over only when that same project is selected. */
   const projectOptions = (open: (project: Project, workspace: AddContext["workspace"]) => void) =>
     projects.map((project) => {
@@ -153,14 +132,6 @@ export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | n
       return projectOptions((project, workspace) =>
         context.open(surfaces.project(project.id, "files", "", null, workspace)),
       );
-    case "agent":
-      return agents.slice(0, RECENT_AGENTS).map((agent: Agent) => ({
-        id: `${agent.threadId}:${agent.runId ?? ""}`,
-        label: agent.title,
-        detail: providerLabel(agent.driverKind),
-        icon: <ProviderIcon driverKind={agent.driverKind} className="size-4" />,
-        run: () => context.open(surfaces.agent(agent)),
-      }));
     default:
       return null;
   }
