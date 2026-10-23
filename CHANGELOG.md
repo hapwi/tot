@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-No unreleased changes.
+- Publish Tot's alpha versions as regular GitHub Releases and mark the newest publication as Latest, keeping alpha version names and update assets unchanged.
 
 ## 0.6.0-alpha.14 - 2026-10-23
 
