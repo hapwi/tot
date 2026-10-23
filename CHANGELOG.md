@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.19
+## 0.6.0-alpha.19 - 2026-10-23
+
+Published [GitHub Release v0.6.0-alpha.19](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.19) from `70d1e65a7676879f41e79d745a38dd5c80525118` through [implementation PR #118](https://github.com/hapwi/tot/pull/118) and [release metadata PR #119](https://github.com/hapwi/tot/pull/119). [Release workflow 39964954280](https://github.com/hapwi/tot/actions/runs/39964954280) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. The earlier candidate attempt stopped before draft creation because its candidate marker was missing; the same unpublished version was corrected before this successful run.
+
+35 focused checks passed, plus an isolated real-backend browser check with two clients covering keyboard input, exclusive control/hand-back, visible content under menus and split drag release/blur. Physical Mac-to-Linux/Tailscale operation, a live model-selected specialist run and the retained Electron-only verifier were not exercised. Existing scoped typecheck diagnostics remain. No device installation or service restart was performed. Packages remain unsigned and unnotarized.
 
 - Share browser tabs between Tot’s own agent and its work area using Tot’s separate backend. Stream pages through the existing authenticated host connection, including remote clients over Tailscale, with exclusive control and per-specialist tabs. Preserve normal T3 as the separate project-worker application.
 - Keep the page visible under browser menus, offer migration from older device-local tabs, and end split resizing on release, capture loss or blur instead of letting hover continue a stale drag.
