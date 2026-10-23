@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.10
+Candidate: 0.6.0-alpha.11
+
+- Reopen configured Tot instances using their saved Tot provider selection without reimporting or revalidating the regular T3 worker profile after a CLI upgrade.
+
+## 0.6.0-alpha.10 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.10](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.10) from `206064d4ad1a207b25e622c95b932afed52fa62f` through [PR #99](https://github.com/hapwi/tot/pull/99). [Release workflow 39919785681](https://github.com/hapwi/tot/actions/runs/39919785681) passed both platform builds, package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata, both manifest source/archive identities and the tagged installer were verified. No device or provider installation or restart was performed. A remaining bootstrap revalidation issue is corrected in the following candidate. Packages remain unsigned and unnotarized; live provider and Mac update confirmation remain outstanding.
 
 - Refresh provider status on foreground and reconnect, refresh model inventory on manual checks, and repair the recorded implicit Codex bootstrap path at idle without changing intentional pins or provider accounts. Show the configured executable and distinguish latest releases from compatibility recommendations.
 - Retain subagent result ownership across parent turns and reconnects, cache acknowledged completed results, and permit scoped result reads without reopening stopped execution. Explain when disconnected T3 prevents project work while Tot chat and research remain available.

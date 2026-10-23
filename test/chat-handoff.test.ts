@@ -179,3 +179,20 @@ test("provider setup preserves native update-check defaults and saved choices", 
     });
   }
 });
+
+test("configured Tot setup does not reimport or validate the regular T3 provider profile", async (t) => {
+  const f = fixture(t);
+  f.store.set("chat-config", {
+    providerId: "configured",
+    source: "existing-Tot-authorized-CLI-profile",
+  });
+  t.mock.method(f.handoff.runtime, "install", async () => ({ upstreamCommit: "fixture" }));
+  t.mock.method(f.chat.rpc, "provisionAuthorization", async () => {});
+  t.mock.method(f.handoff.native, "configuration", () => {
+    throw Error("Legacy profile must not be consulted");
+  });
+  t.mock.method(f.chat, "discover", async () => ({ providers: [] }));
+  const result = await f.handoff.setup();
+  assert.deepEqual(result.catalog, { providers: [] });
+  assert.equal(f.store.get("chat-selection")?.providerId, "configured");
+});
