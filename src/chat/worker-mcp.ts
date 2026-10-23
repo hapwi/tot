@@ -320,6 +320,21 @@ export class WorkerMcp {
     };
     assertPrepared();
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
+    const legacyKey =
+      `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
+    const legacy = store.get(legacyKey);
+    const requestKey =
+      legacy?.assignmentWorkId === requestWorkId
+        ? legacyKey
+        : (`native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, requestWorkId])}` as const);
+    const accepted = store.get(requestKey);
+    if (
+      (launch || send) &&
+      accepted?.phase === "accepted" &&
+      accepted.environmentId === environmentId
+    )
+      return accepted.result;
+
     const change = taskChangeCurrent(store, requestWorkId);
     if (
       change &&
@@ -355,8 +370,6 @@ export class WorkerMcp {
     const ordered = store.get(`ordered-control:${sourceWorkId}`);
     if (ordered && (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name)))
       assertOrderedContinuation(store, sourceWorkId);
-    const requestKey =
-      `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
     if (
       freshChange &&
       store.get(`workers:${requestWorkId}`, []).length &&

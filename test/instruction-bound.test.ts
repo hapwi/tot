@@ -52,7 +52,10 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /They never commit, push, create\/merge PRs, install\/restart apps/);
   assert.match(text, /Tot owns those delivery actions under user authority/);
   assert.match(text, /Preserve permissions, stops and dependencies/);
-  assert.match(text, /Missing coordinator write access is a bootstrap blocker, not permission to delegate delivery/);
+  assert.match(
+    text,
+    /Missing coordinator write access is a bootstrap blocker, not permission to delegate delivery/,
+  );
   assert.doesNotMatch(text, /commits and shipping happen in those regular T3 workers/);
   assert.match(text, /Keep unknown targets Unreleased/);
   assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
@@ -87,6 +90,10 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /never fetch history or kind=current as a turn-start ritual/,
     /readable prose/,
     /Synthesize what changed/,
+    /mode async and stable clientRequestId/,
+    /background work stays pending across later messages/,
+    /one user-facing assistant/,
+    /Do not create or name specialist profiles/,
   ])
     assert.match(text, expected);
   // Each default is stated once.

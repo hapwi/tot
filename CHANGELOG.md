@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use temporary background threads as Tot’s internal help without creating named bots. Keep child reports and delegation payloads out of the main chat; Tot provides the answer. Retain delegated requests across parent turns, preserve original-request attribution, and wait for native result events instead of scheduling polling turns.
+- Keep independent T3 project dispatches scoped to their request owners and reuse accepted dispatch receipts without another catalog lookup or launch.
+
 ## 0.6.0-alpha.22 - 2026-10-23
 
 Published [GitHub Release v0.6.0-alpha.22](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.22) from `da96f8204d3816f8db30372739fd95d0584a5d7c` through [PR #125](https://github.com/hapwi/tot/pull/125). [Release workflow 39978113649](https://github.com/hapwi/tot/actions/runs/39978113649) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten asset records, downloaded metadata hashes, both manifest source/archive identities and the tagged installer were independently verified. Published at `2026-10-23T15:28:48Z` and marked Latest.

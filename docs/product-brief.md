@@ -137,3 +137,12 @@ Tot's generated instructions say who it is: the user's Tot Bot, head developer a
 Tot runs its own bundled, modified T3-derived orchestration engine. That instance owns Tot's provider settings, authentication probes, model inventory, native research subagents and conversation. Its local service boundary is part of Tot; it is separate from the regular T3 application. The persistent Tot harness adds memory, request ownership, coordination and result delivery around that engine.
 
 Project implementation threads continue to be created and managed through the regular T3 application's MCP integration. When that connection is unavailable, Tot must explain that project work cannot start or be managed until reconnection. Its own chat, research, memory and provider settings remain available. Reusing T3-derived code does not imply that regular T3 owns Tot's runtime state.
+
+
+## Background help in Tot
+
+Tot remains the single assistant the user talks to. Substantial independent research and browser work should use temporary child threads in Tot's own backend, so the main conversation can handle new messages. Users should not need to create, name or manage a collection of bots. Do not create or name specialist profiles for normal operation. Internal child transcripts and orchestration payloads do not appear in the main chat; Tot supplies the answer, meaningful progress and real blockers.
+
+Each background assignment keeps its original request identity, bounded context and result evidence. A later unrelated message does not replace it; related corrections retain the same owner. Accepted child work stays unfinished until Tot reports the result or a real blocker. Tot synthesizes results in the main conversation, while the existing activity controls remain available for inspection. Ordinary replies need no delegation; project implementation retains the separate regular-T3 worker route and its existing authority gates.
+
+Efficiency is part of this contract: ordinary replies stay direct, child briefs carry only relevant context, independent project outcomes use separate authorized regular-T3 worker threads, and accepted dispatch replays reuse their durable receipts. Native completion events wake Tot without polling loops. Existing stop, approval and workspace-conflict gates remain authoritative.

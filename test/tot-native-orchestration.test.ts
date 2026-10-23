@@ -202,6 +202,7 @@ test("Tot owns the full native catalog and delegates exact provider/model/option
   const f = fixture(t);
   const list = await f.invoke();
   assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
+  assert.ok(!list.result.tools.some((tool: { name: string }) => tool.name === "tot_specialists"));
   assert.ok(
     list.result.tools.some((tool: { name: string }) => tool.name === "worker_t3_thread_launch"),
   );
@@ -550,4 +551,119 @@ test("native browser calls and delegated children retain the requesting desktop"
     mode: "async",
   });
   assert.deepEqual(f.store.get("desktop-browser-thread:child"), { clientId: "mac-device" });
+});
+
+test("background delegation retains the request after its turn and returns the original owner", async (t) => {
+  const { observeRequest, settleRequests } = await import("../src/chat/requests.ts");
+  const f = fixture(t);
+  observeRequest(f.store, f.session, "input", "run");
+  const accepted = await f.invoke("delegate_task", {
+    task: "Research a bounded question",
+    mode: "async",
+    clientRequestId: "background-1",
+  });
+  assert.equal(accepted.result.structuredContent.sourceWorkId, "input");
+  assert.equal(f.store.get("chat-retained-request:input")?.retained, true);
+  settleRequests(f.store, f.session, "run", "completed");
+  assert.equal(f.store.get("chat-retained-request:input")?.status, "pending");
+  assert.equal(
+    f.store.get("chat-request-review:session:run"),
+    null,
+    "native completion wakes Tot; do not schedule a polling turn",
+  );
+  assert.deepEqual(f.chat.nativeMcp.requestChildren("input"), {
+    items: [{ taskId: "task", childThreadId: "child" }],
+    hasMore: false,
+  });
+  assert.deepEqual(f.chat.nativeMcp.requestChildren("unrelated").items, []);
+  assert.equal(
+    (await f.invoke("task_status", { taskId: "task" })).result.structuredContent.sourceWorkId,
+    "input",
+  );
+});
+
+test("focused child ownership supersedes early projections but cannot be reassigned by a later request", async (t) => {
+  const f = fixture(t);
+  f.store.set("chat-child-receipt:task", {
+    taskId: "task",
+    childThreadId: "child",
+    sessionId: "session",
+    environmentId: "native",
+    threadId: "thread",
+    sourceWorkId: "early-projection-owner",
+  });
+  await f.invoke("delegate_task", {
+    task: "First request",
+    mode: "async",
+    clientRequestId: "first",
+  });
+  assert.equal(
+    f.store.get<Record<string, unknown>>("chat-child-receipt:task")?.sourceWorkId,
+    "input",
+  );
+  t.mock.method(f.chat, "source", () => ({ verify: async () => {}, assertCurrent: () => {} }));
+  await assert.rejects(
+    f.chat.nativeMcp.call(
+      { workId: "second-request", sourceWorkId: "input", coordinatorRunId: "run" },
+      { nativeAuthorizationHeader: "fixture" },
+      "delegate_task",
+      { task: "Different request", clientRequestId: "first" },
+    ),
+    /ownership changed/,
+  );
+  assert.equal(
+    f.store.get<Record<string, unknown>>("chat-child-receipt:task")?.sourceWorkId,
+    "input",
+  );
+  assert.deepEqual(f.chat.nativeMcp.completionWorkIds(["task", "unknown"]), ["input"]);
+});
+
+test("verified child completion can reconcile only its original retained request", async (t) => {
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  const f = fixture(t);
+  observeRequest(f.store, f.session, "input", "run");
+  observeRequest(f.store, f.session, "other", "run");
+  await f.invoke("delegate_task", { task: "Research", mode: "async", clientRequestId: "research" });
+  const delivery = { generation: 1, messageId: "completion", taskIds: ["task"] };
+  f.chat.receiveRun(
+    nativeRun("run", "thread", "completed", {
+      userMessageId: "input",
+      delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery },
+    }),
+  );
+  f.chat.adoptNativeMessage(
+    nativeMessage("completion", {
+      id: "completion",
+      role: "user",
+      createdBy: "agent",
+      creationSource: "server",
+      threadId: "thread",
+      runId: "result-run",
+      text: "Background result ready.",
+      delegatedCompletion: { parentRunId: "run", generation: 1, taskIds: ["task"] },
+    }),
+  );
+  const resumed = nativeRun("result-run", "thread", "running", {
+    userMessageId: "completion",
+    providerThreadId: "provider-thread",
+  });
+  f.parent.runs.push(resumed);
+  f.chat.receiveRun(resumed);
+  await assert.rejects(
+    f.chat.requestToolCall("session", {
+      action: "addressed",
+      workId: "other",
+      revision: 1,
+      reason: "Wrong request",
+    }),
+    /own original requests/,
+  );
+  await f.chat.requestToolCall("session", {
+    action: "addressed",
+    workId: "input",
+    revision: 1,
+    reason: "Reported the verified research result.",
+  });
+  assert.equal(f.store.get("chat-retained-request:input")?.status, "addressed");
+  assert.equal(f.store.get("chat-retained-request:other")?.status, "pending");
 });
