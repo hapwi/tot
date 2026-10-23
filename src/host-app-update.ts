@@ -1,4 +1,4 @@
-import { changedUpdateOffer } from "./shared/update-offer.ts";
+import { changedUpdateOffer } from "../desktop/update-offer.ts";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
 import { alphaVersion, newerVersion } from "./desktop-releases.ts";

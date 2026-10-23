@@ -39,3 +39,17 @@ test("desktop staging preserves module and sandboxed CommonJS preload filenames"
   assert.match(await readFile(join(output, "preload.cjs"), "utf8"), /module.exports = name/);
   assert.equal(JSON.parse(await readFile(join(output, "package.json"), "utf8")).main, "main.js");
 });
+
+test("desktop staging refuses missing runtime imports before producing a package", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-missing-import-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "source"),
+    output = join(directory, "output");
+  await mkdir(source);
+  await writeFile(join(source, "package.json"), '{"type":"module"}');
+  await writeFile(
+    join(source, "main.ts"),
+    'import { helper } from "../src/shared/missing.ts"; void helper;',
+  );
+  await assert.rejects(stageDesktopSource(source, output), /imports missing/);
+});

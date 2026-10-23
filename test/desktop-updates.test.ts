@@ -359,7 +359,7 @@ test("app replacement waits for durable coordinated authorization and refuses if
 
 test("stale host offer requires a fresh check and cannot retry the superseded installer", async () => {
   const { hostUpdateTransport } = await import("../desktop/host-update-client.ts");
-  const { changedUpdateOffer } = await import("../src/shared/update-offer.ts");
+  const { changedUpdateOffer } = await import("../desktop/update-offer.ts");
   const transport = hostUpdateTransport("http://fixture", async () =>
     Response.json({ error: changedUpdateOffer }, { status: 409 }),
   );

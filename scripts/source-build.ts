@@ -1,6 +1,7 @@
 import { runtimeSource } from "../src/runtime-source.ts";
 export { runtimeSource } from "../src/runtime-source.ts";
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { join, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -20,6 +21,15 @@ export async function stageDesktopSource(source: string, output: string): Promis
       runtimeSource(await readFile(join(source, name), "utf8")),
     );
   }
+  execFileSync(
+    process.execPath,
+    [
+      "--experimental-vm-modules",
+      fileURLToPath(new URL("./desktop-imports.ts", import.meta.url)),
+      output,
+    ],
+    { stdio: "pipe" },
+  );
   const metadata = JSON.parse(await readFile(join(output, "package.json"), "utf8"));
   if (metadata.dependencies)
     execFileSync(
