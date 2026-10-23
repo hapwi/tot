@@ -221,6 +221,7 @@ export interface WorkerReport {
     project: string;
     title: string;
     request: string;
+    requestDescription?: string;
     messageId: string;
     source: WorkSource | null;
     worker: Pick<WorkerRecord, "environmentId" | "threadId" | "runId">;

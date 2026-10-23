@@ -32,9 +32,9 @@ import {
   startMacUpdateHelper,
   type StagedMacUpdate,
 } from "./mac-update.ts";
-import { setupLocalHost } from "./local-host.ts";
+import { setupLocalHost, startInstalledLocalHost, installedLocalHost } from "./local-host.ts";
+import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
-import type { HostInstallResult } from "../src/shared/host-update.ts";
 import { browserPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
@@ -42,7 +42,6 @@ import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
 let hostingHere = false;
-let localHostUpdate: HostInstallResult | undefined;
 let fetchHost: typeof fetch = fetch;
 app.setName("Tot");
 if (process.platform === "linux") app.setDesktopName("tot-desktop.desktop");
@@ -546,7 +545,7 @@ async function start() {
         message: `Tot ${state.version} is available`,
         detail:
           state.mode === "automatic"
-            ? "Download the update, then restart Tot when you are ready. A local Tot host updates when it can safely restart; a remote host keeps running its current version."
+            ? "Download the update, then restart Tot when you are ready. The local host updates separately when you choose Update Local Host; remote hosts stay unchanged."
             : `${state.manualReason ?? "This build is installed manually."} Download this release to update your app. Remote Tot hosts update separately.`,
         buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
         defaultId: 0,
@@ -561,7 +560,7 @@ async function start() {
         type: "info",
         message: `Tot ${state.version} is ready`,
         detail:
-          "Restart this app to finish updating. Your settings stay in place. A local Tot host updates when it can safely restart; remote hosts update separately.",
+          "Restart this app to finish updating. Your settings stay in place. Choose Update Local Host separately when you are ready; remote hosts update separately.",
         buttons: ["Restart to update", "Later"],
         cancelId: 1,
       });
@@ -590,6 +589,53 @@ async function start() {
       "The installed Tot interface differs from the host. Using the host's matching interface; update this desktop app to use its bundled client.",
     );
   let cancelHostUpdate = () => {};
+  let updatingHost = false;
+  const updateLocalHost = async () => {
+    if (
+      !hostingHere ||
+      !app.isPackaged ||
+      updatingHost ||
+      updates.state.hostUpdate?.phase === "waiting"
+    )
+      return updates.state;
+    updatingHost = true;
+    try {
+      const choice = await dialog.showMessageBox(window!, {
+        type: "info",
+        message: `Update the local Tot host to ${app.getVersion()}?`,
+        detail:
+          "This updates the host bundled with your installed app. Tot waits for active work before restarting the local host. Remote hosts stay unchanged.",
+        buttons: ["Update local host", "Later"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      if (choice.response !== 0) return updates.state;
+      updates.setHostUpdate({
+        phase: "waiting",
+        version: app.getVersion(),
+        reason: "Preparing the local host update.",
+      });
+      const result = await setupLocalHost();
+      cancelHostUpdate();
+      cancelHostUpdate = watchLocalHostUpdate({
+        initial: result,
+        install: setupLocalHost,
+        emit: (status) => updates.setHostUpdate(status),
+      });
+    } catch (error) {
+      updates.setHostUpdate({
+        phase: "error",
+        version: app.getVersion(),
+        reason:
+          error instanceof Error
+            ? error.message.split("\n")[0].slice(0, 300)
+            : "The local host update failed. Your existing host is preserved.",
+      });
+    } finally {
+      updatingHost = false;
+    }
+    return updates.state;
+  };
   const changeConnection = async () => {
     if (await chooseConnection(window, { origin })) {
       cancelHostUpdate();
@@ -606,6 +652,11 @@ async function start() {
               { role: "about" },
               { label: "Connection…", click: changeConnection },
               { label: "Check for Updates…", click: checkUpdates },
+              {
+                label: "Update Local Host…",
+                enabled: hostingHere && app.isPackaged,
+                click: () => void updateLocalHost(),
+              },
               { type: "separator" },
               { role: "hide" },
               { role: "hideOthers" },
@@ -621,6 +672,11 @@ async function start() {
             submenu: [
               { label: "Connection…", click: changeConnection },
               { label: "Check for Updates…", click: checkUpdates },
+              {
+                label: "Update Local Host…",
+                enabled: hostingHere && app.isPackaged,
+                click: () => void updateLocalHost(),
+              },
               { role: "quit" },
             ],
           },
@@ -688,6 +744,8 @@ async function start() {
             return updates.state;
           case "check":
             return updates.check();
+          case "host":
+            return updateLocalHost();
           case "download":
             return updates.download();
           case "install":
@@ -748,21 +806,6 @@ async function start() {
     clearInterval(updatePoll);
     cancelHostUpdate();
   });
-  if (hostingHere && localHostUpdate?.deferred)
-    cancelHostUpdate = watchLocalHostUpdate({
-      initial: localHostUpdate,
-      install: setupLocalHost,
-      emit: (status) => {
-        updates.setHostUpdate(status);
-        if (!bundledClientReady && status?.phase === "error" && window && !window.isDestroyed())
-          void dialog.showMessageBox(window, {
-            type: "warning",
-            message: "Tot could not finish updating its local host",
-            detail: status.reason,
-            buttons: ["OK"],
-          });
-      },
-    });
   const desktopWindow = window;
   const service = serviceConnection({
     origin,
@@ -771,7 +814,7 @@ async function start() {
     ...(hostingHere
       ? {
           startLocal: async () => {
-            await setupLocalHost();
+            await startInstalledLocalHost();
           },
         }
       : {}),
@@ -844,19 +887,19 @@ async function start() {
     }
   });
   await loadService();
-  // Older host interfaces cannot display the new waiting status from the desktop bridge.
-  if (
-    !bundledClientReady &&
-    updates.state.hostUpdate?.phase === "waiting" &&
-    !desktopWindow.isDestroyed()
-  )
-    void dialog.showMessageBox(desktopWindow, {
-      type: "info",
-      message: "Tot is finishing work before updating its local host",
-      detail:
-        "You can keep using Tot. The local host will update automatically once the current turn finishes.",
-      buttons: ["OK"],
-    });
+  if (hostingHere && !desktopWindow.isDestroyed()) {
+    const installed = await installedLocalHost().catch(() => null);
+    if (
+      !updates.state.hostUpdate &&
+      installed &&
+      hostUpdateAvailable(installed.version, app.getVersion())
+    )
+      updates.setHostUpdate({
+        phase: "available",
+        version: app.getVersion(),
+        reason: `Local host v${installed.version} is installed. Update it when you are ready.`,
+      });
+  }
   if (!app.isPackaged && !desktopWindow.isDestroyed() && process.env.TOT_DESKTOP_VERIFY_DIR) {
     const { verifyDesktop } = await import("./verify.ts");
     await verifyDesktop({
@@ -884,23 +927,6 @@ else {
       if (!selected) {
         app.quit();
         return;
-      }
-      if (selected.mode === "host") {
-        try {
-          localHostUpdate = await setupLocalHost();
-        } catch (error) {
-          const result = await dialog.showMessageBox({
-            type: "warning",
-            message: "Tot could not update its local host",
-            detail: error instanceof Error ? error.message : String(error),
-            buttons: ["Use existing host", "Close Tot"],
-            cancelId: 1,
-          });
-          if (result.response !== 0) {
-            app.quit();
-            return;
-          }
-        }
       }
       origin = serviceOrigin(selected.origin);
       hostingHere = selected.mode === "host";

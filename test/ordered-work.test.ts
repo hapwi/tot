@@ -622,7 +622,7 @@ test("authoritative policy and generated compatibility files retain bounded orde
   assert.equal(readOrderedWork(f.store).nextOffset, 4);
   assert.equal(readOrderedWork(f.store, 4).items.length, 4);
   const policy = providerInstructions(f.store);
-  assert.match(policy.text, /Persist "first X, then Y" in tot_followthrough/);
+  assert.match(policy.text, /Record direct\/deferred work and order in tot_followthrough/);
   assert.match(policy.text, /Ordered work v1/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
   const instructionsFile = join(f.directory, "instructions");
@@ -659,9 +659,11 @@ test("managed workflow startup fits task context without dropping saved approval
   const policy = providerInstructions(f.store);
   assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
   assert.match(
-    orderedWorkSummary(f.store, 80),
+    orderedWorkSummary(f.store, 128),
     /Use tot_followthrough for scope and approval gates/,
   );
+  for (const budget of [-1, 0, 1, 40, 80, 128])
+    assert.ok(Buffer.byteLength(orderedWorkSummary(f.store, budget)) <= Math.max(0, budget));
   await writeSessionInstructions(
     { workspace: f.directory, instructionsFile: join(f.directory, "instructions") },
     policy,

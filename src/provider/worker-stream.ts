@@ -1320,7 +1320,7 @@ export class WorkerStream {
       failure: "needs-user",
       blockedOn: "coordinator",
       blockedBy: this.coordinatorFingerprint(),
-      error: `The coordinator could not take this result after ${MAX_COORDINATOR_ATTEMPTS} attempts. The result is saved. Change the coordinator model or reconcile its failed input.`,
+      error: `Worker result saved. Tot could not process its handoff after ${MAX_COORDINATOR_ATTEMPTS} attempts. Inspect the failed coordinator input or change the coordinator model; task holds remain in place.`,
     });
   }
   async flush() {

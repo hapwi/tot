@@ -73,7 +73,7 @@ const tools = [
   {
     name: "tot_tasks",
     description:
-      "Read Tot's actual Tasks bar, including matching running, blocked, paused and recent finished tasks. Use query and projectId to find an existing task before starting related project work. This is read-only and never resumes or completes anything. Page with offset; task IDs remain canonical across workers and follow-ups.",
+      "Read Tot's actual Tasks bar, including matching running, blocked, paused and recent finished tasks. Visible task-bar rows come first; visibleInTaskBar distinguishes history. Search matches displayed status and blockers too. For screenshot references, inspect unfiltered visible rows before guessing a title or calling them stale. Use exact task IDs and page with offset to find existing work. This is read-only and never resumes or completes anything. Page with offset; task IDs remain canonical across workers and follow-ups.",
     inputSchema: schema({
       query: string,
       projectId: string,
@@ -205,7 +205,7 @@ const tools = [
   {
     name: "tot_task_update",
     description:
-      "Prepare one concise project/task/status update for the current worker event. Use review for recommendations, input for actual questions, result for assessed outcomes, progress for useful milestones. The summary is one to three plain sentences for the user, without ids, status codes or links; the returned text adds state, project, task and original request. Worker navigation belongs in Tot's Agents controls; do not append a worker URL. Output its returned text once, unchanged, and report each task separately. Acceptance or a finished turn is not visible delivery.",
+      "Prepare one concise project/task/status update for the current worker event. Use review for recommendations, input for actual questions, result for assessed outcomes, progress for useful milestones. The summary is one to three plain sentences for the user, without ids, status codes or links; the returned text adds state and a contextual request recap. requestDescription explains what the user meant, including screenshot symptoms and earlier context; do not copy vague user wording or invent details. Worker navigation belongs in Tot's Agents controls; do not append a worker URL. Output its returned text once, unchanged, and report each task separately. Acceptance or a finished turn is not visible delivery.",
     inputSchema: schema(
       {
         kind: { enum: ["review", "input", "result", "progress", "no-change"] },
@@ -213,6 +213,11 @@ const tools = [
           enum: ["needs-input", "completed", "blocked", "failed", "local-review", "running"],
         },
         summary: string,
+        requestDescription: {
+          type: "string",
+          description:
+            "One or two self-contained sentences explaining the user's requested outcome and relevant context. Name the affected behavior, screenshot symptom or earlier request instead of quoting vague words such as 'also seeing this'.",
+        },
       },
       ["kind", "status", "summary"],
     ),

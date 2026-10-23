@@ -26,7 +26,10 @@ export type ProviderRow = {
   auth: "authenticated" | "unauthenticated" | "unknown";
   authLabel: string | null;
   message: string | null;
+  /** The recommended repair version or latest ordinary update offered by T3. */
   latestVersion: string | null;
+  /** Exact compatibility repair only; ordinary updates use the native latest action. */
+  targetVersion?: string | null;
   behindLatest: boolean;
   /** The host can run this provider's update itself; otherwise the tool that installed it updates it. */
   canUpdate: boolean;

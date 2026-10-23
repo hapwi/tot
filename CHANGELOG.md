@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Match task lookup against the displayed labels and blockers, identify visible task-bar rows, and clarify when a worker result is saved but its coordinator handoff needs attention. Keep bounded retries and task holds.
+- Follow T3’s separate ordinary latest-update and exact compatibility-repair paths for provider maintenance.
+
+- Open the installed app against its existing local host without installing an upgrade during startup or connection recovery. Offer local-host updates explicitly in the header and application menu; retain idle-boundary checks after the user requests one.
+- Keep optional ordered-work instruction text inside its actual remaining byte budget so saved work cannot overflow the native instruction limit and block startup.
+
+- Expose Tot's own Orchestrator V2 tool catalog, provider/model discovery and child-task lifecycle, with separate `worker_*` tools for regular-T3 project work. Keep native children visible inline with progress, results and Stop, and retain authenticated child scopes and completion delivery.
+- Describe the requested outcome and screenshot context in task-report recaps instead of repeating contextless user quotes. Preserve the original message as source evidence.
+
+- Acknowledge saved messages before provider startup or steering completes, accept follow-up steering during startup, and reuse the registered work-area client when sending. Transmission receipts and uncertain-delivery retries remain separate from provider activity.
+
+- Show intervening published alpha release notes grouped by version when updating Tot, and keep preparing, verifying and unpacking visibly busy with reduced-motion support.
+- Reconcile provider updates with fresh recommended versions and exact-version installer capabilities. Reject changed targets for review before Retry can install anything.
+
 ## 0.6.0-alpha.4 - 2026-10-22
 
 Published [GitHub prerelease v0.6.0-alpha.4](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.4) from `c95a77a4232a1d5825f1b0f66d579f166e8b1e51` through [release preparation PR #86](https://github.com/hapwi/tot/pull/86). [Release workflow 39786119646](https://github.com/hapwi/tot/actions/runs/39786119646) passed Linux and Mac packaging, packaged asset verification, isolated host/backend startup checks and publication. All ten downloaded asset sizes and SHA-256 digests matched GitHub's asset records. Both manifests, ZIP integrity and embedded app/host identities, Mac bundle identity and minimum OS, Mac blockmap and archive SHA-512, Linux updater feed SHA-512 and checksum files, and the published installer matching the tagged source were verified.

@@ -51,6 +51,20 @@ export function publishedAlpha(releases: DesktopRelease[]) {
       )[0] ?? null
   );
 }
+export function interveningReleases(releases: DesktopRelease[], current: string, target: string) {
+  return releases
+    .filter(
+      (release) =>
+        publishedAlpha([release]) &&
+        newerVersion(release.tag_name.slice(1), current) &&
+        !newerVersion(release.tag_name.slice(1), target),
+    )
+    .sort((a, b) => (newerVersion(a.tag_name.slice(1), b.tag_name.slice(1)) ? -1 : 1))
+    .map((release) => ({
+      version: release.tag_name.slice(1),
+      notes: typeof release.body === "string" ? release.body.slice(0, 20000) : null,
+    }));
+}
 export function releaseAsset(release: DesktopRelease, name: string) {
   const version = release.tag_name.slice(1);
   const allowed = [
@@ -126,6 +140,7 @@ export async function directAssetTicket(
 export class DesktopReleases {
   private checked = 0;
   private latest: DesktopRelease | null = null;
+  private releases: DesktopRelease[] = [];
   private checking: Promise<DesktopRelease | null> | null = null;
   private downloads = new Map<number, Promise<string>>();
   private directory: string;
@@ -172,7 +187,8 @@ export class DesktopReleases {
     if (Date.now() - this.checked < 60000) return this.latest;
     this.checking ??= this.api("releases?per_page=100", true)
       .then((pages) => {
-        this.latest = publishedAlpha(pages.flat());
+        this.releases = pages.flat();
+        this.latest = publishedAlpha(this.releases);
         this.checked = Date.now();
         return this.latest;
       })
@@ -188,7 +204,8 @@ export class DesktopReleases {
       available: newerVersion(release.tag_name.slice(1), current),
       version: release.tag_name.slice(1),
       releaseUrl: `https://github.com/${repository}/releases/tag/${release.tag_name}`,
-      // The release's own published text, bounded here and reduced to plain bullets by the app.
+      releases: interveningReleases(this.releases, current, release.tag_name.slice(1)),
+      // Retained for older desktop clients.
       notes: typeof release.body === "string" ? release.body.slice(0, 20000) : null,
     };
   }

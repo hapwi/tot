@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { taskTitle } from "./goal-progress.ts";
 import { workById } from "./coordinator-source.ts";
-import { plain, brief, withoutProject, sameText } from "./work-labels.ts";
+import { plain, brief, withoutProject } from "./work-labels.ts";
 import type { Store } from "./store.ts";
 import type { WorkRow } from "./shared/records.ts";
 import type { WorkerRecord, GoalRecord } from "./shared/settings.ts";
@@ -111,8 +111,8 @@ function contextText(context: ReportContext, input: ReportInput, terminal?: Term
       ? "**Review ready**"
       : LABELS[input.status];
   const lines = [label];
-  const asked = brief(context.request);
-  if (asked && !sameText(asked, title)) lines.push(`> You asked: “${asked}”`);
+  const description = context.requestDescription || title;
+  if (description) lines.push(`> Request: ${description}`);
   lines.push("", input.summary.trim());
   if (terminal?.text.trim()) lines.push("", ...terminalLines(terminal));
   const facts = [];
@@ -175,6 +175,10 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
       !["review", "input", "result", "progress"].includes(input.kind) ||
       !clean(input.summary) ||
       input.summary.length > 3000 ||
+      (input.requestDescription !== undefined &&
+        (typeof input.requestDescription !== "string" ||
+          !clean(input.requestDescription) ||
+          input.requestDescription.length > 1000)) ||
       !["needs-input", "completed", "blocked", "failed", "local-review", "running"].includes(
         input.status,
       )
@@ -201,6 +205,8 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
     if (!worker) throw new Error("The exact accepted worker is no longer available.");
     const goal = store.get(`goal:${store.get(`work-goal:${work.id}`) ?? work.id}`);
     report.context = reportContext(store, work, worker, goal);
+    if (input.requestDescription)
+      report.context.requestDescription = plain(clean(input.requestDescription));
     report.text = contextText(
       report.context,
       input,

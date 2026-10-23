@@ -22,6 +22,7 @@ function native(
     latestVersion: "2.1.308",
     updateCommand: "npm i -g claude",
     canUpdate: true,
+    canInstallVersion: true,
     checkedAt: "2026-10-21T00:00:00Z",
     message: null,
   },
@@ -38,6 +39,13 @@ function native(
     checkedAt: "2026-10-21T00:00:00Z",
     models: [],
     ...(advisory ? { versionAdvisory: advisory } : {}),
+    compatibilityAdvisory: {
+      status: "graceful",
+      latestVersionStatus: "supported",
+      recommendedVersion: "2.1.308",
+      recommendedRange: null,
+      message: null,
+    },
     ...extra,
   };
 }
@@ -134,23 +142,23 @@ test("a check never installs and honors the host's own spacing and toggle", asyn
 test("Update runs the native update for exactly the clicked instance and version", async () => {
   const { maintenance, calls } = fixture();
   await maintenance.update("claudeAgent", "2.1.308");
-  assert.deepEqual(calls[0]!.tag, "server.updateProvider");
-  assert.deepEqual(calls[0]!.payload, {
+  assert.deepEqual(calls[1]!.tag, "server.updateProvider");
+  assert.deepEqual(calls[1]!.payload, {
     provider: "claudeAgent",
     instanceId: "claudeAgent",
     targetVersion: "2.1.308",
   });
-  assert.ok(calls[0]!.options.timeoutMs > 5 * 60_000);
+  assert.ok(calls[1]!.options.timeoutMs > 5 * 60_000);
 });
 
-test("Update refuses stale, busy, unsupported and incompatible requests without calling the host", async () => {
+test("Update refuses stale, busy, unsupported and incompatible requests without installing", async () => {
   const refuse = async (
     setup: ReturnType<typeof fixture>,
     version = "2.1.308",
     pattern: RegExp,
   ) => {
     await assert.rejects(() => setup.maintenance.update("claudeAgent", version), pattern);
-    assert.deepEqual(setup.calls, []);
+    assert.ok(setup.calls.every((call) => call.tag === "server.refreshProviders"));
   };
   await refuse(fixture(), "2.1.400", /different version/);
   await refuse(
@@ -207,7 +215,7 @@ test("Update refuses stale, busy, unsupported and incompatible requests without 
 test("a provider the running chat uses waits for the turn", async () => {
   const { maintenance, calls } = fixture([native("codex")], { busy: true });
   await assert.rejects(() => maintenance.update("codex", "2.1.308"), /working with this provider/);
-  assert.deepEqual(calls, []);
+  assert.ok(calls.every((call) => call.tag === "server.refreshProviders"));
 });
 
 test("a rejected native update is reported as that provider's failure", async () => {
@@ -302,4 +310,52 @@ test("notice logic offers each version once and tells stale results from new one
     updateOutcome(row({ ...old, status: "running", finishedAt: null }), since),
     "running",
   );
+});
+
+test("Claude uses the recommendation rather than latest and refuses unsupported exact installers", async () => {
+  const provider = native("claudeAgent");
+  provider.versionAdvisory!.latestVersion = "2.1.400";
+  const { maintenance, calls } = fixture([provider]);
+  assert.equal(ready(await maintenance.view()).providers[0]!.latestVersion, "2.1.308");
+  await maintenance.update("claudeAgent", "2.1.308");
+  await Promise.all(maintenance.inflight.values());
+  assert.equal(calls[1]!.payload.targetVersion, "2.1.308");
+  provider.versionAdvisory!.canInstallVersion = false;
+  assert.equal(ready(await maintenance.view()).providers[0]!.canUpdate, false);
+  await assert.rejects(
+    maintenance.update("claudeAgent", "2.1.308"),
+    /cannot install a specific version/,
+  );
+  assert.equal(calls.filter((c) => c.tag === "server.updateProvider").length, 1);
+});
+
+test("Retry refreshes the catalog and rejects a changed recommendation without installing", async () => {
+  const provider = native("claudeAgent");
+  const { maintenance, calls } = fixture([provider]);
+  const original = maintenance.host.rpc.request;
+  maintenance.host.rpc.request = async (...args) => {
+    if (args[0] === "server.refreshProviders")
+      provider.compatibilityAdvisory.recommendedVersion = "2.1.309";
+    return original(...args);
+  };
+  await assert.rejects(maintenance.update("claudeAgent", "2.1.308"), /different version/);
+  assert.deepEqual(
+    calls.map((c) => c.tag),
+    ["server.refreshProviders"],
+  );
+  assert.equal(ready(await maintenance.view()).providers[0]!.latestVersion, "2.1.309");
+  await maintenance.update("claudeAgent", "2.1.309");
+  await Promise.all(maintenance.inflight.values());
+  assert.equal(calls.at(-1)!.payload.targetVersion, "2.1.309");
+});
+
+test("ordinary supported provider updates use T3 latest action without requiring an exact installer", async () => {
+  const provider = native("claudeAgent");
+  provider.compatibilityAdvisory.status = "supported";
+  provider.versionAdvisory!.canInstallVersion = false;
+  const { maintenance, calls } = fixture([provider]);
+  assert.equal(ready(await maintenance.view()).providers[0]!.canUpdate, true);
+  await maintenance.update("claudeAgent", "2.1.308");
+  await Promise.all(maintenance.inflight.values());
+  assert.deepEqual(calls.at(-1)!.payload, { provider: "claudeAgent", instanceId: "claudeAgent" });
 });

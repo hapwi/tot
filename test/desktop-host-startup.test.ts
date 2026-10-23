@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  hostUpdateAvailable,
+  readHostInstallation,
+  startHostService,
+} from "../desktop/host-startup.ts";
+import { serviceConnection } from "../desktop/service-startup.ts";
+
+test("an installed local host opens and recovers by starting its service without installing an upgrade", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "tot-host-startup-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const directory = join(home, ".local/share/tot-host");
+  await mkdir(directory, { recursive: true });
+  const receipt = JSON.stringify({ version: "0.5.0-alpha.10", origin: "http://127.0.0.1:4317" });
+  await writeFile(join(directory, "installation.json"), receipt);
+  const installed = await readHostInstallation(home, "linux", join(home, ".local/share"));
+  assert.equal(installed?.version, "0.5.0-alpha.10");
+  assert.equal(hostUpdateAvailable(installed!.version, "0.6.0-alpha.4"), true);
+  let running = false;
+  const calls: { file: string; args: readonly string[] }[] = [];
+  const service = serviceConnection({
+    origin: installed!.origin,
+    manageLocal: true,
+    timeoutMs: 1000,
+    retryMs: 1,
+    fetchService: async () => {
+      if (!running) throw Object.assign(Error("offline"), { cause: { code: "ECONNREFUSED" } });
+      return Response.json({ preview: "desktop-only", authorizedProjectIds: [] });
+    },
+    startLocal: async () => {
+      await startHostService("/bundled/host", async (file, args) => {
+        calls.push({ file, args: args ?? [] });
+        running = true;
+        return { stdout: "", stderr: "" };
+      });
+    },
+  });
+  t.after(() => service.close());
+  await service.connect();
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0]!.args.join(" ").includes("serviceStart('tot-local.service')"));
+  assert.ok(!calls[0]!.args.join(" ").includes("host-install"));
+  assert.equal(await readFile(join(directory, "installation.json"), "utf8"), receipt);
+  assert.equal(hostUpdateAvailable("0.6.0-alpha.4", "0.6.0-alpha.4"), false);
+  assert.equal(hostUpdateAvailable("0.6.0-alpha.5", "0.6.0-alpha.4"), false);
+});
+
+test("host-start failures never fall back to installation and missing receipts remain missing", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "tot-host-missing-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  assert.equal(await readHostInstallation(home, "linux", join(home, ".local/share")), null);
+  let calls = 0;
+  await assert.rejects(
+    startHostService("/bundled/host", async () => {
+      calls++;
+      throw Error("Service failed");
+    }),
+    /Service failed/,
+  );
+  assert.equal(calls, 1);
+});

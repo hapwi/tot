@@ -189,7 +189,8 @@ function ProviderItem({
           {outdated(row) && (
             <span className="block text-foreground">
               Update available: {versionLabel(row.latestVersion!)}
-              {!row.canUpdate && ". Update it with the app or tool that installed it."}
+              {!row.canUpdate &&
+                `. ${row.versionMessage ?? "Update it with the app or tool that installed it."}`}
               {row.incompatible && ". It is not compatible with this Tot Chat build yet."}
             </span>
           )}

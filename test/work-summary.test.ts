@@ -1,3 +1,4 @@
+import { taskMatches } from "../src/shared/task-presentation.ts";
 import { retainTaskIdentity } from "../src/task-identity.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -292,4 +293,20 @@ test("canonical title and hold survive thread rename and settlement", (t) => {
     store.get("task-identity:fix")?.request,
     "The send button is too big on desktop, please fix it",
   );
+});
+
+test("task lookup matches the label and blocker shown in the task bar", () => {
+  const item = {
+    id: "task-1",
+    title: "Desktop layout",
+    project: "Tot",
+    label: "Result saved; delivery needs attention",
+    reason: "Coordinator failed",
+    next: "Inspect failed input",
+    activity: "Worker finished",
+  };
+  assert.equal(taskMatches(item, "delivery needs attention"), true);
+  assert.equal(taskMatches(item, "coordinator failed"), true);
+  assert.equal(taskMatches(item, "task-1"), true);
+  assert.equal(taskMatches(item, "missing"), false);
 });

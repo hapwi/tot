@@ -15,6 +15,8 @@ import { useWorkSummary } from "@/components/work-summary";
 import { useStoreSelector, useTotWorking } from "@/state/selectors";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
+import { SubagentActivity } from "./subagent";
+import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
@@ -34,6 +36,7 @@ import { cn } from "@/lib/utils";
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
 type Row =
+  | { key: string; kind: "subagent"; row: ProjectedItem; child?: ChatSubagent }
   | { key: string; kind: "visual"; row: ProjectedItem }
   | { key: string; kind: "message"; row: ProjectedItem }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
@@ -99,6 +102,7 @@ function useResultOnlyMessages(items: Projection["visibleTurnItems"]) {
 export function directTimelineRows(
   items: Projection["visibleTurnItems"],
   resultOnly: ReadonlySet<string> = new Set(),
+  children: ChatSubagent[] = [],
 ): Row[] {
   const rows: Row[] = [];
   for (const row of items) {
@@ -119,6 +123,13 @@ export function directTimelineRows(
         (item.type === "assistant_message" && resultOnly.has(String(item.messageId)))
       )
         rows.push({ key: `${row.sourceThreadId}:${row.sourceItemId}`, kind: "message", row });
+    } else if (item.type === "subagent") {
+      rows.push({
+        key: `subagent:${row.sourceThreadId}:${item.subagentId}`,
+        kind: "subagent",
+        row,
+        child: children.find((child) => child.id === item.subagentId),
+      });
     } else if (isActivityItem(item)) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
@@ -234,12 +245,14 @@ const TimelineRow = memo(function TimelineRow({
 }) {
   return (
     <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
-      {row.kind === "message" ? (
+      {row.kind === "subagent" && row.row.item.type === "subagent" ? (
+        <SubagentActivity item={row.row.item} child={row.child} />
+      ) : row.kind === "message" ? (
         <MessageItem item={row.row.item} showResults={showResults} />
       ) : row.kind === "visual" ? (
         <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
       ) : (
-        <Activity rows={row.rows} />
+        row.kind === "activity" && <Activity rows={row.rows} />
       )}
     </div>
   );
@@ -262,7 +275,11 @@ export function DirectTimeline({
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection));
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items);
-  const rows = useMemo(() => directTimelineRows(items, resultOnly), [items, resultOnly]);
+  const children = state.projection?.subagents ?? [];
+  const rows = useMemo(
+    () => directTimelineRows(items, resultOnly, children),
+    [items, resultOnly, children],
+  );
   const tasks = useWorkSummary();
   useEffect(() => {
     setTotTaskContext(

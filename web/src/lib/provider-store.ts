@@ -176,6 +176,8 @@ async function send(row: ProviderRow, epoch: number) {
   } catch (error) {
     if (epoch !== machineEpoch()) return;
     set({ requested: state.requested.filter((item) => item.instanceId !== row.instanceId) });
+    if (loading) await loading;
+    await refreshProviders();
     throw error;
   }
 }

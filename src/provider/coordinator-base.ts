@@ -1,3 +1,4 @@
+import { taskVisible, taskMatches } from "../shared/task-presentation.ts";
 import { workSummary } from "../work-summary.ts";
 import {
   closeoutSubjects,
@@ -286,13 +287,18 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       )
         throw new Error("Use a nonnegative task offset and a search query up to 200 characters.");
       const query = args.query?.trim().toLowerCase();
+      const now = Date.now();
       const matches = workSummary(this.store).items.filter(
         (item) =>
           (!args.projectId || item.projectId === args.projectId) &&
-          (!query || `${item.title} ${item.project}`.toLowerCase().includes(query)),
+          (!query || taskMatches(item, query)),
       );
+      matches.sort((a, b) => Number(taskVisible(b, now)) - Number(taskVisible(a, now)));
       return {
+        total: matches.length,
+        visibleCount: matches.filter((item) => taskVisible(item, now)).length,
         items: matches.slice(offset, offset + 6).map((item) => ({
+          visibleInTaskBar: taskVisible(item, now),
           id: item.id,
           title: item.title,
           projectId: item.projectId,

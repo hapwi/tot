@@ -42,7 +42,7 @@ export function useDesktopUpdates() {
     };
   }, [bridge]);
   const run = useCallback(
-    async (action: "check" | "download" | "install" | "release") => {
+    async (action: "check" | "download" | "install" | "release" | "host") => {
       try {
         setError(null);
         setState(await bridge!.updates!(action));

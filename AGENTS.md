@@ -23,4 +23,6 @@ Workspace access does not expand the user's requested scope. Preserve explicit a
 
 ## Integration
 
+Use `/home/hapwi/github/t3-tot-checker` as the local synced T3 Code reference for relevant Tot engineering work. Compare the affected behavior and architecture before inventing another implementation. Reuse beneficial T3 code and practices with their license and attribution, adapting them to Tot's product boundaries and pinned backend contracts. Treat the reference checkout as read-only unless changes there are explicitly requested.
+
 Validate T3 integration against its current supported interfaces. Keep durable Tot state separate from T3-owned execution state. The product's future ability to delegate to workers does not authorize development subagents in the current session.

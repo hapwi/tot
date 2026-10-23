@@ -1,5 +1,5 @@
 import { getJson, post, type Agent } from "./api";
-import { apiFetch } from "./machines";
+import { machineEpoch, apiFetch } from "./machines";
 import type { ChangeTarget } from "./workbench";
 
 export type WorkAreaTarget =
@@ -24,30 +24,43 @@ export type WorkAreaAction = {
   status: string;
 };
 let token: string | undefined;
+let tokenEpoch = -1;
+let tokenUntil = 0;
 export function acceptWorkAreaClient(client: { clientToken: string }) {
   token = client.clientToken;
+  tokenEpoch = machineEpoch();
+  tokenUntil = Date.now() + 25000;
 }
 let registration: Promise<string> | null = null;
 let context = { open: false, projectId: null as string | null };
 export function setWorkAreaContext(next: typeof context) {
   context = next;
 }
+export function messageClientToken(): Promise<string> {
+  return token && tokenEpoch === machineEpoch() && Date.now() < tokenUntil
+    ? Promise.resolve(token)
+    : totClientToken();
+}
 export function totClientToken(): Promise<string> {
   if (registration) return registration;
-  registration = post<{ clientToken: string }>("/api/workbench/client", {
+  const epoch = machineEpoch();
+  const request = post<{ clientToken: string }>("/api/workbench/client", {
     clientToken: token,
     nativePreview: Boolean(window.totDesktop),
     visible: !document.hidden,
     ...context,
   })
     .then((result) => {
-      token = result.clientToken;
-      return token;
+      if (epoch !== machineEpoch())
+        throw new Error("The selected Tot host changed before sending.");
+      acceptWorkAreaClient(result);
+      return result.clientToken;
     })
     .finally(() => {
-      registration = null;
+      if (registration === request) registration = null;
     });
-  return registration;
+  registration = request;
+  return request;
 }
 export async function pendingWorkAreaActions(clientToken: string): Promise<WorkAreaAction[]> {
   const response = await apiFetch("/api/workbench/actions", {

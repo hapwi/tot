@@ -500,7 +500,7 @@ export function workSummary(
           : null) ?? wakes.find((wake) => wake.blockedReason)?.blockedReason);
     if (wakeBlocker && !isWorking && !FINISHED.has(state) && state !== "held") {
       state = "blocked";
-      label = "Delivery blocked";
+      label = "Result saved; delivery needs attention";
     }
     const blocked = Boolean(
       blocker || wakeBlocker || state === "blocked" || state === "budget-wait",
@@ -535,7 +535,7 @@ export function workSummary(
           : state === "held" && holds[0]
             ? "Waiting for you to resume it"
             : wakeBlocker
-              ? "Reconcile the saved coordinator input before retrying delivery"
+              ? "Inspect the failed coordinator input or change its model; the worker result is saved"
               : review
                 ? review.needs
                 : state === "blocked" && cleanup?.nextAction

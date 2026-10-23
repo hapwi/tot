@@ -1,5 +1,6 @@
 import { isRecord } from "../shared/json.ts";
 const titles: Record<string, string> = {
+  subagent: "Subagent working",
   command_execution: "Run command",
   file_change: "Edit files",
   dynamic_tool: "Use tool",

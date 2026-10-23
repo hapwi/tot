@@ -218,7 +218,12 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
 
   const hostName = view.host.name;
   const context = manual.length
-    ? `Update ${manual.map((row) => row.name).join(" and ")} with the app or tool that installed ${manual.length === 1 ? "it" : "them"}.`
+    ? manual
+        .map(
+          (row) =>
+            `${row.name}: ${row.versionMessage ?? "Update with the app or tool that installed it."}`,
+        )
+        .join(" ")
     : single?.version
       ? `${versionLabel(single.version)} on ${hostName}`
       : `On ${hostName}`;

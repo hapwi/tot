@@ -57,7 +57,7 @@ test("brief compiler combines accepted feedback, selects independent subsets and
   );
 });
 
-test("Tot browser tools use the native session, retain live-source checks and reject ordinary project tools", async (t) => {
+test("Tot exposes its native V2 catalog and retains live-source and credential checks", async (t) => {
   let live = true,
     sent = 0;
   const { coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
@@ -97,9 +97,9 @@ test("Tot browser tools use the native session, retain live-source checks and re
   const claims = { nativeAuthorizationHeader: "private" };
   assert.deepEqual(
     (await bridge.tools(claims)).map((tool) => tool.name),
-    ["preview_open", "html_preview", "html_render"],
+    ["preview_open", "html_preview", "html_render", "t3_thread_launch"],
   );
-  await assert.rejects(bridge.call(binding, claims, "t3_thread_launch", {}), /does not advertise/);
+  await assert.rejects(bridge.call(binding, claims, "unadvertised_tool", {}), /does not advertise/);
   assert.equal(sent, 0);
   const result = await bridge.call(binding, claims, "preview_open", {
     url: "http://localhost:5173",
@@ -257,7 +257,7 @@ test("all provider compatibility artifacts are generated from one backend policy
   const enabled = providerInstructions(settings);
   assert.notEqual(enabled.hash, policy.hash);
   assert.ok(Buffer.byteLength(enabled.text) <= 12000);
-  assert.match(enabled.text, /call resume on the held task/);
+  assert.match(enabled.text, /Explicit full resumption uses resume, then working/);
   await writeSessionInstructions(runtime, enabled);
   assert.equal(await readFile(runtime.instructionsFile, "utf8"), enabled.text);
 });

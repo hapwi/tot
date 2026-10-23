@@ -12,7 +12,7 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
-  | { action: "updates"; input: "state" | "check" | "download" | "install" | "release" }
+  | { action: "updates"; input: "state" | "check" | "download" | "install" | "release" | "host" }
   | { action: "state" }
   | { action: "create"; input?: CreatePreview }
   | { action: "command"; input: DesktopCommand }
