@@ -48,6 +48,8 @@ export class TotChatHandoff {
   async setup() {
     const installed = await this.runtime.install();
     await this.chat.rpc.provisionAuthorization();
+    if (this.store.get("chat-config") && this.store.get("chat-selection"))
+      return { installed, catalog: await this.chat.discover() };
     const config = this.native.configuration(),
       selected = this.store.get("provider-selection");
     if (config && selected) {
@@ -85,8 +87,6 @@ export class TotChatHandoff {
         instanceId: this.store.get("selection")?.providerId,
         fresh: true,
       });
-      if (this.store.get("chat-config") && this.store.get("chat-selection"))
-        return { installed, catalog: await this.chat.discover() };
       const launchArgs = config.launchArgv
         .map((arg: string) => `'${arg.replaceAll("'", "'\\''")}'`)
         .join(" ");
