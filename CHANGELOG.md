@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.14
+No unreleased changes.
+
+## 0.6.0-alpha.14 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.14](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.14) from `0134730e4964a2e182e57ece4268b5bc6d26f05d` through [PR #103](https://github.com/hapwi/tot/pull/103) and [PR #105](https://github.com/hapwi/tot/pull/105). [Release workflow 39928519318](https://github.com/hapwi/tot/actions/runs/39928519318) passed both GitHub-hosted platform builds, desktop static import validation, package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata, manifest source/archive identities and the tagged installer were verified. The downloaded Linux ZIP's digest, complete static desktop entry import graph and both host helper modules were verified separately. No device/provider installation or restart was performed; target-device relaunch remains for user testing. Alpha.12 requires a corrected desktop replacement before it can complete its backend update. Alpha.13 was cancelled before execution and remains reserved and unpublished. Packages remain unsigned and unnotarized.
 
 - Return the private repository and release services to `hapwi/tot`, retaining the existing updater identity. Alpha.13 remains reserved and unpublished.
 - Include the Linux launcher and update-offer helpers in the desktop runtime itself, so the installed app can open and finish the authorized backend update. Fail packaging when the desktop entry point imports missing local modules.
