@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.9
+## 0.6.0-alpha.9 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.9](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.9) from `7e46f071f0c75b8640b1d38ddec16d39e99014d1` through [release preparation PR #96](https://github.com/hapwi/tot/pull/96). Both platform jobs in [release workflow 39912759575](https://github.com/hapwi/tot/actions/runs/39912759575) passed packaging, verification and isolated host/backend startup checks. The publication job stopped at its draft-selection guard. The complete draft was then validated and published by its exact release ID: all ten assets have SHA-256 records, downloaded metadata digests and both manifest source/archive identities match, and the installer matches tagged source.
+
+Alpha.7 and alpha.8 tags remain reserved and unpublished. Release packages remain unsigned and unnotarized. Remote update behavior has focused fixture coverage; live Mac-to-host update confirmation remains outstanding. Updating a host from an older release requires one initial update on its hosting desktop.
 
 - Open a browser tab directly with an address/search bar and no project selector. Permit paired read access to running-page discovery while preserving device and origin checks.
 
