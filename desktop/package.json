@@ -1,11 +1,11 @@
 {
   "name": "tot-desktop",
-  "version": "0.6.0-alpha.11",
+  "version": "0.6.0-alpha.12",
   "private": true,
   "type": "module",
   "main": "main.js",
-  "productName": "Tot",
   "dependencies": {
     "electron-updater": "6.8.9"
-  }
+  },
+  "productName": "Tot"
 }

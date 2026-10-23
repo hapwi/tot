@@ -1,6 +1,6 @@
 # Tot Chat and normal T3 Code
 
-The latest published release is [`0.6.0-alpha.10`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.10). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#060-alpha10---2026-10-23); installed hosts and apps require a separately authorized update.
+The latest published release is [`0.6.0-alpha.11`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.11). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#060-alpha11---2026-10-23); installed hosts and apps require a separately authorized update.
 
 Releases follow the [alpha release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
@@ -63,7 +63,7 @@ Cancellation preserves the original conversation before activation. A post-activ
 
 Normal-worker event streaming needs its own supported read-only pairing grant, separate from MCP. Enter that credential privately in Settings → Connection, never in chat. Existing valid grants are reused. Accepted worker events are subscribed by exact environment/thread/run with durable cursors; unknown or stale events do not authorize work. Provider login, if genuinely required, stays in the provider's supported private flow. Do not diagnose raw model-list omissions as login failures or choose a substitute model.
 
-Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.6.0-alpha.11; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
+Builds and installation establish artifact identity only. Actual migration, running service/native relaunch and user acceptance are separate evidence. New private feature-branch development artifacts use the current package version, 0.6.0-alpha.12; existing artifacts keep their original versions. No versioned release is authorized by this policy change.
 
 ## Updating an installed Tot Chat backend
 
