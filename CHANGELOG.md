@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.18
+## 0.6.0-alpha.18 - 2026-10-23
+
+Published [GitHub Release v0.6.0-alpha.18](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.18) from `04a414a7e89caf409be1e252f37b54691b79b1c2` through [PR #116](https://github.com/hapwi/tot/pull/116). [Release workflow 39955453091](https://github.com/hapwi/tot/actions/runs/39955453091) passed Linux and Mac builds, package verification and isolated host/backend startup. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. No device installation or service restart was performed. Packages remain unsigned and unnotarized; live conversation behavior remains for user testing. The subsequently reported browser-menu blanking and shared-browser automation work are not included.
 
 - Reduce repeated native tool discovery, memory retrieval and unchanged routine/work writes; keep ready worker results moving past delayed, stopped and obsolete queue entries.
 - Recover cleanly ended chat subscriptions, isolate reconnecting sockets and cancel timed-out RPC work without retrying uncertain sends. Prioritize accepted user input over automatic reviews.
