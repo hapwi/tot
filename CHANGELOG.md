@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.5
+## 0.6.0-alpha.5 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.5](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.5) from `1ff1688ce0ae4a4f58f1742e3b666d138d6929e5` through [release preparation PR #89](https://github.com/hapwi/tot/pull/89). [Release workflow 39904702999](https://github.com/hapwi/tot/actions/runs/39904702999) passed Linux and Mac packaging, package verification and isolated host/backend startup checks. All ten published assets have SHA-256 records. Downloaded manifests, checksums, updater feed and installer match their published digests; both manifests identify the tagged source and matching archive digests, and the installer matches tagged source.
+
+Publication does not install or restart apps, hosts or providers. Packages remain unsigned and unnotarized. New orchestration behavior and update animations have fixture/rendered-state coverage; live provider and target-device validation remain outstanding. Message acknowledgment changes require updating the host separately.
 
 - Match task lookup against the displayed labels and blockers, identify visible task-bar rows, and clarify when a worker result is saved but its coordinator handoff needs attention. Keep bounded retries and task holds.
 - Follow T3’s separate ordinary latest-update and exact compatibility-repair paths for provider maintenance.
