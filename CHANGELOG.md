@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.12
+No unreleased changes.
+
+## 0.6.0-alpha.12 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.12](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.12) from `068fb92c23d2fe8ef6e671a85ce2886cae9dc2c6` through [PR #101](https://github.com/hapwi/tot/pull/101). [Release workflow 39923100940](https://github.com/hapwi/tot/actions/runs/39923100940) passed both platform builds, package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata, both manifest source/archive identities and the tagged installer were verified. Five focused checks covered launch isolation, managed launcher migration, client installation, coordinated authorization and stale-offer retry. No device or provider installation or restart was performed for this release. Packages remain unsigned and unnotarized; target-device update and live header confirmation remain for user testing.
 
 - Keep Settings with the right-hand header controls, away from the Mac window buttons.
 - Isolate Linux AppImage extraction per launch so reopening Tot cannot remove files used by the running app or its updater. Repair only the exact legacy managed launcher, retaining a backup.
