@@ -54,7 +54,7 @@ import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { Store } from "./store.ts";
-import { Pairing, forwardedRequest } from "./pairing.ts";
+import { Pairing, forwardedRequest, PAIRING_SCOPES } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
 import { registerWorkerReference } from "./work-references.ts";
 import { ProjectRouter, projectOwner } from "./project-routing.ts";
@@ -404,6 +404,11 @@ const server = createServer(async (req, res) => {
       !access.device &&
       [new URL(origin).host, `localhost:${port}`].includes(req.headers.host ?? "") &&
       (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    const deviceControls =
+      hostControls ||
+      Boolean(
+        access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
+      );
     const environmentContext = {
       connections,
       streams: environmentStreams,
@@ -459,7 +464,8 @@ const server = createServer(async (req, res) => {
               )
             : null,
           execution: "host",
-          canManageDevices: hostControls,
+          canManageDevices: deviceControls,
+          canManageHost: hostControls,
           version: serviceVersion,
           sourceCommit: serviceIdentity.sourceCommit,
         },
@@ -606,9 +612,9 @@ const server = createServer(async (req, res) => {
         }
       }
       if (url.pathname === "/api/machines/invite" || url.pathname === "/api/machines/revoke") {
-        if (!hostControls)
+        if (!deviceControls)
           return json(res, 403, {
-            error: "Manage devices from Tot on its host computer.",
+            error: "Pair and manage devices from a Tot client with full control access.",
           });
         return json(
           res,

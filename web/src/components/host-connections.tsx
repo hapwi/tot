@@ -29,6 +29,7 @@ type Host = {
     platform: string;
     endpoint: string;
     canManageDevices: boolean;
+    canManageHost?: boolean;
     network: PrivateNetworkStatus | null;
     networkManaged: boolean;
   };
@@ -101,6 +102,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const expired = invitation ? now >= invitation.expiresAt : false;
   const devices = data?.devices.filter((device) => !device.revokedAt) ?? [];
   const manage = data?.host.canManageDevices ?? false;
+  const manageHost = data?.host.canManageHost ?? manage;
   const tailscaleDescription = !network
     ? "Loading…"
     : network.enabled
@@ -145,7 +147,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
             )
           }
         />
-        {manage ? (
+        {manageHost ? (
           <SettingsRow
             title="Tailscale HTTPS"
             description={tailscaleDescription}
@@ -189,13 +191,13 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
           data && (
             <SettingsRow
               title="This device"
-              description="Paired with this host. Manage Tailscale and devices from Tot on the host computer."
+              description="Paired with this host. Network settings are managed on the host computer."
             />
           )
         )}
       </SettingsSection>
 
-      <WorkerEnvironments manage={manage} onError={onError} />
+      <WorkerEnvironments manage={manageHost} onError={onError} />
 
       <SettingsSection
         title="Paired devices"
