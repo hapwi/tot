@@ -1,3 +1,4 @@
+import { appImageLauncher } from "../src/shared/appimage-launcher.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { DesktopServiceOptions } from "./desktop-service.ts";
 import { cp, mkdir, readFile, writeFile, rename, chmod, access } from "node:fs/promises";
@@ -93,7 +94,12 @@ export async function installDesktop({
   const staged = `${launcher}.next-${suffix}`;
   await writeFile(
     staged,
-    `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE ${appImage ? "APPIMAGE_EXTRACT_AND_RUN=1 " : `TOT_DESKTOP_SERVICE="\${TOT_DESKTOP_SERVICE:-${service!.origin}}" `}${quote(join(destination, appImage ? "Tot.AppImage" : "tot"))} "$@"\n`,
+    appImage
+      ? appImageLauncher(
+          join(destination, "Tot.AppImage"),
+          join(environment.XDG_CACHE_HOME ?? join(home, ".cache"), "tot-desktop/tmp"),
+        )
+      : `#!/bin/sh\n# Tot managed desktop launcher\nexec env -u ELECTRON_RUN_AS_NODE TOT_DESKTOP_SERVICE="\${TOT_DESKTOP_SERVICE:-${service!.origin}}" ${quote(join(destination, "tot"))} "$@"\n`,
     { mode: 0o755 },
   );
   await chmod(staged, 0o755);

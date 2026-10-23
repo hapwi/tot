@@ -1,3 +1,4 @@
+import { ChangedUpdateOffer } from "../src/shared/update-offer.ts";
 import { ReleaseDownloads } from "./release-download.ts";
 import type { HostUpdateStatus } from "../src/shared/host-update.ts";
 
@@ -300,7 +301,15 @@ export class DesktopUpdates {
         .beforeInstall(this.state.version!)
         .then(
           () => this.applyInstall(),
-          (error) => this.fail(error, "install"),
+          (error) => {
+            if (error instanceof ChangedUpdateOffer) {
+              this.downloaded = false;
+              this.updater = null;
+              this.installer = null;
+              return this.fail(error, "check");
+            }
+            return this.fail(error, "install");
+          },
         )
         .finally(() => {
           this.installing = null;

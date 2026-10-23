@@ -1,3 +1,4 @@
+import { ChangedUpdateOffer, changedUpdateOffer } from "../src/shared/update-offer.ts";
 export type HostUpdateView = {
   instanceId: string;
   backendVersion: string;
@@ -26,6 +27,8 @@ export function hostUpdateTransport(origin: string, fetchHost: typeof fetch) {
           "This host needs an initial update on its hosting computer before it supports remote coordinated updates.",
         );
       const value = await response.json().catch(() => null);
+      if (response.status === 409 && value?.error === changedUpdateOffer)
+        throw new ChangedUpdateOffer();
       throw Object.assign(new Error(value?.error ?? "The host did not accept the Tot update."), {
         status: response.status,
       });

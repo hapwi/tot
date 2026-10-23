@@ -1,3 +1,4 @@
+import { changedUpdateOffer } from "./shared/update-offer.ts";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
 import { alphaVersion, newerVersion } from "./desktop-releases.ts";
@@ -64,10 +65,7 @@ export class HostAppUpdates {
       newerVersion(this.version, version) ||
       newerVersion(state.controller!.version, version)
     )
-      reject(
-        409,
-        "The offered Tot version changed. Check for updates again; the host was not changed.",
-      );
+      reject(409, changedUpdateOffer);
     // Another request may have arrived while the release catalog was refreshing.
     if (active(this.state())) return this.request(version);
     this.store.set("host-app-update", {

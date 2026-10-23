@@ -356,3 +356,23 @@ test("app replacement waits for durable coordinated authorization and refuses if
   assert.equal((await failed.updates.install()).phase, "error");
   assert.equal(failed.updater.installed, false);
 });
+
+test("stale host offer requires a fresh check and cannot retry the superseded installer", async () => {
+  const { hostUpdateTransport } = await import("../desktop/host-update-client.ts");
+  const { changedUpdateOffer } = await import("../src/shared/update-offer.ts");
+  const transport = hostUpdateTransport("http://fixture", async () =>
+    Response.json({ error: changedUpdateOffer }, { status: 409 }),
+  );
+  const f = fixture(true, async () => {
+    await transport({ version: "0.4.0-alpha.11" });
+  });
+  await f.updates.check();
+  await f.updates.download();
+  const state = await f.updates.install();
+  assert.equal(state.phase, "error");
+  assert.equal(state.errorContext, "check");
+  assert.equal(f.updater.installed, false);
+  assert.throws(() => f.updates.install(), /Download the Tot update/);
+  assert.equal((await f.updates.check()).phase, "available");
+  assert.equal(f.updater.installed, false);
+});

@@ -16,6 +16,7 @@ import {
 } from "../../../src/shared/provider-maintenance.ts";
 
 const labels: Record<UpdateStep, string> = {
+  check: "Check for updates",
   download: "Download update",
   release: "Open download",
   install: "Install and restart",
@@ -23,6 +24,7 @@ const labels: Record<UpdateStep, string> = {
 };
 
 export function updateTitle(state: UpdateState, step: UpdateStep) {
+  if (state.phase === "error" && step === "check") return "Check for updates";
   if (state.phase === "error") return step === "install" ? "Restart failed" : "Download failed";
   if (step === "downloading")
     return {

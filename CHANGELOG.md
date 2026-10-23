@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.11
+Candidate: 0.6.0-alpha.12
+
+- Keep Settings with the right-hand header controls, away from the Mac window buttons.
+- Isolate Linux AppImage extraction per launch so reopening Tot cannot remove files used by the running app or its updater. Repair only the exact legacy managed launcher, retaining a backup.
+- Offer a fresh update check after a host rejects a superseded version, instead of retrying the same stale installer. Keep host-first installation and exact-version protection.
+
+## 0.6.0-alpha.11 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.11](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.11) from `820d5e1f71be655704e3a39d128578b7d377c6a1` through [PR #100](https://github.com/hapwi/tot/pull/100). [Release workflow 39920499505](https://github.com/hapwi/tot/actions/runs/39920499505) passed both platform builds, package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata, both manifest source/archive identities and the tagged installer were verified. The user subsequently confirmed Mac and Linux were updated; the Linux host API reported matching alpha.11 app/backend versions and Codex 0.164.0 through its stable launcher. Packages remain unsigned and unnotarized. A Linux extraction lifetime issue and stale-offer retry are corrected in the next candidate.
 
 - Reopen configured Tot instances using their saved Tot provider selection without reimporting or revalidating the regular T3 worker profile after a CLI upgrade.
 

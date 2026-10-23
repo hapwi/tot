@@ -920,7 +920,6 @@ function ShellHeader({
       )}
     >
       <h1 className="sr-only">Conversation with {name}</h1>
-      <SettingsButton onOpen={onOpenSettings} />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
         aria-hidden
@@ -934,6 +933,7 @@ function ShellHeader({
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
       <div className="ml-auto flex items-center gap-1">
+        <SettingsButton onOpen={onOpenSettings} />
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
         {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}

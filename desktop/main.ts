@@ -1,3 +1,5 @@
+import { repairAppImageLauncher } from "../src/shared/appimage-launcher.ts";
+import { homedir } from "node:os";
 import type {
   DesktopSnapshot,
   BridgeCapability,
@@ -500,12 +502,15 @@ async function start() {
   }
   const hostUpdateTransportForConnection = hostUpdateTransport(origin, hostFetch);
   const updateRemote = async (version: string) => {
-    await updateRemoteHost({
-      version,
-      transport: hostUpdateTransportForConnection,
-      progress: (reason) => updates.setHostUpdate({ phase: "waiting", version, reason }),
-    });
-    updates.setHostUpdate(undefined);
+    try {
+      await updateRemoteHost({
+        version,
+        transport: hostUpdateTransportForConnection,
+        progress: (reason) => updates.setHostUpdate({ phase: "waiting", version, reason }),
+      });
+    } finally {
+      updates.setHostUpdate(undefined);
+    }
   };
   const updateIntentFile = join(userData, "update-intent.json");
   const authorizeHostUpdate = async (version: string) => {
@@ -1076,6 +1081,17 @@ else {
   app
     .whenReady()
     .then(async () => {
+      if (app.isPackaged && process.platform === "linux" && process.env.APPIMAGE) {
+        try {
+          repairAppImageLauncher(
+            join(homedir(), ".local/bin/tot-desktop"),
+            process.env.APPIMAGE,
+            join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "tot-desktop/tmp"),
+          );
+        } catch (error) {
+          console.warn("Could not repair the managed Tot launcher", error);
+        }
+      }
       const selected = (await savedConnection()) ?? (await chooseConnection());
       if (!selected) {
         app.quit();
