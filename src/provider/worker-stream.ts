@@ -1,5 +1,6 @@
 import { traceHandoff } from "../handoff-timing.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
+import type { SQLInputValue } from "node:sqlite";
 import { firstBy } from "../shared/first-by.ts";
 import type {
   TerminalReport,
@@ -343,7 +344,7 @@ export class WorkerStream {
       return this.targetCache.values;
     const targets = new Map<string, StreamTarget>();
     for (const work of this.store
-      .all("work")
+      .all("work", "EXISTS (SELECT 1 FROM settings owners WHERE owners.key='workers:' || work.id)")
       .map((work) => retainUnassessedAssignment(this.store, work))
       .filter(
         (work) =>
@@ -766,9 +767,9 @@ export class WorkerStream {
   async continueTerminalSearch(coordinator: WorkerCoordinator) {
     for (const row of this.store.db
       .prepare(
-        "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.terminalScan.complete')=0 AND json_extract(value,'$.phase') IN ('pending','prepared') LIMIT 8",
+        "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.environmentId')=? AND json_extract(value,'$.terminalScan.complete')=0 AND json_extract(value,'$.phase') IN ('pending','prepared') LIMIT 8",
       )
-      .all()) {
+      .all(this.worker.connection()?.environmentId ?? "")) {
       const key = row.key as `worker-report:${string}`,
         report = this.store.get(key);
       if (!report?.terminalScan || report.terminalScan.complete || !coordinator.active()) continue;
@@ -899,14 +900,14 @@ export class WorkerStream {
       ? { kind: "progress", state: hash([result.itemId, result.text]), itemId: result.itemId }
       : null;
   }
-  wakeRows(sql: string) {
+  wakeRows(sql: string, ...params: SQLInputValue[]) {
     return this.store.db
       .prepare(sql)
-      .all()
+      .all(...params)
       .flatMap((row) => {
         if (typeof row.key !== "string" || !row.key.startsWith("worker-wake:")) return [];
         const key = row.key as `worker-wake:${string}`;
-        const value = this.store.get(key);
+        const value = JSON.parse(String(row.value)) as Settings[typeof key];
         return value ? [{ key, value }] : [];
       });
   }
@@ -1142,7 +1143,15 @@ export class WorkerStream {
   // the chat without a model turn; assessment and any actions stay queued for the coordinator.
   async settleResults(coordinator: WorkerCoordinator) {
     const rows = this.wakeRows(
-      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%' AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event') IS NULL AND json_extract(value,'$.status') IN ('completed','failed') LIMIT 32",
+      `SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%'
+       AND json_extract(value,'$.environmentId')=?
+       AND COALESCE(julianday(json_extract(value,'$.nextAttemptAt')),0)<=julianday(?)
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || json_extract(settings.value,'$.workId') AND stop.value!='null')
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.runId') AND stop.value='true')
+       AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event') IS NULL
+       AND json_extract(value,'$.status') IN ('completed','failed') LIMIT 32`,
+      this.worker.connection()?.environmentId ?? "",
+      now(),
     );
     for (const { key, value: saved } of rows) {
       if (!saved.environmentId || !saved.threadId || !saved.runId || !saved.status) continue;
@@ -1193,9 +1202,23 @@ export class WorkerStream {
   async deliverFacts(coordinator: WorkerCoordinator) {
     const rows = this.store.db
       .prepare(
-        "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event.update.kind') IN ('completed','failed') AND json_extract(value,'$.fact.phase') IS NOT 'visible' LIMIT 32",
+        `SELECT key FROM settings WHERE key GLOB 'worker-report:*'
+         AND json_extract(value,'$.phase')='pending'
+         AND json_extract(value,'$.event.update.kind') IN ('completed','failed')
+         AND json_extract(value,'$.fact.phase') IS NOT 'visible'
+         AND COALESCE(julianday(json_extract(value,'$.fact.nextAttemptAt')),0)<=julianday(?)
+         AND json_extract(value,'$.terminalScan.complete') IS NOT 0
+         AND COALESCE(julianday(json_extract(value,'$.observedAt')),julianday(?))>=julianday(?)
+         AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || json_extract(settings.value,'$.event.workId') AND stop.value!='null')
+         AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.event.runId') AND stop.value='true')
+         AND EXISTS (SELECT 1 FROM settings owners, json_each(owners.value) worker
+           WHERE owners.key='workers:' || json_extract(settings.value,'$.event.workId')
+           AND json_extract(worker.value,'$.environmentId')=json_extract(settings.value,'$.event.environmentId')
+           AND json_extract(worker.value,'$.threadId')=json_extract(settings.value,'$.event.threadId')
+           AND json_extract(worker.value,'$.runId')=json_extract(settings.value,'$.event.runId'))
+         LIMIT 32`,
       )
-      .all();
+      .all(now(), now(), new Date(Date.now() - FACT_MAX_AGE_MS).toISOString());
     for (const row of rows) {
       const key = row.key as `worker-report:${string}`,
         report = this.store.get(key);
@@ -1402,6 +1425,14 @@ export class WorkerStream {
       const wake = row.value,
         input = this.store.get(`provider-input:${wake.inputId}`),
         report = wake.event?.reportKey && this.store.get(wake.event.reportKey);
+      if (
+        input?.phase === "terminal" &&
+        report &&
+        ["delivered", "dismissed"].includes(report.phase)
+      ) {
+        this.store.set(row.key, { ...wake, phase: "delivered" });
+        continue;
+      }
       if (wake.event?.wakeKey && input?.phase === "terminal" && input.status === "failed") {
         const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
         if (attempt - (wake.attemptBase ?? 0) > MAX_COORDINATOR_ATTEMPTS) {
@@ -1480,7 +1511,17 @@ export class WorkerStream {
       });
     }
     const rows = this.wakeRows(
-      "SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId') WHERE settings.key LIKE 'worker-wake:%' AND settings.key NOT LIKE 'worker-wake:ordered-%' AND json_extract(settings.value,'$.phase')='pending' AND work.status NOT IN ('cancelled','interrupted','rolled_back') ORDER BY CASE WHEN json_extract(settings.value,'$.event.update.kind')='question' OR json_extract(settings.value,'$.status')='waiting' THEN 0 WHEN json_extract(settings.value,'$.status') IN ('completed','failed') THEN 1 ELSE 2 END, settings.rowid LIMIT 32",
+      `SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId')
+       WHERE settings.key LIKE 'worker-wake:%' AND settings.key NOT LIKE 'worker-wake:ordered-%'
+       AND (json_extract(settings.value,'$.environmentId')=? OR (?=1 AND json_extract(settings.value,'$.event.taskOwned')=1))
+       AND COALESCE(julianday(json_extract(settings.value,'$.nextAttemptAt')),0)<=julianday(?)
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || work.id AND stop.value!='null')
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.runId') AND stop.value='true')
+       AND json_extract(settings.value,'$.phase')='pending' AND work.status NOT IN ('cancelled','interrupted','rolled_back')
+       ORDER BY CASE WHEN json_extract(settings.value,'$.event.update.kind')='question' OR json_extract(settings.value,'$.status')='waiting' THEN 0 WHEN json_extract(settings.value,'$.status') IN ('completed','failed') THEN 1 ELSE 2 END, settings.rowid LIMIT 32`,
+      this.worker.connection()?.environmentId ?? "",
+      this.authKey === "worker-stream-auth" ? 1 : 0,
+      now(),
     );
     for (const row of rows) {
       const saved = row.value;

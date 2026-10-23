@@ -196,12 +196,12 @@ export class RoutineScheduler {
     return value;
   }
   private save(routine: Routine) {
-    this.store
+    const result = this.store
       .statement(
-        "INSERT INTO tot_routines VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+        "INSERT INTO tot_routines VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
       )
       .run(routine.id, JSON.stringify(routine));
-    this.store.changed("routines", routine.id);
+    if (result.changes) this.store.changed("routines", routine.id);
   }
   history(id?: string): RoutineRun[] {
     return this.store
@@ -216,7 +216,7 @@ export class RoutineScheduler {
   private saveRun(run: RoutineRun) {
     this.store
       .statement(
-        "INSERT INTO tot_routine_runs VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+        "INSERT INTO tot_routine_runs VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
       )
       .run(run.id, run.routineId, run.scheduledFor, JSON.stringify(run));
     const row = this.store

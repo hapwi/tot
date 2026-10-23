@@ -35,6 +35,42 @@ const questions: InputQuestion[] = [
   },
 ];
 const answers = { "choice id": " one ", many: [" A ", "B"], text: "  exact initial\n" };
+
+test("legacy question ownership reads environment IDs without hydrating conversation text", (t) => {
+  const f = fixture(t);
+  f.store.put("work", { ...f.store.all("work")[0], credential_id: null });
+  f.store.put("messages", {
+    id: "legacy",
+    role: "user",
+    project_id: "project",
+    work_id: "work",
+    text: "Long history".repeat(1000),
+    created_at: "2026-10-20",
+  });
+  f.store.set("message-environment:legacy", "env");
+  const reads = t.mock.method(f.store, "all");
+  assert.ok(f.pending.targets().some((target) => target.threadId === "conversation"));
+  assert.equal(
+    reads.mock.calls.some((call) => call.arguments[0] === "messages"),
+    false,
+  );
+});
+
+test("a completed co-owner cannot throttle question polling for an active shared worker", async (t) => {
+  const f = fixture(t);
+  const work = f.store.all("work")[0];
+  f.store.put("work", { ...work, status: "running" });
+  f.store.put("work", { ...work, id: "later-completed" });
+  f.store.set("work-worker-environment:later-completed", "env");
+  f.store.set("workers:later-completed", f.store.get("workers:work"));
+  f.setOpen([]);
+  await f.pending.refresh();
+  f.setOpen(["request"]);
+  await f.pending.refresh();
+  assert.ok(
+    f.pending.view().some((record) => record.threadId === "worker" && record.status === "pending"),
+  );
+});
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-pending-input-"));
   const store = new Store(directory);

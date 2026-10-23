@@ -24,6 +24,95 @@ import { handoffState, saveHandoff } from "../src/worker-handoff.ts";
 import { reportWorker } from "../src/worker-reporting.ts";
 import { continuationGate } from "../src/autonomous-coordination.ts";
 import { changeTopics } from "../src/state-feed.ts";
+
+for (const blockedBy of ["other-environment", "backoff", "stopped-run"] as const) {
+  test(`ready worker results are not starved by 40 earlier ${blockedBy} wakes`, async (t) => {
+    const f = fixture(t);
+    for (let i = 0; i < 40; i++) {
+      const key = `worker-wake:irrelevant-${i}`;
+      const runId = `other-run-${i}`;
+      f.store.set(key, {
+        key,
+        workId: "owner",
+        environmentId: blockedBy === "other-environment" ? "other" : "regular",
+        threadId: "other-worker",
+        runId,
+        status: "completed",
+        phase: "pending",
+        observedAt: "2026-10-20",
+        ...(blockedBy === "backoff" ? { nextAttemptAt: "2099-01-01T00:00:00Z" } : {}),
+      });
+      if (blockedBy === "stopped-run") f.store.set(`stopped-run:${runId}`, true);
+    }
+    f.setMessages([workerMessage("The requested result.")]);
+    await f.receive("completed", 10);
+    assert.equal(f.deliveries.length, 1);
+    assert.equal(f.deliveries[0].events[0].threadId, "worker");
+    assert.equal(
+      f.calls.some((call) => call.input.threadId === "other-worker"),
+      false,
+    );
+  });
+}
+
+test("terminal history scans stay on their own computer before applying the batch limit", async (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 10; i++)
+    f.store.set(`worker-report:scan-${i}`, {
+      phase: "pending",
+      terminalScan: { complete: false, floor: 0, end: 20 },
+      event: {
+        environmentId: i === 9 ? "regular" : "other",
+        threadId: "worker",
+        runId: `run-${i}`,
+        update: { kind: "completed" },
+      },
+    });
+  const reads: string[] = [];
+  t.mock.method(f.stream, "terminalReport", async (event) => {
+    reads.push(event.environmentId);
+    return { scan: { complete: true } };
+  });
+  await f.stream.continueTerminalSearch(f.chat);
+  assert.deepEqual(reads, ["regular"]);
+});
+
+for (const blockedBy of ["backoff", "unfinished-scan", "stopped-run", "expired"] as const) {
+  test(`ready result facts are not starved by 40 earlier ${blockedBy} reports`, async (t) => {
+    const f = fixture(t);
+    if (blockedBy === "unfinished-scan")
+      t.mock.method(f.stream, "continueTerminalSearch", async () => {});
+    for (let i = 0; i < 40; i++) {
+      const runId = `old-run-${i}`;
+      const workId = `old-owner-${i}`;
+      f.store.set(`workers:${workId}`, [
+        { environmentId: "regular", threadId: "worker", runId, status: "completed" },
+      ]);
+      f.store.set(`worker-report:000-old-${i}`, {
+        phase: "pending",
+        observedAt: blockedBy === "expired" ? "2020-01-01" : new Date().toISOString(),
+        event: {
+          workId,
+          environmentId: "regular",
+          threadId: "worker",
+          runId,
+          update: { kind: "completed" },
+        },
+        ...(blockedBy === "backoff"
+          ? { fact: { phase: "pending", nextAttemptAt: "2099-01-01T00:00:00Z" } }
+          : {}),
+        ...(blockedBy === "unfinished-scan"
+          ? { terminalScan: { complete: false, floor: 0, end: 20 } }
+          : {}),
+      });
+      if (blockedBy === "stopped-run") f.store.set(`stopped-run:${runId}`, true);
+    }
+    f.setMessages([workerMessage("The requested result.")]);
+    await f.receive("completed", 10);
+    assert.equal(f.facts.length, 1);
+    assert.match(f.facts[0].text, /The requested result/);
+  });
+}
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 function fixture(t: test.TestContext) {

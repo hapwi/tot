@@ -81,6 +81,19 @@ test("Tot owns durable schedules and idempotent create identities without T3 pro
   assert.deepEqual(f.store.get("discovery"), null);
 });
 
+test("unchanged running routine polls perform no writes or client invalidations", async (t) => {
+  const f = fixture(t);
+  f.create();
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  const revision = f.store.readRevision;
+  const writes = f.store.db.prepare("SELECT total_changes() AS total").get()!.total;
+  for (let i = 0; i < 20; i++) await f.scheduler.tick();
+  assert.equal(f.store.readRevision, revision);
+  assert.equal(f.store.db.prepare("SELECT total_changes() AS total").get()!.total, writes);
+  assert.equal(f.calls.length, 1);
+});
+
 test("daily and weekday schedules follow timezone changes and avoid repeated fall-back hours", () => {
   assert.equal(
     nextRoutineAt(
