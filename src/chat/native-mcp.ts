@@ -4,6 +4,7 @@ import type { ChatSubagent } from "./contracts.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
+import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 
 // Native tool names belong to Tot's own V2 backend. Explicit worker_ aliases
 // keep regular-T3 project operations on their existing authority path.
@@ -28,6 +29,7 @@ export class NativeMcp {
   chat: T3ChatCoordinator;
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
+  catalogs = new CatalogMemory();
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
@@ -75,6 +77,10 @@ export class NativeMcp {
     if (!Array.isArray(result.tools))
       throw new Error("Tot Code did not advertise its native tools.");
     return result.tools;
+  }
+  /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the raw list. */
+  async advertised(claims: unknown) {
+    return (await this.tools(claims)).map(withFreshCatalog);
   }
   /** Children retain their native credential and can never borrow Tot's persistent head-developer tools. */
   async childScope(claims: unknown, requireActive: boolean) {
@@ -239,11 +245,21 @@ export class NativeMcp {
         "Tot Code does not advertise this native tool for the current provider session.",
       );
     authority.assertCurrent();
+    const forwarded = { ...args };
+    const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const result = await this.client(claims).rpc(
       "tools/call",
-      { name, arguments: args },
-      nativeTimeout(args),
+      { name, arguments: forwarded },
+      nativeTimeout(forwarded),
     );
+    if (name === CATALOG_TOOL)
+      return this.catalogs.settle(
+        `native:${isRecord(claims) ? claims.environmentId : ""}`,
+        binding.coordinatorRunId,
+        forwarded,
+        freshCatalog,
+        result,
+      );
     if (name === "delegate_task" && isRecord(result.structuredContent)) {
       const value = result.structuredContent;
       if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {

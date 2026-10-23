@@ -54,7 +54,9 @@ export function prepareDeveloperBrief(
     new Set(ids).size !== ids.length ||
     ids.some((id) => !feedback.some((work) => work.id === id))
   )
-    throw new Error("Brief feedback must belong to this exact accepted Tot turn.");
+    throw new Error(
+      "Brief feedback must belong to this exact accepted Tot turn. Select only this turn's feedbackIds and carry any earlier context in the brief's context field; a follow-up continues the task's existing worker thread.",
+    );
   const peerHandoff = input.peerHandoff;
   if (peerHandoff) {
     const original = store.all("work", "id=?", peerHandoff.workId)[0];

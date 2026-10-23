@@ -197,6 +197,7 @@ type ChatRecord18 = {
   runId: string;
   scope?: "run" | "thread";
   recent?: boolean;
+  replay?: boolean;
   afterPosition?: number;
   itemId?: string;
   textOffset?: number;

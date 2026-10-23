@@ -48,12 +48,11 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /Ordered work v9/);
   assert.match(text, /Routine completed delivery is done/);
   assert.match(text, /Tot directly owns authorized shipping/);
-  assert.match(text, /Regular T3 workers implement and run focused checks/);
-  assert.match(text, /Workers do not commit, push, create\/merge PRs, update\/restart apps/);
-  assert.match(text, /Tot directly owns local SCM, commits, PRs\/merges, app updates\/releases/);
-  assert.match(text, /Statuses describe work, not locks or authority/);
-  assert.match(text, /preserve actual activity, input, permissions, stops and dependencies/);
-  assert.match(text, /report the bootstrap delivery constraint; never assign delivery to workers/);
+  assert.match(text, /Workers implement and run focused checks/);
+  assert.match(text, /They never commit, push, create\/merge PRs, install\/restart apps/);
+  assert.match(text, /Tot owns those delivery actions under user authority/);
+  assert.match(text, /Preserve permissions, stops and dependencies/);
+  assert.match(text, /Missing coordinator write access is a bootstrap blocker, not permission to delegate delivery/);
   assert.doesNotMatch(text, /commits and shipping happen in those regular T3 workers/);
   assert.match(text, /Keep unknown targets Unreleased/);
   assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
@@ -70,32 +69,31 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   store.set("coordinator-backend", "tot-t3");
   const { text } = providerInstructions(store);
   for (const expected of [
-    /Every independent request is its own canonical task/,
-    /run authorized tasks in parallel/,
-    /tot_task_activity with workerThreadId for each task it is genuinely advancing/,
-    /it owns nothing and ends when the worker stops/,
+    /Each independent request has its own canonical task and owner/,
+    /Parallel authorized tasks use focused ordinary threads/,
+    /tot_task_activity with workerThreadId associates contributors without transferring ownership/,
     /tot_attach_proof/,
-    /never wrap images in HTML or custom cards/,
-    /tot_task_pr ties a pull request to exactly one task/,
-    /never authority to merge or ship/,
-    /tot_wake without threadId\/runId sets a one-off timer/,
-    /manual holds\/stops never resume/,
+    /Use native attachments and controls, never HTML\/custom cards/,
+    /tot_task_pr links one PR to one task/,
+    /confers no task ownership or merge\/shipping authority/,
+    /tot_wake without threadId\/runId creates a one-off timer/,
+    /Holds\/stops never auto-resume/,
     /Reply directly to ordinary chat without tools/,
-    /a question alone never is: answer it first, with no goals, outcomes or claimed work/,
+    /answer informational questions without claiming work/,
     /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
     /Be proactive without ritual: ordinary chat needs no tools/,
-    /workers send typed reports: progress, needs-input, handoff-ready/,
-    /description grants no approval and T3 confirms completion/,
+    /Typed worker reports \(progress, needs-input, handoff-ready\) grant no approval/,
+    /T3 confirms completion/,
     /never fetch history or kind=current as a turn-start ritual/,
-    /Write readable prose with normal spacing/,
-    /Synthesize the result/,
+    /readable prose/,
+    /Synthesize what changed/,
   ])
     assert.match(text, expected);
   // Each default is stated once.
   for (const once of [
-    /tot_task_pr ties/g,
+    /tot_task_pr links/g,
     /tot_attach_proof/g,
-    /workerThreadId/g,
+    /tot_task_activity with workerThreadId/g,
     /proactive/g,
     /needs-input/g,
   ])

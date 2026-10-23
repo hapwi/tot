@@ -197,7 +197,9 @@ export interface WorkerFact {
 export interface WorkerReport {
   acknowledgement?:
     | { kind: "visible-assessed-result"; messageId: string; acknowledgedAt: string }
-    | { kind: "visible-terminal-result"; acknowledgedAt: string };
+    | { kind: "visible-terminal-result"; acknowledgedAt: string }
+    | { kind: "coordinator-turn-completed"; acknowledgedAt: string }
+    | { kind: "superseded-visible-result"; reportKey: string; acknowledgedAt: string };
   key: string;
   event: WorkerEvent & { update: NonNullable<WorkerEvent["update"]> };
   phase: string;

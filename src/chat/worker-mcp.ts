@@ -66,6 +66,7 @@ import { projectOwner } from "../project-routing.ts";
 import { assertOrderedContinuation, bindOrderedContinuation } from "../ordered-work.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { isT3RoutineTool } from "../routines.ts";
+import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
@@ -92,6 +93,17 @@ export function withEnvironmentChoice(tools: McpTool[]): McpTool[] {
   });
 }
 
+// Regular T3 lists hidden child threads unless told otherwise. Tot lists visible top-level
+// conversations by default and leaves child inspection to an explicit includeSubagents:true.
+export function topLevelThreadList(tool: McpTool): McpTool {
+  return tool.name === "t3_thread_list"
+    ? {
+        ...tool,
+        description: `${tool.description ?? ""} Tot lists only visible top-level conversations unless includeSubagents is true; set it only to inspect child threads deliberately.`.trim(),
+      }
+    : tool;
+}
+
 // The regular T3 instance owns the schemas, implementations and execution state.
 // Tot supplies caller context across the instance boundary and retains acceptance
 // receipts for its project-lead harness. It does not implement another launcher.
@@ -101,6 +113,7 @@ export class WorkerMcp {
   catalog: { identity: string; tools: McpTool[]; checkedAt: number } | null = null;
   refreshing: Promise<McpTool[]> | null = null;
   unreachable = new Map<string, number>();
+  catalogs = new CatalogMemory();
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
@@ -123,7 +136,7 @@ export class WorkerMcp {
     ];
   }
   async tools() {
-    const tools = await this.rawTools();
+    const tools = (await this.rawTools()).map(topLevelThreadList).map(withFreshCatalog);
     return this.chat.worker.roles?.registry().remotes.length ? withEnvironmentChoice(tools) : tools;
   }
   async rawTools() {
@@ -253,6 +266,8 @@ export class WorkerMcp {
     if (!(await this.tools()).some((tool) => tool.name === name))
       throw new Error("This tool is not advertised by the connected T3 instance.");
     const args: Record<string, unknown> = { ...input };
+    if (name === "t3_thread_list") args.includeSubagents ??= false;
+    const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(args);
     if (name === "t3_project_list") {
       const merged = this.projectList();
       if (merged) return merged;
@@ -593,6 +608,14 @@ export class WorkerMcp {
       assertPrepared();
       dispatchAttempted = true;
       const result = await worker.rpc("tools/call", { name, arguments: args });
+      if (name === CATALOG_TOOL)
+        return this.catalogs.settle(
+          `worker:${environmentId}`,
+          binding.coordinatorRunId,
+          args,
+          freshCatalog,
+          result,
+        );
       if (name === "list_thread_pull_requests")
         rememberNativePullRequests(store, worker, sourceWorkId, threadId, result);
       if (launch || send) {

@@ -498,7 +498,11 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (name === "tot_route_receipt")
       return this.store.get(`project-route:${binding.workId}:${args.routeId}`);
-    if (name === "tot_prepare_brief") return prepareDeveloperBrief(this.store, work, args);
+    if (name === "tot_prepare_brief") {
+      // The saved record keeps both fields for dispatch matching; the caller needs the brief once.
+      const { content: _same, ...brief } = prepareDeveloperBrief(this.store, work, args);
+      return brief;
+    }
     if (name === "tot_worker_questions" || name === "tot_answer_worker_question") {
       if (!this.pendingInputs)
         throw new Error("The native worker question connection is unavailable.");
@@ -649,11 +653,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           at: now(),
         });
       }
-      const settlement =
-        args.status === "completed" && this.shipmentSettlement
-          ? await this.shipmentSettlement.reconcile()
-          : [];
-      return { recorded: true, status: args.status, settlement };
+      // Settlement of this task's own releases runs from its durable due receipt, not this response.
+      if (args.status === "completed") this.shipmentSettlement?.scheduleTask(assessed.id);
+      return { recorded: true, status: args.status };
     }
     if (name === "tot_worker_activity") {
       const worker = this.store
@@ -667,8 +669,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       if (
         !worker ||
         this.store.get(`work-worker-environment:${args.workId}`) !== worker.environmentId
-      )
-        throw new Error("Choose an exact accepted worker reference.");
+      ) {
+        const current = this.store
+          .get(`workers:${args.workId}`, [])
+          .find(
+            (w) =>
+              w.threadId === args.threadId &&
+              w.runId !== args.runId &&
+              w.environmentId === this.worker.connection()?.environmentId &&
+              this.store.get(`work-worker-environment:${args.workId}`) === w.environmentId,
+          );
+        throw new Error(
+          current
+            ? `That run is no longer the accepted run for this task. Its current accepted run is ${current.runId}; use it, with scope "thread" to read earlier runs.`
+            : "Choose an exact accepted worker reference.",
+        );
+      }
       const wholeThread = args.scope === "thread";
       const read: T3ToolInput<"t3_thread_read"> & { limit: number } = {
         threadId: worker.threadId,
@@ -696,9 +712,65 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           throw new Error("T3 did not return a valid worker thread item count.");
         if (count > read.limit) read.afterPosition = count - read.limit - 1;
       }
-      const page = await this.worker.call("t3_thread_read", read);
+      // A default read continues after what this coordinator run already inspected in this exact
+      // task/thread/run/scope. Explicit cursors, item reads, recent windows and replay read as asked.
+      const incremental = !(
+        args.itemId ||
+        args.replay === true ||
+        read.afterPosition !== undefined ||
+        (wholeThread && args.recent)
+      );
+      const cursorKey = `worker-activity-cursor:${hash([args.workId, worker.environmentId, worker.threadId, worker.runId, wholeThread])}` as const;
+      const saved = incremental ? this.store.get(cursorKey) : undefined;
+      const cursor =
+        saved?.coordinatorRunId === binding.coordinatorRunId ? saved.position : undefined;
+      if (cursor !== undefined) read.afterPosition = cursor;
+      let page = await this.worker.call("t3_thread_read", read);
       if (page.thread.projectId !== worker.projectId)
         throw new Error("The worker project changed.");
+      // A thread shorter than the saved position was rolled back; read it from the start.
+      if (cursor !== undefined && cursor >= page.thread.itemCount) {
+        delete read.afterPosition;
+        page = await this.worker.call("t3_thread_read", read);
+      }
+      const resumed = cursor !== undefined && read.afterPosition === cursor;
+      if (incremental) {
+        // An item still in progress is returned again until it settles, so its later text is not skipped.
+        const open = page.items.find((i) => ["idle", "pending", "running", "waiting"].includes(i.status));
+        const position = open ? open.position - 1 : page.nextPosition;
+        if (position !== null && position >= 0 && position !== cursor)
+          this.store.set(cursorKey, { coordinatorRunId: binding.coordinatorRunId, position });
+      }
+      const items = page.items
+        .filter(
+          (i) =>
+            (wholeThread || i.runId === worker.runId) &&
+            ["assistant_message", "user_message", "plan", "proposed_plan"].includes(i.type),
+        )
+        .map((i) => ({
+          itemId: i.itemId,
+          position: i.position,
+          runId: i.runId,
+          type: i.type,
+          status: i.status,
+          text: i.text,
+          textTruncated: i.textTruncated,
+          nextTextOffset: i.nextTextOffset,
+        }));
+      if (resumed && !items.length && !page.hasMore)
+        return {
+          environmentId: worker.environmentId,
+          threadId: worker.threadId,
+          runId: worker.runId,
+          scope: wholeThread ? "thread" : "run",
+          latestRunId: page.thread.latestRunId,
+          activeRunId: page.thread.activeRunId,
+          items,
+          unchanged: true,
+          nextPosition: cursor,
+          hasMore: false,
+          note: "Nothing new since this run last read this worker. Pass replay:true to read it again from the start.",
+        };
       return {
         environmentId: worker.environmentId,
         threadId: worker.threadId,
@@ -707,22 +779,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         latestRunId: page.thread.latestRunId,
         activeRunId: page.thread.activeRunId,
         recentRuns: wholeThread ? page.recentRuns : undefined,
-        items: page.items
-          .filter(
-            (i) =>
-              (wholeThread || i.runId === worker.runId) &&
-              ["assistant_message", "user_message", "plan", "proposed_plan"].includes(i.type),
-          )
-          .map((i) => ({
-            itemId: i.itemId,
-            position: i.position,
-            runId: i.runId,
-            type: i.type,
-            status: i.status,
-            text: i.text,
-            textTruncated: i.textTruncated,
-            nextTextOffset: i.nextTextOffset,
-          })),
+        items,
         nextPosition: page.nextPosition,
         hasMore: page.hasMore,
       };

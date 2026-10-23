@@ -111,11 +111,28 @@ function fixture(t: test.TestContext) {
     "request_secret",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
+  const catalog = { revision: "v1", fail: false };
   t.mock.method(chat.nativeMcp, "client", () => ({
     rpc: async (method, input, timeout) => {
       if (method === "tools/list")
-        return { tools: names.map((name) => ({ name, inputSchema: { type: "object" } })) };
+        return {
+          tools: names.map((name) => ({
+            name,
+            inputSchema: {
+              type: "object",
+              properties: name === "orchestrator_capabilities" ? { search: { type: "string" } } : {},
+              additionalProperties: false,
+            },
+          })),
+        };
       nativeCalls.push({ ...(input as { name: string; arguments: unknown }), timeout });
+      if ((input as { name: string }).name === "orchestrator_capabilities")
+        return catalog.fail
+          ? { isError: true, content: [{ type: "text", text: "T3 unavailable" }] }
+          : {
+              structuredContent: { providers: ["codex", "claude"], revision: catalog.revision },
+              content: [],
+            };
       return {
         structuredContent: {
           taskId: "task",
@@ -177,7 +194,7 @@ function fixture(t: test.TestContext) {
     );
     return result;
   };
-  return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls };
+  return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls, catalog };
 }
 
 test("Tot owns the full native catalog and delegates exact provider/model/options without a project connection", async (t) => {
@@ -393,4 +410,108 @@ test("disconnected regular T3 blocks project work while Tot native research rema
   });
   assert.notEqual(research.result.isError, true);
   assert.equal(research.result.structuredContent.taskId, "task");
+});
+
+const full = (revision: string) => ({ providers: ["codex", "claude"], revision });
+
+test("a repeated native catalog read returns one small marker, and fresh, a new run, a change or an error return the full catalog", async (t) => {
+  const f = fixture(t);
+  const list = await f.invoke();
+  const advertised = list.result.tools.find(
+    (tool: { name: string }) => tool.name === "orchestrator_capabilities",
+  );
+  assert.deepEqual(Object.keys(advertised.inputSchema.properties), ["search", "fresh"]);
+  assert.match(advertised.description, /fresh:true/);
+  assert.equal(
+    list.result.tools.find((tool: { name: string }) => tool.name === "delegate_task").inputSchema
+      .properties.fresh,
+    undefined,
+  );
+  const read = async (args: Record<string, unknown> = {}) =>
+    (await f.invoke("orchestrator_capabilities", args)).result.structuredContent;
+  assert.deepEqual(await read(), full("v1"));
+  const marker = await read();
+  assert.equal(marker.unchanged, true);
+  assert.equal(marker.providers, undefined);
+  assert.ok(JSON.stringify(marker).length < 400);
+  assert.deepEqual(await read({ fresh: true }), full("v1"));
+  assert.deepEqual(
+    f.nativeCalls.map((call) => call.arguments),
+    [{}, {}, {}],
+    "fresh is never forwarded",
+  );
+  assert.deepEqual(await read({ search: "other" }), full("v1"), "other arguments are their own read");
+  assert.equal((await read()).unchanged, true);
+  f.catalog.revision = "v2";
+  assert.deepEqual(await read(), full("v2"), "a changed catalog is returned whole");
+  assert.equal((await read()).unchanged, true);
+  f.catalog.fail = true;
+  const failed = (await f.invoke("orchestrator_capabilities")).result;
+  assert.equal(failed.isError, true);
+  f.catalog.fail = false;
+  assert.deepEqual(await read(), full("v2"), "an error does not leave a marker behind");
+  assert.equal((await read()).unchanged, true);
+  f.session.activeRunId = "run-2";
+  f.projections.set("thread", {
+    ...f.parent,
+    runs: [
+      nativeRun("run-2", "thread", "running", {
+        userMessageId: "input",
+        providerThreadId: "provider-thread",
+      }),
+    ],
+  });
+  f.store.set("chat-session:session", f.session);
+  f.chat.update("input", { run_id: "run-2" });
+  f.store.set("work-source:input", { ...f.store.get("work-source:input")!, runId: "run-2" });
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input")!, runId: "run-2" });
+  assert.deepEqual(await read(), full("v2"), "a new run starts with the full catalog");
+});
+
+test("regular T3 and native catalogs are separate scopes behind the real worker_ route", async (t) => {
+  const f = fixture(t);
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  f.chat.workerMcp = new WorkerMcp(f.chat);
+  f.store.set("connection", { environmentId: "regular", credentialId: "credential" });
+  f.store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
+  const regular = { revision: "r1", seen: [] as unknown[] };
+  t.mock.method(f.chat.worker, "rpc", async (method: string, input: Record<string, unknown>) => {
+    if (method === "tools/list")
+      return {
+        tools: [
+          {
+            name: "orchestrator_capabilities",
+            description: "Regular catalog",
+            inputSchema: { type: "object", properties: {} },
+          },
+        ],
+      };
+    regular.seen.push(input.arguments);
+    return { structuredContent: { providers: ["regular"], revision: regular.revision }, content: [] };
+  });
+  const list = await f.invoke();
+  const worker = list.result.tools.find(
+    (tool: { name: string }) => tool.name === "worker_orchestrator_capabilities",
+  );
+  assert.ok(worker.inputSchema.properties.fresh);
+  assert.ok(
+    list.result.tools.some((tool: { name: string }) => tool.name === "orchestrator_capabilities"),
+  );
+  const readWorker = async (args: Record<string, unknown> = {}) =>
+    (await f.invoke("worker_orchestrator_capabilities", args)).result.structuredContent;
+  const readNative = async () =>
+    (await f.invoke("orchestrator_capabilities")).result.structuredContent;
+  assert.deepEqual(await readNative(), full("v1"));
+  assert.deepEqual(
+    await readWorker(),
+    { providers: ["regular"], revision: "r1" },
+    "a native read never stands in for the regular catalog",
+  );
+  assert.equal((await readWorker()).unchanged, true);
+  assert.equal((await readNative()).unchanged, true);
+  assert.deepEqual(await readWorker({ fresh: true }), { providers: ["regular"], revision: "r1" });
+  assert.deepEqual(regular.seen, [{}, {}, {}]);
+  regular.revision = "r2";
+  assert.deepEqual(await readWorker(), { providers: ["regular"], revision: "r2" });
+  assert.equal((await readNative()).unchanged, true, "a regular change leaves the native scope alone");
 });

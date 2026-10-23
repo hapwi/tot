@@ -331,6 +331,105 @@ export function acknowledgeCoveredHandoff(store: Store, key: `worker-report:${st
   return true;
 }
 
+/**
+ * A completed result from an earlier run of the same worker thread is covered once a later run's
+ * result was assessed against exact evidence and shown to the user. Questions, failures and
+ * handoffs are never covered here, and nothing is covered without that later visible result.
+ */
+export function acknowledgeSupersededResult(store: Store, key: `worker-report:${string}`) {
+  const report = store.get(key);
+  if (
+    !report ||
+    ["delivered", "dismissed"].includes(report.phase) ||
+    report.text ||
+    report.event.update.kind !== "completed" ||
+    store.get(`stop:${report.event.workId}`)
+  )
+    return false;
+  const { event } = report;
+  const earlier = Date.parse(report.terminal?.capturedAt ?? report.observedAt ?? "");
+  const outcome = store.get(`provider-outcome:${event.workId}`);
+  if (
+    Number.isNaN(earlier) ||
+    outcome?.status !== "completed" ||
+    outcome.runtimeAssessment !== 2 ||
+    !(Date.parse(outcome.assessedAt ?? "") >= earlier)
+  )
+    return false;
+  for (const row of store.db
+    .prepare(
+      "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND key<>? AND json_extract(value,'$.phase') IN ('dismissed','delivered') AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.environmentId')=? AND json_extract(value,'$.event.threadId')=? AND json_extract(value,'$.event.runId')<>? AND json_extract(value,'$.event.update.kind')='completed'",
+    )
+    .all(key, event.workId, event.environmentId, event.threadId, event.runId)) {
+    const later = store.get(row.key as `worker-report:${string}`);
+    const terminal = later?.terminal;
+    if (
+      !later ||
+      !terminal ||
+      terminal.status !== "completed" ||
+      !(Date.parse(terminal.capturedAt) > earlier) ||
+      !(
+        later.acknowledgement?.kind === "visible-assessed-result" ||
+        (later.phase === "delivered" && later.messageId)
+      ) ||
+      !outcome.results?.some(
+        (result) =>
+          result.threadId === event.threadId &&
+          result.runId === later.event.runId &&
+          result.itemId === terminal.itemId &&
+          result.textHash === terminal.textHash &&
+          result.status === "completed",
+      ) ||
+      !acceptedRun(store, event.workId, {
+        environmentId: event.environmentId,
+        threadId: event.threadId,
+        runId: later.event.runId,
+      })
+    )
+      continue;
+    store.set(key, {
+      ...report,
+      phase: "dismissed",
+      acknowledgement: {
+        kind: "superseded-visible-result",
+        reportKey: row.key as string,
+        acknowledgedAt: new Date().toISOString(),
+      },
+    });
+    const wake = store.get<unknown>(report.key);
+    if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Routine progress asks nothing of the coordinator. Once the coordinator turn that received it has
+ * completed, the exact event is settled so it is not delivered again, even when the model stayed
+ * silent as instructed. Results, questions and handoffs are never settled here.
+ */
+export function acknowledgeSeenProgress(store: Store, key: `worker-report:${string}`) {
+  const report = store.get(key);
+  if (
+    !report ||
+    ["delivered", "dismissed"].includes(report.phase) ||
+    report.text ||
+    report.event.update.kind !== "progress"
+  )
+    return false;
+  store.set(key, {
+    ...report,
+    phase: "dismissed",
+    acknowledgement: {
+      kind: "coordinator-turn-completed",
+      acknowledgedAt: new Date().toISOString(),
+    },
+  });
+  const wake = store.get<unknown>(report.key);
+  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
+  return true;
+}
+
 const reconciled = new WeakMap<Store, number>();
 
 export function reconcileTaskReports(store: Store) {

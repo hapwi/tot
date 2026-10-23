@@ -191,6 +191,36 @@ test("regular MCP schemas and launch inputs are reused; caller model inheritance
   );
 });
 
+test("thread listings default to top-level conversations and child threads need an explicit opt-in", async (t) => {
+  const { chat } = fixture(t),
+    sent: Record<string, unknown>[] = [];
+  chat.adoptNativeMessage(user);
+  t.mock.method(chat, "source", () => ({
+    verify: async () => ({
+      thread: { runtimeMode: "approval-required" },
+      provenance: { environmentId: "tot" },
+    }),
+    assertCurrent() {},
+  }));
+  t.mock.method(chat.worker, "rpc", async (method: string, input: Record<string, unknown>) => {
+    if (method === "tools/list")
+      return { tools: [{ name: "t3_thread_list", description: "List threads." }] };
+    assert.ok(isRecord(input.arguments));
+    sent.push(input.arguments);
+    return { structuredContent: { threads: [], nextCursor: null }, content: [] };
+  });
+  const bridge = new WorkerMcp(chat),
+    binding = { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" };
+  assert.match((await bridge.tools())[0].description ?? "", /top-level conversations/);
+  await bridge.call(binding, "t3_thread_list", { projectId: "project", limit: 5 });
+  await bridge.call(binding, "t3_thread_list", { projectId: "project", includeSubagents: null });
+  await bridge.call(binding, "t3_thread_list", { projectId: "project", includeSubagents: true });
+  assert.deepEqual(
+    sent.map((args) => args.includeSubagents),
+    [false, false, true],
+  );
+});
+
 test("lost native acceptance cannot be retried as a second launch", async (t) => {
   const { chat } = fixture(t);
   chat.adoptNativeMessage(user);
