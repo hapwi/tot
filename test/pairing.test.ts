@@ -344,3 +344,65 @@ test("pairing deadlines, persistent revocation, and route scopes fail closed", a
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("a full-control connected client pairs another device to the same host without local host controls", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-pair-from-client-"));
+  const host = await instance(directory, "Fixture host");
+  try {
+    const { record: owner } = await pair(host, "control");
+    const { record: viewer } = await pair(host, "read");
+    const machines = await (await call(host, "/api/machines", { record: owner })).json();
+    assert.equal(machines.host.canManageDevices, true);
+    assert.equal(machines.host.canManageHost, false);
+    assert.equal(machines.host.network, null);
+    const viewerMachines = await (await call(host, "/api/machines", { record: viewer })).json();
+    assert.equal(viewerMachines.host.canManageDevices, false);
+    const invite = (record: PairedClient) =>
+      call(host, "/api/machines/invite", {
+        record,
+        method: "POST",
+        body: { origin: frontend, label: "Another device", access: "control" },
+      });
+    assert.equal((await invite(viewer)).status, 403);
+    const response = await invite(owner);
+    assert.equal(response.status, 200);
+    const invitation = await response.json();
+    assert.equal(invitation.endpoint, host.endpoint);
+    assert.equal(invitation.instanceId, owner.instanceId);
+    const exchange = () =>
+      call(host, "/pairing/exchange", {
+        method: "POST",
+        headers: { "X-Tot-Instance": invitation.instanceId },
+        body: { code: invitation.code, deviceLabel: "New paired client" },
+      });
+    const accepted = await exchange();
+    assert.equal(accepted.status, 201);
+    const added = pairedClient(await accepted.json());
+    assert.equal(added.instanceId, owner.instanceId);
+    assert.equal((await exchange()).status, 401);
+    assert.equal(
+      (
+        await call(host, "/api/machines/network", {
+          record: owner,
+          method: "POST",
+          body: { enabled: true },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await call(host, "/api/machines/revoke", {
+          record: owner,
+          method: "POST",
+          body: { deviceId: added.deviceId },
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await call(host, "/api/state", { record: added })).status, 401);
+  } finally {
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
