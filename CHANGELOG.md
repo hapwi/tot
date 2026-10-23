@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.7
+Candidate: 0.6.0-alpha.8
+
+- Open a browser tab directly with an address/search bar and no project selector. Permit paired read access to running-page discovery while preserving device and origin checks.
 
 - Update the hosting desktop app and its backend as one explicit operation, retain authorization across relaunch, wait for active work, and verify matching versions before completion. Full-control connected clients can request the same coordinated update and reconnect after restart. Show one finish-update action for an existing mismatch.
 
