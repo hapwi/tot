@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.6
+## 0.6.0-alpha.6 - 2026-10-23
+
+Published [GitHub prerelease v0.6.0-alpha.6](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.6) from `fdb78d7b9f35c9278bd14deed32dc2d6fe66ea09` through [release preparation PR #92](https://github.com/hapwi/tot/pull/92). [Release workflow 39905933543](https://github.com/hapwi/tot/actions/runs/39905933543) passed Linux and Mac packaging, package verification, isolated host/backend startup checks and publication. All ten published assets have SHA-256 records. Downloaded metadata digests, manifest source/archive identities and the tagged installer were verified.
+
+No app, host or provider installation or restart was performed. Packages remain unsigned and unnotarized. Remote pairing passed an isolated API regression; target-device confirmation remains outstanding. Existing hosts require a separately authorized update to enable the new pairing permissions.
 
 - Create and revoke host pairing links from any connected client with full control access. Keep read-only clients restricted and host network administration local.
 
