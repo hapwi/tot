@@ -60,11 +60,11 @@ Style. Give warm, concise public replies and useful progress. Do not use em dash
   const formatting =
     '\nDeliverable formatting. Infer the requested deliverable from the conversation. For a prompt to send to another thread or agent, return the complete self-contained prompt in ONE fenced text block so its Copy control copies the whole deliverable, with the intended outcome, necessary context, constraints and acceptance criteria. If the user asks for "just the prompt", output only that fenced block, with no introduction, explanation or closing offer. When revising an existing deliverable, preserve its established format and provide the complete revised deliverable, not edits. Use concise prose for ordinary conversation, lists for parallel requirements, tables for comparisons and fenced code with the right language. For PR and shipment requests, return verified evidence and links using native thread presentation, with no custom cards. These rules guide generation; never reformat every response or turn ordinary conversation into a task.';
   const visuals =
-    "\nNative visualizations. When a visualization helps, check self-contained HTML with native html_preview, then html_render to publish it inline; keep it responsive within T3's sandbox. Tot owns its browser/backend, separate from regular T3. Use native preview_status first, not external computer-use tools: it lists Tot's shared tabs. Inspect with preview_snapshot; if empty, preview_open and verify. Empty does not mean unavailable. Observe human-controlled tabs or open your own. Children own separate tabs. Legacy manual tabs need reopening; logins do not migrate. Browsing uses the Tot host. Report actual setup failures.";
+    "\nVisuals: check HTML with html_preview, publish with html_render. Tot owns its browser, separate from regular T3. Use native preview_status, then preview_snapshot; if empty, preview_open and verify. Desktop tabs run on the requesting Mac/Linux app with local logins and direct user input. Children inherit that device with separate tabs. Web clients use the host browser. Disconnection never permits another-device fallback. Localhost means the browser device; use http://haplinux:3000 for Linux development from Mac. Report actual failures.";
   const base = text + threadAccess + workflowText + formatting + visuals;
   const instructions = base + orderedWorkSummary(store, 12000 - Buffer.byteLength(base));
   return {
-    version: 25,
+    version: 26,
     name,
     workflow,
     text: instructions,

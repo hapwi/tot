@@ -21,6 +21,7 @@ export type DesktopRequest =
   | { action: "external"; input: { url: string } };
 export type NativePreview = {
   view: WebContentsView;
+  browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
   attached: boolean;
   environmentId: string | null;
   state: PreviewTab;

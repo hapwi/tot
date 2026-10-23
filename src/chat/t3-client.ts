@@ -42,6 +42,7 @@ const scopes = [
   "providers:manage",
   "filesystem:read",
   "filesystem:write",
+  "preview:operate",
 ];
 const digest = (bytes: string | NodeJS.ArrayBufferView<ArrayBufferLike> | NonSharedBuffer) =>
   createHash("sha256").update(bytes).digest("hex");
@@ -90,7 +91,10 @@ export class T3ChatClient {
   authorized() {
     const auth = this.store.get("chat-t3-auth");
     return Boolean(
-      auth && auth.environmentId === this.runtime().environmentId && auth.expiresAt > Date.now(),
+      auth &&
+      auth.environmentId === this.runtime().environmentId &&
+      auth.expiresAt > Date.now() &&
+      scopes.every((scope) => auth.scopes.includes(scope)),
     );
   }
   async provisionAuthorization() {

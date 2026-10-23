@@ -5,6 +5,7 @@ export function watchLocalHostUpdate({
   initial,
   install,
   emit,
+  finish = async () => {},
   schedule = (retry) => {
     const timer = setTimeout(retry, 30000);
     return () => clearTimeout(timer);
@@ -13,6 +14,7 @@ export function watchLocalHostUpdate({
   initial: HostInstallResult;
   install: () => Promise<HostInstallResult>;
   emit: (status: HostUpdateStatus | undefined) => void;
+  finish?: () => Promise<void>;
   schedule?: (retry: () => Promise<void>) => () => void;
 }) {
   let closed = false;
@@ -20,7 +22,22 @@ export function watchLocalHostUpdate({
   const waiting = (result: HostInstallResult) => {
     if (closed) return;
     if (!result.deferred) {
-      emit(undefined);
+      void finish().then(
+        () => {
+          if (!closed) emit(undefined);
+        },
+        (error) => {
+          if (!closed)
+            emit({
+              phase: "error",
+              version: result.version,
+              reason:
+                error instanceof Error
+                  ? error.message.split("\n")[0].slice(0, 300)
+                  : "The updated Tot interface could not reconnect.",
+            });
+        },
+      );
       return;
     }
     emit({ phase: "waiting", ...result.deferred });

@@ -1,0 +1,51 @@
+--- a/packages/contracts/src/preview.ts
++++ b/packages/contracts/src/preview.ts
+@@ -175,6 +175,8 @@
+    */
+   profileId: Schema.optional(BrowserProfileId),
+   runtime: Schema.optional(PreviewRuntime),
++  /** Tot: never fall back to a host browser when this tab belongs to a paired desktop. */
++  desktopRequired: Schema.optional(Schema.Boolean),
+   automationOwner: Schema.optional(Schema.String),
+   reveal: Schema.optional(Schema.Boolean),
+   revealRequest: Schema.optional(Schema.Struct({ id: Schema.String, force: Schema.Boolean })),
+@@ -188,6 +190,8 @@
+   viewport: Schema.optional(PreviewViewportSetting),
+   profileId: Schema.optional(BrowserProfileId),
+   runtime: Schema.optional(PreviewRuntime),
++  /** Tot: never fall back to a host browser when this tab belongs to a paired desktop. */
++  desktopRequired: Schema.optional(Schema.Boolean),
+   reveal: Schema.optional(Schema.Boolean),
+ });
+ export type PreviewOpenInput = typeof PreviewOpenInput.Type;
+--- a/apps/server/src/preview/Manager.ts
++++ b/apps/server/src/preview/Manager.ts
+@@ -194,6 +194,7 @@
+         viewport: input.viewport ?? FILL_PREVIEW_VIEWPORT,
+         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
+         ...(runtime === undefined ? {} : { runtime }),
++        ...(input.desktopRequired === undefined ? {} : { desktopRequired: input.desktopRequired }),
+         ...(runtime === "server" && input.automationOwner !== undefined
+           ? { automationOwner: input.automationOwner }
+           : {}),
+--- a/apps/server/src/preview/ServerBrowser.ts
++++ b/apps/server/src/preview/ServerBrowser.ts
+@@ -705,6 +705,8 @@
+       adopted === undefined && (await desktopRenders(snapshot))
+         ? await connectDesktop(snapshot)
+         : null;
++    if (snapshot.desktopRequired && desktop === null)
++      throw new Error("The owning Tot desktop browser is disconnected; host fallback is disabled.");
+     const isolatedContext =
+       adopted === undefined &&
+       desktop === null &&
+@@ -870,6 +872,9 @@
+     tabs.set(key, tab);
+     reportLiveTabs();
+     // A popup is already loading its own URL, and the desktop loads its tab's.
++    // Tot can attach after a native page has loaded; publish its existing state.
++    if (desktop) void reportLoaded(tab);
++
+     if (!adopted && !desktop && snapshot.navStatus._tag === "Loading") {
+       tab.initialNavigation = page
+         .goto(snapshot.navStatus.url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })

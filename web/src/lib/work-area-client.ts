@@ -32,27 +32,42 @@ export function acceptWorkAreaClient(client: { clientToken: string }) {
   tokenUntil = Date.now() + 25000;
 }
 let registration: Promise<string> | null = null;
+let registeredDesktop = false;
+let registeredBrowserClient: string | undefined;
 let context = { open: false, projectId: null as string | null };
 export function setWorkAreaContext(next: typeof context) {
   context = next;
 }
-export function messageClientToken(): Promise<string> {
-  return token && tokenEpoch === machineEpoch() && Date.now() < tokenUntil
-    ? Promise.resolve(token)
+export async function messageClientToken(): Promise<string> {
+  const desktop = window.totDesktop ? await window.totDesktop.getState() : null;
+  return token &&
+    tokenEpoch === machineEpoch() &&
+    Date.now() < tokenUntil &&
+    (!window.totDesktop ||
+      (registeredDesktop && desktop?.browserClientId === registeredBrowserClient))
+    ? token
     : totClientToken();
 }
 export function totClientToken(): Promise<string> {
   if (registration) return registration;
   const epoch = machineEpoch();
-  const request = post<{ clientToken: string }>("/api/workbench/client", {
-    clientToken: token,
-    nativePreview: Boolean(window.totDesktop),
-    visible: !document.hidden,
-    ...context,
-  })
+  let browserClientId: string | undefined;
+  const request = Promise.resolve(window.totDesktop?.getState())
+    .then((desktop) => {
+      browserClientId = desktop?.browserClientId;
+      return post<{ clientToken: string }>("/api/workbench/client", {
+        clientToken: token,
+        nativePreview: Boolean(window.totDesktop),
+        browserClientId: desktop?.browserClientId,
+        visible: !document.hidden,
+        ...context,
+      });
+    })
     .then((result) => {
       if (epoch !== machineEpoch())
         throw new Error("The selected Tot host changed before sending.");
+      registeredDesktop = Boolean(window.totDesktop);
+      registeredBrowserClient = browserClientId;
       acceptWorkAreaClient(result);
       return result.clientToken;
     })

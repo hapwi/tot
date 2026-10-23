@@ -1,3 +1,4 @@
+import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { ChatSubagent } from "./contracts.ts";
@@ -29,6 +30,7 @@ type ChildReceipt = {
 
 export class NativeMcp {
   chat: T3ChatCoordinator;
+  browsers?: DesktopBrowsers;
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
@@ -159,10 +161,25 @@ export class NativeMcp {
     return projection;
   }
   async childCall(claims: unknown, name: string, args: Record<string, unknown>) {
-    await this.childScope(claims, true);
+    const projection = await this.childScope(claims, true);
     if (!(await this.tools(claims)).some((tool) => tool.name === name))
       throw new Error("This child session does not advertise that native tool.");
-    return this.client(claims).rpc("tools/call", { name, arguments: args }, nativeTimeout(args));
+    const key = `desktop-browser-thread:${projection.thread.id}`;
+    let route = this.chat.store.get<{ clientId: string | null }>(key);
+    if (!route) {
+      route = this.chat.store.get(
+        `desktop-browser-thread:${projection.thread.lineage.parentThreadId}`,
+        { clientId: null },
+      );
+      this.chat.store.set(key, route);
+    }
+    const invoke = (tool: string, input: Record<string, unknown>) =>
+      this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+    return name.startsWith("preview_") && this.browsers
+      ? route.clientId
+        ? this.browsers.call(route.clientId, projection.thread.id, name, args, invoke)
+        : this.browsers.callHost(projection.thread.id, name, args, invoke)
+      : invoke(name, args);
   }
   observeChild(child: ChatSubagent, sourceWorkId: string) {
     const session = this.chat.requireSession();
@@ -270,11 +287,22 @@ export class NativeMcp {
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
-    const result = await this.client(claims).rpc(
-      "tools/call",
-      { name, arguments: forwarded },
-      nativeTimeout(forwarded),
-    );
+    const sourceWorkId = binding.sourceWorkId ?? binding.workId;
+    const browserId =
+      this.chat.engine?.workArea?.clientFor(sourceWorkId)?.browserClientId ??
+      this.chat.store.get<{ browserClientId?: string }>(`work-client:${sourceWorkId}`)
+        ?.browserClientId ??
+      null;
+    const sessionThread = this.chat.requireSession().threadId;
+    this.chat.store.set(`desktop-browser-thread:${sessionThread}`, { clientId: browserId });
+    const invoke = (tool: string, input: Record<string, unknown>) =>
+      this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+    const result =
+      name.startsWith("preview_") && this.browsers
+        ? browserId
+          ? await this.browsers.call(browserId, sessionThread, name, forwarded, invoke)
+          : await this.browsers.callHost(sessionThread, name, forwarded, invoke)
+        : await invoke(name, forwarded);
     if (name === CATALOG_TOOL)
       return this.catalogs.settle(
         `native:${isRecord(claims) ? claims.environmentId : ""}`,
@@ -287,6 +315,9 @@ export class NativeMcp {
       const value = result.structuredContent;
       if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {
         const session = this.chat.requireSession();
+        this.chat.store.set(`desktop-browser-thread:${value.childThreadId}`, {
+          clientId: browserId,
+        });
         const prior = this.chat.store.get<ChildReceipt>(`chat-child-receipt:${value.taskId}`);
         const receipt: ChildReceipt = {
           taskId: value.taskId,

@@ -43,6 +43,8 @@ import {
 } from "./update-intent.ts";
 import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
 import { randomUUID } from "node:crypto";
+import { DeviceBrowser } from "./device-browser.ts";
+import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
@@ -63,7 +65,7 @@ const lifecycle = desktopLifecycle(app);
 let window: BrowserWindow | null;
 const tabs = new Map<string, NativePreview>();
 let activeTabId: string | null = null;
-let nextTabId = 0;
+let browserAutomation: DeviceBrowser | undefined;
 let revision = 1;
 let previewHost: DesktopSnapshot["previewHost"] = null;
 const capabilities: BridgeCapability[] = [
@@ -86,7 +88,9 @@ const snapshot = (): DesktopSnapshot => ({
   previewHost,
   platform: process.platform,
   nativePreview: true,
-  automation: "manual",
+  automation: browserAutomation?.clientId ? "device" : "manual",
+  browserClientId: browserAutomation?.clientId,
+  browserError: browserAutomation?.error,
   tabs: [...tabs.values()].map((tab) => ({ ...tab.state })),
   activeTabId,
 });
@@ -187,7 +191,10 @@ async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   }
   return createTab(input);
 }
-async function createTab(input: CreatePreview = {}): Promise<DesktopSnapshot> {
+async function createTab(
+  input: CreatePreview = {},
+  browserKey?: DesktopBrowserKey,
+): Promise<DesktopSnapshot> {
   if (input.origin === "tot") {
     if (typeof input.requestId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(input.requestId))
       throw new Error("A stable Tot preview request identity is required.");
@@ -214,10 +221,11 @@ async function createTab(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   if (input?.projectId && !binding?.authorizedProjectIds?.includes(input.projectId))
     throw new Error("This project is not authorized by the current Tot connection.");
   if (tabs.size >= 8) throw new Error("Close a preview tab before opening another (8 maximum).");
-  const id = `preview-${++nextTabId}`;
+  const id = `preview-${randomUUID()}`;
   const view = new WebContentsView({
     webPreferences: {
       partition: "persist:tot-project-preview",
+      preload: join(directory, "browser-input-preload.cjs"),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -228,6 +236,7 @@ async function createTab(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   });
   const tab: NativePreview = {
     view,
+    browserKey,
     attached: false,
     environmentId: binding?.environmentId ?? null,
     state: {
@@ -328,7 +337,17 @@ async function createTab(input: CreatePreview = {}): Promise<DesktopSnapshot> {
   });
   if (input.activate !== false) activate(id);
   else emit();
-  await navigate(tab, url);
+  if (browserKey) {
+    browserAutomation?.attach({ id, wc }, browserKey);
+    void navigate(tab, url).catch(() => {});
+  } else {
+    await navigate(tab, url);
+    if (browserAutomation?.clientId)
+      void browserAutomation.share({ id, wc }).catch((error) => {
+        browserAutomation!.error = error.message;
+        emit();
+      });
+  }
   return snapshot();
 }
 async function command(input: DesktopCommand) {
@@ -614,7 +633,7 @@ async function start() {
       });
   };
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  const bundledClientReady = await installBundledClient(
+  let bundledClientReady = await installBundledClient(
     session.defaultSession,
     join(directory, "client"),
     origin,
@@ -674,32 +693,23 @@ async function start() {
       };
       const finish = async () => {
         const intent = await readUpdateIntent(updateIntentFile);
-        if (intent) await clearUpdateIntent(updateIntentFile, intent);
         if (!bundledClientReady)
-          await installBundledClient(
+          bundledClientReady = await installBundledClient(
             session.defaultSession,
             join(directory, "client"),
             origin,
             hostFetch,
           );
         if (window && !window.isDestroyed()) await window.loadURL(origin);
+        if (intent) await clearUpdateIntent(updateIntentFile, intent);
       };
       const result = await install();
       cancelHostUpdate();
       cancelHostUpdate = watchLocalHostUpdate({
         initial: result,
         install,
-        emit: (status) => {
-          updates.setHostUpdate(status);
-          if (!status)
-            void finish().catch((error) =>
-              updates.setHostUpdate({
-                phase: "error",
-                version: app.getVersion(),
-                reason: error.message,
-              }),
-            );
-        },
+        finish,
+        emit: (status) => updates.setHostUpdate(status),
       });
     } catch (error) {
       updates.setHostUpdate({
@@ -975,9 +985,34 @@ async function start() {
       void loadService();
     }
   });
+  browserAutomation = new DeviceBrowser({
+    origin,
+    fetchHost: hostFetch,
+    identityFile: join(userData, "browser-device-id"),
+    label: process.platform === "darwin" ? "Mac" : "Linux",
+    pages: () =>
+      [...tabs.values()]
+        .filter((tab) => !tab.view.webContents.isDestroyed())
+        .map((tab) => ({ id: tab.state.id, wc: tab.view.webContents })),
+    create: async (url, key) => {
+      await createTab({ url, origin: "popup" }, key);
+      const tab = [...tabs.values()].find(
+        (tab) => tab.browserKey?.threadId === key.threadId && tab.browserKey?.tabId === key.tabId,
+      );
+      if (!tab) throw new Error("The local browser tab could not be opened.");
+      return { id: tab.state.id, wc: tab.view.webContents };
+    },
+    closePage: (tabId) => command({ type: "close", tabId }),
+    changed: emit,
+  });
+  void browserAutomation.start().catch((error) => {
+    browserAutomation!.error = error.message;
+    emit();
+  });
+  desktopWindow.once("closed", () => browserAutomation?.stop());
   await loadService();
   if (hostingHere && !desktopWindow.isDestroyed()) {
-    const installed = await installedLocalHost().catch(() => null);
+    let installed = await installedLocalHost().catch(() => null);
     const intent = await readUpdateIntent(updateIntentFile).catch(() => null);
     if (
       installed &&
@@ -985,6 +1020,8 @@ async function start() {
       matchesUpdateIntent(intent, app.getVersion(), origin, installed.instanceId)
     )
       await updateLocalHost(true);
+    // The saved authorization can already have upgraded the host. Do not offer the old receipt again.
+    installed = await installedLocalHost().catch(() => null);
     if (
       !updates.state.hostUpdate &&
       installed &&

@@ -170,6 +170,7 @@ function workerAgent(worker: Worker, known: Agent | undefined): Agent {
   return (
     known ?? {
       threadId: worker.threadId,
+      environmentId: worker.environmentId,
       title: worker.title,
       projectId: worker.projectId ?? null,
       projectTitle: worker.projectTitle ?? null,
@@ -200,7 +201,11 @@ function TeamList({
   return (
     <ul className="-mx-2 flex flex-col">
       {workers.map((worker) => {
-        const known = agents.find((agent) => agent.threadId === worker.threadId);
+        const known = agents.find(
+          (agent) =>
+            agent.threadId === worker.threadId &&
+            (!worker.environmentId || agent.environmentId === worker.environmentId),
+        );
         // A role appears only when T3 reported one for this thread.
         const role = known?.role;
         return (

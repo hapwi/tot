@@ -18,7 +18,18 @@ export async function stageDesktopSource(source: string, output: string): Promis
     );
     await writeFile(
       join(output, target),
-      runtimeSource(await readFile(join(source, name), "utf8")),
+      runtimeSource(
+        (await readFile(join(source, name), "utf8")).replaceAll(
+          "../src/shared/browser-transport.ts",
+          "./browser-transport.ts",
+        ),
+      ),
+    );
+  }
+  if ((await readdir(source)).includes("device-browser.ts")) {
+    await writeFile(
+      join(output, "browser-transport.js"),
+      runtimeSource(await readFile(join(source, "../src/shared/browser-transport.ts"), "utf8")),
     );
   }
   execFileSync(

@@ -91,3 +91,30 @@ test("unexpected failures or a changed origin stop retries and need attention", 
     assert.equal(f.queued(), false);
   }
 });
+
+test("an installed host stays in progress until the updated interface finishes, and reports completion errors", async () => {
+  for (const fails of [false, true]) {
+    let complete!: () => void;
+    let reject!: (error: Error) => void;
+    const statuses: (HostUpdateStatus | undefined)[] = [];
+    watchLocalHostUpdate({
+      initial: { ...initial, version: "0.6.0-alpha.4", deferred: undefined },
+      install: async () => {
+        throw new Error("already installed");
+      },
+      finish: () =>
+        new Promise<void>((resolve, fail) => {
+          complete = resolve;
+          reject = fail;
+        }),
+      emit: (status) => statuses.push(status),
+    });
+    assert.deepEqual(statuses, [], "do not clear the existing waiting indicator before completion");
+    if (fails) reject(new Error("Reload failed"));
+    else complete();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(statuses.length, 1);
+    assert.equal(statuses[0]?.phase, fails ? "error" : undefined);
+    if (fails) assert.equal(statuses[0]?.reason, "Reload failed");
+  }
+});

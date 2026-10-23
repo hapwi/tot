@@ -135,6 +135,7 @@ export type Photo = {
   url: string;
 };
 export type Worker = {
+  environmentId?: string;
   threadId: string;
   title: string;
   status: string;

@@ -40,7 +40,9 @@ export type DesktopSnapshot = {
   revision?: number;
   platform: string;
   nativePreview: true;
-  automation?: "manual";
+  automation?: "manual" | "device";
+  browserClientId?: string;
+  browserError?: string;
   capabilities?: BridgeCapability[];
   maxTabs?: number;
   tabs: PreviewTab[];

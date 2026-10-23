@@ -64,7 +64,7 @@ export type WorkbenchState = {
 };
 
 export type WorkbenchAction =
-  | { type: "open"; surface: Surface }
+  | { type: "open"; surface: Surface; primaryEnvironmentId?: string }
   | { type: "register"; surface: Surface }
   | { type: "activate"; id: Surface["id"] }
   | {
@@ -186,12 +186,25 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
         ? state
         : { ...state, surfaces: [...state.surfaces, action.surface] };
     case "open": {
-      let base = state.surfaces;
+      // Older primary-host rows omitted environmentId; normalize both paths before matching.
+      const canonical = (surface: Surface): Surface =>
+        surface.kind === "agent" && !surface.agent.environmentId && action.primaryEnvironmentId
+          ? surfaces.agent({ ...surface.agent, environmentId: action.primaryEnvironmentId })
+          : surface;
+      const incoming = canonical(action.surface);
+      const normalized = state.surfaces.map(canonical);
+      let base = normalized.filter(
+        (surface, i) => normalized.findIndex((other) => other.id === surface.id) === i,
+      );
+      const recent = state.recent.map((id) => {
+        const old = state.surfaces.find((surface) => surface.id === id);
+        return old ? canonical(old).id : id;
+      });
       // The empty launcher is where the user picks something; picking replaces it.
-      if (state.activeId === "launcher" && action.surface.id !== "launcher")
+      if (state.activeId === "launcher" && incoming.id !== "launcher")
         base = base.filter((item) => item.id !== "launcher");
-      const index = base.findIndex((surface) => surface.id === action.surface.id);
-      const surface = merge(base[index], action.surface);
+      const index = base.findIndex((surface) => surface.id === incoming.id);
+      const surface = merge(base[index], incoming);
       let list =
         index >= 0 ? base.map((item, i) => (i === index ? surface : item)) : [...base, surface];
       // The oldest inactive tab gives way; the one being opened always stays.
@@ -202,7 +215,7 @@ export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction)
         open: true,
         activeId: surface.id,
         surfaces: list,
-        recent: touch(state.recent, surface.id, list),
+        recent: touch(recent, surface.id, list),
       };
     }
     case "activate":
@@ -408,7 +421,7 @@ export type AddContext = {
   filesReason: string | null;
 };
 
-export type AddKey = "project" | "browser" | "agent" | "routines";
+export type AddKey = "project" | "browser" | "routines";
 
 /** Browser is independent of projects; project tools keep their own picker. */
 export const isDirectAdd = (key: AddKey) => key === "routines" || key === "browser";

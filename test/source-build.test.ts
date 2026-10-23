@@ -53,3 +53,24 @@ test("desktop staging refuses missing runtime imports before producing a package
   );
   await assert.rejects(stageDesktopSource(source, output), /imports missing/);
 });
+
+test("desktop packages include the shared browser transport inside their app root", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-browser-package-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "desktop"),
+    output = join(directory, "output");
+  await mkdir(source);
+  await mkdir(join(directory, "src/shared"), { recursive: true });
+  await writeFile(join(source, "package.json"), '{"type":"module","main":"device-browser.js"}');
+  await writeFile(
+    join(source, "device-browser.ts"),
+    'import { desktopBrowserKey } from "../src/shared/browser-transport.ts"; export const key = desktopBrowserKey({threadId:"thread",tabId:"tab"});',
+  );
+  await writeFile(
+    join(directory, "src/shared/browser-transport.ts"),
+    await readFile(new URL("../src/shared/browser-transport.ts", import.meta.url), "utf8"),
+  );
+  await stageDesktopSource(source, output);
+  const module = await import(pathToFileURL(join(output, "device-browser.js")).href);
+  assert.equal(module.key, '["thread","tab"]');
+});

@@ -59,6 +59,7 @@ export class WorkArea {
     input: {
       clientToken?: unknown;
       nativePreview?: unknown;
+      browserClientId?: unknown;
       visible?: unknown;
       open?: unknown;
       projectId?: unknown;
@@ -101,6 +102,8 @@ export class WorkArea {
     }
     const projects = this.store.get("discovery");
     client.nativePreview = input.nativePreview === true;
+    client.browserClientId =
+      typeof input.browserClientId === "string" ? input.browserClientId : undefined;
     client.visible = input.visible === true;
     client.open = input.open === true;
     // Context only: a project on another computer may be current, but its files stay unavailable here.
@@ -125,6 +128,9 @@ export class WorkArea {
     if (previous) return;
     this.store.set(`work-client:${workId}`, {
       clientId: client.clientId,
+      browserClientId:
+        client.browserClientId ??
+        (client.nativePreview ? `disconnected:${client.clientId}` : undefined),
       bootId: this.bootId,
       environmentId: client.environmentId,
     });

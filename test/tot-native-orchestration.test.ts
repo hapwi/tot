@@ -120,7 +120,8 @@ function fixture(t: test.TestContext) {
             name,
             inputSchema: {
               type: "object",
-              properties: name === "orchestrator_capabilities" ? { search: { type: "string" } } : {},
+              properties:
+                name === "orchestrator_capabilities" ? { search: { type: "string" } } : {},
               additionalProperties: false,
             },
           })),
@@ -440,7 +441,11 @@ test("a repeated native catalog read returns one small marker, and fresh, a new 
     [{}, {}, {}],
     "fresh is never forwarded",
   );
-  assert.deepEqual(await read({ search: "other" }), full("v1"), "other arguments are their own read");
+  assert.deepEqual(
+    await read({ search: "other" }),
+    full("v1"),
+    "other arguments are their own read",
+  );
   assert.equal((await read()).unchanged, true);
   f.catalog.revision = "v2";
   assert.deepEqual(await read(), full("v2"), "a changed catalog is returned whole");
@@ -487,7 +492,10 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
         ],
       };
     regular.seen.push(input.arguments);
-    return { structuredContent: { providers: ["regular"], revision: regular.revision }, content: [] };
+    return {
+      structuredContent: { providers: ["regular"], revision: regular.revision },
+      content: [],
+    };
   });
   const list = await f.invoke();
   const worker = list.result.tools.find(
@@ -513,5 +521,33 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   assert.deepEqual(regular.seen, [{}, {}, {}]);
   regular.revision = "r2";
   assert.deepEqual(await readWorker(), { providers: ["regular"], revision: "r2" });
-  assert.equal((await readNative()).unchanged, true, "a regular change leaves the native scope alone");
+  assert.equal(
+    (await readNative()).unchanged,
+    true,
+    "a regular change leaves the native scope alone",
+  );
+});
+
+test("native browser calls and delegated children retain the requesting desktop", async (t) => {
+  const f = fixture(t);
+  f.store.set("work-client:input", { browserClientId: "mac-device" });
+  const routes: { client: string; thread: string; name: string }[] = [];
+  f.chat.nativeMcp.browsers = {
+    call: async (client: string, thread: string, name: string) => {
+      routes.push({ client, thread, name });
+      return { content: [] };
+    },
+    callHost: async () => {
+      throw new Error("Must not use the Linux host browser");
+    },
+  } as unknown as import("../src/desktop-browser.ts").DesktopBrowsers;
+  const opened = await f.invoke("preview_open", { url: "https://example.com" });
+  assert.notEqual(opened.result.isError, true, JSON.stringify(opened));
+  assert.deepEqual(routes, [{ client: "mac-device", thread: "thread", name: "preview_open" }]);
+  await f.invoke("delegate_task", {
+    task: "Inspect the page",
+    clientRequestId: "browser-child",
+    mode: "async",
+  });
+  assert.deepEqual(f.store.get("desktop-browser-thread:child"), { clientId: "mac-device" });
 });
