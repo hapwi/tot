@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.19
+
 - Share browser tabs between Tot’s own agent and its work area using Tot’s separate backend. Stream pages through the existing authenticated host connection, including remote clients over Tailscale, with exclusive control and per-specialist tabs. Preserve normal T3 as the separate project-worker application.
 - Keep the page visible under browser menus, offer migration from older device-local tabs, and end split resizing on release, capture loss or blur instead of letting hover continue a stale drag.
 - Show submitted messages and working feedback immediately, keep the bubble until its visible server row arrives, and remove ordinary Sending/Sent labels while retaining uncertain-acceptance recovery.
