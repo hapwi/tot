@@ -148,6 +148,27 @@ test("another opener making Tot ready wins even when the start command fails", a
   assert.equal(await service.probe(), "ready");
 });
 
+test("a failed start during update waits for later readiness without a failure dialog", async (t) => {
+  let probes = 0;
+  let starts = 0;
+  const service = connection(t, {
+    origin: "http://127.0.0.1:4317",
+    fetchService: async () => {
+      probes++;
+      if (probes < 4)
+        throw Object.assign(new Error("Connecting"), { cause: { code: "ECONNREFUSED" } });
+      return Response.json(capability);
+    },
+    startLocal: async () => {
+      starts++;
+      throw new Error("Service start job cancelled during update");
+    },
+  });
+  await service.connect();
+  assert.equal(starts, 1);
+  assert.equal(probes, 4);
+});
+
 test("a missing or masked unit reports service prerequisites and can be retried", async (t) => {
   let starts = 0;
   const managed = await managedFixture(t);

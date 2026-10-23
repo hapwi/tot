@@ -111,6 +111,7 @@ export function serviceConnection({
     const deadline = Date.now() + timeoutMs;
     const remaining = () => Math.max(1, Math.min(probeMs, deadline - Date.now()));
     let requested = false;
+    let startFailure: { cause: unknown } | undefined;
     while (Date.now() < deadline) {
       const state = await probe(remaining());
       if (state === "ready") return;
@@ -124,18 +125,20 @@ export function serviceConnection({
               signal: lifetime.signal,
               maxBuffer: 16384,
             });
-        } catch {
+        } catch (cause) {
           lifetime.signal.throwIfAborted();
-          if ((await probe(remaining())) === "ready") return;
-          throw new Error(
-            `Could not start ${unit} for ${origin}. Check that the unit exists, is not masked, and the user service manager is available. ${help}`,
-          );
+          startFailure = { cause };
         }
       }
       await delay(Math.min(retryMs, Math.max(1, deadline - Date.now())), undefined, {
         signal: lifetime.signal,
       });
     }
+    if (startFailure)
+      throw new Error(
+        `Could not start ${unit} for ${origin}. Check that the unit exists, is not masked, and the user service manager is available. ${help}`,
+        startFailure,
+      );
     throw new Error(
       `Tot did not become ready at ${origin} within ${Math.ceil(timeoutMs / 1000)} seconds. ${guidance}`,
     );
