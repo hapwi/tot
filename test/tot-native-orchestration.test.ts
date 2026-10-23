@@ -1,0 +1,315 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import {
+  nativeMessage,
+  nativeProjection,
+  nativeRun,
+  nativeThread,
+} from "./fixtures/native-projection.ts";
+
+function fixture(t: test.TestContext) {
+  const { store, directory, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
+  const session: ChatProviderSession = {
+    id: "session",
+    backend: "tot-t3",
+    epoch: "epoch",
+    environmentId: "native",
+    threadId: "thread",
+    projectId: "scratch",
+    state: "running",
+    activeInputId: "input",
+    activeRunId: "run",
+    createdAt: "2026-10-20",
+    updatedAt: "2026-10-20",
+    selection: {
+      providerId: "fixture-provider",
+      providerTitle: "Fixture",
+      modelId: "model",
+      modelTitle: "Model",
+    },
+  };
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", "session");
+  store.set("chat-session:session", session);
+  store.set("chat-native-client-since", "2026-10-19");
+  store.put("work", {
+    id: "input",
+    project_id: "__workspace__",
+    coordinator_id: "tot-t3:session",
+    request: "Ask Grok to research this",
+    prompt: "",
+    status: "running",
+    thread_id: "thread",
+    run_id: "run",
+    message_id: "input",
+    created_at: "2026-10-20",
+    updated_at: "2026-10-20",
+  });
+  store.set("work-source:input", {
+    backend: "tot-t3",
+    sessionId: "session",
+    epoch: "epoch",
+    environmentId: "native",
+    threadId: "thread",
+    runId: "run",
+    messageId: "input",
+  });
+  store.set("provider-input:input", {
+    id: "input",
+    workId: "input",
+    backend: "tot-t3",
+    sessionId: "session",
+    messageId: "input",
+    phase: "accepted",
+    kind: "user",
+    runId: "run",
+    createdAt: "2026-10-20",
+  });
+  store.set("chat-message-work:session:input", "input");
+  store.set("chat-message-input:session:input", "input");
+  chat.synchronized = true;
+  t.mock.method(chat, "recover", () => {});
+  const parent = nativeProjection({
+    runs: [
+      nativeRun("run", "thread", "running", {
+        userMessageId: "input",
+        providerThreadId: "provider-thread",
+      }),
+    ],
+    providerThreads: [
+      {
+        id: "provider-thread",
+        providerInstanceId: "fixture-provider",
+        providerSessionId: "provider-session",
+      } as ChatProjection["providerThreads"][number],
+    ],
+  });
+  const projections = new Map([["thread", parent]]);
+  t.mock.method(chat.rpc, "request", async (_tag, input) => {
+    const projection = projections.get((input as { threadId: string }).threadId);
+    if (!projection) throw Error("Unknown conversation");
+    return projection;
+  });
+  const secret = "fixture-only-signing-key";
+  const secretFile = join(directory, "gateway-secret");
+  writeFileSync(secretFile, secret);
+  t.mock.method(chat.rpc, "runtime", () => ({ environmentId: "native", secretFile }));
+  const names = [
+    "orchestrator_capabilities",
+    "delegate_task",
+    "task_status",
+    "task_cancel",
+    "t3_thread_launch",
+    "preview_open",
+    "request_secret",
+  ];
+  const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
+  t.mock.method(chat.nativeMcp, "client", () => ({
+    rpc: async (method, input, timeout) => {
+      if (method === "tools/list")
+        return { tools: names.map((name) => ({ name, inputSchema: { type: "object" } })) };
+      nativeCalls.push({ ...(input as { name: string; arguments: unknown }), timeout });
+      return {
+        structuredContent: {
+          taskId: "task",
+          childThreadId: "child",
+          ...(input as { arguments: object }).arguments,
+        },
+      };
+    },
+  }));
+  const workerCalls: { name: string; input: unknown }[] = [];
+  t.mock.method(chat.workerMcp, "tools", async () => [
+    {
+      name: "t3_thread_launch",
+      description: "Launch project work",
+      inputSchema: { type: "object" },
+    },
+  ]);
+  t.mock.method(chat.workerMcp, "call", async (_binding, name, input) => {
+    workerCalls.push({ name, input });
+    return { structuredContent: { accepted: true } };
+  });
+  const invoke = async (
+    name?: string,
+    args: Record<string, unknown> = {},
+    overrides: Record<string, unknown> = {},
+  ) => {
+    const claims = Buffer.from(
+      JSON.stringify({
+        environmentId: "native",
+        threadId: "thread",
+        providerInstanceId: "fixture-provider",
+        runtimeProviderSessionId: "provider-session",
+        nativeAuthorizationHeader: "fixture",
+        ...overrides,
+      }),
+    ).toString("base64url");
+    const signature = createHmac("sha256", secret).update(claims).digest("base64url");
+    let result: any;
+    const req = { method: "POST", headers: { authorization: `Bearer ${claims}.${signature}` } };
+    const res = {
+      writeHead: () => {},
+      end: (text: string) => {
+        result = JSON.parse(text);
+      },
+    };
+    await chat.handleMcp(
+      req as Parameters<typeof chat.handleMcp>[0],
+      res as unknown as Parameters<typeof chat.handleMcp>[1],
+      { id: 1, method: name ? "tools/call" : "tools/list", params: { name, arguments: args } },
+    );
+    return result;
+  };
+  return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls };
+}
+
+test("Tot owns the full native catalog and delegates exact provider/model/options without a project connection", async (t) => {
+  const f = fixture(t);
+  const list = await f.invoke();
+  assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
+  assert.ok(
+    list.result.tools.some((tool: { name: string }) => tool.name === "worker_t3_thread_launch"),
+  );
+  const args = {
+    task: "Research this question",
+    clientRequestId: "research-1",
+    mode: "async",
+    target: { providerInstanceId: "grok", model: "custom-research", options: { effort: "high" } },
+  };
+  assert.equal((await f.invoke("delegate_task", args)).result.structuredContent.taskId, "task");
+  assert.deepEqual(f.nativeCalls[0]!.arguments, args);
+  assert.equal(f.workerCalls.length, 0);
+  for (const name of ["orchestrator_capabilities", "task_status", "task_cancel"])
+    assert.ok((await f.invoke(name, { taskId: "task" })).result);
+  await f.invoke("task_status", { taskId: "task", timeoutMs: 120000 });
+  assert.equal(f.nativeCalls.at(-1)!.timeout, 130000);
+  await f.invoke("worker_t3_thread_launch", {
+    projectId: "project",
+    message: "Prepared project brief",
+  });
+  assert.equal(f.workerCalls[0]!.name, "t3_thread_launch");
+  f.store.set("stop:input", { requestedAt: "2026-10-20" });
+  const count = f.nativeCalls.length;
+  assert.match((await f.invoke("delegate_task", args)).result.content[0].text, /no longer.*active/);
+  assert.equal(f.nativeCalls.length, count);
+});
+
+test("child gateways expose native tools only and enforce exact descendant/session scope", async (t) => {
+  const f = fixture(t);
+  const child = nativeProjection({
+    thread: nativeThread("child", {
+      lineage: {
+        parentThreadId: "thread",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread",
+      },
+    }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "child-provider" })],
+    providerThreads: [
+      {
+        id: "child-provider",
+        providerInstanceId: "grok",
+        providerSessionId: "grok-session",
+      } as ChatProjection["providerThreads"][number],
+    ],
+  });
+  f.projections.set("child", child);
+  const claims = {
+    threadId: "child",
+    providerInstanceId: "grok",
+    runtimeProviderSessionId: "grok-session",
+  };
+  const list = await f.invoke(undefined, {}, claims);
+  assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
+  assert.ok(
+    list.result.tools.every(
+      (tool: { name: string }) => !tool.name.startsWith("tot_") && !tool.name.startsWith("worker_"),
+    ),
+  );
+  assert.ok((await f.invoke("task_status", { taskId: "nested-task" }, claims)).result);
+  const before = f.nativeCalls.length;
+  assert.match(
+    (await f.invoke("tot_remember", {}, claims)).result.content[0].text,
+    /does not advertise/,
+  );
+  assert.match(
+    (await f.invoke("task_status", {}, { ...claims, runtimeProviderSessionId: "wrong" })).result
+      .content[0].text,
+    /no longer active/,
+  );
+  child.thread.lineage.relationshipToParent = "fork";
+  assert.match(
+    (await f.invoke("task_status", {}, claims)).result.content[0].text,
+    /not a descendant/,
+  );
+  assert.equal(f.nativeCalls.length, before);
+});
+
+test("native child activity does not quarantine the parent or prevent steering", async (t) => {
+  const f = fixture(t);
+  f.chat.receiveNativeChildren([
+    {
+      id: "task",
+      threadId: "thread",
+      runId: "run",
+      origin: "provider_native",
+      status: "running",
+    } as ChatSubagent,
+  ]);
+  assert.equal(f.chat.requireSession().state, "running");
+  assert.notEqual(f.chat.requireSession().nativeChildGate, true);
+  const steer = t.mock.method(f.chat, "sendSteering", async () => {});
+  assert.equal(
+    (await f.chat.submit("Correct the research focus", "steering-correction-001")).status,
+    "sending",
+  );
+  assert.equal(steer.mock.callCount(), 1);
+});
+
+test("only a verified V2 completion receipt can resume Tot tools, and original stops survive", async (t) => {
+  const f = fixture(t);
+  const delivery = { generation: 1, messageId: "completion", taskIds: ["task"] };
+  f.chat.receiveRun(
+    nativeRun("run", "thread", "completed", {
+      userMessageId: "input",
+      delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery },
+    }),
+  );
+  const message = nativeMessage("completion", {
+    id: "completion",
+    role: "user",
+    createdBy: "agent",
+    creationSource: "server",
+    threadId: "thread",
+    runId: "result-run",
+    text: "Delegated task completed.",
+    delegatedCompletion: { parentRunId: "run", generation: 1, taskIds: ["task"] },
+  });
+  f.chat.adoptNativeMessage({
+    ...message,
+    delegatedCompletion: { ...message.delegatedCompletion!, generation: 2 },
+  });
+  assert.equal(f.store.get("chat-message-work:session:completion"), null);
+  f.chat.adoptNativeMessage(message);
+  assert.equal(f.store.get("chat-native-completion:completion")?.sourceWorkId, "input");
+  const resumed = nativeRun("result-run", "thread", "running", {
+    userMessageId: "completion",
+    providerThreadId: "provider-thread",
+  });
+  f.parent.runs.push(resumed);
+  f.chat.receiveRun(resumed);
+  assert.ok((await f.invoke("task_status", { taskId: "task" })).result);
+  f.store.set("stop:input", { requestedAt: "2026-10-20" });
+  assert.match(
+    (await f.invoke("delegate_task", { task: "Unrelated" })).result.content[0].text,
+    /original request is stopped/,
+  );
+});

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { DesktopUpdates, releaseNotes } from "../desktop/updates.ts";
 import {
+  interveningReleases,
+  DesktopReleases,
   alphaVersion,
   newerVersion,
   publishedAlpha,
@@ -281,4 +283,47 @@ test("version notes prefer the release heading and drop multiline script content
     ),
     { items: ["Published"], more: 0 },
   );
+});
+
+test("update notes include every published intervening alpha in version order", async (t) => {
+  const release = (n: number, extra = {}) => ({
+    id: n,
+    tag_name: `v0.6.0-alpha.${n}`,
+    draft: false,
+    prerelease: true,
+    published_at: "2026-10-22",
+    assets: [],
+    body: `## 0.6.0-alpha.${n}\n- Change ${n}\n## 0.6.0-alpha.1\n- Old`,
+    ...extra,
+  });
+  const releases = [
+    release(2),
+    release(3),
+    release(4, { body: null }),
+    release(5, { draft: true }),
+    release(6, { published_at: null }),
+    release(7, { tag_name: "v0.6.0-beta.7" }),
+  ];
+  assert.deepEqual(
+    interveningReleases(releases, "0.6.0-alpha.2", "0.6.0-alpha.4").map((r) => r.version),
+    ["0.6.0-alpha.4", "0.6.0-alpha.3"],
+  );
+  t.mock.method(globalThis, "fetch", async () => Response.json(releases));
+  const host = new DesktopReleases("unused");
+  const view = await host.view("0.6.0-alpha.2");
+  const app = new DesktopUpdates({
+    version: "0.6.0-alpha.2",
+    origin: "http://fixture",
+    automatic: false,
+    emit: () => {},
+    createUpdater: async () => {
+      throw Error("No installer");
+    },
+    fetch: async () => Response.json(view),
+  });
+  const state = await app.check();
+  assert.deepEqual(state.releases, [
+    { version: "0.6.0-alpha.4", notes: undefined },
+    { version: "0.6.0-alpha.3", notes: { items: ["Change 3"], more: 0 } },
+  ]);
 });

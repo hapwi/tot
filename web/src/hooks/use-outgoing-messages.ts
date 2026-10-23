@@ -1,4 +1,4 @@
-import { totClientToken } from "@/lib/work-area-client";
+import { messageClientToken } from "@/lib/work-area-client";
 import { machineStorageKey } from "@/lib/machines";
 import {
   post,
@@ -153,7 +153,7 @@ export class Outbox {
             photos: entry.photos.map((photo) => photo.id),
             replyTo: entry.replyTo,
             goalWorkId: entry.goalWorkId,
-            clientToken: await totClientToken(),
+            clientToken: await messageClientToken(),
           },
           controller.signal,
         );

@@ -599,10 +599,25 @@ export interface Settings {
   [key: `chat-request-review:${string}`]: RequestReview;
   [key: `chat-request-control:${string}`]: string;
   [key: `chat-request-focus:${string}`]: { workId: string; revision: number };
-  [key: `chat-run:${string}`]: { id: string; userMessageId: string; status: string };
+  [key: `chat-run:${string}`]: {
+    id: string;
+    userMessageId: string;
+    status: string;
+    delegatedCompletion?: import("../chat/contracts.ts").ChatRun["delegatedCompletion"];
+  };
+  [key: `chat-native-completion:${string}`]: {
+    sourceWorkId: string;
+    parentRunId: string;
+    generation: number;
+    taskIds: string[];
+  };
   [key: `chat-message-work:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;
-  [key: `chat-intake:${string}`]: { delivery: "steer" | "start"; createdAt: string };
+  [key: `chat-intake:${string}`]: {
+    delivery: "steer" | "start" | "pending";
+    afterWorkId?: string;
+    createdAt: string;
+  };
   [key: `chat-request:${string}`]: SavedChatRequest;
   [key: `chat-decision:${string}`]: { phase: string; requestId: string; sessionId: string };
   [key: `artifacts:${string}`]: (VisualArtifact & { threadId?: string; createdAt?: string })[];

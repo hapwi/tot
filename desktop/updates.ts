@@ -23,6 +23,7 @@ export type UpdateState = {
   manualReason?: string;
   /** Bullets from the matching GitHub release, already reduced to bounded plain text. */
   notes?: { items: string[]; more: number };
+  releases?: { version: string; notes?: { items: string[]; more: number } }[];
   /** When the host last answered a check, in epoch milliseconds. */
   checkedAt?: number;
   error?: string;
@@ -174,6 +175,7 @@ export class DesktopUpdates {
       version: undefined,
       releaseUrl: undefined,
       notes: undefined,
+      releases: undefined,
     });
     try {
       const response = await (this.options.fetch ?? fetch)(
@@ -238,6 +240,12 @@ export class DesktopUpdates {
         version: release.version,
         releaseUrl: release.releaseUrl,
         notes: releaseNotes(release.notes, release.version),
+        releases: Array.isArray(release.releases)
+          ? release.releases.map((item: { version: string; notes: unknown }) => ({
+              version: item.version,
+              notes: releaseNotes(item.notes, item.version),
+            }))
+          : undefined,
       });
     } catch (error) {
       this.updater = null;

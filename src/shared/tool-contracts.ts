@@ -67,6 +67,7 @@ type ChatRecord5 = {
   kind: "review" | "input" | "result" | "progress" | "no-change";
   status: "needs-input" | "completed" | "blocked" | "failed" | "local-review" | "running";
   summary: string;
+  requestDescription?: string;
 };
 type ChatRecord6 = {
   id: string;

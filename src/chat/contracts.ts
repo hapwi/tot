@@ -11,6 +11,7 @@ type KnownItem<T> = T extends { type: infer K } ? (string extends K ? never : T)
 export function coordinatorTurnItem(value: ChatTurnItem): KnownItem<ChatTurnItem> | null {
   return [
     "error",
+    "subagent",
     "assistant_message",
     "approval_request",
     "user_input_request",

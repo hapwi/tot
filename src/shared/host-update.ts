@@ -8,7 +8,7 @@ export type HostInstallResult = {
 };
 
 export type HostUpdateStatus = {
-  phase: "waiting" | "error";
+  phase: "available" | "waiting" | "error";
   version: string;
   reason: string;
 };

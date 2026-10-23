@@ -42,11 +42,16 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
   const manual = state.mode !== "automatic";
   const version = state.version ? `v${state.version}` : null;
   const progress = Math.round(state.progress ?? 0);
+  const releases = state.releases ?? [{ version: state.version ?? "", notes: state.notes }];
   const transferring = ["downloading", "downloading-changes"].includes(
     state.downloadStage ?? "downloading",
   );
   return (
-    <section aria-label="Tot update" className="flex min-w-0 flex-col gap-2 text-left">
+    <section
+      aria-busy={step === "downloading" || undefined}
+      aria-label="Tot update"
+      className="flex min-w-0 flex-col gap-2 text-left"
+    >
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex items-baseline justify-between gap-2">
           <span className="text-sm font-medium">{updateTitle(state, step)}</span>
@@ -63,7 +68,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
       </div>
       {step === "downloading" && !transferring && (
         <div className="flex h-4 items-center gap-2 text-xs text-muted-foreground" role="status">
-          <Spinner className="size-3" />
+          <Spinner aria-hidden role="presentation" className="size-3 motion-reduce:animate-none" />
           <span>{updateTitle(state, step)}…</span>
         </div>
       )}
@@ -90,23 +95,26 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
           {state.error}
         </p>
       )}
-      {state.notes && state.notes.items.length > 0 && (
-        <div className="flex flex-col gap-1">
+      {releases.map((release) => (
+        <div key={release.version} className="flex flex-col gap-1">
           <div className="text-xs font-medium">
-            {version ? `What’s new in ${version}` : "What’s new"}
+            {release.version ? `What’s new in v${release.version}` : "What’s new"}
           </div>
+          {!release.notes && (
+            <p className="text-xs text-muted-foreground">Release notes unavailable.</p>
+          )}
           <ul className="list-disc space-y-1 pl-4 text-xs leading-snug break-words text-muted-foreground marker:text-muted-foreground/60">
-            {state.notes.items.map((item, index) => (
+            {release.notes?.items.map((item, index) => (
               <li key={index}>{item}</li>
             ))}
           </ul>
-          {state.notes.more > 0 && (
+          {release.notes && release.notes.more > 0 && (
             <div className="text-xs text-muted-foreground">
-              +{state.notes.more} more in the release notes.
+              +{release.notes.more} more in the release notes.
             </div>
           )}
         </div>
-      )}
+      ))}
       <p className="text-xs text-muted-foreground">
         {manual
           ? `${state.manualReason ?? "This build is installed manually."} Remote hosts update separately.`
@@ -182,7 +190,7 @@ function ProviderUpdateSummary({
             ) : (
               !row.canUpdate && (
                 <span className="text-muted-foreground">
-                  Updates with the tool that installed it.
+                  {row.versionMessage ?? "Updates with the tool that installed it."}
                 </span>
               )
             )}
@@ -241,11 +249,16 @@ export function DesktopUpdateButton({
     : providers.length === 1
       ? `${providers[0]!.name} update available`
       : "Provider updates available";
-  const appLabel = step ? (state?.version ? `${labels[step]} ${state.version}` : labels[step]) : "";
+  const appLabel =
+    step && state
+      ? `${step === "downloading" ? updateTitle(state, step) : labels[step]}${state.version ? ` ${state.version}` : ""}`
+      : "";
   const hostLabel = hostUpdate
-    ? hostUpdate.phase === "waiting"
-      ? "Waiting to update local host"
-      : "Local host update needs attention"
+    ? hostUpdate.phase === "available"
+      ? "Local host update available"
+      : hostUpdate.phase === "waiting"
+        ? "Waiting to update local host"
+        : "Local host update needs attention"
     : "";
   const label = [
     step
@@ -294,7 +307,13 @@ export function DesktopUpdateButton({
           className="relative"
         >
           {step === "downloading" ? (
-            <ProgressRing percent={state?.progress ?? 0} />
+            ["downloading", "downloading-changes"].includes(
+              state?.downloadStage ?? "downloading",
+            ) ? (
+              <ProgressRing percent={state?.progress ?? 0} />
+            ) : (
+              <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
+            )
           ) : !step && providersBusy ? (
             <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
           ) : step === "install" ? (
@@ -356,6 +375,11 @@ export function DesktopUpdateButton({
                 {hostUpdate.phase === "waiting" &&
                   "You can keep using Tot; it will retry automatically."}
               </p>
+              {hostUpdate.phase !== "waiting" && (
+                <Button variant="outline" size="sm" onClick={() => void run("host")}>
+                  Update local host
+                </Button>
+              )}
             </section>
           )}
           {view && providers.length > 0 && (

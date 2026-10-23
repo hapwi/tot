@@ -110,6 +110,14 @@ export class ProviderMaintenance {
     const settings = record(configured?.config);
     const advisory = provider.versionAdvisory;
     const compatibility = provider.compatibilityAdvisory;
+    const repair = ["graceful", "unsupported", "broken"].includes(compatibility?.status ?? "");
+    const recommended = repair ? compatibility?.recommendedVersion : null;
+    const target = recommended ?? advisory?.latestVersion ?? null;
+    const behind = recommended
+      ? recommended !== provider.version
+      : advisory?.status === "behind_latest";
+    const exact = advisory?.canInstallVersion === true;
+    const supportedTarget = !repair || Boolean(recommended);
     const failure = this.failures.get(provider.instanceId);
     let update = updateState(provider);
     if (
@@ -135,13 +143,25 @@ export class ProviderMaintenance {
       auth: provider.auth.status,
       authLabel: provider.auth.label ?? provider.auth.email ?? null,
       message: provider.message ?? null,
-      latestVersion: advisory?.latestVersion ?? null,
-      behindLatest: advisory?.status === "behind_latest",
-      canUpdate: advisory?.canUpdate === true && advisory.updateCommand != null,
+      latestVersion: target,
+      targetVersion: recommended ?? null,
+      behindLatest: behind,
+      canUpdate:
+        advisory?.canUpdate === true &&
+        (recommended ? exact : advisory.updateCommand != null) &&
+        supportedTarget,
       incompatible:
-        compatibility?.latestVersionStatus === "broken" ||
-        compatibility?.latestVersionStatus === "unsupported",
-      versionMessage: advisory?.message ?? compatibility?.message ?? null,
+        !recommended &&
+        (compatibility?.latestVersionStatus === "broken" ||
+          compatibility?.latestVersionStatus === "unsupported"),
+      versionMessage:
+        !recommended && compatibility?.message
+          ? compatibility.message
+          : recommended && !exact
+            ? "This installer cannot install a specific version. Update with the tool that installed it."
+            : !supportedTarget
+              ? "No exact supported version is currently recommended. Refresh provider settings."
+              : (compatibility?.message ?? advisory?.message ?? null),
       checkedAt: advisory?.checkedAt ?? null,
       update,
       config: configured
@@ -203,6 +223,9 @@ export class ProviderMaintenance {
   }
   /** Starts the native update for exactly one instance, only because the user clicked Update. */
   async update(instanceId: string, version: string) {
+    if (this.inflight.has(instanceId)) fail(409, "An update is already running for this provider.");
+    await this.host.rpc.request("server.refreshProviders", { fresh: true });
+    this.host.notify(["connection"]);
     const config = await this.host.rpc.config();
     const provider = config.providers.find((candidate) => candidate.instanceId === instanceId);
     if (!provider) fail(404, "This provider is not configured on this Tot host.");
@@ -219,7 +242,11 @@ export class ProviderMaintenance {
         409,
         row.versionMessage ?? "The newest version is not compatible with this Tot Chat build.",
       );
-    if (!row.canUpdate) fail(409, "Update this provider with the app or tool that installed it.");
+    if (!row.canUpdate)
+      fail(
+        409,
+        row.versionMessage ?? "Update this provider with the app or tool that installed it.",
+      );
     if (row.inUse && this.host.busy())
       fail(
         409,
@@ -229,7 +256,11 @@ export class ProviderMaintenance {
     const run = this.host.rpc
       .request(
         "server.updateProvider",
-        { provider: provider.driver, instanceId, targetVersion: version },
+        {
+          provider: provider.driver,
+          instanceId,
+          ...(row.targetVersion ? { targetVersion: row.targetVersion } : {}),
+        },
         { mutation: true, timeoutMs: UPDATE_REQUEST_MS },
       )
       .then(

@@ -107,14 +107,17 @@ function fixture(t: test.TestContext) {
     calls.push({ name, input });
     if (outage) throw new Error(outage);
     if (name === "t3_thread_read" && input.view === "messages") {
-      assert.ok(input.afterPosition === undefined || Number(input.afterPosition) >= 0,
-        "the public T3 cursor cannot be negative");
+      assert.ok(
+        input.afterPosition === undefined || Number(input.afterPosition) >= 0,
+        "the public T3 cursor cannot be negative",
+      );
       return {
         thread: { threadId: "worker", projectId: "project", latestRunId: runId, itemCount },
         items: messages
           .filter(
             (item) =>
-              typeof item.position !== "number" || item.position > Number(input.afterPosition ?? -1),
+              typeof item.position !== "number" ||
+              item.position > Number(input.afterPosition ?? -1),
           )
           .slice(0, Number(input.limit ?? messages.length)),
       };
@@ -936,11 +939,13 @@ test("a report snapshots remaining scope and held order without changing gates o
     kind: "result",
     status: "completed",
     summary: "The code is ready for testing.",
+    requestDescription:
+      "Correct the README setup instructions locally and preserve the held phone and Mac work.",
   });
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "**Done**\n> You asked: “Prepare the README locally”\n\nThe code is ready for testing.\n\n- Still open: Physical phone testing; Phone acceptance (ready for review)\n- Up next: Mac app (on hold); Isolated dev (stopped)\n- Not shipped",
+    "**Done**\n> Request: Correct the README setup instructions locally and preserve the held phone and Mac work.\n\nThe code is ready for testing.\n\n- Still open: Physical phone testing; Phone acceptance (ready for review)\n- Up next: Mac app (on hold); Isolated dev (stopped)\n- Not shipped",
   );
   const retry = await f.chat.tool("chat", "tot_task_update", {
     kind: "result",
@@ -1065,11 +1070,13 @@ test("a visible report reads as a short reply to the original request and keeps 
     kind: "review",
     status: "local-review",
     summary: "Project tracking is ready to try.",
+    requestDescription:
+      "Keep project tasks tied to their original requests and report progress without repeated user follow-ups.",
   });
   assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
-    "**Review ready**\n> You asked: “Also, I feel like we need to make you handle projects better, cause like I’m following up a lot asking…”\n\nProject tracking is ready to try.\n\n- Not shipped",
+    "**Review ready**\n> Request: Keep project tasks tied to their original requests and report progress without repeated user follow-ups.\n\nProject tracking is ready to try.\n\n- Not shipped",
   );
   const report = f.store.get(f.deliveries[0].events[0].reportKey!);
   assert.ok(report?.context);
@@ -1656,7 +1663,9 @@ test("a short worker history reads its first result without a negative public cu
   f.setItemCount(1);
   f.setMessages([workerMessage("First and final result.", { position: 0 })]);
   await f.receive("completed", 1);
-  const reads = f.calls.filter((call) => call.name === "t3_thread_read" && call.input.view === "messages");
+  const reads = f.calls.filter(
+    (call) => call.name === "t3_thread_read" && call.input.view === "messages",
+  );
   assert.ok(reads.length);
   assert.equal(reads[0].input.afterPosition, undefined);
   const report = f.store.get(f.deliveries[0].events[0].reportKey!);
@@ -2569,4 +2578,23 @@ test("report recovery shares one native read per pass and refreshes evidence on 
   streaming = true;
   assert.equal(await f.chat.canRetryReport(input, new Map()), false);
   assert.equal(read.mock.callCount(), 2);
+});
+
+test("a screenshot follow-up report describes the symptom while preserving the original user words", async (t) => {
+  const f = await completedControl(t);
+  f.chat.update("owner", { request: "also seeing this." });
+  const requestDescription =
+    "Fix the desktop update indicator looking inactive while Tot prepares or verifies an update, as shown in the attached screenshot.";
+  const prepared = await f.chat.tool("chat", "tot_task_update", {
+    kind: "review",
+    status: "local-review",
+    requestDescription,
+    summary: "The active update phases now show a busy spinner.",
+  });
+  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared.text.includes(`> Request: ${requestDescription}`));
+  assert.ok(!prepared.text.includes("also seeing this"));
+  const report = f.store.get(f.deliveries[0].events[0].reportKey!);
+  assert.equal(report?.context?.request, "also seeing this.");
+  assert.equal(report?.context?.requestDescription, requestDescription);
 });

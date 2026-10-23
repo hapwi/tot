@@ -3,11 +3,23 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { readHostInstallation, startHostService } from "./host-startup.ts";
 import type { HostInstallResult } from "../src/shared/host-update.ts";
 const exec = promisify(execFile);
 const directory = dirname(fileURLToPath(import.meta.url));
 let pending: Promise<HostInstallResult & { mode: "host" }> | undefined;
-/** Startup, service recovery and idle retries share one installer process. */
+export const installedLocalHost = () => readHostInstallation(app.getPath("home"));
+export async function startInstalledLocalHost() {
+  if (!app.isPackaged) throw new Error("Start the configured development service separately.");
+  await startHostService(join(directory, "host"));
+}
+export async function openLocalHost() {
+  const installed = await installedLocalHost();
+  if (!installed) return setupLocalHost();
+  await startInstalledLocalHost();
+  return { ...installed, mode: "host" as const };
+}
+/** Only explicit setup or Update actions run the installer; authorized idle retries share it. */
 export function setupLocalHost() {
   return (pending ??= installLocalHost().finally(() => {
     pending = undefined;

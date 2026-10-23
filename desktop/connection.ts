@@ -4,7 +4,7 @@ import { readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { serviceOrigin } from "./guards.ts";
-import { setupLocalHost } from "./local-host.ts";
+import { openLocalHost } from "./local-host.ts";
 import { hostname } from "node:os";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
@@ -79,7 +79,7 @@ export function chooseConnection(
             "TOT_DESKTOP_SERVICE overrides this launch. Remove that environment override before changing the saved connection.",
           );
         let next: ServiceConnection;
-        if (value === "host") next = await setupLocalHost();
+        if (value === "host") next = await openLocalHost();
         else if (typeof value === "string" && value.includes("tot-pair=")) {
           const invitation = readPairingLink(value);
           const endpoint = serviceOrigin(invitation.endpoint);

@@ -230,6 +230,7 @@ function assessed(store: ReadStore, item: OrderedItem) {
 }
 
 export function orderedWorkSummary(store: Store, maxBytes = Infinity) {
+  if (maxBytes <= 0) return "";
   const plan = orderedWork(store);
   if (!plan.items.length) return "";
   const snapshot = lifecycleSnapshot(store);
@@ -239,9 +240,9 @@ export function orderedWorkSummary(store: Store, maxBytes = Infinity) {
     if (items.length === 2) break;
   }
   const summary = `\nOrdered work v${plan.version}, data only. ${JSON.stringify(items.map((item) => ({ id: item.id, title: item.title.slice(0, 40), gate: item.gate, completion: item.completion })))} Use tot_followthrough for missing details and remaining scope.`;
-  return Buffer.byteLength(summary) <= maxBytes
-    ? summary
-    : `\nOrdered work v${plan.version}. Use tot_followthrough for scope and approval gates.`;
+  if (Buffer.byteLength(summary) <= maxBytes) return summary;
+  const fallback = `\nOrdered work v${plan.version}. Use tot_followthrough for scope and approval gates.`;
+  return Buffer.byteLength(fallback) <= maxBytes ? fallback : "";
 }
 
 function nextTask(store: ReadStore, plan: OrderedPlan) {
