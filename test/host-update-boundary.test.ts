@@ -36,8 +36,13 @@ test("the final native update boundary defers busy work without hiding identity 
     },
     all: () => [{ id: "work" }],
   };
+  let renewed = 0;
   class Client {
+    async provisionAuthorization() {
+      renewed++;
+    }
     async request() {
+      assert.ok(renewed > 0, "upgrade scopes must be renewed before checking the native boundary");
       return projection;
     }
     close() {}
@@ -111,6 +116,7 @@ test("the final native update boundary defers busy work without hiding identity 
   await assert.rejects(runtime.updateBoundary(saved), HostUpdateBusyError);
   stopping = false;
   const boundary = await runtime.updateBoundary(saved);
+  assert.ok(renewed > 0);
   assert.equal(boundary.environmentId, "owned");
   assert.deepEqual(boundary.retainedMessageQuestions, ["question"]);
 });

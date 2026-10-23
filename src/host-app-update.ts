@@ -10,6 +10,7 @@ export type HostAppUpdateState = {
     version: string;
     phase: "queued" | "downloading" | "installing" | "completed" | "error";
     error?: string;
+    detail?: string;
   };
 };
 const active = (state: HostAppUpdateState) =>
@@ -104,7 +105,12 @@ export class HostAppUpdates {
           "The hosting app did not reopen at the requested version. Its saved update can be retried.";
       }
     }
-    if (request && input.requestId === request.id) {
+    if (
+      request &&
+      input.requestId === request.id &&
+      !["completed", "error"].includes(request.phase)
+    ) {
+      if (typeof input.detail === "string") request.detail = input.detail.slice(0, 300);
       if (input.phase === "error") {
         request.phase = "error";
         request.error =
@@ -113,8 +119,10 @@ export class HostAppUpdates {
             : "The host desktop update failed.";
       } else if (input.phase === "downloading" && request.phase === "queued")
         request.phase = "downloading";
-      else if (input.phase === "installing" && request.phase === "downloading")
+      else if (input.phase === "installing" && request.phase === "downloading") {
         request.phase = "installing";
+        delete request.detail;
+      }
     }
     if (
       request?.phase === "installing" &&
@@ -123,6 +131,7 @@ export class HostAppUpdates {
     ) {
       request.phase = "completed";
       delete request.error;
+      delete request.detail;
     }
     this.store.set("host-app-update", {
       controller: { id: input.id, version: input.version, seenAt: this.now() },

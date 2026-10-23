@@ -9,6 +9,7 @@ export type HostUpdateView = {
     version: string;
     phase: "queued" | "downloading" | "installing" | "completed" | "error";
     error?: string;
+    detail?: string;
   } | null;
 };
 
@@ -73,9 +74,10 @@ export async function updateRemoteHost({
       return view;
     }
     progress(
-      request.phase === "installing"
-        ? "Restarting the hosting app and syncing its backend. Reconnecting…"
-        : "The hosting computer is preparing the Tot update.",
+      request.detail ??
+        (request.phase === "installing"
+          ? "Restarting the hosting app and syncing its backend. Reconnecting…"
+          : "The hosting computer is preparing the Tot update."),
     );
     await wait();
     try {

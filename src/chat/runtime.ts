@@ -430,6 +430,9 @@ export class TotChatRuntime {
       throw new HostUpdateBusyError("Waiting for Tot to confirm delivery of its current input.");
     const client = new T3ChatClient(this.store);
     try {
+      // An upgrade can require new scopes. Renew through the owned CLI before the
+      // authoritative idle check, while preserving the existing environment identity.
+      await client.provisionAuthorization();
       const projection = await client.request("orchestration.getThreadProjection", {
         threadId: session.threadId,
       });

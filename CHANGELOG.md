@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.21
+
+- Renew the owned backend's authorization before the upgrade safety check so an older installation can gain newly required scopes without rolling back the update.
+- Report backend installation failures after the desktop relaunch to the original PWA/web update request. Preserve the actual installer error and permit retry without claiming completion.
+- Keep host-controller heartbeats active during installation and expose download progress or the reason an update is waiting for active work.
+- Bound web update requests and status polling, show disconnected/error states instead of an unexplained spinner, and reload the PWA once the exact requested app/backend versions confirm completion.
+
 ## 0.6.0-alpha.20 - 2026-10-23
 
 Published [GitHub Release v0.6.0-alpha.20](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.20) from `d8c639654863c302ce02c1a4f440b5961c3c4d2c` through [PR #121](https://github.com/hapwi/tot/pull/121). [Release workflow 39974011130](https://github.com/hapwi/tot/actions/runs/39974011130) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten asset records, downloaded metadata hashes, both manifest source/archive identities and the tagged installer were independently verified. Published at `2026-10-23T15:01:01Z` and marked Latest.
