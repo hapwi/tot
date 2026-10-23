@@ -137,3 +137,101 @@ test("a replacement desktop resumes a saved download but exposes a failed app re
   f.advance();
   assert.equal(f.host.controller({ id: "restored-old-app", version: old }).request!.phase, "error");
 });
+
+test("a relaunched app reports backend failure to web clients and the failed request can be retried", async (t) => {
+  const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
+  const f = await fixture(t);
+  f.controller();
+  const id = (await f.host.request(target)).request!.id;
+  f.controller({ requestId: id, phase: "downloading" });
+  f.controller({ requestId: id, phase: "installing" });
+  const next = f.host.controller({ id: "new-desktop", version: target });
+  const feedback = hostUpdateFeedback(next.request, {
+    currentVersion: target,
+    phase: "idle",
+    mode: "automatic",
+    track: "alpha",
+    hostUpdate: {
+      version: target,
+      phase: "error",
+      reason: "Backend authorization failed; previous host restored.",
+    },
+  });
+  const failed = f.host.controller({ id: "new-desktop", version: target, ...feedback });
+  assert.equal(failed.request?.phase, "error");
+  assert.match(failed.request?.error ?? "", /authorization failed/);
+  assert.equal(failed.backendVersion, old);
+  assert.notEqual((await f.host.request(target)).request?.id, id);
+});
+
+test("waiting for active work and download progress reach remote clients without completing the update", async (t) => {
+  const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
+  const f = await fixture(t);
+  f.controller();
+  const id = (await f.host.request(target)).request!.id;
+  let v = f.controller({ requestId: id, phase: "downloading" });
+  const state = {
+    currentVersion: old,
+    version: target,
+    phase: "downloading",
+    mode: "automatic",
+    track: "alpha",
+    progress: 42,
+  } as const;
+  v = f.controller(hostUpdateFeedback(v.request, state));
+  assert.equal(v.request?.detail, "Downloading Tot: 42%.");
+  f.controller({ requestId: id, phase: "installing" });
+  v = f.host.controller({ id: "new", version: target });
+  v = f.host.controller({
+    id: "new",
+    version: target,
+    ...hostUpdateFeedback(v.request, {
+      ...state,
+      currentVersion: target,
+      hostUpdate: {
+        phase: "waiting",
+        version: target,
+        reason: "Waiting for Tot to finish its current turn.",
+      },
+    }),
+  });
+  assert.equal(v.request?.phase, "installing");
+  assert.match(v.request?.detail ?? "", /current turn/);
+});
+
+test("PWA status distinguishes a failed or disconnected update and reloads only the exact completed pair", async () => {
+  const { hostUpdateMessage, completedHostUpdate } =
+    await import("../web/src/lib/host-update-status.ts");
+  assert.match(
+    hostUpdateMessage({ ...view("queued"), available: false }, null),
+    /not reporting progress/,
+  );
+  assert.equal(hostUpdateMessage(view("queued"), "Reconnecting"), "Reconnecting");
+  assert.match(
+    hostUpdateMessage(
+      {
+        ...view("queued"),
+        request: { id: "request", version: target, phase: "error", error: "Backend rolled back" },
+      },
+      null,
+    ),
+    /rolled back/,
+  );
+  assert.equal(completedHostUpdate(view("completed"), "request", "same-host"), true);
+  assert.equal(completedHostUpdate(view("completed", old), "request", "same-host"), false);
+  assert.equal(completedHostUpdate(view("completed"), "other-request", "same-host"), false);
+  assert.equal(completedHostUpdate(view("completed"), "request", "other-host"), false);
+});
+
+test("installer feedback preserves the actual failure instead of the command wrapper", async () => {
+  const { hostInstallerError } = await import("../desktop/host-update-progress.ts");
+  assert.equal(
+    hostInstallerError({
+      message: "Command failed: /private/path/host-install.ts",
+      stderr:
+        "file:///private/path/runtime.ts:433\nError: Backend authorization failed\n    at updateBoundary\n",
+    }).message,
+    "Backend authorization failed",
+  );
+  assert.match(hostInstallerError(new Error("unstructured")).message, /installer failed/);
+});

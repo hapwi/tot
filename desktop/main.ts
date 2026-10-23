@@ -45,6 +45,8 @@ import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
 import { randomUUID } from "node:crypto";
 import { DeviceBrowser } from "./device-browser.ts";
 import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
+import { hostUpdateFeedback } from "./host-update-progress.ts";
+import type { HostUpdateView } from "./host-update-client.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
@@ -1035,22 +1037,27 @@ async function start() {
   }
   let hostControllerBusy = false;
   const controllerId = randomUUID();
-  const reportHostUpdate = (input: Record<string, unknown> = {}) =>
-    hostUpdateTransportForConnection({
+  let controlledRequest: HostUpdateView["request"] = null;
+  const reportHostUpdate = async (input: Record<string, unknown> = {}) => {
+    const view = await hostUpdateTransportForConnection({
       action: "controller",
       id: controllerId,
       version: app.getVersion(),
+      ...hostUpdateFeedback(controlledRequest, updates.state),
       ...input,
     });
+    controlledRequest = view.request;
+    return view;
+  };
   const controlHostUpdate = async () => {
-    if (hostControllerBusy || desktopWindow.isDestroyed()) return;
+    if (desktopWindow.isDestroyed()) return;
+    // Keep reporting progress during a long download/install and after app replacement.
+    const host = await reportHostUpdate().catch(() => null);
+    if (!host || hostControllerBusy || host.request?.phase !== "queued") return;
     hostControllerBusy = true;
-    let requestId: string | undefined;
+    const request = host.request;
+    const requestId = request.id;
     try {
-      const host = await reportHostUpdate();
-      const request = host.request;
-      if (request?.phase !== "queued") return;
-      requestId = request.id;
       await reportHostUpdate({ requestId, phase: "downloading" });
       if (request.version === app.getVersion()) {
         await authorizeHostUpdate(request.version);
