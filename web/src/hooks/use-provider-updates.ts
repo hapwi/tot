@@ -19,12 +19,22 @@ export function useProviderUpdateChecks() {
       if (document.visibilityState === "visible" && checks)
         void checkProviders(true).catch(() => {});
     };
+    const foreground = () => {
+      if (document.visibilityState === "visible") {
+        void refreshProviders();
+        check();
+      }
+    };
+    document.addEventListener("visibilitychange", foreground);
+    window.addEventListener("online", foreground);
     const first = setTimeout(check, FIRST_CHECK_MS);
     const every = setInterval(() => {
       if (document.visibilityState === "visible") void refreshProviders();
       check();
     }, READ_MS);
     return () => {
+      document.removeEventListener("visibilitychange", foreground);
+      window.removeEventListener("online", foreground);
       clearTimeout(first);
       clearInterval(every);
     };

@@ -120,6 +120,15 @@ function fixture(t: test.TestContext) {
         structuredContent: {
           taskId: "task",
           childThreadId: "child",
+          ...((input as { name: string }).name === "task_status"
+            ? {
+                status: "completed",
+                summary: "The original Grok result",
+                hasPendingChildRuns: false,
+                hasPendingQuestion: false,
+                sourceWorkId: "input",
+              }
+            : {}),
           ...(input as { arguments: object }).arguments,
         },
       };
@@ -189,6 +198,10 @@ test("Tot owns the full native catalog and delegates exact provider/model/option
   assert.equal(f.workerCalls.length, 0);
   for (const name of ["orchestrator_capabilities", "task_status", "task_cancel"])
     assert.ok((await f.invoke(name, { taskId: "task" })).result);
+  f.store.set("chat-child-receipt:task", {
+    ...f.store.get<Record<string, unknown>>("chat-child-receipt:task"),
+    result: undefined,
+  });
   await f.invoke("task_status", { taskId: "task", timeoutMs: 120000 });
   assert.equal(f.nativeCalls.at(-1)!.timeout, 130000);
   await f.invoke("worker_t3_thread_launch", {
@@ -312,4 +325,72 @@ test("only a verified V2 completion receipt can resume Tot tools, and original s
     (await f.invoke("delegate_task", { task: "Unrelated" })).result.content[0].text,
     /original request is stopped/,
   );
+});
+
+test("retained child result reads survive a request check and restart without reopening execution", async (t) => {
+  const f = fixture(t);
+  f.store.set("chat-run:session:run", { id: "run", userMessageId: "input", status: "completed" });
+  f.chat.receiveNativeChildren([
+    {
+      id: "task",
+      origin: "app_owned",
+      threadId: "thread",
+      runId: "run",
+      childThreadId: "child",
+      status: "completed",
+      result: "The original Grok result",
+    } as ChatSubagent,
+  ]);
+  f.store.set("work-kind:input", "request-control");
+  // Reproduce the authority mismatch: the original request belongs to a prior run.
+  f.chat.saveSession({ ...f.session, activeRunId: "continuation" });
+  f.parent.runs[0]!.status = "completed";
+  f.store.set("provider-input:input", {
+    ...f.store.get("provider-input:input")!,
+    runId: "continuation",
+  });
+  f.parent.runs.push(
+    nativeRun("continuation", "thread", "running", {
+      userMessageId: "input",
+      providerThreadId: "provider-thread",
+    }),
+  );
+  const read = await f.invoke("task_status", { taskId: "task" });
+  assert.notEqual(read.result.isError, true, JSON.stringify(read));
+  assert.equal(read.result.structuredContent.summary, "The original Grok result");
+  assert.equal(read.result.structuredContent.sourceWorkId, "input");
+  assert.equal(f.nativeCalls.length, 1);
+  f.store.set("stop:input", { requestedAt: "fixture" });
+  const Native = f.chat.nativeMcp
+    .constructor as typeof import("../src/chat/native-mcp.ts").NativeMcp;
+  f.chat.nativeMcp = new Native(f.chat);
+  const again = await f.invoke("task_status", { taskId: "task" });
+  assert.equal(again.result.structuredContent.summary, "The original Grok result");
+  assert.ok(f.store.get("stop:input"));
+  const denied = await f.invoke("delegate_task", { task: "Do new work" });
+  assert.equal(denied.result.isError, true);
+  assert.equal((await f.invoke("task_status", { taskId: "foreign-task" })).result.isError, true);
+  assert.ok(
+    (await f.invoke("task_status", { taskId: "task" }, { environmentId: "foreign" })).error,
+  );
+});
+
+test("disconnected regular T3 blocks project work while Tot native research remains usable", async (t) => {
+  const f = fixture(t);
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  f.chat.workerMcp = new WorkerMcp(f.chat);
+  assert.equal(f.chat.worker.connection(), null);
+  const launch = await f.invoke("worker_t3_thread_launch", {
+    projectId: "project",
+    message: "Do work",
+  });
+  assert.equal(launch.result.isError, true);
+  assert.match(launch.result.content[0].text, /T3 Code is not connected/);
+  const research = await f.invoke("delegate_task", {
+    task: "Research only",
+    clientRequestId: "research-after-disconnect",
+    target: { providerInstanceId: "grok", model: "grok-4.7" },
+  });
+  assert.notEqual(research.result.isError, true);
+  assert.equal(research.result.structuredContent.taskId, "task");
 });

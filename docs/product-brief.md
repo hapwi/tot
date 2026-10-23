@@ -131,3 +131,9 @@ Source completion does not establish authenticated model readiness, acknowledged
 ## Identity and routing contract
 
 Tot's generated instructions say who it is: the user's Tot Bot, head developer and project lead. They describe its job and its own Tot Chat thread, and they name the provider and model selected for that thread. A model change takes effect when Tot refreshes its instructions at the next idle turn. Ordinary messages get direct replies with no tool calls and never become assignments. Only accepted regular-T3 project work with a confirmed worker thread and run becomes a goal. Native MCP tools own current routing; saved legacy `tot_route` receipts remain historical evidence. Completing an outcome requires accepted worker evidence. Server-created worker notifications are labelled as coming from Tot, not the user. A durable preference stated in a steering message is saved with that exact message as its source.
+
+## Tot runtime and project workers
+
+Tot runs its own bundled, modified T3-derived orchestration engine. That instance owns Tot's provider settings, authentication probes, model inventory, native research subagents and conversation. Its local service boundary is part of Tot; it is separate from the regular T3 application. The persistent Tot harness adds memory, request ownership, coordination and result delivery around that engine.
+
+Project implementation threads continue to be created and managed through the regular T3 application's MCP integration. When that connection is unavailable, Tot must explain that project work cannot start or be managed until reconnection. Its own chat, research, memory and provider settings remain available. Reusing T3-derived code does not imply that regular T3 owns Tot's runtime state.

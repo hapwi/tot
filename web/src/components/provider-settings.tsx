@@ -197,6 +197,18 @@ function ProviderItem({
           {!outdated(row) && row.checkedAt && row.behindLatest === false && row.latestVersion && (
             <span className="block">Up to date · checked {relativeTime(row.checkedAt)}</span>
           )}
+          {row.targetVersion && row.targetVersion !== row.version && (
+            <span className="block">
+              Compatibility recommendation: {versionLabel(row.targetVersion)}. This may be older
+              than the latest release.
+            </span>
+          )}
+          {row.config?.binaryPath && (
+            <span className="block break-all">Executable: {row.config.binaryPath}</span>
+          )}
+          {row.installationMethod && (
+            <span className="block">Installation: {row.installationMethod}</span>
+          )}
           {running && (
             <span className="flex items-center gap-1.5">
               <Spinner className="size-3" />
@@ -229,7 +241,11 @@ function ProviderItem({
               ) : (
                 <DownloadIcon data-icon="inline-start" />
               )}
-              {state?.status === "failed" ? "Retry" : "Update"}
+              {state?.status === "failed"
+                ? "Retry"
+                : row.targetVersion
+                  ? "Use recommended version"
+                  : "Update"}
             </Button>
           )}
           <Switch

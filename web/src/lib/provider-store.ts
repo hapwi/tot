@@ -136,7 +136,10 @@ export async function checkProviders(automatic: boolean) {
 /** Rows an Update click would start now: the same eligibility as one Update, minus updates already requested. */
 export function updatable(rows: readonly ProviderRow[], requested: readonly Requested[]) {
   return rows.filter(
-    (row) => updateCandidate(row) && !requested.some((r) => r.instanceId === row.instanceId),
+    (row) =>
+      !row.targetVersion &&
+      updateCandidate(row) &&
+      !requested.some((r) => r.instanceId === row.instanceId),
   );
 }
 
@@ -150,14 +153,19 @@ function markRequested(row: ProviderRow, queued = false) {
   set({
     requested: [
       ...state.requested,
-      { instanceId: row.instanceId, version: row.latestVersion!, since: Date.now(), queued },
+      {
+        instanceId: row.instanceId,
+        version: (row.targetVersion ?? row.latestVersion)!,
+        since: Date.now(),
+        queued,
+      },
     ],
     outcomes,
   });
 }
 
 async function send(row: ProviderRow, epoch: number) {
-  const version = row.latestVersion!;
+  const version = (row.targetVersion ?? row.latestVersion)!;
   // The wait for the host to report this run starts when it is asked, not when the batch began.
   set({
     requested: [
@@ -184,7 +192,11 @@ async function send(row: ProviderRow, epoch: number) {
 
 /** The one place an update starts, and only from an explicit click on a specific version. */
 export async function startUpdate(row: ProviderRow) {
-  if (!row.latestVersion || state.requested.some((r) => r.instanceId === row.instanceId)) return;
+  if (
+    !(row.targetVersion ?? row.latestVersion) ||
+    state.requested.some((r) => r.instanceId === row.instanceId)
+  )
+    return;
   const epoch = machineEpoch();
   markRequested(row);
   await send(row, epoch);

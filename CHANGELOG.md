@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.10
+
+- Refresh provider status on foreground and reconnect, refresh model inventory on manual checks, and repair the recorded implicit Codex bootstrap path at idle without changing intentional pins or provider accounts. Show the configured executable and distinguish latest releases from compatibility recommendations.
+- Retain subagent result ownership across parent turns and reconnects, cache acknowledged completed results, and permit scoped result reads without reopening stopped execution. Explain when disconnected T3 prevents project work while Tot chat and research remain available.
+
+- Show subagent status with a colored dot and readable label, with blue for running and green for completed. Separate model and provider details with spacing instead of dot separators.
+
 ## 0.6.0-alpha.9 - 2026-10-23
 
 Published [GitHub prerelease v0.6.0-alpha.9](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.9) from `7e46f071f0c75b8640b1d38ddec16d39e99014d1` through [release preparation PR #96](https://github.com/hapwi/tot/pull/96). Both platform jobs in [release workflow 39912759575](https://github.com/hapwi/tot/actions/runs/39912759575) passed packaging, verification and isolated host/backend startup checks. The publication job stopped at its draft-selection guard. The complete draft was then validated and published by its exact release ID: all ten assets have SHA-256 records, downloaded metadata digests and both manifest source/archive identities match, and the installer matches tagged source.

@@ -149,7 +149,7 @@ const providerMaintenance = new ProviderMaintenance({
   rpc: chatProvider.rpc,
   hostName: hostname(),
   inUse: () =>
-    [store.get("chat-selection")?.providerId, chatProvider.session()?.selection.providerId].filter(
+    [store.get("chat-selection")?.providerId, ...chatProvider.maintenanceProviders()].filter(
       (id): id is string => typeof id === "string",
     ),
   busy: () => {
@@ -159,7 +159,8 @@ const providerMaintenance = new ProviderMaintenance({
       (session.activeInputId ||
         session.activeRunId ||
         session.state !== "idle" ||
-        chatProvider.blockingPending().length),
+        chatProvider.blockingPending().length ||
+        chatProvider.maintenanceProviders(false).length),
     );
   },
   notify,
