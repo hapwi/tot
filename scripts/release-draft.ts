@@ -1,17 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { publishedBuildArtifacts } from "./release-cleanup.ts";
 const repo = "repos/hapwi/tot";
 const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
-function taggedRelease(tag: string) {
+function taggedRelease(tag: string, required = true) {
   // GitHub's by-tag endpoint excludes drafts; list releases with write access instead.
-  const pages = JSON.parse(gh("api", "--paginate", "--slurp", `${repo}/releases?per_page=100`));
-  const release = pages.flat().find((value: { tag_name: string }) => value.tag_name === tag);
-  if (!release) throw new Error(`Release ${tag} was not found.`);
-  return release;
+  const pages = JSON.parse(gh("api", "--paginate", "--slurp", `${repo}/releases?per_page=100&check=${Date.now()}`));
+  const matches = pages.flat().filter((value: { tag_name: string }) => value.tag_name === tag);
+  if (matches.length > 1) throw new Error(`Multiple drafts exist for ${tag}; select the release ID explicitly.`);
+  const release = matches[0];
+  if (!release && required) throw new Error(`Release ${tag} was not found.`);
+  return release ? JSON.parse(gh("api", `${repo}/releases/${release.id}?check=${Date.now()}`)) : null;
 }
 export function assertReleaseDraft(
   release: { draft: boolean; prerelease: boolean; tag_name: string; body?: string },
@@ -55,26 +57,33 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       encoding: "utf8",
       env: { ...process.env, GITHUB_SHA: sha },
     });
-    try {
-      execFileSync("gh", ["api", "--method", "POST", `${repo}/releases`, "--input", "-"], {
-        input: JSON.stringify({
-          tag_name: tag,
-          target_commitish: sha,
-          name: `Tot ${tag}`,
-          body,
-          draft: true,
-          prerelease: true,
+    let release = taggedRelease(tag, false);
+    if (!release) {
+      release = JSON.parse(
+        execFileSync("gh", ["api", "--method", "POST", `${repo}/releases`, "--input", "-"], {
+          input: JSON.stringify({
+            tag_name: tag,
+            target_commitish: sha,
+            name: `Tot ${tag}`,
+            body,
+            draft: true,
+            prerelease: true,
+          }),
+          encoding: "utf8",
+          stdio: ["pipe", "pipe", "pipe"],
         }),
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    } catch {
-      assertReleaseDraft(taggedRelease(tag), tag, sha);
+      );
     }
-    assertReleaseDraft(taggedRelease(tag), tag, sha);
+    assertReleaseDraft(release, tag, sha);
     gh("release", "upload", tag, "scripts/install.sh", "--clobber", "--repo", "hapwi/tot");
+    if (process.env.GITHUB_OUTPUT)
+      appendFileSync(process.env.GITHUB_OUTPUT, `release_id=${release.id}\n`);
     return;
   }
-  const release = taggedRelease(tag);
+  const releaseId = process.env.TOT_RELEASE_ID;
+  if (!releaseId || !/^[1-9]\d*$/.test(releaseId))
+    throw new Error("An exact prepared release ID is required.");
+  const release = JSON.parse(gh("api", `${repo}/releases/${releaseId}?check=${Date.now()}`));
   assertReleaseDraft(release, tag, sha);
   if (action === "upload" && target) {
     gh(
@@ -134,7 +143,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
         )
           throw new Error("Uploaded asset digest does not match its manifest.");
     }
-    gh("release", "edit", tag, "--draft=false", "--prerelease", "--repo", "hapwi/tot");
+    gh("api", "--method", "PATCH", `${repo}/releases/${releaseId}`, "-F", "draft=false", "-F", "prerelease=true");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
