@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.21
+## 0.6.0-alpha.21 - 2026-10-23
+
+Published [GitHub Release v0.6.0-alpha.21](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.21) from `bd8e4ed1e9a715b9eb88392d26d584578f90ca1f` through [PR #123](https://github.com/hapwi/tot/pull/123). [Release workflow 39976673607](https://github.com/hapwi/tot/actions/runs/39976673607) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. All ten asset records, downloaded metadata hashes, both manifest source/archive identities and the tagged installer were independently verified. Published at `2026-10-23T15:19:21Z` and marked Latest.
+
+11 focused update-boundary and coordinated-update checks passed. At the user's request, recovered the Linux host from the alpha.19 backend/alpha.20 desktop mismatch, then used the real web Settings update controls to install alpha.21. The request progressed through queued, downloading and installing to completed; both app and backend report alpha.21 and the exact release source. Both services are active, the existing instance and chat environment were preserved, and the Tailscale HTTPS page responds successfully. Browser verification used isolated Chromium after two native preview snapshot timeouts; the user's physical Mac/PWA was not exercised. No full-suite claim is made. Packages remain unsigned and unnotarized.
 
 - Renew the owned backend's authorization before the upgrade safety check so an older installation can gain newly required scopes without rolling back the update.
 - Report backend installation failures after the desktop relaunch to the original PWA/web update request. Preserve the actual installer error and permit retry without claiming completion.
