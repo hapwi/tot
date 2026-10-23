@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.6.0-alpha.15 (candidate, unpublished)
+## 0.6.0-alpha.15 - 2026-10-23
+
+Published [GitHub Release v0.6.0-alpha.15](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.15) from `5778a52b905161da02b845af06aafa2c55e62d6e` through [PR #108](https://github.com/hapwi/tot/pull/108). [Release workflow 39933479050](https://github.com/hapwi/tot/actions/runs/39933479050) passed both GitHub-hosted platform builds, desktop import/package verification, isolated host/backend startup and publication. All ten assets have SHA-256 records; downloaded metadata hashes, both manifest source/archive identities and the tagged installer were verified. Six focused regressions passed for request focus, execution-source binding, notification/stop guards, idempotency, scoped changes and retained history. Claude reviewed the scoped fix in two rounds; the actionable findings were corrected with regression coverage. No device or provider installation or restart was performed. The unfinished working-indicator changes are excluded. Packages remain unsigned and unnotarized; live conversation behavior after updating remains for user testing.
 
 - Apply task pause and ordering changes to the explicitly focused request after later chat messages, while retaining stop and authorization checks.
 - Read a compact unfinished-task index and change one task at a time, avoiding full task-list resubmissions for a single pause or cancellation. Keep completed and cancelled tasks out of routine reads while retaining explicit history and retry records.
