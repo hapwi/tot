@@ -30,10 +30,43 @@ const stopped = (store: ReadStore, id: string) =>
         ["interrupted", "cancelled", "rolled_back"].includes(worker.status),
     );
 export const orderedWork = (store: Pick<Store, "get">) => store.get(key, { version: 0, items: [] });
-export function readOrderedWork(store: Store, offset = 0) {
+function selectedItem(plan: OrderedPlan, taskId: string) {
+  const matches = plan.items.filter(
+    (item) => item.id === taskId || `ordered:${item.id}` === taskId || item.workId === taskId,
+  );
+  if (matches.length !== 1)
+    throw new Error("Select one exact ordered item id from the task index.");
+  return matches[0];
+}
+export function readOrderedWork(store: Store, offset?: number, taskId?: string) {
+  const plan = orderedWork(store);
+  if (taskId !== undefined) {
+    if (!bounded(taskId, 160) || offset !== undefined)
+      throw new Error("Read one taskId without a page offset.");
+    return { version: plan.version, items: [selectedItem(plan, taskId)], nextOffset: null };
+  }
+  if (offset === undefined) {
+    const snapshot = lifecycleSnapshot(store);
+    const unfinished = plan.items.filter(
+      (item) => item.gate !== "cancelled" && !assessed(snapshot, item),
+    );
+    return {
+      version: plan.version,
+      hiddenFinishedCount: plan.items.length - unfinished.length,
+      historyOffset: plan.items.length > unfinished.length ? 0 : null,
+      items: unfinished.map(({ id, title, gate, completion, workId, revision }) => ({
+        id,
+        title,
+        gate,
+        completion,
+        workId,
+        revision,
+      })),
+      nextOffset: null,
+    };
+  }
   if (!Number.isSafeInteger(offset) || offset < 0)
     throw new Error("Use a nonnegative ordered-task offset.");
-  const plan = orderedWork(store);
   return {
     ...plan,
     items: plan.items.slice(offset, offset + 4),
@@ -46,17 +79,19 @@ export function updateOrderedWork(
   store: Store,
   source: WorkRow,
   input: TotToolArguments["tot_followthrough"],
+  executionSource: WorkRow = source,
 ) {
   const previous = orderedWork(store);
   if (
     store.get(`work-kind:${source.id}`)?.endsWith("control") ||
+    store.get(`work-kind:${executionSource.id}`)?.endsWith("control") ||
     !bounded(input.evidence, 2000) ||
     !source.request.includes(input.evidence)
   )
     throw new Error(
       "Ordering and authorization changes need exact words from the current user request.",
     );
-  const receiptKey = `ordered-update:${source.id}:${input.version}` as const,
+  const receiptKey = `ordered-update:${executionSource.id}:${input.version}` as const,
     fingerprint = hash(input),
     receipt = store.get(receiptKey);
   if (receipt) {
@@ -66,10 +101,23 @@ export function updateOrderedWork(
   }
   if (input.version !== previous.version)
     throw new Error("The ordered plan changed. Read it before updating.");
-  if (!Array.isArray(input.items) || !input.items.length || input.items.length > 32)
+  let inputs = input.items;
+  let selectedId: string | undefined;
+  if (input.gate !== undefined) {
+    if (!bounded(input.taskId, 160) || input.items !== undefined || input.offset !== undefined)
+      throw new Error("Change one taskId and gate without replacing or paging the plan.");
+    const selected = selectedItem(previous, input.taskId);
+    selectedId = selected.id;
+    inputs = previous.items.map((item) => ({
+      ...item,
+      gate: item.id === selected.id ? input.gate! : item.gate,
+    }));
+  } else if (input.taskId !== undefined) {
+    throw new Error("Choose a gate when changing one task.");
+  }
+  if (!Array.isArray(inputs) || !inputs.length || inputs.length > 32)
     throw new Error("Retain 1–32 ordered tasks, including cancelled and deferred scope.");
   const ids = new Set();
-  const inputs = input.items;
   const items: OrderedItem[] = inputs.map((item, index) => {
     if (
       typeof item.id !== "string" ||
@@ -86,6 +134,7 @@ export function updateOrderedWork(
       );
     ids.add(item.id);
     const old = previous.items.find((old) => old.id === item.id);
+    if (selectedId && item.id !== selectedId) return old!;
     const workId = item.workId ?? null,
       work = workId && workById(store, workId);
     if (
@@ -140,16 +189,17 @@ export function updateOrderedWork(
       delivery: unchanged ? old.delivery : null,
     };
   });
-  if (previous.items.some((item: { id: unknown }) => !ids.has(item.id)))
+  const missing = previous.items.filter((item) => !ids.has(item.id));
+  if (missing.length)
     throw new Error(
-      "Keep unfinished scope. Mark cancelled tasks explicitly instead of dropping them.",
+      `Keep unfinished scope and retained history. Missing ids: ${missing.map((item) => item.id).join(", ")}. Read full items with offset: 0 and follow nextOffset before replacing the plan.`,
     );
   const plan: OrderedPlan = {
     version: previous.version + 1,
     items,
     source: {
-      workId: source.id,
-      ...store.get(`work-source:${source.id}`),
+      workId: executionSource.id,
+      ...store.get(`work-source:${executionSource.id}`),
       evidence: input.evidence,
     },
     updatedAt: stamp(),
@@ -167,7 +217,7 @@ export function updateOrderedWork(
       )
         store.set(`task-resumption:${item.workId}`, {
           taskId: item.workId,
-          sourceWorkId: source.id,
+          sourceWorkId: executionSource.id,
           planItemId: item.id,
           itemRevision: item.revision,
           evidence: input.evidence,
