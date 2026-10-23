@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.5
+
 - Match task lookup against the displayed labels and blockers, identify visible task-bar rows, and clarify when a worker result is saved but its coordinator handoff needs attention. Keep bounded retries and task holds.
 - Follow T3’s separate ordinary latest-update and exact compatibility-repair paths for provider maintenance.
 
