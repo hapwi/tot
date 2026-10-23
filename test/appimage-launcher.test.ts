@@ -9,7 +9,7 @@ import {
   appImageLauncher,
   legacyAppImageLauncher,
   repairAppImageLauncher,
-} from "../src/shared/appimage-launcher.ts";
+} from "../desktop/appimage-launcher.ts";
 const exec = promisify(execFile);
 
 test("AppImage launches isolate extraction and preserve an inherited updater child", async (t) => {

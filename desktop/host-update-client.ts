@@ -1,4 +1,4 @@
-import { ChangedUpdateOffer, changedUpdateOffer } from "../src/shared/update-offer.ts";
+import { ChangedUpdateOffer, changedUpdateOffer } from "./update-offer.ts";
 export type HostUpdateView = {
   instanceId: string;
   backendVersion: string;

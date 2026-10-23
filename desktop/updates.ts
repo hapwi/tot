@@ -1,4 +1,4 @@
-import { ChangedUpdateOffer } from "../src/shared/update-offer.ts";
+import { ChangedUpdateOffer } from "./update-offer.ts";
 import { ReleaseDownloads } from "./release-download.ts";
 import type { HostUpdateStatus } from "../src/shared/host-update.ts";
 

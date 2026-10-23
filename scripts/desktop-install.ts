@@ -1,4 +1,4 @@
-import { appImageLauncher } from "../src/shared/appimage-launcher.ts";
+import { appImageLauncher } from "../desktop/appimage-launcher.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { DesktopServiceOptions } from "./desktop-service.ts";
 import { cp, mkdir, readFile, writeFile, rename, chmod, access } from "node:fs/promises";

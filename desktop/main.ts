@@ -1,4 +1,4 @@
-import { repairAppImageLauncher } from "../src/shared/appimage-launcher.ts";
+import { repairAppImageLauncher } from "./appimage-launcher.ts";
 import { homedir } from "node:os";
 import type {
   DesktopSnapshot,
