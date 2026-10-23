@@ -32,6 +32,7 @@ export const PAIRING_SCOPES = [
   "work:manage",
 ];
 const writes: Record<string, string> = {
+  "/api/host-app-update": "settings:write",
   "/api/push/subscribe": "settings:write",
   "/api/push/unsubscribe": "settings:write",
   "/api/chat/bootstrap": "work:manage",
@@ -95,6 +96,7 @@ const writes: Record<string, string> = {
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
+  "/api/host-app-update",
   "/api/desktop-updates",
   "/api/machines",
   "/api/chat/status",
@@ -115,6 +117,7 @@ const reads = new Set([
   "/api/workbench/changes",
   "/api/workbench/changed-projects",
   "/api/state",
+  "/api/messages",
   "/api/events",
   "/api/pending-input",
   "/api/routines",

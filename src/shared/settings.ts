@@ -1,3 +1,4 @@
+import type { HostAppUpdateState } from "../host-app-update.ts";
 import type { ShipmentCloseout } from "../shipment-closeout.ts";
 import type { TaskResumption } from "../task-resumption.ts";
 import type { TaskIdentity } from "../task-identity.ts";
@@ -432,6 +433,7 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
+  "host-app-update": HostAppUpdateState;
   [key: `chat-browser:${string}`]: {
     environmentId: string;
     deviceId: string | null;

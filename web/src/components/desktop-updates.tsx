@@ -255,10 +255,10 @@ export function DesktopUpdateButton({
       : "";
   const hostLabel = hostUpdate
     ? hostUpdate.phase === "available"
-      ? "Local host update available"
+      ? "Finish Tot update"
       : hostUpdate.phase === "waiting"
-        ? "Waiting to update local host"
-        : "Local host update needs attention"
+        ? "Waiting to finish Tot update"
+        : "Tot update needs attention"
     : "";
   const label = [
     step
@@ -272,7 +272,8 @@ export function DesktopUpdateButton({
   ]
     .filter(Boolean)
     .join("; ");
-  const working = step === "downloading" || (!step && providersBusy);
+  const hostBusy = hostUpdate?.phase === "waiting";
+  const working = step === "downloading" || (!step && providersBusy) || hostBusy;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
@@ -314,7 +315,7 @@ export function DesktopUpdateButton({
             ) : (
               <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
             )
-          ) : !step && providersBusy ? (
+          ) : hostBusy || (!step && providersBusy) ? (
             <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
           ) : step === "install" ? (
             <RotateCwIcon />
@@ -359,7 +360,8 @@ export function DesktopUpdateButton({
           )}
           {hostUpdate && (
             <section
-              aria-label="Local host update"
+              aria-label="Tot app and backend update"
+              aria-busy={hostUpdate.phase === "waiting" || undefined}
               className="flex flex-col gap-1 text-left"
               role="status"
             >
@@ -377,7 +379,7 @@ export function DesktopUpdateButton({
               </p>
               {hostUpdate.phase !== "waiting" && (
                 <Button variant="outline" size="sm" onClick={() => void run("host")}>
-                  Update local host
+                  Finish Tot update
                 </Button>
               )}
             </section>

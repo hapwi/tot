@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.7
+
+- Update the hosting desktop app and its backend as one explicit operation, retain authorization across relaunch, wait for active work, and verify matching versions before completion. Full-control connected clients can request the same coordinated update and reconnect after restart. Show one finish-update action for an existing mismatch.
+
+- Allow paired devices with read permission to load earlier conversation messages without widening write or origin permissions.
+
 ## 0.6.0-alpha.6 - 2026-10-23
 
 Published [GitHub prerelease v0.6.0-alpha.6](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.6) from `fdb78d7b9f35c9278bd14deed32dc2d6fe66ea09` through [release preparation PR #92](https://github.com/hapwi/tot/pull/92). [Release workflow 39905933543](https://github.com/hapwi/tot/actions/runs/39905933543) passed Linux and Mac packaging, package verification, isolated host/backend startup checks and publication. All ten published assets have SHA-256 records. Downloaded metadata digests, manifest source/archive identities and the tagged installer were verified.

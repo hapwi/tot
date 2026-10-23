@@ -1,3 +1,4 @@
+import { HostAppUpdates } from "./host-app-update.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity } from "./task-activity.ts";
 import { writeEvent } from "./event-stream.ts";
@@ -238,6 +239,9 @@ if (typeof servicePackage.version !== "string")
   throw new Error("The installed Tot package has no version.");
 const serviceVersion = servicePackage.version;
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
+const hostAppUpdates = new HostAppUpdates(store, serviceVersion, () =>
+  desktopReleases.view(serviceVersion),
+);
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
 const fallbackDir = fileURLToPath(new URL("../public/", import.meta.url));
@@ -409,6 +413,8 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (req.method === "GET" && url.pathname === "/api/host-app-update")
+      return json(res, 200, hostAppUpdates.view());
     const environmentContext = {
       connections,
       streams: environmentStreams,
@@ -511,6 +517,20 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/prompt-stash")
         return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
       const input = await body(req);
+      if (url.pathname === "/api/host-app-update") {
+        if (input.action === "controller") {
+          if (!hostControls)
+            return json(res, 403, { error: "Only the local hosting desktop can own its updater." });
+          return json(res, 200, hostAppUpdates.controller(input));
+        }
+        if (!deviceControls)
+          return json(res, 403, { error: "Updating Tot requires full control access." });
+        if (input.instanceId !== pairing.instanceId)
+          return json(res, 409, {
+            error: "The selected Tot host changed. Recheck its update before continuing.",
+          });
+        return json(res, 200, await hostAppUpdates.request(input.version));
+      }
       const environmentResult = await handleEnvironmentRequest(
         "POST",
         url.pathname,

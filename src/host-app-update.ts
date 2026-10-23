@@ -1,0 +1,135 @@
+import { randomUUID } from "node:crypto";
+import type { Store } from "./store.ts";
+import { alphaVersion, newerVersion } from "./desktop-releases.ts";
+
+export type HostAppUpdateState = {
+  controller?: { id: string; version: string; seenAt: number };
+  request?: {
+    id: string;
+    version: string;
+    phase: "queued" | "downloading" | "installing" | "completed" | "error";
+    error?: string;
+  };
+};
+const active = (state: HostAppUpdateState) =>
+  state.request && !["completed", "error"].includes(state.request.phase);
+function reject(status: number, message: string): never {
+  throw Object.assign(new Error(message), { status });
+}
+
+/** The hosting desktop owns replacement; the service persists authenticated requests across its restart. */
+export class HostAppUpdates {
+  private store: Pick<Store, "get" | "set">;
+  private version: string;
+  private latest: () => Promise<{ version: string | null }>;
+  private now: () => number;
+  constructor(
+    store: Pick<Store, "get" | "set">,
+    version: string,
+    latest: () => Promise<{ version: string | null }>,
+    now = Date.now,
+  ) {
+    this.store = store;
+    this.version = version;
+    this.latest = latest;
+    this.now = now;
+  }
+  state(): HostAppUpdateState {
+    return this.store.get("host-app-update") ?? {};
+  }
+  view() {
+    const state = this.state();
+    return {
+      instanceId: this.store.get("pairing:instanceId") ?? "",
+      backendVersion: this.version,
+      appVersion: state.controller?.version ?? null,
+      available: Boolean(state.controller && this.now() - state.controller.seenAt < 45000),
+      request: state.request ?? null,
+    };
+  }
+  async request(version: unknown): Promise<ReturnType<HostAppUpdates["view"]>> {
+    if (typeof version !== "string" || !alphaVersion(version))
+      reject(400, "Choose an exact Tot alpha release.");
+    const state = this.state();
+    if (active(state)) {
+      if (state.request!.version !== version)
+        reject(409, "Another Tot update is already in progress.");
+      return this.view();
+    }
+    if (!this.view().available)
+      reject(409, "Open Tot on the hosting computer to enable its coordinated updater.");
+    const offered = await this.latest();
+    if (
+      offered.version !== version ||
+      newerVersion(this.version, version) ||
+      newerVersion(state.controller!.version, version)
+    )
+      reject(
+        409,
+        "The offered Tot version changed. Check for updates again; the host was not changed.",
+      );
+    // Another request may have arrived while the release catalog was refreshing.
+    if (active(this.state())) return this.request(version);
+    this.store.set("host-app-update", {
+      ...this.state(),
+      request: { id: randomUUID(), version, phase: "queued" },
+    });
+    return this.view();
+  }
+  controller(input: Record<string, unknown>) {
+    if (
+      typeof input.id !== "string" ||
+      !input.id ||
+      typeof input.version !== "string" ||
+      !alphaVersion(input.version)
+    )
+      reject(400, "Invalid host desktop identity.");
+    const state = this.state();
+    if (
+      state.controller &&
+      state.controller.id !== input.id &&
+      this.now() - state.controller.seenAt < 45000 &&
+      !(state.request?.phase === "installing" && state.request.version === input.version)
+    )
+      reject(409, "Another hosting desktop owns the updater.");
+    const request = state.request ? { ...state.request } : undefined;
+    if (
+      request &&
+      state.controller &&
+      state.controller.id !== input.id &&
+      this.now() - state.controller.seenAt >= 45000
+    ) {
+      if (request.phase === "downloading") request.phase = "queued";
+      else if (request.phase === "installing" && request.version !== input.version) {
+        request.phase = "error";
+        request.error =
+          "The hosting app did not reopen at the requested version. Its saved update can be retried.";
+      }
+    }
+    if (request && input.requestId === request.id) {
+      if (input.phase === "error") {
+        request.phase = "error";
+        request.error =
+          typeof input.error === "string"
+            ? input.error.slice(0, 300)
+            : "The host desktop update failed.";
+      } else if (input.phase === "downloading" && request.phase === "queued")
+        request.phase = "downloading";
+      else if (input.phase === "installing" && request.phase === "downloading")
+        request.phase = "installing";
+    }
+    if (
+      request?.phase === "installing" &&
+      request.version === this.version &&
+      request.version === input.version
+    ) {
+      request.phase = "completed";
+      delete request.error;
+    }
+    this.store.set("host-app-update", {
+      controller: { id: input.id, version: input.version, seenAt: this.now() },
+      ...(request ? { request } : {}),
+    });
+    return this.view();
+  }
+}

@@ -154,6 +154,14 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     const { record: deviceA, exchange } = await pair(a, "control");
     const { record: deviceB } = await pair(b);
     const readA = (path = "/api/state") => call(a, path, { record: deviceA });
+    // Paired read access includes pagination, with the same origin/device boundary as state.
+    assert.equal((await call(b, "/api/messages?limit=1", { record: deviceB })).status, 200);
+    assert.equal((await call(b, "/api/messages?limit=1")).status, 401);
+    assert.equal(
+      (await call(b, "/api/messages?limit=1", { record: deviceB, origin: "https://wrong.example" }))
+        .status,
+      403,
+    );
     assert.equal((await exchange()).status, 401);
     assert.equal(
       (await call(a, "/api/state", { record: deviceA, origin: "https://wrong.example" })).status,
@@ -351,6 +359,39 @@ test("a full-control connected client pairs another device to the same host with
   try {
     const { record: owner } = await pair(host, "control");
     const { record: viewer } = await pair(host, "read");
+    const updateView = await (await call(host, "/api/host-app-update", { record: owner })).json();
+    assert.equal(updateView.instanceId, owner.instanceId);
+    assert.equal(updateView.available, false);
+    assert.equal(
+      (
+        await call(host, "/api/host-app-update", {
+          record: viewer,
+          method: "POST",
+          body: { version: "0.6.0-alpha.7" },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await call(host, "/api/host-app-update", {
+          record: owner,
+          method: "POST",
+          body: { action: "controller", id: "remote", version: "0.6.0-alpha.7" },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await call(host, "/api/host-app-update", {
+          origin: host.endpoint,
+          method: "POST",
+          body: { action: "controller", id: "owned", version: "0.6.0-alpha.7" },
+        })
+      ).status,
+      200,
+    );
     const machines = await (await call(host, "/api/machines", { record: owner })).json();
     assert.equal(machines.host.canManageDevices, true);
     assert.equal(machines.host.canManageHost, false);
