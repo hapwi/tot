@@ -1,0 +1,476 @@
+{
+  "date": "2026-10-24",
+  "method": "Real provider turns through the public Tot bootstrap, websocket RPC and thread stream, with isolated loopback host/backend state. Send a steering follow-up after the first child appears. Tool counts exclude observer RPCs.",
+  "baselineSource": "c1db24b44debfe77e349e5e231c17be020ebe9ec",
+  "followupBase": "cdb6631ec9951c7fbb2dc1aace995ac4c7d8ddc8",
+  "followupSourceFiles": {
+    "src/chat/coordinator.ts": "9922c187164f36574ff2929c0d761cf7e0b9cfa9b35c5061544938014f4233af",
+    "src/chat/requests.ts": "8ac3ad968c560f09c4b140027c5ce1f96cd7bf8a6a139e7c01ad9e4a3021da57",
+    "src/store.ts": "ac5b681b7a2d718500dc30447aa8b1592c513e98b580bc0383de9948822e6406"
+  },
+  "platform": "linux-x64",
+  "parentModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-6.1-sol",
+    "options": [
+      {
+        "id": "reasoningEffort",
+        "value": "high"
+      },
+      {
+        "id": "serviceTier",
+        "value": "default"
+      }
+    ]
+  },
+  "childSelections": [
+    {
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-sol",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "runtimeMode": "full-access"
+    },
+    {
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "gpt-6.1-sol",
+        "options": [
+          {
+            "id": "reasoningEffort",
+            "value": "high"
+          },
+          {
+            "id": "serviceTier",
+            "value": "default"
+          }
+        ]
+      },
+      "runtimeMode": "full-access"
+    }
+  ],
+  "fixture": {
+    "firstTask": "Count distinct names and alphabetize: Ada, Grace, Linus, Ada, Alan, Grace, Margaret.",
+    "secondTask": "Return three points about clear background work with one main conversation.",
+    "followup": "While the two jobs continue, answer 17 + 25 directly; keep both running.",
+    "expectedNames": [
+      "Ada",
+      "Alan",
+      "Grace",
+      "Linus",
+      "Margaret"
+    ],
+    "expectedFollowup": 42
+  },
+  "baseline": {
+    "acceptedChildren": 1,
+    "completedChildren": 1,
+    "allChildrenKeepOriginalOwner": true,
+    "modelToolCalls": 9,
+    "failedModelToolCalls": 4,
+    "requestStatus": {
+      "original": "pending",
+      "followup": "addressed"
+    },
+    "combinedResultDelivered": false,
+    "tools": [
+      {
+        "name": "t3-code.delegate_task",
+        "status": "completed",
+        "startOffsetMs": 10419
+      },
+      {
+        "name": "t3-code.delegate_task",
+        "status": "failed",
+        "startOffsetMs": 10503
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "failed",
+        "startOffsetMs": 27715
+      },
+      {
+        "name": "t3-code.task_status",
+        "status": "completed",
+        "startOffsetMs": 27752
+      },
+      {
+        "name": "t3-code.delegate_task",
+        "status": "failed",
+        "startOffsetMs": 42208
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 45979
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "failed",
+        "startOffsetMs": 48265
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 54673
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 62130
+      }
+    ]
+  },
+  "intermediateVariants": [
+    {
+      "name": "boundary_fixes",
+      "acceptedChildren": 2,
+      "completedChildren": 2,
+      "allChildrenKeepOriginalOwner": false,
+      "modelToolCalls": 11,
+      "failedModelToolCalls": 2,
+      "requestStatus": {
+        "original": "addressed",
+        "followup": "addressed"
+      },
+      "combinedResultDelivered": true,
+      "tools": [
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 9685
+        },
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 9745
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 24240
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 30703
+        },
+        {
+          "name": "t3-code.tot_tasks",
+          "status": "failed",
+          "startOffsetMs": 37200
+        },
+        {
+          "name": "t3-code.tot_tasks",
+          "status": "failed",
+          "startOffsetMs": 37221
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 48798
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 55874
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 55894
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 55914
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 55936
+        }
+      ]
+    },
+    {
+      "name": "guidance_only",
+      "acceptedChildren": 2,
+      "completedChildren": 2,
+      "allChildrenKeepOriginalOwner": false,
+      "modelToolCalls": 4,
+      "failedModelToolCalls": 0,
+      "requestStatus": {
+        "original": "pending",
+        "followup": "pending"
+      },
+      "combinedResultDelivered": true,
+      "tools": [
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 29021
+        },
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 29100
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 87096
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 87190
+        }
+      ]
+    },
+    {
+      "name": "before_savepoints",
+      "acceptedChildren": 2,
+      "completedChildren": 2,
+      "allChildrenKeepOriginalOwner": true,
+      "modelToolCalls": 4,
+      "failedModelToolCalls": 0,
+      "requestStatus": {
+        "original": "pending",
+        "followup": "pending"
+      },
+      "combinedResultDelivered": true,
+      "tools": [
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 8611
+        },
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 8658
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 18931
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 18970
+        }
+      ]
+    },
+    {
+      "name": "savepoints_before_evidence_compatibility",
+      "acceptedChildren": 2,
+      "completedChildren": 2,
+      "allChildrenKeepOriginalOwner": true,
+      "modelToolCalls": 10,
+      "failedModelToolCalls": 2,
+      "requestStatus": {
+        "original": "addressed",
+        "followup": "addressed"
+      },
+      "combinedResultDelivered": true,
+      "tools": [
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 10602
+        },
+        {
+          "name": "t3-code.delegate_task",
+          "status": "completed",
+          "startOffsetMs": 10645
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 26014
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 26039
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 26062
+        },
+        {
+          "name": "t3-code.task_status",
+          "status": "completed",
+          "startOffsetMs": 26108
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "failed",
+          "startOffsetMs": 32700
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "failed",
+          "startOffsetMs": 32719
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 37197
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "startOffsetMs": 37218
+        }
+      ]
+    }
+  ],
+  "final": {
+    "acceptedChildren": 2,
+    "completedChildren": 2,
+    "allChildrenKeepOriginalOwner": true,
+    "modelToolCalls": 9,
+    "failedModelToolCalls": 1,
+    "requestStatus": {
+      "original": "addressed",
+      "followup": "addressed"
+    },
+    "combinedResultDelivered": true,
+    "tools": [
+      {
+        "name": "t3-code.delegate_task",
+        "status": "completed",
+        "startOffsetMs": 9228
+      },
+      {
+        "name": "t3-code.delegate_task",
+        "status": "failed",
+        "startOffsetMs": 9276
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 21235
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 23225
+      },
+      {
+        "name": "t3-code.task_status",
+        "status": "completed",
+        "startOffsetMs": 28338
+      },
+      {
+        "name": "t3-code.delegate_task",
+        "status": "completed",
+        "startOffsetMs": 34538
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 37348
+      },
+      {
+        "name": "t3-code.task_status",
+        "status": "completed",
+        "startOffsetMs": 43996
+      },
+      {
+        "name": "t3-code.tot_requests",
+        "status": "completed",
+        "startOffsetMs": 47615
+      }
+    ],
+    "taskAcknowledgmentMs": 14,
+    "followupAcknowledgmentMs": 10,
+    "followupAnswerObservedMs": 3118,
+    "allJobsAndObservedRunsTerminalMs": 50423,
+    "remainingRejection": "One stale invocation was rejected before its backend launch. The stable request key was recovered; exactly two child acceptances remain.",
+    "hostStageMeasurements": {
+      "dispatch_acceptance": {
+        "count": 1,
+        "minimumMs": 15.8,
+        "maximumMs": 15.8,
+        "errors": 0
+      },
+      "final_reply": {
+        "count": 5,
+        "minimumMs": 3704,
+        "maximumMs": 37872,
+        "errors": 0
+      },
+      "first_reply": {
+        "count": 5,
+        "minimumMs": 3704,
+        "maximumMs": 37872,
+        "errors": 0
+      },
+      "request_closeout": {
+        "count": 2,
+        "minimumMs": 28094,
+        "maximumMs": 47636,
+        "errors": 0
+      },
+      "request_reconciliation": {
+        "count": 4,
+        "minimumMs": 0.71,
+        "maximumMs": 1.63,
+        "errors": 0
+      },
+      "source_projection": {
+        "count": 9,
+        "minimumMs": 9.49,
+        "maximumMs": 27.3,
+        "errors": 0
+      }
+    }
+  },
+  "shortReplySamples": [
+    {
+      "sample": "published_alpha28_0",
+      "ackMs": 18,
+      "firstObservedReplyMs": 1737,
+      "runCompletedMs": 1820
+    },
+    {
+      "sample": "published_alpha28_1",
+      "ackMs": 42,
+      "firstObservedReplyMs": 2355,
+      "runCompletedMs": 2419
+    },
+    {
+      "sample": "intermediate_0",
+      "ackMs": 18,
+      "firstObservedReplyMs": 4493,
+      "runCompletedMs": 4580
+    },
+    {
+      "sample": "intermediate_1",
+      "ackMs": 29,
+      "firstObservedReplyMs": 43226,
+      "runCompletedMs": 43309
+    }
+  ],
+  "focusedChecksPassed": 50,
+  "limitations": [
+    "Small diagnostic workflow samples, not randomized performance trials or p50/p95 estimates. The baseline had preceding short turns; the final overlap sample used a fresh thread.",
+    "Observed reply timing is server-stream receipt, not browser paint or isolated provider inference.",
+    "The no-tool short reply outlier remains unattributed across provider queueing, inference and runtime scheduling.",
+    "Physical Mac/Tailscale latency, a real account roster and visual browser capture speed were not measured. Browser evidence elsewhere remains fixture-based."
+  ]
+}

@@ -20,6 +20,7 @@ export class Store {
   private statements: Map<string, StatementSync>;
   private listeners: Set<ChangeListener>;
   private pendingChanges: Change[] | null;
+  private savepointCounter = 0;
   constructor(directory: string) {
     this.statements = new Map();
     this.listeners = new Set();
@@ -122,6 +123,22 @@ export class Store {
     if (result.changes) this.changed(table, String(row[primary as keyof typeof row]));
   }
   transaction<T>(fn: () => T): T {
+    if (this.pendingChanges !== null) {
+      const name = `tot_nested_${++this.savepointCounter}`;
+      const offset = this.pendingChanges.length;
+      this.db.exec(`SAVEPOINT ${name}`);
+      try {
+        const value = fn();
+        this.db.exec(`RELEASE SAVEPOINT ${name}`);
+        return value;
+      } catch (error) {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${name}`);
+        this.db.exec(`RELEASE SAVEPOINT ${name}`);
+        this.pendingChanges.length = offset;
+        this.readRevision++;
+        throw error;
+      }
+    }
     this.db.exec("BEGIN IMMEDIATE");
     this.pendingChanges = [];
     try {

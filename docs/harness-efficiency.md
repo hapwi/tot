@@ -1,7 +1,8 @@
 # Harness efficiency and reliability evidence
 
-This work starts from published alpha.27 (`1a1c0a90` main receipt), plus the pending
-browser/UI work in this checkout. It does not replace Tot's runtime or any provider adapter.
+The controlled checks below started from published alpha.27 (`1a1c0a90` main receipt),
+and their implementation shipped in alpha.28. The post-release live measurements below
+compare the alpha.28 package with the measured follow-up fixes. It does not replace Tot's runtime or any provider adapter.
 Measurements below distinguish the running alpha.27 trace from controlled harness checks.
 The new server changes are not installed merely because Vite serves the new UI.
 
@@ -23,7 +24,7 @@ No separate agent runtime, provider SDK or speculative replacement was introduce
 | Repeated catalog discovery | Prior marker-only behavior still fetched the backend for every read. Ten sequential reads required ten fetches. | **10 warm reads → 1 backend fetch**, with separate native/regular-T3, credential, run and exact-query scopes. TTL is ten seconds. `fresh:true` bypasses the cache; expiry, a new credential or an error recovers fresh data. This reduces backend calls, not the number of model calls if a model unnecessarily keeps asking. |
 | Two accepted children while another user message arrives | Existing native receipts already preserve original ownership. | Controlled real-gateway check starts two in-flight calls, accepts an unrelated user message, releases both acceptances, then recreates the router. Exactly **2 dispatches, 2 retained children, 0 replayed dispatches**, both still owned by the first request. Existing result-recovery checks retrieve the saved original result after a router restart without reopening execution. This does not prove a provider will choose to dispatch two merely planned tasks quickly. |
 | Browser action and observation | Alpha.27 already shipped a compound action, genuine text-only capture and persistent transport. These were not rebuilt. | Focused checks retain **1 model tool boundary, 1 target resolution, 2 backend operations** for an action/observation pair. Authority or route changes prevent later steps; observation failure never replays a successful action. |
-| Long roster / missing IR | A truncated full-page snapshot cannot establish absence. | Pending patch 0020 tests a literal “Injured reserve (IR): Empty” beyond the text limit: confirmation searches scanned content before truncation, while unread frames remain unknown. The fixture performs **0 screenshot calls** and **0 locator actions** for confirmation. This is a synthetic page, not a new Sleeper account test. Locator guidance now gives the exact `aria-ref=<ref>` syntax. |
+| Long roster / missing IR | A truncated full-page snapshot cannot establish absence. | Patch 0020 tests a literal “Injured reserve (IR): Empty” beyond the text limit: confirmation searches scanned content before truncation, while unread frames remain unknown. The fixture performs **0 screenshot calls** and **0 locator actions** for confirmation. This is a synthetic page, not a new Sleeper account test. Locator guidance now gives the exact `aria-ref=<ref>` syntax. |
 
 The 7,164 ms outside the three observed bookkeeping calls is not proven provider inference
 time. It includes unseparated continuation/scheduling/transport work. No claim of a measured
@@ -55,7 +56,71 @@ Relevant focused checks:
 - `test/catalog-cache.test.ts`, `test/harness-performance.test.ts`: cache counts/expiry/isolation and metadata-only timing.
 - `test/browser-action-observation.test.ts`, `test/browser-observation-bounds.test.ts`: action/observation counts, literal evidence, bounds, unread frames and no replay.
 
-Remaining live acceptance is a paired before/after run with the same provider/model/options,
-on the same ordinary task and requesting device. Measure acknowledgment, first reply,
-dispatch acceptance, result delivery, closeout and errors separately. Physical Mac/Tailscale
-latency and a live two-task provider scheduling comparison remain unmeasured.
+Physical Mac/Tailscale latency and an actual account's browser roster remain unmeasured.
+The local live-provider overlap workflow is now recorded below; it does not establish a
+browser latency improvement or isolate provider inference time.
+
+## Live overlap investigation after alpha.28 publication
+
+Alpha.28 was published before these measurements. The fixes in this section are subsequent
+development changes, recorded under Unreleased. The [sanitized measurement record](measurements/2026-10-24-overlap.json)
+identifies the baseline release commit and hashes the three changed runtime source files.
+
+Real GPT-6.1-Sol turns used Codex, high reasoning effort, default service tier and full-access
+mode in an isolated Linux host/backend. Both children were checked through their own thread
+projections and inherited the same model, options and mode. Installed Tot services and the
+user's active conversation were not replaced. T3's reference uses authoritative snapshots
+plus ordered event replay; its steering policy keeps a live run and can start a new turn when
+steering is late. Tot keeps that contract and its separate request ownership records.
+
+The fixture asks for two native background jobs: alphabetize/count a repeated list of names,
+and give three points on clear background work with one main conversation. A second user
+message asks for 17 + 25 as soon as the first child appears. The observer uses Tot's public
+bootstrap, websocket commands and thread stream. Counts below include model tools only.
+
+| Observed outcome | Published alpha.28 sample | Final follow-up sample |
+| --- | --- | --- |
+| Accepted/completed children | 1 / 1 | 2 / 2 |
+| Children retain original owner | Yes, for its one accepted child | Yes, for both |
+| Combined requested results delivered | No | Yes: five distinct names, alphabetically, and three points |
+| Original / follow-up intake | Pending / addressed | Addressed / addressed |
+| Model tool calls | 9 | 9 |
+| Failed model tool calls | 4; workflow did not recover | 1 stale invocation rejected, then safely recovered |
+
+The final task and follow-up acknowledgments took **14 ms and 10 ms**. The answer to the
+follow-up appeared in the observer stream after **3,118 ms**. Both jobs and the observed
+runs were terminal after **50,423 ms**. Those are single observed boundaries, not browser
+paint times or isolated inference measurements. Host stage counts/ranges are in the record;
+stages overlap and their durations must not be added to infer provider time.
+
+The investigation reproduced and corrected four concrete defects:
+
+- Importing newer steering state inside a gateway call invalidated its own invocation guard.
+  Re-pin only after validating that snapshot, preserve the entry owner for an already arriving
+  same-run operation, and still reject session changes during asynchronous verification.
+- A request-check scope omitted an original request while its child was running. Keep the
+  pending original owners in a check triggered by other unfinished work, without waking solely
+  to wait. Supply current revisions and accepted child IDs rather than searching project tasks.
+- A child arriving after its parent could leave intake pending without another closeout check.
+  Recheck only that original completed run, using its durable review key to prevent repeats.
+- Completion adoption opened a transaction inside the stream handler's transaction. SQLite
+  rejected it and the client closed the stream, producing later synchronization failures.
+  Savepoints now preserve nested atomicity and defer notifications until outer commit.
+
+One additional usability correction accepts concrete `evidence` for `addressed` when `reason`
+is omitted. Cancellation and resumption still require their own reason and exact current-user
+words. A real live sample exposed the mismatch before it was covered by a focused regression.
+
+Intermediate samples are retained in the record: one had no failed tools but attributed a child
+to the wrong request and left intake pending. It was not accepted as success. The final sample
+retained one intentional stale-source rejection; exactly two child acceptances and the original
+owner records establish that recovery did not duplicate accepted work.
+
+**Limits:** these are diagnostic workflow samples, not randomized latency trials. The baseline
+had preceding short turns; the final overlap sample used a fresh thread. Separate short-turn
+samples ranged from about **1.7 to 43.2 seconds** before the first observed reply, despite
+acknowledgments below 50 ms. The slow no-tool reply remains unattributed across provider
+queueing, inference and runtime scheduling. No general percentage speedup or p50/p95 claim is
+supported. No real Mac, Tailscale or account roster benchmark was performed. Fifty focused
+checks cover the affected request/gateway paths and nested commit/rollback behavior; no full
+suite, lint, typecheck or new package build was run for this follow-up.
