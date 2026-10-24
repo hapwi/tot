@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.25
+## 0.6.0-alpha.25 - 2026-10-24
+
+Published [v0.6.0-alpha.25](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.25) from `c71bd450382449d2f2e479b6a32aebe22e54766e` through [PR #132](https://github.com/hapwi/tot/pull/132) and [PR #133](https://github.com/hapwi/tot/pull/133). [Release workflow 40070506789](https://github.com/hapwi/tot/actions/runs/40070506789) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T06:34:56Z` and marked Latest.
+
+17 focused browser-authorization and environment checks passed, plus a dimension diagnostic for all device presets, rotation, fitting and invalid-size rejection. No full-suite, typecheck, lint or interactive browser/Mac verification was run. The reported Settings tab-switching failure remains unreproduced. The existing installed host and Mac app were not updated by this shipment. Packages remain unsigned and unnotarized. Device presets emulate viewport dimensions rather than another operating system or browser engine.
 
 - Allow already-approved control devices to register and reconnect their local browser through the pairing guard, retaining the full-control and device-ownership checks.
 - Avoid unnecessary Settings-opening work when the native composer is inactive, and ignore late hide requests for browser tabs that have already closed.
