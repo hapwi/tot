@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.23
+
 - Use temporary background threads as Tot’s internal help without creating named bots. Keep child reports and delegation payloads out of the main chat; Tot provides the answer. Retain delegated requests across parent turns, preserve original-request attribution, and wait for native result events instead of scheduling polling turns.
 - Keep independent T3 project dispatches scoped to their request owners and reuse accepted dispatch receipts without another catalog lookup or launch.
 
