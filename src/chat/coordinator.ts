@@ -795,7 +795,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const event = {
       kind: "tot-request-review",
       runId: review.runId,
-      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Original request IDs: ${JSON.stringify(pending.slice(0, 32).map((row) => row!.workId))}. Read additional pages if needed.`,
+      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(pending.slice(0, 4).map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.`,
     };
     this.store.transaction(() => {
       this.store.put("work", work);
@@ -906,11 +906,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
       return { ...row, request: this.work(row.workId)?.request.slice(0, 12000), focused: true };
     }
+    const reason = args.reason ?? (args.action === "addressed" ? args.evidence : undefined);
     if (
       !["retain", "addressed", "blocked", "cancelled", "resume"].includes(String(args.action)) ||
-      typeof args.reason !== "string" ||
-      !args.reason.trim() ||
-      args.reason.length > 2000
+      typeof reason !== "string" ||
+      !reason.trim() ||
+      reason.length > 2000
     )
       throw new Error("Record a concrete result or unfinished next step, up to 2000 characters.");
     if (
@@ -951,7 +952,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       status: ["retain", "resume"].includes(String(args.action))
         ? ("pending" as const)
         : (args.action as "addressed" | "blocked" | "cancelled"),
-      reason: args.reason.trim(),
+      reason: reason.trim(),
     };
     this.store.transaction(() => {
       this.store.set(`chat-retained-request:${row.workId}`, next);
@@ -1209,6 +1210,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
       this.nativeMcp.observeChildState(child);
     }
+    // Parent completion can precede the last child update in the stream. Recheck
+    // that original run once the child is terminal; the durable review key dedups it.
+    let closeoutReady = false;
+    for (const runId of new Set(children.filter((child) =>
+      child.threadId === session.threadId && terminal.has(child.status)).map((child) => child.runId))) {
+      const parent = runId && this.store.get(`chat-run:${session.id}:${runId}`);
+      if (!parent || parent.status !== "completed") continue;
+      const key = `chat-request-review:${session.id}:${parent.id}` as const;
+      const prior = this.store.get(key);
+      settleRequests(this.store, session, parent.id, parent.status);
+      if (!prior && this.store.get(key)) closeoutReady = true;
+    }
+    if (closeoutReady) queueMicrotask(() => this.recover());
     // A verified V2 snapshot replaces the old quarantine for native child activity.
     if (snapshot && session.nativeChildGate)
       this.saveSession({
@@ -2548,10 +2562,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.store.get(`stop:${workId}`) ||
         this.store.get(`stop:${sourceWorkId}`) ||
         this.store.get(`stopped-run:${coordinatorRunId}`)
-      )
+      ) {
         throw new Error(
           "The Tot Chat source is no longer the exact active environment/thread/run.",
         );
+      }
       const selected = this.store.get(`chat-request-focus:${sourceWorkId}`);
       if (selected?.workId === workId) {
         const row = this.store.get(`chat-retained-request:${workId}`);
@@ -2734,7 +2749,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           error: "This tool connection belongs to another Tot Chat environment or thread.",
         });
       const child = claims.threadId !== session.threadId;
-      const assertInvocation = this.nativeMcp.invocationGuard(claims);
+      const invocationInput = !child && session.activeInputId
+        ? this.store.get(`provider-input:${session.activeInputId}`) : null;
+      let assertInvocation = this.nativeMcp.invocationGuard(claims);
       const childProjection = child
         ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
         : undefined;
@@ -2789,6 +2806,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const projection = await harnessTiming("source_projection", () => this.rpc.request("orchestration.getThreadProjection", {
           threadId: session.threadId,
         }));
+        // Reject changes during the RPC, then reconcile its authoritative snapshot.
+        assertInvocation();
         if (this.store?.get("chat-native-client-since")) {
           this.observeNativeSelection(projection.thread);
           for (const current of projection.runs ?? [])
@@ -2815,6 +2834,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           providerThread?.providerSessionId !== claims.runtimeProviderSessionId
         )
           throw new Error("The signed provider session is not the exact live Tot Chat source.");
+        // Importing a steering message above can update activeInputId synchronously.
+        // Pin the validated source after that import, retaining the async guards.
+        assertInvocation = this.nativeMcp.invocationGuard(claims);
         const activeInput = this.store.get(`provider-input:${this.requireSession().activeInputId}`);
         if (
           params.name !== requestTool.name &&
@@ -2839,7 +2861,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             throw new Error("Retrieve a smaller scoped result.");
           result = { content: [{ type: "text", text }] };
         } else {
-          const input = this.store.get(`provider-input:${this.requireSession().activeInputId}`),
+          // A steering message imported by this call must not transfer an already
+          // arriving operation to the newer request. The validated run must match.
+          const input = invocationInput?.runId === run.id ? invocationInput
+              : this.store.get(`provider-input:${this.requireSession().activeInputId}`),
             work = input && this.work(input.workId);
           if (!work) throw new Error("No accepted native Tot input owns this tool call.");
           const binding = {

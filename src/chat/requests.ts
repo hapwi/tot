@@ -31,8 +31,8 @@ export const requestTool = {
       action: { enum: ["read", "retain", "focus", "addressed", "blocked", "cancelled", "resume"] },
       workId: { type: "string" },
       revision: { type: "integer", minimum: 0 },
-      reason: { type: "string" },
-      evidence: { type: "string" },
+      reason: { type: "string", description: "Concrete delivered result or unfinished next step, 1–2000 characters. Required for state updates; addressed also accepts evidence." },
+      evidence: { type: "string", description: "Exact current user words for cancelled/resume. For addressed only, may supply the delivered result when reason is omitted." },
       offset: { type: "integer", minimum: 0 },
     },
     required: ["action"],
@@ -185,20 +185,19 @@ export function settleRequests(
   // A fresh genuine user turn gives unfinished requests one new continuation opportunity.
   // Replayed terminal events and internal-only turns cannot generate a self-sustaining loop.
   const carryPending = newUserTurn && group.length > 0;
-  const workIds = requests(store, session)
+  const pending = requests(store, session)
     .filter((row) => row.runId === runId || carryPending)
-    .filter(
-      (row) =>
-        row.retained && row.status === "pending" && !pendingChildren(store, session, row.workId),
-    )
-    .map((row) => row.workId);
+    .filter((row) => row.retained && row.status === "pending");
+  // Do not wake solely to wait on children. When another request needs a check,
+  // keep the original pending owners in scope as their children may finish meanwhile.
+  if (!pending.some((row) => !pendingChildren(store, session, row.workId))) return;
   const key = `chat-request-review:${session.id}:${runId}` as const;
-  if (workIds.length && !store.get(key))
+  if (pending.length && !store.get(key))
     store.set(key, {
       sessionId: session.id,
       epoch: session.epoch,
       runId,
-      workIds,
+      workIds: pending.map((row) => row.workId),
       phase: "pending",
     });
 }

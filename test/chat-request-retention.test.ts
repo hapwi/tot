@@ -612,3 +612,77 @@ test("focused pause survives later steering without resending the plan or weaken
   );
   assert.equal(store.get("ordered-work")?.version, 56);
 });
+
+test("an overlap review retains scope for its original request while a child finishes", async (t) => {
+  const { store, chat, overlap, finish, control } = fixture(t);
+  overlap();
+  store.set("chat-child-receipt:child", {
+    taskId: "child", childThreadId: "child-thread", sessionId: "session",
+    environmentId: "tot", threadId: "thread", sourceWorkId: "first", accepted: true,
+  });
+  store.set("chat-native-child:session:child", { status: "running" });
+  finish();
+  assert.deepEqual(store.get("chat-request-review:session:run")?.workIds, ["first", "second"]);
+  const sent = await control();
+  assert.match(sent.events[0].text, /"taskId":"child"/);
+  assert.match(sent.events[0].text, /"workId":"first","revision":1/);
+  store.set("chat-native-child:session:child", { status: "completed" });
+  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 });
+  assert.equal(store.get(`chat-request-focus:${sent.work.id}`)?.workId, "first");
+});
+
+test("waiting only on an accepted child does not create a request-check turn", (t) => {
+  const { store, start, finish } = fixture(t);
+  start();
+  store.set("chat-retained-request:first", {
+    ...store.get("chat-retained-request:first"), retained: true,
+  });
+  store.set("chat-child-receipt:child", {
+    taskId: "child", childThreadId: "child-thread", sessionId: "session",
+    environmentId: "tot", threadId: "thread", sourceWorkId: "first", accepted: true,
+  });
+  store.set("chat-native-child:session:child", { status: "running" });
+  finish();
+  assert.equal(store.get("chat-request-review:session:run"), null);
+});
+
+test("a terminal child arriving after its parent creates one bounded closeout check", (t) => {
+  const { store, chat, start, finish } = fixture(t);
+  start();
+  store.set("chat-retained-request:first", {
+    ...store.get("chat-retained-request:first"), retained: true,
+  });
+  store.set("chat-child-receipt:child", {
+    taskId: "child", childThreadId: "child-thread", sessionId: "session",
+    environmentId: "tot", threadId: "thread", sourceWorkId: "first", accepted: true,
+  });
+  store.set("chat-native-child:session:child", { status: "running" });
+  finish();
+  assert.equal(store.get("chat-request-review:session:run"), null);
+  const child = {
+    id: "child", threadId: "thread", runId: "run", origin: "app_owned",
+    childThreadId: "child-thread", status: "completed", result: "Verified result",
+  } as Parameters<typeof chat.receiveNativeChildren>[0][number];
+  chat.receiveNativeChildren([child]);
+  const review = store.get("chat-request-review:session:run");
+  assert.deepEqual(review?.workIds, ["first"]);
+  store.set("chat-request-review:session:run", { ...review!, phase: "sent" });
+  chat.receiveNativeChildren([child]);
+  assert.equal(store.get("chat-request-review:session:run")?.phase, "sent");
+});
+
+test("addressed accepts concrete result evidence without weakening cancellation requirements", async (t) => {
+  const { store, chat, overlap } = fixture(t);
+  overlap();
+  await chat.requestToolCall("session", {
+    action: "addressed", workId: "second", revision: 1,
+    evidence: "The requested README explanation was delivered.",
+  });
+  assert.equal(store.get("chat-retained-request:second")?.status, "addressed");
+  assert.equal(store.get("chat-retained-request:second")?.reason, "The requested README explanation was delivered.");
+  await assert.rejects(chat.requestToolCall("session", {
+    action: "cancelled", workId: "first", revision: 1,
+    evidence: "Investigate the slow Mac update",
+  }), /concrete result or unfinished next step/);
+  assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+});

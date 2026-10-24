@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep child-completion updates atomic without disconnecting the conversation stream, including when completion arrives inside another update.
+- Preserve the originating request for in-flight work during overlapping messages, and reliably schedule one closeout check when a child finishes after its parent.
+- Keep original requests available to their bounded follow-up checks, provide accepted child references directly, and accept delivered-result evidence when closing a request.
+
 ## 0.6.0-alpha.28 - 2026-10-24
 
 Published [v0.6.0-alpha.28](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.28) from `c1db24b44debfe77e349e5e231c17be020ebe9ec` through [PR #139](https://github.com/hapwi/tot/pull/139). Publication at `2026-10-24T10:03:05Z` is verified by [release workflow 40083479278](https://github.com/hapwi/tot/actions/runs/40083479278), with the release marked Latest. Detailed limits on performance evidence remain in [the harness evidence](docs/harness-efficiency.md).

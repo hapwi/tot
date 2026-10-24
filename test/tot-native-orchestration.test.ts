@@ -332,8 +332,9 @@ test("only a verified V2 completion receipt can resume Tot tools, and original s
     delegatedCompletion: { ...message.delegatedCompletion!, generation: 2 },
   });
   assert.equal(f.store.get("chat-message-work:session:completion"), null);
-  f.chat.adoptNativeMessage(message);
+  f.chat.receive({ kind: "event", sequence: 1, event: { type: "message.updated", payload: message } });
   assert.equal(f.store.get("chat-native-completion:completion")?.sourceWorkId, "input");
+  assert.equal(f.store.get("chat-cursor:session"), 1);
   const resumed = nativeRun("result-run", "thread", "running", {
     userMessageId: "completion",
     providerThreadId: "provider-thread",
@@ -717,4 +718,35 @@ test("verified child completion can reconcile only its original retained request
   });
   assert.equal(f.store.get("chat-retained-request:input")?.status, "addressed");
   assert.equal(f.store.get("chat-retained-request:other")?.status, "pending");
+});
+
+test("a gateway projection can reconcile steering before pinning its invocation", async (t) => {
+  const f = fixture(t);
+  f.parent.messages.push(nativeMessage("steer", { runId: "run", text: "Also answer this" }));
+  const result = await f.invoke("orchestrator_capabilities");
+  assert.notEqual(result.result?.isError, true, JSON.stringify(result));
+  assert.equal(f.chat.requireSession().activeInputId, "steer");
+  assert.deepEqual(result.result.structuredContent.providers, ["codex", "claude"]);
+});
+
+test("a session change during gateway projection still rejects before native dispatch", async (t) => {
+  const f = fixture(t);
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.saveSession({ ...f.chat.requireSession(), epoch: "different-epoch" });
+    return f.parent;
+  });
+  const result = await f.invoke("delegate_task", { task: "Do not dispatch" });
+  assert.equal(result.result?.isError, true);
+  assert.match(result.result.content[0].text, /invocation session changed/);
+  assert.equal(f.nativeCalls.length, 0);
+});
+
+test("a launch keeps its entry owner when its projection imports a later steering message", async (t) => {
+  const f = fixture(t);
+  f.parent.messages.push(nativeMessage("steer", { runId: "run", text: "Quick follow-up" }));
+  const result = await f.invoke("delegate_task", { task: "Original authorized background work" });
+  assert.notEqual(result.result?.isError, true, JSON.stringify(result));
+  assert.equal(result.result.structuredContent.sourceWorkId, "input");
+  assert.equal(f.store.get("chat-child-receipt:task")?.sourceWorkId, "input");
+  assert.equal(f.chat.requireSession().activeInputId, "steer");
 });
