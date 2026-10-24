@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.28
+## 0.6.0-alpha.28 - 2026-10-24
+
+Published [v0.6.0-alpha.28](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.28) from `c1db24b44debfe77e349e5e231c17be020ebe9ec` through [PR #139](https://github.com/hapwi/tot/pull/139). Publication at `2026-10-24T10:03:05Z` is verified by [release workflow 40083479278](https://github.com/hapwi/tot/actions/runs/40083479278), with the release marked Latest. Detailed limits on performance evidence remain in [the harness evidence](docs/harness-efficiency.md).
 
 - Show Tot and each background job in separate compact activity cards with stable wording, subtle shimmer and smooth sizing. Keep Tasks in the same row, open its list on demand and collapse it after attaching a task to a message.
 - Smooth message sending, streamed replies and page refreshes. Preserve message bubbles through confirmation, reserve composer activity space and show copy/reply controls on hover or keyboard focus without shifting the conversation.
