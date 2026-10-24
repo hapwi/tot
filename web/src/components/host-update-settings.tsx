@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ServerIcon } from "lucide-react";
 import { getJson, post } from "@/lib/api";
 import {
   completedHostUpdate,
   hostUpdateMessage,
+  hostUpdateOffer,
   hostUpdateVersion,
 } from "@/lib/host-update-status";
 import { machineEpoch, machineStorageKey } from "@/lib/machines";
@@ -14,15 +15,56 @@ import type { HostUpdateView } from "../../../desktop/host-update-client";
 
 export function HostUpdateSettings({
   manage,
+  active: pageActive,
   onError,
 }: {
   manage: boolean;
+  active: boolean;
   onError: (message: string) => void;
 }) {
   const [view, setView] = useState<HostUpdateView | null>(null);
   const [offered, setOffered] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const checkId = useRef(0);
+  const instanceId = view?.instanceId;
+  const backendVersion = view?.backendVersion;
+  const appVersion = view?.appVersion;
+  const check = useCallback(async () => {
+    if (!instanceId || !backendVersion) return;
+    const id = ++checkId.current;
+    const epoch = machineEpoch();
+    const current = () => checkId.current === id && machineEpoch() === epoch;
+    setChecking(true);
+    try {
+      const release = await getJson<{ available: boolean; version: string | null }>(
+        `/api/desktop-updates?current=${encodeURIComponent(backendVersion)}`,
+        { signal: AbortSignal.timeout(15000), cache: "no-store" },
+      );
+      if (!current()) return;
+      setOffered(hostUpdateOffer({ backendVersion, appVersion: appVersion ?? null }, release));
+      setCheckError(null);
+    } catch (error) {
+      if (current())
+        setCheckError(error instanceof Error ? error.message : "The update check failed.");
+    } finally {
+      if (current()) setChecking(false);
+    }
+  }, [instanceId, backendVersion, appVersion]);
+  useEffect(() => {
+    if (!pageActive) return;
+    void check();
+    const timer = setInterval(() => void check(), 60000);
+    const onFocus = () => void check();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      checkId.current += 1;
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [pageActive, check]);
   useEffect(() => {
     let mounted = true;
     const epoch = machineEpoch();
@@ -103,16 +145,7 @@ export function HostUpdateSettings({
           }
         }
       } else {
-        const release = await getJson<{ version: string | null }>(
-          `/api/desktop-updates?current=${encodeURIComponent(view.backendVersion)}`,
-          { signal: AbortSignal.timeout(15000) },
-        );
-        if (machineEpoch() !== epoch) return;
-        if (
-          release.version &&
-          (release.version !== view.backendVersion || release.version !== view.appVersion)
-        )
-          setOffered(release.version);
+        await check();
       }
     } catch (error) {
       if (machineEpoch() === epoch)
@@ -128,9 +161,14 @@ export function HostUpdateSettings({
         description={
           <>
             <span className="block" role="status">
-              {hostUpdateMessage(view, connectionError)}
+              {hostUpdateMessage(view, connectionError, offered)}
             </span>
-            {offered && <span className="block">Version {offered} is available.</span>}
+            {!active && checking && <span className="block">Checking for updates…</span>}
+            {checkError && (
+              <span className="block" role="alert">
+                {checkError}
+              </span>
+            )}
           </>
         }
         control={
@@ -138,10 +176,10 @@ export function HostUpdateSettings({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || Boolean(active) || !view.available}
+              disabled={busy || checking || Boolean(active) || !view.available}
               onClick={() => void action()}
             >
-              {(busy || (active && view.available && !connectionError)) && (
+              {(busy || checking || (active && view.available && !connectionError)) && (
                 <Spinner
                   aria-label="Tot update in progress"
                   className="motion-reduce:animate-none"

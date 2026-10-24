@@ -71,6 +71,9 @@ const settingsPages = [
   { tab: "updates", label: "Updates", icon: DownloadIcon },
 ] as const;
 
+const settingsNavigationClass =
+  "mx-4 mb-3 h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 sm:w-full sm:max-w-none justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5";
+
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
   { value: "dark", label: "Dark", icon: MoonIcon },
@@ -164,13 +167,15 @@ export function SettingsDialog({
             <DialogTitle className="px-6 pt-5 pb-3 text-base sm:px-5 sm:pt-6 sm:pb-4">
               Settings
             </DialogTitle>
-            <TabsList className="mx-4 mb-3 h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 sm:w-full sm:max-w-none justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5">
-              {settingsPages.map(({ tab: value, label, icon: Icon }) => (
-                <TabsTrigger key={value} value={value}>
-                  <Icon className="hidden sm:block" />
-                  {label}
-                </TabsTrigger>
-              ))}
+            <TabsList className={settingsNavigationClass} aria-label="Settings pages">
+              {settingsPages
+                .filter((page) => !wide || page.tab !== "updates")
+                .map(({ tab: value, label, icon: Icon }) => (
+                  <TabsTrigger key={value} value={value}>
+                    <Icon className="hidden sm:block" />
+                    {label}
+                  </TabsTrigger>
+                ))}
             </TabsList>
             {/* Routines opens its own view, so it sits with the pages but outside the tab list. */}
             <div className="hidden px-3 pt-0.5 sm:block">
@@ -184,6 +189,14 @@ export function SettingsDialog({
                 Routines
               </Button>
             </div>
+            {wide && (
+              <TabsList className={settingsNavigationClass} aria-label="Updates">
+                <TabsTrigger value="updates">
+                  <DownloadIcon />
+                  Updates
+                </TabsTrigger>
+              </TabsList>
+            )}
             <div className="hidden px-3 pt-3 pb-4 sm:mt-auto sm:block">
               <VersionLine
                 app={client.version}
@@ -207,7 +220,7 @@ export function SettingsDialog({
             "hapstack",
             <HapstackPage hapstack={state.hapstack} save={save} onError={onError} />,
           )}
-          {page("updates", <UpdatesPage onError={onError} />)}
+          {page("updates", <UpdatesPage active={open && tab === "updates"} onError={onError} />)}
         </Tabs>
       </DialogContent>
     </Dialog>
@@ -299,26 +312,42 @@ function GeneralPage({
 }
 
 /** This app and the hosting computer update separately, so each keeps its own status and action. */
-function UpdatesPage({ onError }: { onError: (message: string) => void }) {
+function UpdatesPage({ active, onError }: { active: boolean; onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
   return (
     <>
-      <AppUpdateSection />
-      <HostUpdateSettings manage={machines?.host.canManageDevices ?? false} onError={onError} />
+      <AppUpdateSection active={active} />
+      <HostUpdateSettings
+        active={active}
+        manage={machines?.host.canManageDevices ?? false}
+        onError={onError}
+      />
       <SettingsSection title="Release channel" icon={<DownloadIcon />}>
-        <SettingsRow
-          title="Alpha"
-          description="Tot only publishes alpha releases right now."
-        />
+        <SettingsRow title="Alpha" description="Tot only publishes alpha releases right now." />
       </SettingsSection>
     </>
   );
 }
 
 /** Installed-app version and update status; the header button owns the quick download/install path. */
-function AppUpdateSection() {
+function AppUpdateSection({ active }: { active: boolean }) {
   const client = useClientVersion();
   const { supported, state, error, run } = useDesktopUpdates();
+  const checkedOnOpen = useRef(false);
+  useEffect(() => {
+    if (!active) {
+      checkedOnOpen.current = false;
+      return;
+    }
+    if (!supported || !state || checkedOnOpen.current) return;
+    checkedOnOpen.current = true;
+    if (
+      state.phase === "idle" ||
+      state.phase === "current" ||
+      (state.phase === "error" && state.errorContext === "check")
+    )
+      void run("check");
+  }, [active, supported, state, run]);
   if (!supported || !state)
     return (
       <SettingsSection title="This app" icon={<LaptopIcon />}>
@@ -348,7 +377,7 @@ function AppUpdateSection() {
         : step === "install"
           ? `v${state.version} is downloaded and ready to install.`
           : step
-            ? `v${state.version} is available.`
+            ? `Outdated · v${state.version} is available.`
             : state.phase === "current"
               ? `Up to date${checked}`
               : state.phase === "error"

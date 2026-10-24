@@ -20,7 +20,22 @@ export function hostUpdateVersion(view: HostUpdateView) {
   return `Version ${view.backendVersion}`;
 }
 
-export function hostUpdateMessage(view: HostUpdateView, connectionError: string | null) {
+export function hostUpdateOffer(
+  view: Pick<HostUpdateView, "backendVersion" | "appVersion">,
+  release: { available: boolean; version: string | null },
+) {
+  return release.version &&
+    (release.available ||
+      (release.version === view.backendVersion && view.appVersion !== release.version))
+    ? release.version
+    : null;
+}
+
+export function hostUpdateMessage(
+  view: HostUpdateView,
+  connectionError: string | null,
+  offered: string | null = null,
+) {
   if (connectionError) return connectionError;
   const request = view.request;
   if (request?.phase === "error")
@@ -35,10 +50,11 @@ export function hostUpdateMessage(view: HostUpdateView, connectionError: string 
       return "The hosting computer is downloading and verifying the update.";
     return "Restarting Tot on the hosting computer. Reconnecting…";
   }
-  if (request && completedHostUpdate(view, request.id, view.instanceId))
-    return `Tot is up to date at ${request.version}.`;
   if (view.appVersion && view.appVersion !== view.backendVersion)
     return "The Tot update did not finish. Check for updates to retry.";
+  if (offered) return `Outdated · Version ${offered} is available.`;
+  if (request && completedHostUpdate(view, request.id, view.instanceId))
+    return `Tot was updated to ${request.version}.`;
   return !view.available
     ? "Open Tot on the hosting computer to enable updates."
     : "Update Tot on the hosting computer in one step. Active work is allowed to finish first.";

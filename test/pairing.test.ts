@@ -142,6 +142,69 @@ async function pair(instance: Pick<Instance, "endpoint" | "directory">, access =
   return { record: pairedClient(await response.json()), exchange };
 }
 
+test("paired devices retain shared color and name saves through snapshot and delta refreshes", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-paired-preferences-"));
+  let host: Instance | undefined;
+  t.after(async () => {
+    await host?.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  host = await instance(directory, "Shared Tot");
+  const { record: mac } = await pair(host, "control");
+  const { record: other } = await pair(host, "control");
+  const snapshot = async (record: PairedClient, native = false) => {
+    const response = await call(host!, `/api/state${native ? "?native=1" : ""}`, { record });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const before = await snapshot(mac);
+  assert.equal(
+    (
+      await call(host, "/api/preferences", {
+        record: mac,
+        method: "POST",
+        body: { color: "graphite" },
+      })
+    ).status,
+    200,
+  );
+  const deltaResponse = await call(host, `/api/state/delta?since=${before.rev}&patches=1`, {
+    record: mac,
+  });
+  assert.equal(deltaResponse.status, 200);
+  assert.equal((await deltaResponse.json()).preferences.color, "graphite");
+  assert.equal((await snapshot(other, true)).preferences.color, "graphite");
+  assert.equal(
+    (
+      await call(host, "/api/preferences", {
+        record: other,
+        method: "POST",
+        body: { nickname: "Shared Tot" },
+      })
+    ).status,
+    200,
+  );
+  const saved = (await snapshot(mac)).preferences;
+  assert.equal(saved.nickname, "Shared Tot");
+  assert.equal(saved.color, "graphite", "a name change preserves the shared color");
+  assert.equal((await snapshot(mac, true)).preferences.color, "graphite");
+  const { record: reader } = await pair(host, "read");
+  const readDelta = await call(host, `/api/state/delta?since=${before.rev}`, { record: reader });
+  assert.equal(readDelta.status, 200);
+  assert.equal((await readDelta.json()).preferences.color, "graphite");
+  assert.equal(
+    (
+      await call(host, "/api/preferences", {
+        record: reader,
+        method: "POST",
+        body: { color: "rose" },
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await snapshot(mac)).preferences.color, "graphite");
+});
+
 test("real Tot APIs isolate paired state and authenticate reads, mutations, media, and SSE", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-api-"));
   const instances: Instance[] = [];
