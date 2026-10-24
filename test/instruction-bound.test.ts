@@ -71,7 +71,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 32);
+  assert.equal(policy.version, 33);
   const { text } = policy;
   for (const expected of [
     /Tools bind the current request; accepted children retain it/,
@@ -88,7 +88,8 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /confers no task ownership or merge\/shipping authority/,
     /tot_wake without threadId\/runId creates a one-off timer/,
     /Holds\/stops never auto-resume/,
-    /Reply to ordinary chat directly, without tools/,
+    /Ordinary chat: one final reply, no tools or commentary, even after compaction/,
+    /even after compaction; not an assignment/,
     /answer informational questions without claiming work/,
     /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
     /Be proactive without ritual: ordinary chat needs no tools/,

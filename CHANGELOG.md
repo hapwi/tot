@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.29
+Candidate: 0.6.0-alpha.30
+
+- Ask for one final response to ordinary chat without a separate commentary reply, including after context compaction. Show “Refreshing memory” in the compact activity card while the provider actually compacts context.
+
+## 0.6.0-alpha.29 - 2026-10-24
+
+Published [v0.6.0-alpha.29](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.29) from `d02b11478ebe3dae8595770317097f76f62f3a49` through [PR #142](https://github.com/hapwi/tot/pull/142). Publication at `2026-10-24T21:42:54Z` is verified by [release workflow 40135157154](https://github.com/hapwi/tot/actions/runs/40135157154), with the release marked Latest.
 
 - Keep child-completion updates atomic without disconnecting the conversation stream, including when completion arrives inside another update.
 - Preserve the originating request for in-flight work during overlapping messages, and reliably schedule one closeout check when a child finishes after its parent.
