@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.29
+
 - Keep child-completion updates atomic without disconnecting the conversation stream, including when completion arrives inside another update.
 - Preserve the originating request for in-flight work during overlapping messages, and reliably schedule one closeout check when a child finishes after its parent.
 - Keep original requests available to their bounded follow-up checks, provide accepted child references directly, and accept delivered-result evidence when closing a request.
