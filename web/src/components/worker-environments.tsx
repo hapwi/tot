@@ -15,7 +15,7 @@ import {
   type EnvironmentView,
 } from "../../../src/shared/environments";
 
-const HOST_ONLY = "Change worker computers from Tot on the host computer.";
+const READ_ONLY = "Changing worker computers needs a device with chat and control.";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -72,7 +72,7 @@ function LiveUpdates({
           size="xs"
           variant="outline"
           disabled={busy || !manage}
-          title={manage ? undefined : HOST_ONLY}
+          title={manage ? undefined : READ_ONLY}
           onClick={() => setOpen(true)}
         >
           Finish live updates
@@ -131,6 +131,9 @@ export function WorkerEnvironments({
   const [label, setLabel] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
+  // The approval link holds no credential; it only works for someone signed in to that T3.
+  const [approval, setApproval] = useState<{ slot: string; url: string } | null>(null);
+  const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now);
 
   const load = useCallback(async () => {
@@ -158,6 +161,7 @@ export function WorkerEnvironments({
       setUnsupported(false);
       setAdding(false);
       setRemoving(null);
+      setApproval(null);
       setBusy(false);
       void load();
     });
@@ -188,8 +192,33 @@ export function WorkerEnvironments({
   async function authorize(slot: string) {
     const epoch = machineEpoch();
     const { url } = await post<{ url: string }>("/api/environments/connect", { slot });
-    if (epoch === machineEpoch()) openApproval(url);
+    if (epoch !== machineEpoch()) return;
+    setApproval({ slot, url });
+    setCopied(false);
+    openApproval(url);
   }
+
+  async function copyApproval(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+    } catch {
+      onError("Copy is unavailable here. Use Authorize on a device signed in to that T3.");
+    }
+  }
+
+  const approvalHint = (slot: string, name: string) =>
+    approval?.slot === slot && (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground">
+          Approve in T3 on {name}. If this browser isn’t signed in to it, open the link on a device
+          that is.
+        </span>
+        <Button size="xs" variant="outline" onClick={() => void copyApproval(approval.url)}>
+          {copied ? "Copied" : "Copy approval link"}
+        </Button>
+      </div>
+    );
 
   async function sendStream(slot: string, credential: string) {
     await action(async () => {
@@ -258,7 +287,7 @@ export function WorkerEnvironments({
             variant="outline"
             aria-label="Add computer"
             disabled={!manage}
-            title={manage ? undefined : HOST_ONLY}
+            title={manage ? undefined : READ_ONLY}
             onClick={() => setAdding((value) => !value)}
           >
             <PlusIcon data-icon="inline-start" />
@@ -267,24 +296,24 @@ export function WorkerEnvironments({
         </div>
       }
     >
-      {!manage && <SettingsRow title="View only" description={HOST_ONLY} />}
+      {!manage && <SettingsRow title="View only" description={READ_ONLY} />}
 
       {local && (
         <SettingsRow
-          title="Local environment"
+          title="Tot host"
           description={
             local.enabled
-              ? `Runs new project work on this host${localEnv ? ` · ${plural(localEnv.projectCount, "project")}` : ""}. Turn off to use only the computers below; Tot Chat and existing runs stay here.`
+              ? `Runs new project work in the Tot host’s T3${localEnv ? ` · ${plural(localEnv.projectCount, "project")}` : ""}. Turn off to use only the computers below; Tot Chat and existing runs stay here.`
               : readyRemotes.length
                 ? "Off. New project work runs only on the computers below. Tot Chat and existing runs stay here."
                 : "Off. Turn on a connected computer below before starting new project work."
           }
           control={
             <Switch
-              aria-label="Run new project work on this host"
+              aria-label="Run new project work on the Tot host"
               checked={local.enabled}
               disabled={busy || !manage}
-              title={manage ? undefined : HOST_ONLY}
+              title={manage ? undefined : READ_ONLY}
               onCheckedChange={(enabled) =>
                 void action(async () => {
                   await post("/api/environments/local", { enabled });
@@ -322,7 +351,8 @@ export function WorkerEnvironments({
             </Field>
           </div>
           <FieldDescription>
-            Use the computer’s exact HTTPS address, then approve the connection in that T3.
+            Use that computer’s T3 HTTPS address, such as its Tailscale name, then approve Tot
+            there.
           </FieldDescription>
           <div className="flex gap-2">
             <Button size="sm" type="submit" disabled={busy || !endpoint.trim()}>
@@ -353,13 +383,15 @@ export function WorkerEnvironments({
               size="sm"
               variant="outline"
               disabled={busy || !manage}
-              title={manage ? undefined : HOST_ONLY}
+              title={manage ? undefined : READ_ONLY}
               onClick={() => void action(() => authorize(entry.slot))}
             >
               Authorize
             </Button>
           }
-        />
+        >
+          {approvalHint(entry.slot, entry.label)}
+        </SettingsRow>
       ))}
 
       {remotes.map((env) => {
@@ -392,7 +424,7 @@ export function WorkerEnvironments({
                     size="sm"
                     variant="outline"
                     disabled={busy || !manage}
-                    title={manage ? undefined : HOST_ONLY}
+                    title={manage ? undefined : READ_ONLY}
                     onClick={() => void action(() => authorize(env.key))}
                   >
                     {env.authorized ? "Reauthorize" : "Authorize"}
@@ -402,7 +434,7 @@ export function WorkerEnvironments({
                   aria-label={`Run new project work on ${env.label}`}
                   checked={env.enabled}
                   disabled={busy || !manage}
-                  title={manage ? undefined : HOST_ONLY}
+                  title={manage ? undefined : READ_ONLY}
                   onCheckedChange={(enabled) =>
                     void action(async () => {
                       await post("/api/environments/enable", { slot: env.key, enabled });
@@ -413,6 +445,7 @@ export function WorkerEnvironments({
               </>
             }
           >
+            {needsApproval && approvalHint(env.key, env.label)}
             {env.unavailable && <p className="text-xs text-destructive">{env.unavailable}</p>}
             {env.authorized && env.connected && env.stream && !env.stream.authenticated && (
               <LiveUpdates env={env} manage={manage} busy={busy} send={sendStream} />

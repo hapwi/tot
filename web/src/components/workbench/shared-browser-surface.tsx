@@ -9,6 +9,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { SurfaceState } from "./surface-state";
 import { Address, BrowserMenu } from "./browser-surface";
+import { DeviceToolbar } from "./device-toolbar";
+import { validViewport, type BrowserViewport } from "../../../../desktop/browser-viewport";
 import { useSharedBrowsers, useSharedBrowserState } from "./shared-browser-context";
 import { useSurfaceActive } from "./surface-active";
 import {
@@ -113,6 +115,9 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
   const canvas = useRef<HTMLCanvasElement>(null);
   const client = useRef<PreviewStreamClient | null>(null);
   const viewport = useRef<PreviewStreamViewport>({ width: 1, height: 1 });
+  const [deviceViewport, setDeviceViewport] = useState<BrowserViewport | null>(null);
+  const deviceViewportRef = useRef(deviceViewport);
+  deviceViewportRef.current = deviceViewport;
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const [connected, setConnected] = useState(false);
   const [painted, setPainted] = useState(false);
@@ -143,7 +148,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
       credentials: true,
       query: {},
     };
-    const size = () => ({
+    const size = () => deviceViewportRef.current ?? ({
       width: Math.max(240, Math.min(1920, Math.round(element.clientWidth))),
       height: Math.max(240, Math.min(1080, Math.round(element.clientHeight))),
     });
@@ -329,6 +334,17 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
     });
   };
   const address = browserAddress(tab);
+  const changeViewport = async (next: BrowserViewport | null) => {
+    if (!canInput) throw new Error("Take control of this host browser before resizing its page.");
+    if (next && !validViewport(next.width, next.height)) throw new Error("Choose supported viewport dimensions.");
+    const size = next ?? {
+      width: Math.max(240, Math.min(1920, Math.round(host.current?.clientWidth ?? 1280))),
+      height: Math.max(240, Math.min(1080, Math.round(host.current?.clientHeight ?? 800))),
+    };
+    if (!send({ type: "resize", width: size.width, height: size.height })) throw new Error("The browser connection is not ready. Retry when connected.");
+    deviceViewportRef.current = next;
+    setDeviceViewport(next);
+  };
   const manual: PreviewTab = {
     id: tab.tabId,
     projectId: null,
@@ -340,6 +356,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
     error: null,
     zoomFactor: tab.zoomFactor ?? 1,
     colorScheme: tab.colorScheme ?? "system",
+    viewport: deviceViewport,
   };
   const adjust = (input: PreviewCommand) => {
     const payload: Parameters<typeof browser.rpc.request<"preview.adjust">>[1] = {
@@ -431,10 +448,15 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
         <BrowserMenu
           tab={manual}
           web={/^https?:/.test(address)}
-          unavailable={(capability) => !enabledControls.has(capability)}
+          unavailable={(capability) => capability === "deviceToolbar" ? !canInput : !enabledControls.has(capability)}
           command={adjust}
+          onToggleDeviceToolbar={() => void changeViewport(deviceViewport ? null : {
+            width: Math.max(240, Math.min(1920, Math.round(host.current?.clientWidth ?? 1280))),
+            height: Math.max(240, Math.min(1080, Math.round(host.current?.clientHeight ?? 800) - 38)),
+          }).catch((reason) => setError(String(reason)))}
         />
       </div>
+      {deviceViewport && <DeviceToolbar viewport={deviceViewport} disabled={!canInput} onChange={changeViewport} />}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
         <span>
           {previewStreamControlLabel(control)}

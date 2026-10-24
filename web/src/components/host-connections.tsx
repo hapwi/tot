@@ -9,12 +9,14 @@ import {
   SmartphoneIcon,
 } from "lucide-react";
 import { post } from "@/lib/api";
+import { currentMachine, forgetMachine } from "@/lib/machines";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { pairingLink } from "../../../desktop/pairing-link";
 import type { PairingInvitation } from "../../../src/shared/pairing";
 import type { PrivateNetworkStatus } from "../../../src/private-network";
 import { MachineControls } from "@/components/machines";
 import { WorkerEnvironments } from "@/components/worker-environments";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -30,6 +32,7 @@ type Host = {
     endpoint: string;
     canManageDevices: boolean;
     canManageHost?: boolean;
+    currentDeviceId?: string | null;
     network: PrivateNetworkStatus | null;
     networkManaged: boolean;
   };
@@ -54,6 +57,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const [invitation, setInvitation] = useState<PairingInvitation | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
+  const [unpairing, setUnpairing] = useState(false);
   const [now, setNow] = useState(Date.now);
   const load = async () => {
     await loadSetting<Host>(settingsSources.machines);
@@ -103,6 +107,16 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const devices = data?.devices.filter((device) => !device.revokedAt) ?? [];
   const manage = data?.host.canManageDevices ?? false;
   const manageHost = data?.host.canManageHost ?? manage;
+  const hostLabel = data?.host.name ?? "the host computer";
+  const thisDevice = data?.host.currentDeviceId ?? null;
+  async function revoke(deviceId: string) {
+    await post("/api/machines/revoke", { deviceId });
+    if (deviceId !== thisDevice) return load();
+    // This device's access is gone; return to its pairing screen.
+    const saved = currentMachine();
+    if (saved?.deviceId === deviceId) forgetMachine(saved);
+    else location.reload();
+  }
   const tailscaleDescription = !network
     ? "Loading…"
     : network.enabled
@@ -114,10 +128,12 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         : !network.available
           ? (network.error ?? "Install Tailscale and sign in on this host to pair devices.")
           : "Private HTTPS for your other Tailscale devices. Signing in to Tailscale alone does not expose Tot.";
+  const accessUntil = (expiresAt: number) =>
+    new Date(expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return (
     <div className="flex flex-col gap-6">
       <SettingsSection
-        title={data ? data.host.name : "This host"}
+        title="Tot host"
         icon={<ServerIcon />}
         action={
           <Button
@@ -132,8 +148,8 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         }
       >
         <SettingsRow
-          title="Address"
-          description={data?.host.endpoint ?? "Loading…"}
+          title={data?.host.name ?? "Loading…"}
+          description={data?.host.endpoint}
           control={
             data && (
               <Button
@@ -190,34 +206,36 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         ) : (
           data && (
             <SettingsRow
-              title="This device"
-              description="Paired with this host. Network settings are managed on the host computer."
+              title="Tailscale HTTPS"
+              description={
+                remoteReady
+                  ? `On. Only Tot on ${hostLabel} can change it.`
+                  : `Off. Turn it on from Tot on ${hostLabel}.`
+              }
             />
           )
         )}
       </SettingsSection>
 
-      <WorkerEnvironments manage={manageHost} onError={onError} />
-
       <SettingsSection
-        title="Paired devices"
+        title="Devices"
         icon={<SmartphoneIcon />}
         action={
           manage && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!remoteReady}
-              title={remoteReady ? undefined : "Turn on Tailscale HTTPS first."}
-              onClick={() => setPairing((value) => !value)}
-            >
+            <Button size="sm" variant="outline" onClick={() => setPairing((value) => !value)}>
               <PlusIcon data-icon="inline-start" />
               Pair device
             </Button>
           )
         }
       >
-        {manage && pairing && (
+        {manage && pairing && !remoteReady && (
+          <SettingsRow
+            title="Turn on Tailscale HTTPS first"
+            description="Pairing links work only over your tailnet. Once it’s on, any of your Tailscale devices can use a link without other approval."
+          />
+        )}
+        {manage && pairing && remoteReady && (
           <div className="flex flex-col gap-4 px-4 py-4">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
@@ -282,7 +300,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                 <p className="text-xs text-muted-foreground" role="status">
                   {expired
                     ? "Link expired. Create a new one."
-                    : `Open on your other device or paste into its Tot app. Works once; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
+                    : `Open it on the other device or paste it into its Tot app. Works once, over Tailscale, with no other approval; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -319,50 +337,80 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
             )}
           </div>
         )}
+        {data && !manage && (
+          <SettingsRow
+            title="Read-only access"
+            description="This device can follow along. To pair or revoke devices, use a device with chat and control."
+          />
+        )}
         {devices.length === 0 ? (
           <SettingsRow
             title="No paired devices"
             description={
-              manage
-                ? remoteReady
-                  ? "Pair your phone or another computer on your tailnet."
-                  : "Turn on Tailscale HTTPS, then pair your other devices."
-                : "Pair and revoke devices from Tot on the host computer."
+              remoteReady
+                ? "Pair your phone or another computer on your tailnet."
+                : "Turn on Tailscale HTTPS, then pair your other devices."
             }
           />
         ) : (
-          devices.map((device) => (
-            <SettingsRow
-              key={device.deviceId}
-              title={device.deviceLabel}
-              description={
-                device.expiresAt < now
-                  ? "Expired"
-                  : device.scopes.length === 1
-                    ? "Read only"
-                    : "Chat and control"
-              }
-              control={
-                manage && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() =>
-                      void action(async () => {
-                        await post("/api/machines/revoke", { deviceId: device.deviceId });
-                        await load();
-                      })
-                    }
-                  >
-                    Revoke
-                  </Button>
-                )
-              }
-            />
-          ))
+          devices.map((device) => {
+            const mine = device.deviceId === thisDevice;
+            return (
+              <SettingsRow
+                key={device.deviceId}
+                title={
+                  <span className="flex items-center gap-2">
+                    <span className="truncate">{device.deviceLabel}</span>
+                    {mine && <Badge variant="secondary">This device</Badge>}
+                  </span>
+                }
+                description={
+                  device.expiresAt < now
+                    ? "Access expired. Pair it again."
+                    : `${device.scopes.length === 1 ? "Read only" : "Chat and control"} · Until ${accessUntil(device.expiresAt)}`
+                }
+                control={
+                  manage &&
+                  (mine && unpairing ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        disabled={busy}
+                        onClick={() => void action(() => revoke(device.deviceId))}
+                      >
+                        Unpair
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setUnpairing(false)}>
+                        Keep
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        mine ? setUnpairing(true) : void action(() => revoke(device.deviceId))
+                      }
+                    >
+                      {mine ? "Unpair…" : "Revoke"}
+                    </Button>
+                  ))
+                }
+              >
+                {mine && unpairing && (
+                  <p className="text-xs text-muted-foreground">
+                    This device will need a new pairing link to reconnect.
+                  </p>
+                )}
+              </SettingsRow>
+            );
+          })
         )}
       </SettingsSection>
+
+      <WorkerEnvironments manage={manage} onError={onError} />
 
       <SettingsSection title="Other Tot hosts" icon={<MonitorIcon />}>
         <Collapsible>

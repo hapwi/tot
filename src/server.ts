@@ -454,7 +454,7 @@ const server = createServer(async (req, res) => {
     const environmentContext = {
       connections,
       streams: environmentStreams,
-      hostControls,
+      manage: deviceControls,
       redirectOrigin: access.device
         ? publicOrigin
         : (req.headers.origin ?? requestOrigin ?? origin),
@@ -508,6 +508,7 @@ const server = createServer(async (req, res) => {
           execution: "host",
           canManageDevices: deviceControls,
           canManageHost: hostControls,
+          currentDeviceId: access.device?.deviceId ?? null,
           version: serviceVersion,
           sourceCommit: serviceIdentity.sourceCommit,
         },

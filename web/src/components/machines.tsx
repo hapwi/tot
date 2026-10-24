@@ -54,7 +54,7 @@ export function MachineControls({
         },
       });
       if (!response.ok)
-        throw new Error("Could not remove access. Revoke this device from Tot on the host.");
+        throw new Error("Could not remove access. Revoke this device from another paired device.");
       forgetMachine(record);
       refresh();
     } catch (error) {
@@ -129,8 +129,8 @@ export function MachineControls({
       )}
       <form onSubmit={connect} className="flex flex-col gap-4">
         <FieldDescription>
-          On your host, open Settings → Connections → Pair a device. Both devices must be connected
-          to Tailscale.
+          On the host or any device with chat and control, open Settings → Connections → Devices →
+          Pair device. Both devices need Tailscale; the link needs no other approval.
         </FieldDescription>
         <Field>
           <FieldLabel htmlFor="tot-pairing-link">Pairing link</FieldLabel>

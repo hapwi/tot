@@ -60,6 +60,8 @@ import { useSurfaceActive } from "./surface-active";
 import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./browser-opening";
 import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-context";
 import { SharedBrowserView } from "./shared-browser-surface";
+import { DeviceToolbar } from "./device-toolbar";
+import { fitViewport, MAX_VIEWPORT, MAX_VIEWPORT_AREA } from "../../../../desktop/browser-viewport";
 
 import {
   Command,
@@ -541,11 +543,13 @@ export function BrowserMenu({
   web,
   unavailable,
   command,
+  onToggleDeviceToolbar,
 }: {
   tab: PreviewTab;
   web: boolean;
   unavailable: (capability: BridgeCapability) => boolean;
   command: (input: PreviewCommand) => void;
+  onToggleDeviceToolbar?: () => void;
 }) {
   const control = (capability: BridgeCapability) => ({
     disabled: unavailable(capability),
@@ -559,6 +563,10 @@ export function BrowserMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuItem {...control("deviceToolbar")} disabled={unavailable("deviceToolbar") || !onToggleDeviceToolbar} onSelect={onToggleDeviceToolbar}>
+          {tab.viewport ? "Hide device toolbar" : "Show device toolbar"}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           {...control("hardReload")}
           onSelect={() => command({ type: "hardReload", tabId: tab.id })}
@@ -625,6 +633,7 @@ function BrowserToolbar({
   command,
   onOpen,
   onCapture,
+  onToggleDeviceToolbar,
 }: {
   tab: PreviewTab;
   snapshot: DesktopSnapshot | null;
@@ -632,6 +641,7 @@ function BrowserToolbar({
   command: (input: PreviewCommand) => void;
   onOpen: (url: string) => void;
   onCapture: (file: File) => void;
+  onToggleDeviceToolbar: () => void;
 }) {
   const [capturing, setCapturing] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -718,7 +728,7 @@ function BrowserToolbar({
       >
         <ExternalLinkIcon />
       </Button>
-      <BrowserMenu tab={tab} web={web} unavailable={unavailable} command={command} />
+      <BrowserMenu tab={tab} web={web} unavailable={unavailable} command={command} onToggleDeviceToolbar={onToggleDeviceToolbar} />
     </BrowserChrome>
   );
 }
@@ -1019,6 +1029,21 @@ function OpenBrowser({
 }) {
   const active = useSurfaceActive();
   const host = useRef<HTMLDivElement>(null);
+  const viewportArea = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState({ width: 1280, height: 800 });
+  useLayoutEffect(() => {
+    const element = viewportArea.current;
+    if (!element) return;
+    const measure = () => {
+      const next = { width: element.clientWidth, height: element.clientHeight };
+      setAvailable((previous) => previous.width === next.width && previous.height === next.height ? previous : next);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const layout = tab.viewport ? fitViewport(tab.viewport, available.width - 16, available.height - 16) : null;
   const { prefs } = usePreferences();
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = !tab.loading && !tab.error && blankUrl(tab.url);
@@ -1035,6 +1060,12 @@ function OpenBrowser({
   }, [tab.url, tab.loading, tab.error, tab.projectId]);
   const command = (input: PreviewCommand) => void run((api) => api.command(input));
   const navigate = (url: string) => command({ type: "navigate", tabId: tab.id, url });
+  const changeViewport = (value: PreviewTab["viewport"]) => run((api) => api.command({ type: "viewport", tabId: tab.id, value: value ?? null }));
+  const toggleDeviceToolbar = () => {
+    const width = Math.max(240, Math.min(MAX_VIEWPORT, available.width - 16));
+    const height = Math.max(240, Math.min(MAX_VIEWPORT, available.height - 54, Math.floor(MAX_VIEWPORT_AREA / width)));
+    void changeViewport(tab.viewport ? null : { width, height });
+  };
   return (
     <section className="flex h-full min-h-0 flex-col">
       <BrowserToolbar
@@ -1044,7 +1075,9 @@ function OpenBrowser({
         command={command}
         onOpen={navigate}
         onCapture={onCapture}
+        onToggleDeviceToolbar={toggleDeviceToolbar}
       />
+      {tab.viewport && <DeviceToolbar viewport={tab.viewport} onChange={changeViewport} />}
       {notice && (
         <p
           role="status"
@@ -1067,9 +1100,11 @@ function OpenBrowser({
           onRetry={() => command({ type: "reload", tabId: tab.id })}
         />
       )}
+      <div ref={viewportArea} className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-2" : ""}`}>
       <div
         ref={host}
-        className="relative flex min-h-0 flex-1 flex-col bg-background"
+        className={`relative flex min-h-0 flex-col bg-background ${layout ? "shrink-0 shadow-sm ring-1 ring-border/70" : "flex-1"}`}
+        style={layout ? { width: layout.width, height: layout.height } : undefined}
         aria-label="Native page preview"
       >
         {blank && <NewTabPage onOpen={navigate} />}
@@ -1080,6 +1115,7 @@ function OpenBrowser({
             className="pointer-events-none absolute inset-0 h-full w-full"
           />
         )}
+      </div>
       </div>
     </section>
   );
