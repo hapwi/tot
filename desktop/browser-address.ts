@@ -35,5 +35,5 @@ export function resolveBrowserAddress(raw: string) {
     )
       return normalizeBrowserUrl(value);
   }
-  return `https://duckduckgo.com/?q=${encodeURIComponent(value)}`;
+  return `https://search.brave.com/search?q=${encodeURIComponent(value)}`;
 }

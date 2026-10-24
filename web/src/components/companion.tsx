@@ -2,13 +2,13 @@ import { useState, type CSSProperties } from "react";
 
 import { cn } from "@/lib/utils";
 import type { Appearance, CompanionColor } from "@/lib/api";
-import { companionArt, companionColors } from "@/lib/companion";
+import { companionArt, companionColors, companionFaces, devLook } from "@/lib/companion";
 import { defaultAppearance, defaultColor } from "../../../src/shared/companion.ts";
 import { usePreferences } from "@/components/preferences";
 
 type CompanionProps = {
   className?: string;
-  /** Overrides for previews (e.g. appearance choices in settings). */
+  /** Overrides for previews (e.g. appearance choices in settings). An explicit color skips the dev look. */
   appearance?: Appearance;
   color?: CompanionColor;
   motion?: boolean;
@@ -29,7 +29,11 @@ export function Companion({
 }: CompanionProps) {
   const { prefs, animate, reducedMotion } = usePreferences();
   const art = companionArt[appearance ?? prefs.appearance] ?? companionArt[defaultAppearance];
-  const palette = companionColors[color ?? prefs.color] ?? companionColors[defaultColor];
+  const tone = companionColors[color ?? prefs.color] ? (color ?? prefs.color) : defaultColor;
+  const dev = devLook && !color ? devLook : null;
+  const filter = dev ? dev.filter : companionColors[tone].filter;
+  const faceTone = dev ? undefined : companionFaces[tone];
+  const eyeStyle = faceTone && { background: faceTone.eye, boxShadow: faceTone.glow };
   const { face } = art;
   const moving = !reducedMotion && (motion ?? animate);
   // A random start point keeps several companions on screen from blinking in unison.
@@ -52,7 +56,7 @@ export function Companion({
             alt=""
             draggable={false}
             decoding="async"
-            style={{ filter: palette.filter }}
+            style={{ filter }}
           />
           <span
             className="tot-face"
@@ -69,8 +73,8 @@ export function Companion({
             }
           >
             <span className="tot-eyes">
-              <span className="tot-eye" />
-              <span className="tot-eye" />
+              <span className="tot-eye" style={eyeStyle} />
+              <span className="tot-eye" style={eyeStyle} />
             </span>
             <svg
               className="tot-mouth"
@@ -81,7 +85,7 @@ export function Companion({
             >
               <path
                 d="M2 2 Q10 7.6 18 2"
-                stroke="#0b1340"
+                stroke={faceTone?.mouth ?? "#0b1340"}
                 strokeWidth="2.4"
                 strokeLinecap="round"
               />

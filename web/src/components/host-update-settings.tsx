@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ServerIcon } from "lucide-react";
 import { getJson, post } from "@/lib/api";
 import {
   completedHostUpdate,
@@ -70,8 +71,8 @@ export function HostUpdateSettings({
   }, []);
   if (!view)
     return connectionError ? (
-      <SettingsSection title="Tot updates">
-        <p role="status">{connectionError}</p>
+      <SettingsSection title="Hosting computer" icon={<ServerIcon />}>
+        <SettingsRow title="Tot" description={<span role="status">{connectionError}</span>} />
       </SettingsSection>
     ) : null;
   const active = view.request && !["completed", "error"].includes(view.request.phase);
@@ -121,13 +122,14 @@ export function HostUpdateSettings({
     }
   };
   return (
-    <SettingsSection title="Tot updates">
+    <SettingsSection title="Hosting computer" icon={<ServerIcon />}>
       <SettingsRow
-        title="Tot on the hosting computer"
+        title={hostUpdateVersion(view)}
         description={
           <>
-            <span className="block">{hostUpdateVersion(view)}</span>
-            <span className="block">{hostUpdateMessage(view, connectionError)}</span>
+            <span className="block" role="status">
+              {hostUpdateMessage(view, connectionError)}
+            </span>
             {offered && <span className="block">Version {offered} is available.</span>}
           </>
         }
@@ -150,7 +152,7 @@ export function HostUpdateSettings({
                   ? "Waiting for host"
                   : "Updating Tot"
                 : offered
-                  ? "Update hosting computer"
+                  ? `Update to ${offered}`
                   : "Check for updates"}
             </Button>
           )

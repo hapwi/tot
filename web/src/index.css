@@ -788,3 +788,22 @@
       0 0 0 7px color-mix(in oklab, var(--primary) 8%, transparent);
   }
 }
+
+/* The native composer overlay above a browser page: only the composer paints; the page shows around it. */
+:root[data-tot-composer-overlay],
+:root[data-tot-composer-overlay] body,
+:root[data-tot-composer-overlay] #root {
+  /* Override the inline theme background used by the main window and iOS status bar. */
+  background: transparent !important;
+}
+:root[data-tot-composer-overlay] .tot-composer-shell {
+  max-height: var(--tot-overlay-max-height, none);
+}
+
+/* A covering work area runs behind the floating composer and stays visible around it. Its scrolling
+   panes gain bottom room as tall as the composer, so their last lines can scroll clear of it. */
+.tot-workbench[data-composer-floating]
+  #workbench-surface
+  :is(.overflow-auto, .overflow-y-auto, .overflow-y-scroll) {
+  padding-bottom: calc(var(--workbench-bottom) + 0.5rem);
+}

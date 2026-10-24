@@ -1,7 +1,7 @@
 /** Internal handoffs stay in backend state; Tot supplies the user-facing answer. */
 export function internalBackgroundItem(item: {
   type: string;
-  toolName?: string;
+  toolName?: string | null;
   createdBy?: string;
   creationSource?: string;
 }) {

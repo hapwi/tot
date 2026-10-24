@@ -9,9 +9,11 @@ import { T3 } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
+import { browserOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
 
 // Native tool names belong to Tot's own V2 backend. Explicit worker_ aliases
-// keep regular-T3 project operations on their existing authority path.
+// keep regular-T3 project operations on their existing authority path; this
+// filter keeps regular T3's own browser and visuals out of the worker catalog.
 export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
 const nativeTimeout = (args: Record<string, unknown>) =>
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
@@ -104,9 +106,18 @@ export class NativeMcp {
       throw error;
     }
   }
-  /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the raw list. */
+  /** Backend tools as the provider sees them: browser operations use Tot browser names. */
+  async catalog(claims: unknown) {
+    return totBrowserTools(await this.tools(claims));
+  }
+  /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the plain catalog. */
   async advertised(claims: unknown) {
-    return (await this.tools(claims)).map(withFreshCatalog).map(withSpecialist);
+    return (await this.catalog(claims)).map(withFreshCatalog).map(withSpecialist);
+  }
+  /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
+  private async operation(claims: unknown, name: string) {
+    const operation = browserOperation(name) ?? name;
+    return (await this.tools(claims)).some((tool) => tool.name === operation) ? operation : null;
   }
   /** Children retain their native credential and can never borrow Tot's persistent head-developer tools. */
   async childScope(claims: unknown, requireActive: boolean) {
@@ -164,8 +175,8 @@ export class NativeMcp {
   }
   async childCall(claims: unknown, name: string, args: Record<string, unknown>) {
     const projection = await this.childScope(claims, true);
-    if (!(await this.tools(claims)).some((tool) => tool.name === name))
-      throw new Error("This child session does not advertise that native tool.");
+    const operation = await this.operation(claims, name);
+    if (!operation) throw new Error("This child session does not advertise that native tool.");
     const key = `desktop-browser-thread:${projection.thread.id}`;
     let route = this.chat.store.get<{ clientId: string | null }>(key);
     if (!route) {
@@ -177,11 +188,13 @@ export class NativeMcp {
     }
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
-    return name.startsWith("preview_") && this.browsers
-      ? route.clientId
-        ? this.browsers.call(route.clientId, projection.thread.id, name, args, invoke)
-        : this.browsers.callHost(projection.thread.id, name, args, invoke)
-      : invoke(name, args);
+    if (!browserOperation(operation)) return invoke(operation, args);
+    if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+    return totBrowserResult(
+      route.clientId
+        ? await this.browsers.call(route.clientId, projection.thread.id, operation, args, invoke)
+        : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
+    );
   }
   observeChild(child: ChatSubagent, sourceWorkId: string) {
     const session = this.chat.requireSession();
@@ -320,7 +333,8 @@ export class NativeMcp {
       throw new Error("This pending report permits visible delivery only.");
     const authority = this.chat.source(binding);
     await authority.verify();
-    if (!(await this.tools(claims)).some((tool) => tool.name === name))
+    const operation = await this.operation(claims, name);
+    if (!operation)
       throw new Error(
         "Tot Code does not advertise this native tool for the current provider session.",
       );
@@ -338,12 +352,15 @@ export class NativeMcp {
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, { clientId: browserId });
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
-    const result =
-      name.startsWith("preview_") && this.browsers
-        ? browserId
-          ? await this.browsers.call(browserId, sessionThread, name, forwarded, invoke)
-          : await this.browsers.callHost(sessionThread, name, forwarded, invoke)
-        : await invoke(name, forwarded);
+    if (browserOperation(operation) && !this.browsers)
+      throw new Error("Tot's browser router is unavailable on this host.");
+    const result = !browserOperation(operation)
+      ? await invoke(operation, forwarded)
+      : totBrowserResult(
+          browserId
+            ? await this.browsers!.call(browserId, sessionThread, operation, forwarded, invoke)
+            : await this.browsers!.callHost(sessionThread, operation, forwarded, invoke),
+        );
     if (name === CATALOG_TOOL)
       return this.catalogs.settle(
         `native:${isRecord(claims) ? claims.environmentId : ""}`,

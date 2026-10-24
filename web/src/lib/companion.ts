@@ -4,6 +4,7 @@ import {
   companionColors as colors,
   companionPalette as companionColors,
   type Appearance,
+  type CompanionColor,
 } from "../../../src/shared/companion.ts";
 
 export { appearances, colors, companionColors };
@@ -57,3 +58,34 @@ export const companionArt: Record<Appearance, { label: string; src: string; face
       },
     },
   };
+
+type FaceTone = { eye: string; glow: string; mouth: string };
+
+/**
+ * The navy face disappears on dark or neutral bodies, so those colours draw their own. Graphite gets
+ * a light face; silver gets a near-black one for more contrast than navy against grey.
+ */
+export const companionFaces: Partial<Record<CompanionColor, FaceTone>> = {
+  graphite: {
+    eye: "radial-gradient(ellipse 80% 60% at 50% 28%, #ffffff 0%, #eef1f7 52%, #c9cfdb 100%)",
+    glow: "inset 0 -0.5px 1px rgb(15 18 26 / 0.3), 0 0.5px 0 rgb(0 0 0 / 0.3)",
+    mouth: "#eef1f7",
+  },
+  silver: {
+    eye: "radial-gradient(ellipse 80% 60% at 50% 28%, #3b404b 0%, #15171d 48%, #040507 100%)",
+    glow: "inset 0 -0.5px 1px rgb(255 255 255 / 0.22), 0 0.5px 0 rgb(255 255 255 / 0.22)",
+    mouth: "#08090d",
+  },
+};
+
+/**
+ * Development builds always show a yellow "Dev Tot" so they are never mistaken for the installed
+ * app. Display only: saved preferences and the host's identity keep the user's own choices.
+ */
+export const devLook = import.meta.env.DEV
+  ? {
+      nickname: "Dev Tot",
+      filter: "sepia(1) saturate(3.2) hue-rotate(10deg) brightness(1.8)",
+      accent: "amber" as CompanionColor,
+    }
+  : null;

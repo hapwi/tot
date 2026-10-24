@@ -307,8 +307,23 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
   const request = useUiState((state) => state.addMenuRequest);
   const handled = useRef(request);
   const focusBrowser = useRef(false);
+  const restoreTriggerFocus = useRef(true);
+  useEffect(() => {
+    if (!open) return;
+    const pointer = () => { restoreTriggerFocus.current = false; };
+    const keyboard = () => { restoreTriggerFocus.current = true; };
+    document.addEventListener("pointerdown", pointer, true);
+    document.addEventListener("keydown", keyboard, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true);
+      document.removeEventListener("keydown", keyboard, true);
+    };
+  }, [open]);
   const onCloseAutoFocus = (event: Event) => {
-    if (!focusBrowser.current) return;
+    if (!focusBrowser.current) {
+      if (!restoreTriggerFocus.current) event.preventDefault();
+      return;
+    }
     focusBrowser.current = false;
     event.preventDefault();
     requestAnimationFrame(() =>
@@ -322,6 +337,7 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
   useEffect(() => {
     if (request === handled.current) return;
     handled.current = request;
+    restoreTriggerFocus.current = true;
     setOpen(true);
   }, [request]);
   if (mobile)
@@ -334,6 +350,8 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
             className="shrink-0"
             aria-label="Add to work area"
             aria-keyshortcuts="Control+Shift+T Meta+Shift+T"
+            onPointerDown={() => { restoreTriggerFocus.current = false; }}
+            onKeyDown={() => { restoreTriggerFocus.current = true; }}
           >
             <PlusIcon />
           </Button>
@@ -362,6 +380,8 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
               className="shrink-0"
               aria-label="Add to work area"
               aria-keyshortcuts="Control+Shift+T Meta+Shift+T"
+              onPointerDown={() => { restoreTriggerFocus.current = false; }}
+              onKeyDown={() => { restoreTriggerFocus.current = true; }}
             >
               <PlusIcon />
             </Button>

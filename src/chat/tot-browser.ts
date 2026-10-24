@@ -1,0 +1,102 @@
+import type { McpTool } from "../shared/worker-mcp.ts";
+import { isRecord } from "../shared/json.ts";
+
+// Tot's browser tool family. Tot's own pinned backend executes each operation
+// through its T3-derived preview_* handler; the provider sees Tot names so the
+// tools are never presented as the user's regular T3 preview browser.
+export const TOT_BROWSER_PREFIX = "tot_browser_";
+const BACKEND_PREFIX = "preview_";
+
+/** The backend operation for a Tot browser tool, or a legacy preview_* call from a live session. */
+export function browserOperation(name: string) {
+  if (name.startsWith(TOT_BROWSER_PREFIX))
+    return `${BACKEND_PREFIX}${name.slice(TOT_BROWSER_PREFIX.length)}`;
+  return name.startsWith(BACKEND_PREFIX) ? name : null;
+}
+
+const totName = (operation: string) =>
+  `${TOT_BROWSER_PREFIX}${operation.slice(BACKEND_PREFIX.length)}`;
+
+/** Rewrites backend tool references in Tot-facing text; page content is never passed here. */
+export const totBrowserText = (text: string) =>
+  text
+    .replace(/\bpreview_([a-z_]+)/g, `${TOT_BROWSER_PREFIX}$1`)
+    .replace(/collaborative browser tab/g, "Tot browser tab")
+    .replace(/\bbrowser preview\b/g, "Tot browser");
+
+const routing =
+  "Runs in Tot's own browser, never the user's regular T3 app. Tabs live on the computer whose Tot app sent the request, with its local logins and direct user input; private children get separate tabs on that same computer. A disconnected computer is an error, never an empty browser or another computer's tab.";
+
+const descriptions: Record<string, string> = {
+  preview_status:
+    "List this conversation's Tot browser tabs on the requesting computer with url, title, loading state, control owner, dialog and attached. attached=false means the page exists but its debugger link is not connected yet; it does not mean the page is blank. visible is not reported for device tabs because the backend cannot see which tab is in front. Pass tabId for one tab; omit it for the most recent attached tab.",
+  preview_open:
+    "Open a page in a Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. Device tabs use the computer's own Tot browser logins, so profileId is not needed.",
+  preview_navigate:
+    "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Localhost means the browser's own computer.",
+  preview_snapshot:
+    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. visibleText is shed first when the page is large and omitted says so; interactiveElements is empty in this backend because elements are in accessibilityTree. Use tot_browser_evaluate to read more text. includeImage=true only when you must see the page; save=true writes a PNG path you can embed.",
+};
+
+/** Tot-owned browser definitions over the backend's exact input schemas. */
+export function totBrowserTools(tools: McpTool[]): McpTool[] {
+  return tools.map((tool) => {
+    if (!tool.name.startsWith(BACKEND_PREFIX)) return tool;
+    // Results gain Tot routing fields, so the backend output schema no longer describes them.
+    const { outputSchema: _output, ...definition } = tool as McpTool & { outputSchema?: unknown };
+    const annotations = isRecord(definition.annotations) ? definition.annotations : undefined;
+    const title = typeof annotations?.title === "string" ? annotations.title : undefined;
+    return {
+      ...definition,
+      name: totName(tool.name),
+      description: `${descriptions[tool.name] ?? totBrowserText(tool.description ?? "")} ${routing}`,
+      inputSchema: JSON.parse(totBrowserText(JSON.stringify(tool.inputSchema ?? {}))),
+      ...(annotations
+        ? {
+            annotations: {
+              ...annotations,
+              ...(title ? { title: `Tot browser: ${totBrowserText(title)}` } : {}),
+            },
+          }
+        : {}),
+    } as McpTool;
+  });
+}
+
+/** Tool names the provider should use in backend errors and omitted-field hints. */
+export function totBrowserResult<T extends { content?: unknown; structuredContent?: unknown }>(
+  value: T,
+): T {
+  const omitted = (item: unknown) =>
+    isRecord(item) && Array.isArray(item.omitted)
+      ? {
+          ...item,
+          omitted: item.omitted.map((entry) =>
+            typeof entry === "string" ? totBrowserText(entry) : entry,
+          ),
+        }
+      : item;
+  const isError = isRecord(value) && value.isError === true;
+  return {
+    ...value,
+    ...(value.structuredContent ? { structuredContent: omitted(value.structuredContent) } : {}),
+    ...(Array.isArray(value.content)
+      ? {
+          content: value.content.map((block) => {
+            if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string")
+              return block;
+            if (isError || block.text.startsWith("Snapshot text was bounded."))
+              return { ...block, text: totBrowserText(block.text) };
+            try {
+              const parsed = JSON.parse(block.text);
+              return isRecord(parsed) && Array.isArray(parsed.omitted)
+                ? { ...block, text: JSON.stringify(omitted(parsed)) }
+                : block;
+            } catch {
+              return block;
+            }
+          }),
+        }
+      : {}),
+  };
+}

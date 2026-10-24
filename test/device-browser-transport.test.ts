@@ -1,0 +1,53 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { DeviceBrowser } from "../desktop/device-browser.ts";
+
+function fixture() {
+  return new DeviceBrowser({ origin: "http://fixture", fetchHost: fetch,
+    identityFile: "unused", label: "Fixture", create: async () => { throw Error("Unexpected new page"); },
+    pages: () => [], closePage: async () => {}, changed: () => {}, });
+}
+test("a burst of CDP events drains in order without losing command replies", async (t) => {
+  const bridge = fixture();
+  const delivered: number[] = [];
+  let finish!: () => void;
+  const done = new Promise<void>(r => { finish = r; });
+  t.mock.method(bridge, "post", async (input) => {
+    await new Promise(r => setImmediate(r));
+    for (const event of input.events as { index: number }[]) delivered.push(event.index);
+    if (delivered.length === 1500) finish();
+    return {};
+  });
+  for (let index=0;index<1500;index++) bridge.send({ type:"cdp", index, message: JSON.stringify({id:index,result:{}}) });
+  await done;
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(delivered, Array.from({length:1500},(_,i)=>i));
+  assert.equal(bridge.outboxBytes,0);
+  assert.equal(bridge.error,undefined);
+  bridge.stop();
+});
+test("an oversized browser stream reconnects its protocol without destroying the page", () => {
+  const bridge = fixture();
+  bridge.connection = new AbortController();
+  let destroyed = false;
+  const tab = { relay: {}, wc: { destroy: () => { destroyed=true; } } };
+  bridge.attached.set("page", tab as never);
+  bridge.send({type:"cdp", message:"x".repeat(16*1024*1024)});
+  assert.equal(bridge.connection.signal.aborted,true);
+  assert.equal(tab.relay,null);
+  assert.equal(destroyed,false);
+  assert.equal(bridge.outboxBytes,0);
+});
+test("closing an attached Electron page never reads destroyed native debugger objects", () => {
+  const bridge = fixture();
+  let destroyed = false;
+  const debug = Object.assign(new EventEmitter(), {isAttached:()=>true,attach:()=>{}});
+  const wc = Object.assign(new EventEmitter(), {isDestroyed:()=>destroyed,ipc:new EventEmitter()});
+  Object.defineProperty(wc,"debugger", {get:()=>{if(destroyed)throw Error("Object has been destroyed");return debug;}});
+  bridge.attach({id:"page",wc:wc as never},{threadId:"thread",tabId:"tab"});
+  destroyed=true;
+  assert.doesNotThrow(()=>wc.emit("destroyed"));
+  assert.equal(bridge.attached.size,0);
+  bridge.stop();
+});

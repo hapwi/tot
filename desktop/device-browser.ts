@@ -31,6 +31,8 @@ export class DeviceBrowser {
   attached = new Map<string, Attached>();
   closed = false;
   controller = new AbortController();
+  connection?: AbortController;
+  outboxBytes = 0;
   pending = new Map<string, Promise<void>>();
   sending = false;
   outbox: Record<string, unknown>[] = [];
@@ -59,7 +61,7 @@ export class DeviceBrowser {
       method: "POST",
       headers: { "content-type": "application/json", "x-tot-request": "1" },
       body: JSON.stringify({ clientId: this.clientId, ...input }),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.any([AbortSignal.timeout(20000), ...(this.connection ? [this.connection.signal] : [])]),
     });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error ?? "The device browser connection failed.");
@@ -67,11 +69,14 @@ export class DeviceBrowser {
   }
   send(event: Record<string, unknown>) {
     if (this.closed) return;
-    if (this.outbox.length >= 256) {
-      this.error = "Browser automation fell behind. Reconnect Tot.";
-      this.changed();
+    const size = Buffer.byteLength(JSON.stringify(event));
+    // CDP can emit hundreds of small lifecycle events in one microtask. Match the
+    // upstream byte-bounded transport rather than dropping valid bursts by count.
+    if (this.outboxBytes + size > 16 * 1024 * 1024) {
+      this.reconnect("Browser automation is reconnecting after a busy page.");
       return;
     }
+    this.outboxBytes += size;
     this.outbox.push(event);
     if (!this.sending) {
       this.sending = true;
@@ -79,25 +84,38 @@ export class DeviceBrowser {
     }
   }
   async flush() {
+    const connection = this.connection;
     try {
-      while (this.outbox.length && !this.closed) {
+      while (this.outbox.length && !this.closed && connection === this.connection) {
         const events: Record<string, unknown>[] = [];
         let bytes = 0;
         while (this.outbox.length && events.length < 64) {
-          const size = JSON.stringify(this.outbox[0]).length;
+          const size = Buffer.byteLength(JSON.stringify(this.outbox[0]));
           if (events.length && bytes + size > 16 * 1024 * 1024) break;
           bytes += size;
+          this.outboxBytes -= size;
           events.push(this.outbox.shift()!);
         }
         await this.post({ action: "events", events });
       }
     } catch (error) {
-      this.outbox = [];
-      this.error = error instanceof Error ? error.message : "Browser connection failed";
-      this.changed();
+      if (connection === this.connection)
+        this.reconnect(error instanceof Error ? error.message : "Browser connection failed");
     } finally {
       this.sending = false;
+      if (this.outbox.length && !this.closed && !this.connection?.signal.aborted) {
+        this.sending = true;
+        queueMicrotask(() => void this.flush());
+      }
     }
+  }
+  reconnect(reason: string) {
+    this.outbox = [];
+    this.outboxBytes = 0;
+    for (const tab of this.attached.values()) tab.relay = null;
+    this.error = reason;
+    this.connection?.abort();
+    this.changed();
   }
   async start() {
     let instanceId: string;
@@ -110,13 +128,14 @@ export class DeviceBrowser {
     }
     while (!this.closed) {
       try {
+        this.connection = new AbortController();
         const registration = await this.post({ action: "register", instanceId, label: this.label });
         this.clientId = registration.clientId;
         this.error = undefined;
         this.changed();
         const response = await this.fetchHost(
           `${this.origin}/api/desktop-browser/stream?clientId=${encodeURIComponent(this.clientId!)}`,
-          { signal: this.controller.signal },
+          { signal: AbortSignal.any([this.controller.signal, this.connection.signal]) },
         );
         if (!response.ok || !response.body)
           throw new Error("Could not connect this computer's browser.");
@@ -127,6 +146,9 @@ export class DeviceBrowser {
           this.changed();
         }
       }
+      for (const tab of this.attached.values()) tab.relay = null;
+      this.outbox = [];
+      this.outboxBytes = 0;
       if (!this.closed) await new Promise((resolve) => setTimeout(resolve, 1500));
     }
   }
@@ -176,6 +198,8 @@ export class DeviceBrowser {
     wc.on("devtools-closed", reopenDebugger);
     wc.once("destroyed", closed);
     tab.dispose = () => {
+      // Electron has already torn down native debugger/ipc getters at destroyed.
+      if (wc.isDestroyed()) return;
       wc.debugger.off("message", message);
       wc.debugger.off("detach", detached);
       wc.off("before-input-event", input);
@@ -240,8 +264,13 @@ export class DeviceBrowser {
       (item) => desktopBrowserKey(item.key) === desktopBrowserKey(key),
     );
     if (command.type === "open") {
-      const page =
-        this.pages().find((page) => page.id === command.localTabId) ??
+      const localId = typeof command.localTabId === "string" ? command.localTabId : null;
+      const existing = localId ? this.pages().find((page) => page.id === localId) : undefined;
+      if (localId && (!existing || existing.wc.isDestroyed())) {
+        this.send({ type: "closed", ...key });
+        return;
+      }
+      const page = existing ??
         (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
       this.attach(page, key);
       return;
@@ -255,6 +284,9 @@ export class DeviceBrowser {
   stop() {
     this.closed = true;
     this.controller.abort();
+    this.connection?.abort();
+    this.outbox = [];
+    this.outboxBytes = 0;
     for (const tab of this.attached.values()) tab.dispose();
     this.attached.clear();
   }

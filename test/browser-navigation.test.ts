@@ -18,9 +18,9 @@ test("Browser opens directly without selecting or inheriting a project", () => {
 test("address bar distinguishes searches, public sites and local servers while rejecting credentials and schemes", () => {
   assert.equal(
     resolveBrowserAddress("how to center a div"),
-    "https://duckduckgo.com/?q=how%20to%20center%20a%20div",
+    "https://search.brave.com/search?q=how%20to%20center%20a%20div",
   );
-  assert.equal(resolveBrowserAddress("weather"), "https://duckduckgo.com/?q=weather");
+  assert.equal(resolveBrowserAddress("weather"), "https://search.brave.com/search?q=weather");
   assert.equal(resolveBrowserAddress("example.com/path"), "https://example.com/path");
   assert.equal(resolveBrowserAddress("localhost:5173/path"), "http://localhost:5173/path");
   assert.equal(resolveBrowserAddress("[::1]:3000"), "http://[::1]:3000/");

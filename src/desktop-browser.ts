@@ -65,14 +65,20 @@ export class DesktopBrowsers {
   client(id: unknown, access?: WorkClientAccess) {
     const client = typeof id === "string" ? this.clients.get(id) : undefined;
     if (!client || (access && client.device !== device(access)))
-      throw new Error("This browser belongs to another or disconnected Tot device.");
+      throw new Error(
+        "The requesting computer's Tot browser is not registered with this host. Reopen that Tot app; no other computer or regular T3 browser was used.",
+      );
     return client;
   }
   connected(id: string) {
     const client = this.client(id);
-    if (!client.response || client.response.destroyed || !this.runtime || this.runtime.destroyed)
+    if (!client.response || client.response.destroyed)
       throw new Error(
-        "The requesting computer's browser is disconnected. Keep its Tot app open; no browser was opened on another computer.",
+        `Tot's browser on ${client.label} is disconnected. Keep its Tot app open; no other computer or regular T3 browser was used.`,
+      );
+    if (!this.runtime || this.runtime.destroyed)
+      throw new Error(
+        "Tot's backend browser channel is not connected on this host, so device tabs cannot be read or controlled. Restart Tot's backend; no other computer or regular T3 browser was used.",
       );
     return client;
   }
@@ -242,7 +248,7 @@ export class DesktopBrowsers {
         args.tabId !== undefined
           ? owned.find((item) => item.tabId === args.tabId)
           : args.reuseExistingTab !== false
-            ? owned.at(-1)
+            ? (owned.filter((item) => item.attached).at(-1) ?? owned.at(-1))
             : undefined;
       if (args.tabId !== undefined && !tab)
         throw new Error("That browser tab is not on the requesting computer.");
@@ -254,21 +260,25 @@ export class DesktopBrowsers {
     } else if (args.tabId !== undefined) {
       tab = owned.find((tab) => tab.tabId === args.tabId);
       if (!tab) throw new Error("That browser tab is not on the requesting computer.");
-    } else tab = owned.at(-1);
+    } else tab = owned.filter((item) => item.attached).at(-1) ?? owned.at(-1);
+    const label = this.client(clientId).label;
     if (!tab) {
       if (name === "preview_status")
         return result({
           available: true,
-          visible: false,
           tabId: null,
           url: null,
           title: null,
           loading: false,
           tabs: [],
           profiles: [],
-          device: this.client(clientId).label,
+          device: label,
+          browser: { owner: "tot", route: "device", device: label, connected: true },
+          note: `Tot's browser on ${label} is connected, and this conversation has no tab there yet. Use tot_browser_open.`,
         });
-      throw new Error("No browser tab is open on the requesting computer. Use preview_open.");
+      throw new Error(
+        `This conversation has no Tot browser tab on ${label}. Use tot_browser_open.`,
+      );
     }
     if (!tab.attached) {
       const key = desktopBrowserKey(tab);
@@ -278,7 +288,11 @@ export class DesktopBrowsers {
         const promise = new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => {
             this.waiting.delete(key);
-            reject(new Error("The local browser did not attach. No other computer was used."));
+            reject(
+              new Error(
+                `Tot browser tab ${tab!.tabId} on ${label} exists but its debugger link did not reconnect within 15 seconds. The page was not reloaded or reopened, and no other computer was used.`,
+              ),
+            );
           }, 15000);
           complete = () => {
             clearTimeout(timer);
@@ -289,6 +303,15 @@ export class DesktopBrowsers {
         waiting = { promise, resolve: complete };
         this.waiting.set(key, waiting);
       }
+      // Reattach only the exact known page after a debugger/transport disconnect.
+      // Without a local page id the desktop would create a blank page instead.
+      if (tab.localTabId)
+        this.write(this.client(clientId).response, {
+          type: "open",
+          threadId: tab.threadId,
+          tabId: tab.tabId,
+          localTabId: tab.localTabId,
+        });
       await waiting.promise;
     }
     if (reused && typeof args.url === "string") {
@@ -303,11 +326,7 @@ export class DesktopBrowsers {
       tab.closed = true;
       this.write(this.client(clientId).response, { type: "close", threadId, tabId: tab.tabId });
     }
-    return this.filtered(
-      value,
-      owned.map((item) => item.tabId),
-      this.client(clientId).label,
-    );
+    return this.filtered(value, owned, label);
   }
   async callHost(
     threadId: string,
@@ -324,6 +343,7 @@ export class DesktopBrowsers {
     if (name === "preview_open") {
       const value = await invoke(name, {
         ...args,
+        profileId: args.profileId ?? "default",
         ...(tab && args.reuseExistingTab !== false
           ? { tabId: tab.tabId }
           : { reuseExistingTab: false }),
@@ -331,7 +351,7 @@ export class DesktopBrowsers {
       const next = await this.chat.rpc.request("preview.list", { threadId });
       return this.filtered(
         value,
-        next.sessions.filter((item) => !item.desktopRequired).map((item) => item.tabId),
+        next.sessions.filter((item) => !item.desktopRequired),
       );
     }
     if (!tab) {
@@ -344,28 +364,41 @@ export class DesktopBrowsers {
           url: null,
           title: null,
           loading: false,
+          browser: { owner: "tot", route: "host", device: "Tot host" },
+          note: "This request has no desktop Tot browser, so it uses Tot's host browser. No host tab is open for this conversation yet. Use tot_browser_open.",
         });
-      throw new Error("No host browser tab is open. Use preview_open.");
+      throw new Error("No Tot host browser tab is open for this conversation. Use tot_browser_open.");
     }
-    return this.filtered(
-      await invoke(name, { ...args, tabId: tab.tabId }),
-      owned.map((item) => item.tabId),
-    );
+    return this.filtered(await invoke(name, { ...args, tabId: tab.tabId }), owned);
   }
-  filtered(value: NativeResult, tabIds: string[], label?: string): NativeResult {
+  /**
+   * Keeps only the caller's tabs. The backend's visible flag counts host screencast viewers,
+   * which device-rendered tabs never have, so device results report attachment instead.
+   */
+  filtered(
+    value: NativeResult,
+    owned: { tabId: string; attached?: boolean }[],
+    label?: string,
+  ): NativeResult {
+    const rows = new Map(owned.map((tab) => [tab.tabId, tab]));
     const filter = (item: unknown): unknown => {
-      if (!isRecord(item)) return item;
+      if (!isRecord(item) || !Array.isArray(item.tabs)) return item;
+      const tabs = item.tabs.filter((row) => isRecord(row) && rows.has(row.tabId as string));
+      if (!label)
+        return { ...item, tabs, browser: { owner: "tot", route: "host", device: "Tot host" } };
+      const { visible: _visible, ...status } = item;
       return {
-        ...item,
-        ...(Array.isArray(item.tabs)
-          ? {
-              tabs: item.tabs.filter(
-                (row) => isRecord(row) && tabIds.includes(row.tabId as string),
-              ),
-              visible: true,
-              ...(label ? { profiles: [], device: label } : {}),
-            }
+        ...status,
+        ...(typeof item.tabId === "string"
+          ? { attached: rows.get(item.tabId)?.attached === true }
           : {}),
+        tabs: tabs.map((row) => {
+          const { visible: _hidden, ...tab } = row as Record<string, unknown>;
+          return { ...tab, attached: rows.get(tab.tabId as string)?.attached === true };
+        }),
+        profiles: [],
+        device: label,
+        browser: { owner: "tot", route: "device", device: label, connected: true },
       };
     };
     return {

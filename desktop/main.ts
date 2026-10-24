@@ -1,3 +1,6 @@
+import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
+import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
+import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import { repairAppImageLauncher } from "./appimage-launcher.ts";
 import { homedir } from "node:os";
 import type {
@@ -57,20 +60,90 @@ const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
 let hostingHere = false;
 let fetchHost: typeof fetch = fetch;
-app.setName("Tot");
+const developmentOrigin = !app.isPackaged && process.env.TOT_DESKTOP_DEV_URL
+  ? serviceOrigin(process.env.TOT_DESKTOP_DEV_URL)
+  : null;
+if (developmentOrigin) {
+  if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(developmentOrigin))
+    throw new Error("The development interface must use an explicit local HTTP port.");
+  process.env.TOT_DESKTOP_SERVICE = developmentOrigin;
+}
+app.setName(developmentOrigin ? "Dev Tot" : "Tot");
 if (process.platform === "linux") app.setDesktopName("tot-desktop.desktop");
-const userData = join(app.getPath("appData"), "tot-desktop");
+const userData = join(app.getPath("appData"), developmentOrigin ? "tot-desktop-development" : "tot-desktop");
 mkdirSync(userData, { recursive: true, mode: 0o700 });
 app.setPath("userData", userData);
 const locked = app.requestSingleInstanceLock();
 const lifecycle = desktopLifecycle(app);
 let window: BrowserWindow | null;
+let composerView: WebContentsView | null = null;
+let composerRequested = false;
+let annotationPicking = false;
+let composerRect = {x:0,y:0,width:0,height:0};
+const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
+function interceptWorkbenchClose(event: Electron.Event, input: Electron.Input) {
+  if (input.type !== "keyDown" || input.alt || input.shift ||
+      !(input.meta || input.control) || input.key.toLowerCase() !== "w") return false;
+  // Consume both the renderer key and the native window-close accelerator.
+  event.preventDefault();
+  if (window && !window.isDestroyed())
+    window.webContents.send("tot:workbench-shortcut", "close-tab");
+  return true;
+}
+function syncComposerOverlay() {
+  if (!window || window.isDestroyed() || !composerView || composerView.webContents.isDestroyed()) return;
+  const visible=composerRequested && !annotationPicking;
+  if (visible) {
+    const size=window.getContentSize();
+    composerView.setBounds(previewBounds(composerRect,size));
+    window.contentView.addChildView(composerView);
+  }
+  composerView.setVisible(visible);
+}
+async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:{x:number;y:number;width:number;height:number}}) {
+  if (!window || window.isDestroyed()) return;
+  if (typeof input.visible !== "boolean" || !input.bounds || !Object.values(input.bounds).every(v=>typeof v==="number" && Number.isFinite(v)))
+    throw new Error("Invalid composer position.");
+  composerRequested=input.visible;
+  composerRect=input.bounds;
+  if (!composerView) {
+    const overlay=new WebContentsView({webPreferences:{preload:join(directory,"preload.cjs"),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true}});
+    composerView=overlay;overlay.setBackgroundColor("#00000000");overlay.setVisible(false);
+    window.contentView.addChildView(overlay);
+    overlay.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+    overlay.webContents.on("will-navigate",(event,url)=>{if(new URL(url).origin!==origin)event.preventDefault();});
+    overlay.webContents.on("will-redirect",(event,url)=>{if(new URL(url).origin!==origin)event.preventDefault();});
+    overlay.webContents.on("will-attach-webview",event=>event.preventDefault());
+    overlay.webContents.on("before-input-event", (event, input) => {
+      if (interceptWorkbenchClose(event, input)) return;
+      if (input.type !== "keyDown" || input.alt || !(input.control || input.meta)) return;
+      const key = input.key.toLowerCase();
+      if (!((key === "j" && !input.shift) || (key === "t" && input.shift))) return;
+      if (!window || window.isDestroyed()) return;
+      event.preventDefault();
+      window.webContents.sendInputEvent({
+        type: "keyDown",
+        keyCode: input.key,
+        modifiers: [input.meta ? "meta" : "control", ...(input.shift ? ["shift" as const] : [])],
+      });
+    });
+    const overlayId=overlay.webContents.id;
+    overlay.webContents.once("destroyed",()=>{annotationQueue.delete(overlayId);if(composerView===overlay)composerView=null;});
+    await overlay.webContents.loadURL(`${origin}/?tot-composer-overlay=1`);
+  }
+  syncComposerOverlay();
+  if (input.focus && composerRequested && !annotationPicking && composerView && !composerView.webContents.isDestroyed())
+    composerView.webContents.focus();
+}
+
 const tabs = new Map<string, NativePreview>();
 let activeTabId: string | null = null;
 let browserAutomation: DeviceBrowser | undefined;
 let revision = 1;
 let previewHost: DesktopSnapshot["previewHost"] = null;
 const capabilities: BridgeCapability[] = [
+  "annotate",
+  "composerOverlay",
   "stop",
   "hardReload",
   "devtools",
@@ -99,6 +172,7 @@ const snapshot = (): DesktopSnapshot => ({
 const emit = () => {
   revision++;
   if (window && !window.isDestroyed()) window.webContents.send("tot:desktop-state", snapshot());
+  if (composerView && !composerView.webContents.isDestroyed()) composerView.webContents.send("tot:desktop-state",snapshot());
 };
 const hide = (tab: NativePreview) => {
   tab.view.setVisible(false);
@@ -226,7 +300,7 @@ async function createTab(
   const id = `preview-${randomUUID()}`;
   const view = new WebContentsView({
     webPreferences: {
-      partition: "persist:tot-project-preview",
+      ...BROWSER_SESSION_PREFERENCES,
       preload: join(directory, "browser-input-preload.cjs"),
       contextIsolation: true,
       sandbox: true,
@@ -269,7 +343,13 @@ async function createTab(
   window.contentView.addChildView(view);
   view.setVisible(false);
   const wc = view.webContents;
+  wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
+    if (wc.isDestroyed() || event.senderFrame !== wc.mainFrame || !input || typeof input!=="object" || !("direction" in input)) return;
+    if(input.direction==="back" && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+    if(input.direction==="forward" && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+  });
   wc.on("before-input-event", (event, input) => {
+    if (interceptWorkbenchClose(event, input)) return;
     if (
       input.type === "keyDown" &&
       (input.control || input.meta) &&
@@ -350,6 +430,7 @@ async function createTab(
         emit();
       });
   }
+  syncComposerOverlay();
   return snapshot();
 }
 async function command(input: DesktopCommand) {
@@ -465,7 +546,7 @@ async function command(input: DesktopCommand) {
   emit();
   return snapshot();
 }
-function bounds(input: PreviewBounds) {
+async function bounds(input: PreviewBounds) {
   const tab = current(input?.tabId);
   if (!window || window.isDestroyed()) throw new Error("The Tot window has closed.");
   if (typeof input.visible !== "boolean") throw new Error("Invalid preview visibility.");
@@ -484,12 +565,29 @@ function bounds(input: PreviewBounds) {
     return;
   }
   tab.view.setBounds(rectangle);
+  const resuming = !tab.attached;
   if (!tab.attached) {
     tab.view.setVisible(true);
     tab.attached = true;
     tab.view.webContents.invalidate();
   }
   tab.view.webContents.setAudioMuted(false);
+  syncComposerOverlay();
+  if (resuming) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        tab.view.webContents.executeJavaScriptInIsolatedWorld(1004, [{
+          code: "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))",
+        }]),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, 500); }),
+      ]);
+    } catch {
+      // A tab may close while the renderer is painting; do not strand the shell's snapshot.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 }
 async function start() {
   const hostFetch: typeof fetch = async (input, options) => {
@@ -635,7 +733,7 @@ async function start() {
       });
   };
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  let bundledClientReady = await installBundledClient(
+  let bundledClientReady = developmentOrigin ? true : await installBundledClient(
     session.defaultSession,
     join(directory, "client"),
     origin,
@@ -769,7 +867,7 @@ async function start() {
     { role: "windowMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu));
-  const browserSession = session.fromPartition("persist:tot-project-preview");
+  const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
   browserSession.setPermissionRequestHandler((wc, permission, callback) =>
     callback(browserPermission(permission, wc.isFocused())),
   );
@@ -782,7 +880,7 @@ async function start() {
     height: 960,
     minWidth: 360,
     minHeight: 320,
-    title: "Tot",
+    title: developmentOrigin ? "Dev Tot" : "Tot",
     autoHideMenuBar: true,
     backgroundColor: "#141517",
     icon: join(directory, "icon.png"),
@@ -796,6 +894,7 @@ async function start() {
     },
   });
   lifecycle.mainWindowOpened();
+  window.webContents.on("before-input-event", interceptWorkbenchClose);
   if (process.platform === "darwin")
     window.webContents.on("dom-ready", () => {
       void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
@@ -819,8 +918,43 @@ async function start() {
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
   ipcMain.handle("tot:desktop", async (event, request: DesktopRequest) => {
     if (!window) throw new Error("The Tot window has closed.");
-    trustedSender(event, window.webContents, origin);
+    const caller=event.sender;
+    const overlayCaller=composerView && caller===composerView.webContents;
+    trustedSender(event,overlayCaller?composerView!.webContents:window.webContents,origin);
     switch (request.action) {
+      case "close-window":
+        if (overlayCaller) throw new Error("Only the main window closes the app window.");
+        setImmediate(() => { if (window && !window.isDestroyed()) window.close(); });
+        return;
+      case "composer-overlay":
+        if(overlayCaller)throw new Error("Only the main window positions the composer.");
+        return setComposerOverlay(request.input);
+      case "composer-overlay-size":
+        if(!overlayCaller)throw new Error("Only the composer view reports its size.");
+        if(!Number.isFinite(request.input.height)||request.input.height<0||request.input.height>4000)throw new Error("Invalid composer size.");
+        window.webContents.send("tot:composer-overlay-size",request.input.height);
+        return;
+      case "annotations": {
+        const pending=annotationQueue.get(caller.id)??[];
+        annotationQueue.delete(caller.id);return pending;
+      }
+      case "cancel-pick":
+        cancelBrowserAnnotation(current(request.input.tabId).view.webContents);
+        return;
+      case "pick": {
+        const tab=current(request.input.tabId);
+        annotationPicking=true;syncComposerOverlay();
+        try {
+          const annotation=await pickBrowserAnnotation(tab.view.webContents,request.input.theme);
+          if(annotation && window && !window.isDestroyed()) {
+            const target=composerRequested && composerView && !composerView.webContents.isDestroyed()?composerView.webContents:window.webContents;
+            const rows=annotationQueue.get(target.id)??[];
+            annotationQueue.set(target.id,[...rows.slice(-15),annotation]);
+            target.send("tot:browser-annotation");target.focus();
+          }
+          return annotation;
+        } finally {annotationPicking=false;syncComposerOverlay();}
+      }
       case "updates":
         switch (request.input) {
           case "state":
@@ -882,11 +1016,15 @@ async function start() {
     for (const tab of tabs.values())
       if (tab.attached)
         tab.view.setBounds(previewBounds(tab.view.getBounds(), window.getContentSize()));
+    syncComposerOverlay();
     emit();
   });
   window.on("closed", () => {
     for (const tab of tabs.values()) tab.view.webContents.close();
     tabs.clear();
+    composerRequested=false;
+    composerView?.webContents.close();composerView=null;
+    annotationQueue.clear();
     window = null;
   });
   // Background checks never download or install; they reuse any answer newer than ten minutes.

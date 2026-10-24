@@ -6,13 +6,18 @@ import {
   PaperclipIcon,
   PlusIcon,
   Trash2Icon,
+  TriangleAlertIcon,
 } from "lucide-react";
+import { relativeTime } from "@/lib/api";
+import { holdComposerPopup } from "@/lib/composer-overlay";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { createPromptStashSync } from "@/lib/chat/stash-sync";
 import { taskMessage } from "@/lib/task-context";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { Spinner } from "@/components/ui/spinner";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 export type StashedPrompt = {
@@ -51,6 +56,18 @@ const formatSaved = (value: string) => {
         hour: "numeric",
         minute: "2-digit",
       });
+};
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** A one-line preview; prompts without text are named by what they carry. */
+const snippet = (text: string, images: number, files: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (line) return line;
+  if (images && files) return plural(images + files, "attachment");
+  if (images) return plural(images, "image");
+  if (files) return plural(files, "file");
+  return "Saved context";
 };
 
 export function PromptStash({
@@ -98,9 +115,76 @@ export function PromptStash({
     }),
   );
   useEffect(() => sync.start(), [sync]);
+  const list = useRef<HTMLUListElement>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // In the floating composer the popover opens only once its native view has room for it, and
+  // keeps that room while open. Each open request has its own number, so an expansion that
+  // finishes after a close, a second click or an unmount releases its hold instead of opening.
+  const popup = useRef<{ release: () => void } | null>(null);
+  const request = useRef(0);
+  const releasePopup = () => {
+    popup.current?.release();
+    popup.current = null;
+  };
+  const changeOpen = (next: boolean) => {
+    const id = ++request.current;
+    if (!next || popup.current) {
+      // Closing, or clicking the trigger again while the view is still expanding, cancels it.
+      releasePopup();
+      setOpen(false);
+      setNotice(null);
+      return;
+    }
+    const hold = holdComposerPopup();
+    if (!hold) {
+      setOpen(true);
+      return;
+    }
+    popup.current = hold;
+    const show = () => {
+      if (request.current === id) setOpen(true);
+      else hold.release();
+    };
+    hold.ready.then(show, () => {
+      // Without confirmed room the popover still opens where it is, as it would outside the overlay.
+      if (popup.current === hold) popup.current = null;
+      hold.release();
+      if (request.current === id) setOpen(true);
+    });
+  };
+  useEffect(
+    () => () => {
+      request.current++;
+      popup.current?.release();
+      popup.current = null;
+    },
+    [],
+  );
+  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘S" : "Ctrl+S";
+  const rows = () => [
+    ...(list.current?.querySelectorAll<HTMLButtonElement>("[data-stash-restore]") ?? []),
+  ];
   const remove = (id: string) => {
+    // Keyboard users keep their place: focus moves to the row that takes this one's spot.
+    const buttons = rows();
+    const index = buttons.findIndex((button) => button.dataset.stashRestore === id);
+    const focused = buttons[index]?.parentElement?.contains(document.activeElement);
     replace(current.current.filter((entry) => entry.id !== id));
     sync.remove(id);
+    if (!focused) return;
+    requestAnimationFrame(() => {
+      const next = rows();
+      next[Math.min(index, next.length - 1)]?.focus();
+    });
+  };
+  const restore = (entry: StashedPrompt) => {
+    try {
+      onRestore(entry);
+      changeOpen(false);
+    } catch (error) {
+      // The composer refuses to overwrite an unsent draft; say so where the user is looking.
+      setNotice(error instanceof Error ? error.message : "The prompt could not be restored.");
+    }
   };
   const save = useStableCallback(async () => {
     if (saving.current || !canSave) return;
@@ -115,6 +199,7 @@ export function PromptStash({
       } as StashedPrompt;
       replace([entry, ...current.current].slice(0, 20));
       sync.put(entry.id);
+      setNotice(null);
       onSaved(entry);
     } catch (error) {
       onError(error instanceof Error ? error.message : "The prompt could not be saved.");
@@ -129,8 +214,12 @@ export function PromptStash({
       saveRef.current = null;
     };
   }, [save, saveRef]);
+  const full = entries.length >= 20;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={changeOpen}
+    >
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -138,7 +227,7 @@ export function PromptStash({
           size="icon-sm"
           className="relative size-7 rounded-full text-muted-foreground"
           aria-label={`Saved prompts${entries.length ? ` (${entries.length})` : ""}`}
-          title="Saved prompts (Ctrl+S / ⌘S to stash)"
+          title={`Saved prompts (${shortcut} to save a draft)`}
         >
           <ArchiveIcon className="size-4" />
           {entries.length > 0 && (
@@ -152,95 +241,156 @@ export function PromptStash({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        align="start"
+        side="top"
+        align="end"
+        sideOffset={8}
         collisionPadding={12}
-        className="w-[min(22rem,calc(100vw-1.5rem))] gap-0 p-0"
+        aria-label="Saved prompts"
+        className="w-[min(24rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
+        onOpenAutoFocus={(event) => {
+          const first = rows()[0];
+          if (!first) return;
+          event.preventDefault();
+          first.focus();
+        }}
       >
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
-          <div className="min-w-0">
-            <p className="font-medium">Saved prompts</p>
-            <p className="text-xs text-muted-foreground">
-              {entries.length ? `${entries.length} of 20 · synced across devices` : "Up to 20"}
-            </p>
-          </div>
+        <div className="flex h-10 items-center gap-2 border-b border-border/60 pr-1.5 pl-3">
+          <p className="flex min-w-0 flex-1 items-baseline gap-1.5 font-medium">
+            Saved prompts
+            {entries.length > 0 && (
+              <span
+                className="text-xs font-normal text-muted-foreground tabular-nums"
+                title={full ? "Saving another replaces the oldest" : undefined}
+              >
+                {full ? "20/20" : entries.length}
+              </span>
+            )}
+          </p>
           <Button
             type="button"
-            variant="secondary"
+            variant="ghost"
             size="sm"
+            className="text-muted-foreground hover:text-foreground"
             disabled={!canSave || busy}
-            title="Save current draft (Ctrl+S / ⌘S)"
+            title={`Save current draft (${shortcut})`}
             onClick={() => void save()}
           >
-            <PlusIcon />
+            {busy ? <Spinner aria-hidden /> : <PlusIcon />}
             {busy ? "Saving…" : "Save draft"}
+            <Kbd className="ml-0.5 max-sm:hidden">{shortcut}</Kbd>
           </Button>
         </div>
         {entries.length ? (
-          <ul className="max-h-[min(20rem,50dvh)] overflow-y-auto overscroll-contain p-1">
+          <ul
+            ref={list}
+            aria-label="Saved prompts"
+            className="max-h-[min(20rem,50dvh)] overflow-y-auto overscroll-contain p-1"
+            onKeyDown={(event) => {
+              const target = event.target;
+              if (!(target instanceof HTMLButtonElement) || !target.dataset.stashRestore) return;
+              const buttons = rows();
+              const index = buttons.indexOf(target);
+              const move = (next: number) => {
+                event.preventDefault();
+                buttons[(next + buttons.length) % buttons.length]?.focus();
+              };
+              if (event.key === "ArrowDown") move(index + 1);
+              else if (event.key === "ArrowUp") move(index - 1);
+              else if (event.key === "Home") move(0);
+              else if (event.key === "End") move(buttons.length - 1);
+              else if (
+                event.key === "Delete" ||
+                (event.key === "Backspace" && (event.metaKey || event.ctrlKey))
+              ) {
+                event.preventDefault();
+                remove(target.dataset.stashRestore);
+              }
+            }}
+          >
             {entries.map((entry) => {
               const { text, reference } = taskMessage(entry.prompt);
               const images = entry.attachments.length + (entry.pendingImageCount ?? 0);
               const files = entry.files?.length ?? 0;
               const context = Array.isArray(entry.records) ? entry.records.length : 0;
+              const dropped = entry.droppedImageNames?.length ?? 0;
+              const preview = snippet(text, images, files);
               return (
-                <li key={entry.id} className="group/row flex items-stretch gap-0.5">
+                <li
+                  key={entry.id}
+                  className="group/row flex items-center gap-1 rounded-md hover:bg-muted has-[[data-stash-restore]:focus-visible]:bg-muted"
+                >
                   <button
                     type="button"
-                    className="flex min-h-11 min-w-0 flex-1 flex-col gap-1 rounded-md px-2 py-1.5 text-left outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
-                    aria-label={`Restore saved prompt: ${text || "Saved attachments"}`}
-                    disabled={!canSave && busy}
-                    onClick={() => {
-                      try {
-                        onRestore(entry);
-                        setOpen(false);
-                      } catch (error) {
-                        onError(
-                          error instanceof Error
-                            ? error.message
-                            : "The prompt could not be restored.",
-                        );
-                      }
-                    }}
+                    data-stash-restore={entry.id}
+                    className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-md py-1.5 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+                    aria-label={`Restore saved prompt: ${preview}`}
+                    title={formatSaved(entry.createdAt)}
+                    disabled={busy}
+                    onClick={() => restore(entry)}
                   >
                     <span
                       className={cn(
-                        "line-clamp-2 text-sm leading-snug break-words",
+                        "truncate text-sm leading-snug",
                         !text && "text-muted-foreground italic",
                       )}
                     >
-                      {text || "Attachments only"}
+                      {preview}
                     </span>
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                      <span className="tabular-nums">{formatSaved(entry.createdAt)}</span>
+                    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                      <time dateTime={entry.createdAt} className="shrink-0 tabular-nums">
+                        {relativeTime(entry.createdAt)}
+                      </time>
                       {reference && (
-                        <span className="flex min-w-0 max-w-full items-center gap-1">
-                          <ListChecksIcon className="size-3 shrink-0" />
+                        <span className="flex min-w-0 items-center gap-1" title={reference.title}>
+                          <ListChecksIcon className="size-3 shrink-0" aria-hidden />
                           <span className="truncate">{reference.title}</span>
                         </span>
                       )}
-                      {images > 0 && (
-                        <span className="flex items-center gap-1">
-                          <ImageIcon className="size-3" />
-                          {images}
+                      {entry.pendingImageCount ? (
+                        <span className="flex shrink-0 items-center gap-1">
+                          <Spinner className="size-3" aria-hidden />
+                          Saving {plural(entry.pendingImageCount, "image")}
                         </span>
+                      ) : (
+                        images > 0 && (
+                          <span
+                            className="flex shrink-0 items-center gap-1"
+                            title={plural(images, "image")}
+                          >
+                            <ImageIcon className="size-3" aria-hidden />
+                            {images}
+                          </span>
+                        )
                       )}
                       {files > 0 && (
-                        <span className="flex items-center gap-1">
-                          <PaperclipIcon className="size-3" />
+                        <span
+                          className="flex shrink-0 items-center gap-1"
+                          title={plural(files, "file")}
+                        >
+                          <PaperclipIcon className="size-3" aria-hidden />
                           {files}
                         </span>
                       )}
-                      {context > 0 && <span>{context} context</span>}
+                      {context > 0 && <span className="shrink-0">{context} context</span>}
+                      {dropped > 0 && (
+                        <span className="flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-400">
+                          <TriangleAlertIcon className="size-3" aria-hidden />
+                          {plural(dropped, "image")} not saved
+                        </span>
+                      )}
                     </span>
                   </button>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="my-auto size-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-7"
-                    aria-label="Delete saved prompt"
-                    title="Delete saved prompt"
-                    onClick={() => remove(entry.id)}
+                    className="mr-1 shrink-0 text-muted-foreground opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 pointer-coarse:opacity-100"
+                    aria-label={`Delete saved prompt: ${preview}`}
+                    title="Delete"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      remove(entry.id);
+                    }}
                   >
                     <Trash2Icon />
                   </Button>
@@ -249,15 +399,17 @@ export function PromptStash({
             })}
           </ul>
         ) : (
-          <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
-            <span className="mb-1 flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
-              <ArchiveIcon className="size-4" />
-            </span>
-            <p className="text-sm font-medium">Nothing saved yet</p>
-            <p className="max-w-60 text-xs text-muted-foreground">
-              Save a draft to pick it up later, on any of your Tot devices.
-            </p>
-          </div>
+          <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+            Nothing saved yet. Press <Kbd>{shortcut}</Kbd> to save your draft for later.
+          </p>
+        )}
+        {notice && (
+          <p
+            role="alert"
+            className="border-t border-border/60 px-3 py-2 text-xs text-destructive"
+          >
+            {notice}
+          </p>
         )}
       </PopoverContent>
     </Popover>
