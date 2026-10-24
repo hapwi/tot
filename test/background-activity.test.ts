@@ -233,3 +233,9 @@ test("activity phrases stay short enough for compact cards without cutting off w
     assert.ok(!label.includes("…") && !label.includes("..."), label);
   }
 });
+
+test("only reported active compaction changes the caption to a memory refresh", () => {
+  assert.equal(activityCaption({ request: "hey", latest: { type: "compaction", status: "running" } }), "Refreshing memory");
+  assert.equal(activityCaption({ request: "hey", latest: { type: "compaction", status: "completed" } }), "Working through it");
+  assert.equal(activityCaption({ request: "hey", latest: { type: "reasoning", status: "running" } }), "Working through it");
+});

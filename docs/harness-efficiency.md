@@ -62,8 +62,8 @@ browser latency improvement or isolate provider inference time.
 
 ## Live overlap investigation after alpha.28 publication
 
-Alpha.28 was published before these measurements. The fixes in this section are subsequent
-development changes, recorded under Unreleased. The [sanitized measurement record](measurements/2026-10-24-overlap.json)
+Alpha.28 was published before these measurements. The fixes in this section subsequently shipped in
+[alpha.29](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.29). The [sanitized measurement record](measurements/2026-10-24-overlap.json)
 identifies the baseline release commit and hashes the three changed runtime source files.
 
 Real GPT-6.1-Sol turns used Codex, high reasoning effort, default service tier and full-access
@@ -124,3 +124,20 @@ queueing, inference and runtime scheduling. No general percentage speedup or p50
 supported. No real Mac, Tailscale or account roster benchmark was performed. Fifty focused
 checks cover the affected request/gateway paths and nested commit/rollback behavior; no full
 suite, lint, typecheck or new package build was run for this follow-up.
+
+## Ordinary-chat delay and redundant replies
+
+A later live alpha.28 greeting was one accepted user message and one provider run. The run
+started 1,344 ms after the message. Its reported context compaction lasted **146,184 ms**;
+the first assistant message began after **152,523 ms**. The provider then emitted a second,
+slightly personalized greeting as a distinct message. No tool calls ran. This was redundant
+provider output after a long context refresh, rather than evidence of a duplicated send.
+
+Policy revision 33 requests one final reply for ordinary chat, without tools or commentary,
+including after compaction. The compact card shows “Refreshing memory” only for an active
+reported compaction item on the current run, then returns to its intent caption. Other routine
+phase changes retain their stable caption. The full transcript remains provider-owned.
+
+Twelve focused instruction-bound and activity-caption checks pass. The changed policy has
+not been verified against another live compaction of the long conversation. This presentation
+and guidance change does not establish shorter provider compaction or a zero-duplicate rate.

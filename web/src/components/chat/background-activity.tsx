@@ -44,6 +44,9 @@ export function BackgroundActivity() {
       model: run.modelSelection.model,
       status: run.status,
       request: projection?.messages.find((item) => item.id === run.userMessageId)?.text ?? "",
+      latest: projection?.turnItems.some((item) =>
+        item.runId === run.id && item.type === "compaction" && item.status === "running")
+        ? { type: "compaction", status: "running" } : undefined,
     } : undefined,
   });
   return <BackgroundActivityCards rows={rows} animate={animate} name={name} />;
