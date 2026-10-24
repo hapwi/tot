@@ -123,7 +123,8 @@ acknowledgments below 50 ms. The slow no-tool reply remains unattributed across 
 queueing, inference and runtime scheduling. No general percentage speedup or p50/p95 claim is
 supported. No real Mac, Tailscale or account roster benchmark was performed. Fifty focused
 checks cover the affected request/gateway paths and nested commit/rollback behavior; no full
-suite, lint, typecheck or new package build was run for this follow-up.
+suite, lint, typecheck or new package build was run during measurement. The subsequent
+alpha.29 release workflow built, verified and smoke-checked both platform packages.
 
 ## Ordinary-chat delay and redundant replies
 
@@ -133,7 +134,8 @@ the first assistant message began after **152,523 ms**. The provider then emitte
 slightly personalized greeting as a distinct message. No tool calls ran. This was redundant
 provider output after a long context refresh, rather than evidence of a duplicated send.
 
-Policy revision 33 requests one final reply for ordinary chat, without tools or commentary,
+Policy revision 33, shipped in [alpha.30](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.30),
+requests one final reply for ordinary chat, without tools or commentary,
 including after compaction. The compact card shows “Refreshing memory” only for an active
 reported compaction item on the current run, then returns to its intent caption. Other routine
 phase changes retain their stable caption. The full transcript remains provider-owned.
