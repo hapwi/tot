@@ -4,6 +4,7 @@ import { activeChatRun, chatMessageCommand, type MessageCommand } from "@/lib/ch
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
+import { closeWorkSummary } from "@/state/ui-store";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { post, type Photo, type TaskReference } from "@/lib/api";
 import { LocalNavigationContext } from "@/lib/local-navigation";
@@ -109,6 +110,7 @@ export function DirectComposer({
       const value = parseTaskReference((event as CustomEvent).detail);
       if (value && !locked.current) {
         changeTask(value);
+        closeWorkSummary();
         editorRef.current?.focus();
       }
     };

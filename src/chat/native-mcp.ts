@@ -34,6 +34,11 @@ const nativeTimeout = (args: Record<string, unknown>) =>
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
     : 60000;
 
+type BrowserRoute =
+  | { binding: "unresolved" }
+  | { binding: "host"; clientId: null }
+  | { binding: "device"; clientId: string };
+
 type ChildReceipt = {
   taskId: string;
   childThreadId: string;
@@ -241,6 +246,74 @@ export class NativeMcp {
     }
     return projection;
   }
+  /** A missing work client is unresolved. A saved client without a browser id is the host. */
+  private browserRoute(sourceWorkId: string): BrowserRoute {
+    const saved = this.chat.store.get<{ browserClientId?: string }>(`work-client:${sourceWorkId}`);
+    const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
+    if (!live && !saved) return { binding: "unresolved" };
+    const id = live ? (live.browserClientId ?? saved?.browserClientId) : saved?.browserClientId;
+    if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
+    if (typeof id === "string" && id) return { binding: "device", clientId: id };
+    return { binding: "host", clientId: null };
+  }
+  private storedRoute(value: unknown): BrowserRoute | undefined {
+    if (!isRecord(value)) return undefined;
+    if (value.binding === "unresolved") return { binding: "unresolved" };
+    if (value.binding === "host") return { binding: "host", clientId: null };
+    if (value.binding === "device" && typeof value.clientId === "string" && value.clientId)
+      return { binding: "device", clientId: value.clientId };
+    if (typeof value.clientId === "string" && value.clientId.startsWith("disconnected:"))
+      return { binding: "unresolved" };
+    if (typeof value.clientId === "string" && value.clientId)
+      return { binding: "device", clientId: value.clientId };
+    // Legacy explicit null is a host binding. Unknown routes use binding "unresolved".
+    if (value.clientId === null) return { binding: "host", clientId: null };
+    return undefined;
+  }
+  /** One exact child receipt can supply a deliberate route. Several receipts are not a guess. */
+  private receiptRoute(childThreadId: string): BrowserRoute | undefined {
+    const rows = this.chat.store.db
+      .prepare(
+        "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.childThreadId')=? LIMIT 2",
+      )
+      .all(childThreadId) as { value: string }[];
+    if (rows.length !== 1) return undefined;
+    let receipt: { sourceWorkId?: unknown };
+    try {
+      receipt = JSON.parse(String(rows[0]?.value)) as { sourceWorkId?: unknown };
+    } catch {
+      return undefined;
+    }
+    if (typeof receipt.sourceWorkId !== "string" || !receipt.sourceWorkId) return undefined;
+    const route = this.browserRoute(receipt.sourceWorkId);
+    return route.binding === "unresolved" ? undefined : route;
+  }
+  private childBrowserRoute(projection: ChatProjection): BrowserRoute {
+    const key = `desktop-browser-thread:${projection.thread.id}`;
+    const current = this.storedRoute(this.chat.store.get(key));
+    if (current && current.binding !== "unresolved") return current;
+    const parent = this.storedRoute(
+      this.chat.store.get(`desktop-browser-thread:${projection.thread.lineage.parentThreadId}`),
+    );
+    const adopted =
+      parent && parent.binding !== "unresolved"
+        ? parent
+        : this.receiptRoute(projection.thread.id);
+    if (adopted && adopted.binding !== "unresolved") {
+      this.chat.store.set(key, adopted);
+      return adopted;
+    }
+    const unresolved: BrowserRoute = { binding: "unresolved" };
+    if (!current) this.chat.store.set(key, unresolved);
+    return unresolved;
+  }
+  private browserClient(route: BrowserRoute) {
+    if (route.binding === "unresolved")
+      throw new Error(
+        "The requesting computer's Tot browser is unresolved. No host browser or other device was used.",
+      );
+    return route.binding === "device" ? route.clientId : null;
+  }
   async childCall(
     claims: unknown,
     name: string,
@@ -274,15 +347,8 @@ export class NativeMcp {
     assertCurrent();
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
-    const key = `desktop-browser-thread:${projection.thread.id}`;
-    let route = this.chat.store.get<{ clientId: string | null }>(key);
-    if (!route) {
-      route = this.chat.store.get(
-        `desktop-browser-thread:${projection.thread.lineage.parentThreadId}`,
-        { clientId: null },
-      );
-      this.chat.store.set(key, route);
-    }
+    const route = this.childBrowserRoute(projection);
+    const browserId = this.browserClient(route);
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
     if (operation === BROWSER_ACT) {
@@ -290,7 +356,7 @@ export class NativeMcp {
       const plan = prepareBrowserAction(await this.tools(claims), args);
       return runBrowserAction(
         plan,
-        () => this.browsers!.pin(route.clientId, projection.thread.id, plan.tabId),
+        () => this.browsers!.pin(browserId, projection.thread.id, plan.tabId),
         assertCurrent,
         (tool, input) => invoke(tool, input).then(totBrowserResult),
       );
@@ -299,8 +365,8 @@ export class NativeMcp {
     if (!browserOperation(operation)) return invoke(operation, args);
     if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
     return totBrowserResult(
-      route.clientId
-        ? await this.browsers.call(route.clientId, projection.thread.id, operation, args, invoke)
+      browserId
+        ? await this.browsers.call(browserId, projection.thread.id, operation, args, invoke)
         : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
     );
   }
@@ -461,15 +527,18 @@ export class NativeMcp {
     applySpecialist(this.chat.store, name, forwarded);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
+    const route = this.browserRoute(sourceWorkId);
     const browserId =
-      this.chat.engine?.workArea?.clientFor(sourceWorkId)?.browserClientId ??
-      this.chat.store.get<{ browserClientId?: string }>(`work-client:${sourceWorkId}`)
-        ?.browserClientId ??
-      null;
+      operation === BROWSER_ACT || browserOperation(operation) ? this.browserClient(route) : null;
     const sessionThread = this.chat.requireSession().threadId;
-    this.chat.store.set(`desktop-browser-thread:${sessionThread}`, { clientId: browserId });
+    this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+    if (name === CATALOG_TOOL)
+      return this.catalogs.read(
+        `native:${isRecord(claims) ? `${claims.environmentId}:${claims.mcpCredentialId}` : ""}`,
+        binding.coordinatorRunId, forwarded, freshCatalog, () => invoke(operation, forwarded),
+      );
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
       const plan = prepareBrowserAction(await this.tools(claims), forwarded);
@@ -489,21 +558,11 @@ export class NativeMcp {
             ? await this.browsers!.call(browserId, sessionThread, operation, forwarded, invoke)
             : await this.browsers!.callHost(sessionThread, operation, forwarded, invoke),
         );
-    if (name === CATALOG_TOOL)
-      return this.catalogs.settle(
-        `native:${isRecord(claims) ? claims.environmentId : ""}`,
-        binding.coordinatorRunId,
-        forwarded,
-        freshCatalog,
-        result,
-      );
     if (name === "delegate_task" && !result.isError && isRecord(result.structuredContent)) {
       const value = result.structuredContent;
       if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {
         const session = this.chat.requireSession();
-        this.chat.store.set(`desktop-browser-thread:${value.childThreadId}`, {
-          clientId: browserId,
-        });
+        this.chat.store.set(`desktop-browser-thread:${value.childThreadId}`, route);
         const prior = this.chat.store.get<ChildReceipt>(`chat-child-receipt:${value.taskId}`);
         const receipt: ChildReceipt = {
           taskId: value.taskId,

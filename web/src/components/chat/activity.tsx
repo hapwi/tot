@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
-import { ChevronRightIcon, WrenchIcon } from "lucide-react";
+import { ChevronRightIcon, CircleDotIcon } from "lucide-react";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { useDirectChat } from "./chat-context";
+import { useAgentList, useDiscoveryProjects, useWorkList } from "@/state/selectors";
+import { useWorkSummary } from "@/components/work-summary";
+import { ProjectFavicon } from "@/components/agent-task";
+import { projectActivityGroups, projectActivityLabel } from "@/lib/chat/project-activity";
+import type { Project } from "@/lib/api";
 
 type Row = Projection["visibleTurnItems"][number];
 const RUNNING = ["running", "pending", "waiting"];
@@ -203,8 +208,16 @@ function Entry({ row }: { row: Row }) {
   );
 }
 export function Activity({ rows }: { rows: Row[] }) {
+  const projects = useDiscoveryProjects();
+  const agents = useAgentList();
+  const tasks = useWorkSummary();
+  const works = useWorkList();
+  const groups = projectActivityGroups(rows, { projects, agents, tasks, works });
+  return <div className="flex flex-col gap-0.5">{groups.map(group => <ActivityGroup key={group.id} rows={group.rows} project={group.project} />)}</div>;
+}
+
+function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
   const [open, setOpen] = useState(false);
-  const live = rows.findLast(({ item }) => RUNNING.includes(item.status));
   return (
     <div className="py-1 text-xs text-muted-foreground">
       <button
@@ -213,8 +226,8 @@ export function Activity({ rows }: { rows: Row[] }) {
         onClick={() => setOpen(!open)}
         className="flex max-w-full items-center gap-2 rounded-md py-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {live ? <Spinner /> : <WrenchIcon className="size-3.5 shrink-0" />}
-        <span className="min-w-0 truncate">{live ? label(live.item) : summary(rows)}</span>
+        {project ? <ProjectFavicon project={project} className="size-3.5" /> : <CircleDotIcon className="size-3.5 shrink-0" />}
+        <span className="min-w-0 truncate" title={summary(rows)}>{projectActivityLabel(rows, project)}</span>
         <ChevronRightIcon className={cn("size-3.5 shrink-0", open && "rotate-90")} />
       </button>
       {open && (

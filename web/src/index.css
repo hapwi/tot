@@ -371,10 +371,12 @@
   }
   /* The chat's working line appears with the header companion's dots (same .15s delay) and stays
      still whenever companion motion is off or reduced motion is requested. */
-  .tot-working-text {
+  .tot-working-text,
+  .tot-activity-text {
     color: var(--muted-foreground);
   }
-  .tot-working-text[data-motion="on"] {
+  .tot-working-text[data-motion="on"],
+  .tot-activity-text[data-motion="on"] {
     color: transparent;
     background: linear-gradient(
         90deg,
@@ -385,12 +387,18 @@
       100% 0 / 250% 100%;
     -webkit-background-clip: text;
     background-clip: text;
+  }
+  .tot-working-text[data-motion="on"] {
     animation:
       tot-working-in 0.3s ease 0.15s both,
       tot-shimmer 2.7s linear 0.15s infinite;
   }
+  .tot-activity-text[data-motion="on"] {
+    animation: tot-shimmer 2.7s linear infinite;
+  }
   @media (prefers-reduced-motion: reduce) {
-    .tot-working-text[data-motion="on"] {
+    .tot-working-text[data-motion="on"],
+    .tot-activity-text[data-motion="on"] {
       animation: none;
       color: var(--muted-foreground);
       background: none;
@@ -407,6 +415,75 @@
   to {
     background-position: 0 0;
   }
+}
+
+.tot-activity-card[data-motion="on"] {
+  animation: tot-activity-in 160ms ease-out both;
+}
+@keyframes tot-activity-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tot-activity-card[data-motion="on"] {
+    animation: none;
+  }
+}
+
+/* T3's row-separated Markdown tables, adapted to Tot's opaque surfaces and type scale. */
+/* T3's insertion-only opacity transition smooths new streaming blocks without reflow or replay. */
+@media (prefers-reduced-motion: no-preference) {
+  .tot-chat-markdown[data-streaming] > * {
+    transition: opacity 600ms ease-out;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+.tot-markdown-table table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  overflow-wrap: normal;
+  word-break: normal;
+  font-size: 0.8125rem;
+}
+.tot-markdown-table th,
+.tot-markdown-table td {
+  padding: 0.45rem 0.75rem;
+  vertical-align: top;
+}
+.tot-markdown-table th:not([align]),
+.tot-markdown-table td:not([align]) {
+  text-align: start;
+}
+.tot-markdown-table thead th {
+  border-bottom: 1px solid var(--border);
+  padding-block: 0.55rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.tot-markdown-table tbody tr:not(:last-child) td {
+  border-bottom: 1px solid var(--border);
+}
+.tot-markdown-table [data-wrapped="false"] th,
+.tot-markdown-table [data-wrapped="false"] td {
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tot-markdown-table [data-wrapped="true"] th,
+.tot-markdown-table [data-wrapped="true"] td {
+  max-width: 24rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 767px), (pointer: coarse) {

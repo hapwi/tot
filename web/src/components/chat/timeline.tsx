@@ -1,8 +1,10 @@
-import { memo, useCallback, useEffect, useMemo, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ArrowDownIcon, CopyIcon, ReplyIcon } from "lucide-react";
-import { useDirectChat, useDirectChatState } from "./chat-context";
-import { chatWorking, type PendingMessage } from "@/lib/chat/session";
+import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat-context";
+import type { PendingMessage } from "@/lib/chat/session";
+import { activeChatRun } from "@/lib/chat/session";
+import { usePreferences } from "@/components/preferences";
 import { taskMessage } from "@/lib/task-context";
 import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
 import {
@@ -13,9 +15,11 @@ import {
   stripReplyLink,
 } from "@/lib/chat/reply-context";
 import { useWorkSummary } from "@/components/work-summary";
-import { useStoreSelector, useTotWorking } from "@/state/selectors";
+import { useStoreSelector } from "@/state/selectors";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
+import { WorkerUpdateCard } from "./worker-update";
+import { workerUpdate } from "@/lib/chat/worker-update";
 import { internalBackgroundItem } from "@/lib/chat/background-visibility";
 import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
@@ -23,12 +27,11 @@ import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
-import { Spinner } from "@/components/ui/spinner";
-import { usePreferences } from "@/components/preferences";
-import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { UserMessageRow } from "./user-message";
 import {
   useTimelineFollow,
   MAINTAIN_SCROLL_AT_END,
+  MAINTAIN_SCROLL_AT_END_SMOOTH,
   MAINTAIN_VISIBLE_CONTENT_POSITION,
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
@@ -40,12 +43,6 @@ type Row =
   | { key: string; kind: "visual"; row: ProjectedItem }
   | { key: string; kind: "message"; row: ProjectedItem }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
-
-/** Shimmers while animation is on; plain muted text when it is off or reduced. */
-function WorkingLabel() {
-  const { animate, reducedMotion } = usePreferences();
-  return <span className={cn(animate && !reducedMotion && "shimmer")}>Tot is working</span>;
-}
 
 function messageContent(item: TurnItem) {
   const text =
@@ -148,18 +145,36 @@ export function directTimelineRows(
 // would let a few long replies inflate the estimate for one-line activity rows and blank notices.
 // Doubling-length buckets keep each average within about 2x of the rows it estimates.
 function rowType(row: Row) {
-  if (row.kind === "optimistic") return "message:user_message:0";
+  if (row.kind === "optimistic") {
+    const length = stripReplyLink(taskMessage(row.message.command.text).text).length;
+    return `message:user_message:${Math.max(0, Math.floor(Math.log2(Math.max(length, 1) / 500)))}`;
+  }
   if (row.kind !== "message") return row.kind;
   const length = messageContent(row.row.item).visibleText.length;
   return `message:${row.row.item.type}:${Math.max(0, Math.floor(Math.log2(Math.max(length, 1) / 500)))}`;
 }
 
-function MessageItem({ item, showResults }: { item: TurnItem; showResults: boolean }) {
+const MessageItem = memo(function MessageItem({
+  item,
+  showResults,
+}: {
+  item: Exclude<TurnItem, { type: "user_message" }>;
+  showResults: boolean;
+}) {
   const session = useDirectChat()!;
-  const { pending } = useDirectChatState();
+  const pending = useDirectChatSelector((state) => Boolean(state.pending));
   const { text, visibleText, attachments } = messageContent(item);
-  const user = item.type === "user_message";
   const streaming = item.type === "assistant_message" && item.streaming;
+  const update = item.type === "assistant_message" ? workerUpdate(item.messageId, text) : null;
+  if (update) return (
+    <div data-chat-message={item.id}>
+      <WorkerUpdateCard update={update} />
+      <div className="flex flex-wrap gap-2">
+        {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
+      </div>
+      {showResults && <MessageResults item={item} />}
+    </div>
+  );
   const body = (
     <>
       {text && (
@@ -181,18 +196,16 @@ function MessageItem({ item, showResults }: { item: TurnItem; showResults: boole
     </>
   );
   return (
-    <div className={cn("py-3", user && "flex flex-col items-end")} data-chat-message={item.id}>
+    <div className="group/message py-3" data-chat-message={item.id}>
       <MessageTask item={item} text={text} />
-      {user ? (
-        <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
-          <BubbleContent className="rounded-3xl bg-muted px-4 py-3">{body}</BubbleContent>
-        </Bubble>
-      ) : (
-        <div className="min-w-0">{body}</div>
-      )}
-      {showResults && !user && !streaming && <MessageResults item={item} />}
-      {!streaming && visibleText && (
-        <div className="mt-2 flex items-center gap-1">
+      <div className="min-w-0">{body}</div>
+      {showResults && !streaming && <MessageResults item={item} />}
+      {visibleText && (
+        <div
+          className={cn("tot-message-actions mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none", streaming ? "pointer-events-none" : "group-hover/message:opacity-100 group-focus-within/message:opacity-100")}
+          aria-hidden={streaming || undefined}
+          inert={streaming}
+        >
           <Button
             type="button"
             variant="ghost"
@@ -233,45 +246,52 @@ function MessageItem({ item, showResults }: { item: TurnItem; showResults: boole
       )}
     </div>
   );
-}
+});
 
 // Memoized so the jump button and follow state, which change as the reader starts scrolling, do
 // not re-render every visible message (and its markdown) in the middle of a touch scroll.
-const TimelineRow = memo(function TimelineRow({
-  row,
-  showResults,
-}: {
-  row: Row;
-  showResults: boolean;
-}) {
-  return (
-    <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
-      {row.kind === "optimistic" ? (
-        <div className="flex justify-end py-3">
-          <Bubble variant="muted" align="end" className="max-w-[85%]">
-            <BubbleContent className="rounded-3xl bg-muted px-4 py-3">
-              {row.message.command.attachments.map((attachment) => (
-                <ChatAttachment key={attachment.id} attachment={attachment} />
-              ))}
-              <Markdown text={stripReplyLink(taskMessage(row.message.command.text).text)} />
-              {row.message.phase === "unconfirmed" && (
-                <span role="status" className="mt-1 block text-xs text-muted-foreground">
-                  Acceptance unconfirmed
-                </span>
-              )}
-            </BubbleContent>
-          </Bubble>
-        </div>
-      ) : row.kind === "message" ? (
-        <MessageItem item={row.row.item} showResults={showResults} />
-      ) : row.kind === "visual" ? (
-        <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
-      ) : (
-        row.kind === "activity" && <Activity rows={row.rows} />
-      )}
-    </div>
-  );
-});
+const TimelineRow = memo(
+  function TimelineRow({ row, showResults }: { row: Row; showResults: boolean }) {
+    return (
+      <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
+        {row.kind === "optimistic" ? (
+          <UserMessageRow
+            messageId={row.message.command.messageId}
+            text={row.message.command.text}
+            attachments={row.message.command.attachments}
+            phase={row.message.phase}
+          />
+        ) : row.kind === "message" ? (
+          row.row.item.type === "user_message" ? (
+            <UserMessageRow messageId={row.row.item.messageId} text={row.row.item.text} attachments={row.row.item.attachments ?? []} item={row.row.item} />
+          ) : <MessageItem item={row.row.item} showResults={showResults} />
+        ) : row.kind === "visual" ? (
+          <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
+        ) : (
+          row.kind === "activity" && <Activity rows={row.rows} />
+        )}
+      </div>
+    );
+  },
+  (previous, next) => {
+    if (previous.showResults !== next.showResults) return false;
+    const a = previous.row,
+      b = next.row;
+    if (a.kind !== b.kind || a.key !== b.key) return false;
+    if (a.kind === "optimistic" && b.kind === "optimistic") return a.message === b.message;
+    if (a.kind === "activity" && b.kind === "activity")
+      return (
+        a.rows.length === b.rows.length &&
+        a.rows.every((row, index) => row.item === b.rows[index]?.item)
+      );
+    if (
+      (a.kind === "message" || a.kind === "visual") &&
+      (b.kind === "message" || b.kind === "visual")
+    )
+      return a.row.item === b.row.item && a.row.sourceThreadId === b.row.sourceThreadId;
+    return false;
+  },
+);
 
 export function DirectTimeline({
   composerInset,
@@ -284,11 +304,17 @@ export function DirectTimeline({
 }) {
   const session = useDirectChat()!;
   const state = useDirectChatState();
-  const serverWorking = useTotWorking();
-  const working = serverWorking || chatWorking(state);
+  const hydratingShell = useStoreSelector(
+    (shell) => Boolean(shell.meta?.harnessPending) && !shell.error,
+  );
   const [loading, setLoading] = useState(false);
+  const [positioned, setPositioned] = useState(false);
+  const onListLoad = useCallback(() => setPositioned(true), []);
+  const initializing = hydratingShell || !positioned;
+  const { animate } = usePreferences();
+  const smoothFollow = !initializing && animate && Boolean(activeChatRun(state.projection));
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
-    useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection));
+    useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection), smoothFollow);
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items);
   const rows = useMemo(
@@ -303,7 +329,9 @@ export function DirectTimeline({
     [items, resultOnly, state.optimistic],
   );
   const tasks = useWorkSummary();
-  useEffect(() => {
+  // Resolve task labels before painting the measured rows. Adding them in a passive effect
+  // changes message heights immediately after the initial scroll position has been shown.
+  useLayoutEffect(() => {
     setTotTaskContext(
       tasks
         .filter((task) => task.chatRuns?.length)
@@ -404,7 +432,7 @@ export function DirectTimeline({
     [lastAssistant],
   );
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation">
+    <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation" aria-busy={initializing}>
       {state.error && (
         <p
           role="status"
@@ -420,13 +448,17 @@ export function DirectTimeline({
           keyExtractor={(row) => row.key}
           getItemType={rowType}
           estimatedItemSize={100}
+          onLoad={onListLoad}
           initialScrollOffset={initialScrollOffset}
           initialScrollAtEnd={initialScrollOffset === undefined}
-          maintainScrollAtEnd={following ? MAINTAIN_SCROLL_AT_END : false}
+          maintainScrollAtEnd={following && state.optimistic.length === 0 ? (smoothFollow ? MAINTAIN_SCROLL_AT_END_SMOOTH : MAINTAIN_SCROLL_AT_END) : false}
           maintainScrollAtEndThreshold={1}
           maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
           onScroll={onScroll}
-          className="h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
+          // Keep measuring while initial task/model metadata arrives; reveal the settled list once.
+          className={cn("h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]", initializing && "invisible")}
+          aria-hidden={initializing || undefined}
+          inert={initializing}
           ListHeaderComponent={
             <div className="pt-[calc(8rem+var(--tot-safe-top))] pb-3 text-center">
               {state.history.hasMore && (
@@ -439,17 +471,6 @@ export function DirectTimeline({
           renderItem={renderItem}
           ListFooterComponent={
             <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
-              <div
-                role="status"
-                className="flex h-10 items-center gap-2 text-xs text-muted-foreground"
-              >
-                {working && (
-                  <>
-                    <Spinner />
-                    <WorkingLabel />
-                  </>
-                )}
-              </div>
               <div style={{ height: composerInset + 12 }} />
             </div>
           }

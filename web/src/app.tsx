@@ -12,6 +12,7 @@ import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
 import { WorkSummary } from "@/components/work-summary";
+import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
   useCallback,
@@ -217,7 +218,7 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
   const [composerInset, setComposerInset] = useState(0);
   // T3 ChatView measures the overlay; the timeline and a covering work area reserve only its actual
   // footprint. Committing synchronously keeps both in the same frame as the composer's new geometry.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = composerOverlay.current;
     if (!node) return;
     const measure = () => setComposerInset(Math.ceil(node.getBoundingClientRect().height));
@@ -672,7 +673,7 @@ function Shell() {
 function ShellContent({ directChat }: { directChat: boolean }) {
   const store = useTotStore();
   useVisualViewport();
-  const { prefs } = usePreferences();
+  const { prefs, animate } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
   const { bench, dispatch, overlay, current } = useWorkbenchFrame(narrow);
   const browsers = useSharedBrowsers();
@@ -791,7 +792,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   );
   const { closeSurface, newBrowser } = useWorkbenchTabActions(bench, open, dispatch);
   useCloseTabShortcut(benchRef, closeSurface);
-  const onSubmitted = useCallback(() => scrollToEndRef.current?.(), []);
+  const onSubmitted = useCallback(() => scrollToEndRef.current?.(animate), [animate]);
 
   const add = useShellAddContext(current, projects, capabilities, open, newBrowser, connected);
   const returnConversation = useStableCallback(() => {
@@ -1250,7 +1251,9 @@ function ShellComposerDock({
         <div
           className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
         >
-          {directChat && <WorkSummary />}
+          <WorkSummary>
+            <BackgroundActivity />
+          </WorkSummary>
           {directChat ? (
             <DirectComposer
               editorRef={composerRef}

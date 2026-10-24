@@ -1,0 +1,235 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { activityCaption, backgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import type { ChatSubagent } from "../src/chat/contracts.ts";
+import type { Agent } from "../web/src/lib/api.ts";
+
+const child = (input: Partial<ChatSubagent> = {}): ChatSubagent => ({
+  id: "child",
+  threadId: "conversation",
+  runId: "parent-run",
+  parentNodeId: "parent",
+  origin: "app_owned",
+  createdBy: "agent",
+  driver: "grok",
+  providerInstanceId: "grok",
+  providerThreadId: null,
+  childThreadId: "private-thread",
+  nativeTaskRef: null,
+  prompt: "Private child instructions",
+  title: "Research browser reliability",
+  model: "grok-fast",
+  status: "running",
+  result: null,
+  startedAt: null,
+  completedAt: null,
+  updatedAt: "2026-10-24T08:00:00Z",
+  ...input,
+});
+const agent = (input: Partial<Agent> = {}): Agent => ({
+  environmentId: "worker-env",
+  threadId: "worker-thread",
+  title: "Improve browser recovery",
+  projectId: null,
+  projectTitle: null,
+  providerInstanceId: "claudeAgent",
+  driverKind: "claudeAgent",
+  model: "claude",
+  status: "running",
+  updatedAt: null,
+  startedAt: null,
+  requestedAt: null,
+  runId: "worker-run",
+  parentThreadId: "worker-parent",
+  ownedByTot: true,
+  ...input,
+});
+const input = {
+  children: [child()],
+  agents: [agent()],
+  latestRunId: "parent-run",
+  chatEnvironmentId: "chat-env",
+  chatLive: true,
+  agentsLive: true,
+};
+
+test("native research and owned T3 work remain visible after the parent finishes; settled children disappear", () => {
+  const rows = backgroundActivity(input);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]!.label, "Looking into it");
+  assert.equal(rows[1]!.label, "Working on details");
+  assert.ok(rows.every((row) => row.spinning));
+  assert.ok(!JSON.stringify(rows).includes("Private child instructions"));
+  assert.equal(
+    backgroundActivity({ ...input, children: [child({ status: "completed" })] }).length,
+    1,
+  );
+});
+
+test("each independent subagent keeps its own card even with the same provider and title", () => {
+  const children = [child(), child({ id: "second-child", childThreadId: "second-private-thread" })];
+  const rows = backgroundActivity({ ...input, children, agents: [] });
+  assert.equal(rows.length, 2);
+  assert.notEqual(rows[0]!.id, rows[1]!.id);
+  const settled = backgroundActivity({
+    ...input,
+    children: [child({ status: "completed" }), children[1]!],
+    agents: [],
+  });
+  assert.deepEqual(
+    settled.map((row) => row.id),
+    ["child:second-child"],
+  );
+});
+
+test("routine scheduling states keep the activity label without claiming active execution", () => {
+  for (const status of ["pending", "waiting"] as const) {
+    const rows = backgroundActivity({ ...input, children: [child({ status })], agents: [] });
+    assert.equal(rows[0]!.label, "Looking into it");
+    assert.equal(rows[0]!.spinning, false);
+    assert.equal(rows[0]!.attention, false);
+  }
+  for (const status of ["queued", "preparing", "starting", "running", "waiting"]) {
+    const rows = backgroundActivity({ ...input, children: [], agents: [agent({ status })] });
+    assert.equal(rows[0]!.label, "Working on details");
+    assert.equal(rows[0]!.attention, false);
+  }
+});
+
+test("questions, interruptions, failures and disconnects remain explicit", () => {
+  for (const status of ["waiting", "pending", "interrupted", "failed"] as const) {
+    const rows = backgroundActivity({ ...input, children: [child({ status })], agents: [] });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.spinning, false);
+  }
+  const offline = backgroundActivity({ ...input, chatLive: false, agentsLive: false });
+  assert.ok(offline.every((row) => row.label === "Connection lost" && !row.spinning));
+  const waiting = backgroundActivity({
+    ...input,
+    children: [],
+    agents: [agent({ attention: "question" })],
+  });
+  assert.equal(waiting[0]!.label, "Needs your answer");
+  assert.equal(waiting[0]!.spinning, false);
+});
+
+test("historical failures, cancelled children and unrelated project runs stay out of the dock", () => {
+  assert.deepEqual(
+    backgroundActivity({
+      ...input,
+      children: [
+        child({ status: "failed", runId: "old-run" }),
+        child({ id: "cancelled", status: "cancelled" }),
+      ],
+      agents: [agent({ ownedByTot: false })],
+    }),
+    [],
+  );
+});
+
+test("native and T3 entries deduplicate only when environment and child thread both match", () => {
+  const sameThread = agent({ threadId: "private-thread", environmentId: "chat-env" });
+  assert.equal(backgroundActivity({ ...input, agents: [sameThread] }).length, 1);
+  assert.equal(
+    backgroundActivity({ ...input, agents: [{ ...sameThread, environmentId: "other-env" }] })
+      .length,
+    2,
+  );
+});
+
+test("the main conversation and each background job keep independent activity cards", () => {
+  const coordinator = {
+    id: "parent-run",
+    title: "Dev Tot",
+    driver: "codex",
+    model: "gpt-6.1-sol",
+    status: "running",
+  };
+  const quiet = backgroundActivity({ ...input, children: [], agents: [], coordinator });
+  assert.equal(quiet[0]!.label, "Working through it");
+  for (const status of ["queued", "preparing", "starting", "waiting"]) {
+    const rows = backgroundActivity({
+      ...input,
+      children: [],
+      agents: [],
+      coordinator: { ...coordinator, status },
+    });
+    assert.equal(rows[0]!.label, "Working through it");
+  }
+  const afterOutput = backgroundActivity({
+    ...input,
+    children: [],
+    agents: [],
+    coordinator: { ...coordinator, latest: { type: "assistant_message" } },
+  });
+  assert.equal(afterOutput[0]!.label, quiet[0]!.label);
+  assert.deepEqual(backgroundActivity({ ...input, coordinator }).map((row) => row.id), [
+    "coordinator:parent-run",
+    "child:child",
+    "agent:worker-env:worker-thread",
+  ]);
+  assert.equal(backgroundActivity({ ...input, coordinator: { ...coordinator, status: "completed" } }).length, 2);
+  assert.deepEqual(
+    backgroundActivity({
+      ...input,
+      children: [],
+      agents: [],
+      coordinator: { ...coordinator, status: "completed" },
+    }),
+    [],
+  );
+});
+
+test("captions keep job intent through tools, streaming and synthesis without artificial phase changes", () => {
+  assert.equal(activityCaption({ request: "hey" }), activityCaption({ request: "hey", latest: { type: "assistant_message", status: "completed" } }));
+  assert.equal(activityCaption({ request: "Who are you?" }), "Introducing myself");
+  assert.equal(
+    activityCaption({ latest: { type: "web_search", status: "running" } }),
+    "Working through it",
+  );
+  assert.equal(
+    activityCaption({ latest: { type: "web_search", status: "completed" } }),
+    "Working through it",
+  );
+  assert.equal(
+    activityCaption({
+      latest: { type: "dynamic_tool", status: "running", toolName: "tot_browser_snapshot" },
+    }),
+    "Working through it",
+  );
+  assert.equal(
+    activityCaption({ title: "Research browser reliability", progress: "Combining findings" }),
+    "Looking into it",
+  );
+  assert.equal(activityCaption({ latest: { type: "reasoning" } }), "Working through it");
+});
+
+test("activity phrases stay short enough for compact cards without cutting off words", () => {
+  const labels = [
+    activityCaption({}),
+    ...[
+      "Who are you?",
+      "Research the browser",
+      "Compare layouts",
+      "Write a reply",
+      "Fix this issue",
+    ].map((request) => activityCaption({ request })),
+    ...["assistant_message", "web_search", "file_search", "file_change", "command_execution"].map(
+      (type) => activityCaption({ latest: { type, status: "running" } }),
+    ),
+    ...[
+      "delegate_task",
+      "tot_browser_snapshot",
+      "tot_browser_open",
+      "tot_browser_click",
+      "search",
+      "read",
+    ].map((toolName) =>
+      activityCaption({ latest: { type: "dynamic_tool", status: "running", toolName } }),
+    ),
+  ];
+  for (const label of labels) {
+    assert.ok(label.length <= 20, label);
+    assert.ok(!label.includes("…") && !label.includes("..."), label);
+  }
+});

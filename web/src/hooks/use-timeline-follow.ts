@@ -21,6 +21,10 @@ export const MAINTAIN_SCROLL_AT_END = {
   animated: false,
   on: { dataChange: true, footerLayout: false, itemLayout: true, layout: true },
 } as const satisfies MaintainScrollAtEndOptions;
+export const MAINTAIN_SCROLL_AT_END_SMOOTH = {
+  ...MAINTAIN_SCROLL_AT_END,
+  animated: true,
+} as const satisfies MaintainScrollAtEndOptions;
 
 export const MAINTAIN_VISIBLE_CONTENT_POSITION = { data: true, size: true } as const;
 
@@ -39,7 +43,7 @@ function contentScrolls(state: LegendListState | undefined) {
 
 const rememberedPositions = new Map<string, { offset: number; following: boolean }>();
 
-export function useTimelineFollow(viewKey?: string, ready = true) {
+export function useTimelineFollow(viewKey?: string, ready = true, smoothFollow = false) {
   const saved = useRef(viewKey ? rememberedPositions.get(viewKey) : undefined).current;
   const listRef = useRef<LegendListRef | null>(null);
   const followRef = useRef(saved?.following ?? true);
@@ -55,6 +59,8 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
   // The reader just left the end by their own gesture, so the button has nothing to wait out.
   const leftByGesture = useRef(false);
   const smoothScrolling = useRef(false);
+  const smoothFollowRef = useRef(smoothFollow);
+  smoothFollowRef.current = smoothFollow;
 
   const setFollowing = useCallback((value: boolean) => {
     followRef.current = value;
@@ -75,7 +81,7 @@ export function useTimelineFollow(viewKey?: string, ready = true) {
     leftByGesture.current = true;
     // Halts a smooth scroll still in flight, as T3 does. Writing the offset otherwise lands in the
     // middle of a touch drag or fling, which stalls it on mobile.
-    if (!smoothScrolling.current) return;
+    if (!smoothScrolling.current && !smoothFollowRef.current) return;
     smoothScrolling.current = false;
     const node = listRef.current?.getScrollableNode();
     if (node) node.scrollTo({ top: node.scrollTop, left: node.scrollLeft, behavior: "instant" });

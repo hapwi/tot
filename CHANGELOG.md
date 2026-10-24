@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.28
+
+- Show Tot and each background job in separate compact activity cards with stable wording, subtle shimmer and smooth sizing. Keep Tasks in the same row, open its list on demand and collapse it after attaching a task to a message.
+- Smooth message sending, streamed replies and page refreshes. Preserve message bubbles through confirmation, reserve composer activity space and show copy/reply controls on hover or keyboard focus without shifting the conversation.
+- Improve chat tables with consistent borders, alignment, compact spacing, wrapping and Markdown copy. Wrap long text and code while preserving their copyable contents.
+- Show project work as compact expandable lines with favicons and clear working/completed wording. Present worker results as inline cards and keep technical details inside expandable disclosures.
+- Align project tabs and branch controls, distinguish Uncommitted and Branch buttons, and remove redundant picker and routine labels.
+- Keep accepted background work attached to its original request across new messages and reconnects. Allow validated task-owned updates to close out that request after its original turn ends, while retaining ownership and stop protections.
+- Supply bound request identity automatically, reuse verified request context and briefly cache successful model catalogs with explicit refresh and recovery. Keep successful bookkeeping out of chat and add optional timing measurements without recording private content.
+- Recover an existing browser page after a connection interruption without reopening or replaying actions. Keep delegated browser work on its first resolved computer.
+- Report omitted browser content and unread frames accurately. Confirm requested literal text before truncation and provide clearer locator guidance.
+- Default background work to Tot's current provider, model and settings unless another is requested. Prioritize independent dispatch and preserve accepted jobs while answering follow-ups.
+
 ## 0.6.0-alpha.27 - 2026-10-24
 
 Published [v0.6.0-alpha.27](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.27) from `215a54281917545042c7cbd72e89470db29566c2` through [PR #137](https://github.com/hapwi/tot/pull/137). [Release workflow 40074632571](https://github.com/hapwi/tot/actions/runs/40074632571) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T07:38:03Z` and marked Latest.

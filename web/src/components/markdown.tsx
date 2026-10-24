@@ -1,5 +1,9 @@
-import { memo, useMemo, useState, type ComponentProps } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import { createContext, memo, useContext, useMemo, useState, type ComponentProps } from "react";
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+  type ExtraProps,
+} from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { LocalThreadLink } from "@/components/workbench/local-navigation";
@@ -9,6 +13,7 @@ import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { createIncrementalMarkdownPlugin } from "@/lib/markdown-incremental";
 import { Separator } from "@/components/ui/separator";
 import { ChatMedia, ImageView } from "@/components/chat-media";
+import { MarkdownTable } from "@/components/chat/markdown-table";
 import {
   documentImageSource,
   projectHtmlImages,
@@ -35,7 +40,7 @@ function HighlightedCode({ code, language }: { code: string; language: string })
           <CodeBlockCopyButton value={code.replace(/\n$/, "")} />
         </CodeBlockActions>
       </CodeBlockHeader>
-      <CodeBlockContent>
+      <CodeBlockContent wrap>
         {lines.map((line, index) => (
           <span key={index} className="block min-h-lh">
             {line === "" ? "\n" : line}
@@ -43,6 +48,19 @@ function HighlightedCode({ code, language }: { code: string; language: string })
         ))}
       </CodeBlockContent>
     </CodeBlock>
+  );
+}
+
+const MarkdownSource = createContext("");
+function TableRenderer({ node, ...props }: ComponentProps<"table"> & ExtraProps) {
+  const source = useContext(MarkdownSource);
+  const start = node?.position?.start.offset;
+  const end = node?.position?.end.offset;
+  return (
+    <MarkdownTable
+      {...props}
+      source={start !== undefined && end !== undefined ? source.slice(start, end) : undefined}
+    />
   );
 }
 
@@ -110,18 +128,17 @@ const components: Components = {
     </blockquote>
   ),
   hr: () => <Separator className="my-2" />,
-  table: ({ children }) => (
-    <div className="overflow-x-auto rounded-lg border">
-      <table className="w-full border-collapse text-sm">{children}</table>
-    </div>
-  ),
-  th: ({ children }) => (
-    <th className="border-b bg-muted/60 px-3 py-2 text-left font-medium">{children}</th>
-  ),
-  td: ({ children }) => (
-    <td className="border-b px-3 py-2 align-top last:border-b-0">{children}</td>
-  ),
+  // Models sometimes use a headerless grid. Keep its data without drawing an empty header band.
+  thead: ({ node, children }) => (hasHeaderContent(node ?? {}) ? <thead>{children}</thead> : null),
+  table: TableRenderer,
 };
+
+function hasHeaderContent(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  if ("value" in node && typeof node.value === "string" && node.value.trim()) return true;
+  if ("tagName" in node && node.tagName === "img") return true;
+  return "children" in node && Array.isArray(node.children) && node.children.some(hasHeaderContent);
+}
 
 const plainPlugins = [remarkGfm];
 const urlTransform = (url: string, key: string) =>
@@ -176,6 +193,9 @@ export const Markdown = memo(function Markdown({
 } & ComponentProps<"div">) {
   const incremental = useMemo(() => createIncrementalMarkdownPlugin(), []);
   const streamingPlugins = useMemo(() => [remarkGfm, incremental], [incremental]);
+  const visibleText = useMemo(() => text.replace(OBSOLETE_FOOTER, ""), [text]);
+  // Match T3: incremental prefix parsing is useful for closed code fences, not ordinary prose.
+  const incrementalParsing = streaming && /(?:^|\n) {0,3}(?:`{3}|~{3})/.test(visibleText);
   const renderers = useMemo(
     () => ({
       ...components,
@@ -194,24 +214,26 @@ export const Markdown = memo(function Markdown({
     }),
     [messageId, documentContext],
   );
-  const visibleText = useMemo(() => text.replace(OBSOLETE_FOOTER, "").trim(), [text]);
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-3 text-sm leading-relaxed text-foreground/90 [overflow-wrap:anywhere] [word-break:break-word]",
+        "tot-chat-markdown flex min-w-0 flex-col gap-3 text-sm leading-relaxed text-foreground/90 [overflow-wrap:anywhere] [word-break:break-word]",
         className,
       )}
       {...props}
+      data-streaming={streaming ? "" : undefined}
     >
-      <ReactMarkdown
-        remarkPlugins={
-          documentContext ? documentPlugins : streaming ? streamingPlugins : plainPlugins
-        }
-        components={renderers}
-        urlTransform={urlTransform}
-      >
-        {visibleText}
-      </ReactMarkdown>
+      <MarkdownSource.Provider value={visibleText}>
+        <ReactMarkdown
+          remarkPlugins={
+            documentContext ? documentPlugins : incrementalParsing ? streamingPlugins : plainPlugins
+          }
+          components={renderers}
+          urlTransform={urlTransform}
+        >
+          {visibleText}
+        </ReactMarkdown>
+      </MarkdownSource.Provider>
     </div>
   );
 });

@@ -144,6 +144,70 @@ test("a compound browser target preserves a completed action but rejects observa
   );
 });
 
+test("pin reattaches one known detached tab without a blank page or a second open", async (t) => {
+  const { browsers, requests, connect } = fixture(t);
+  const mac = connect("mac");
+  const tab = await browsers.open(mac.clientId, "parent", {
+    localTabId: "local-1",
+    url: "https://example.com",
+  });
+  await browsers.event(mac.clientId, mac.auth, {
+    type: "attached",
+    ...tab,
+    localTabId: "local-1",
+  });
+  await browsers.event(mac.clientId, mac.auth, { type: "detached", ...tab });
+  const previewOpens = requests.filter((request) => request.name === "preview.open").length;
+  const first = browsers.pin(mac.clientId, "parent", tab.tabId);
+  const second = browsers.pin(mac.clientId, "parent", tab.tabId);
+  const reattach = mac.frames.filter((frame) => frame.type === "open" && !("url" in frame));
+  assert.equal(reattach.length, 1);
+  assert.equal(reattach[0]?.localTabId, "local-1");
+  assert.equal(reattach[0]?.tabId, tab.tabId);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, previewOpens);
+  await browsers.event(mac.clientId, mac.auth, { type: "detached", ...tab });
+  const calls: string[] = [];
+  const running = first.then((target) =>
+    target.run("preview_click", {}, async (operation) => {
+      calls.push(operation);
+      return { structuredContent: { ok: true } };
+    }),
+  );
+  await browsers.event(mac.clientId, mac.auth, {
+    type: "attached",
+    ...tab,
+    localTabId: "local-1",
+  });
+  assert.equal((await running).structuredContent?.ok, true);
+  await second;
+  assert.deepEqual(calls, ["preview_click"]);
+  assert.equal(mac.frames.filter((frame) => frame.type === "open" && !("url" in frame)).length, 1);
+});
+
+test("pin fails before any action when the local page is unknown or the channel changes", async (t) => {
+  const { browsers, requests, connect } = fixture(t);
+  const mac = connect("mac");
+  const tab = await browsers.open(mac.clientId, "parent", { url: "https://example.com" });
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
+  await browsers.event(mac.clientId, mac.auth, { type: "detached", ...tab });
+  const frames = mac.frames.length;
+  const previewOpens = requests.filter((request) => request.name === "preview.open").length;
+  await assert.rejects(browsers.pin(mac.clientId, "parent", tab.tabId), /no known local page/);
+  assert.equal(mac.frames.length, frames);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, previewOpens);
+  const known = await browsers.open(mac.clientId, "parent", { localTabId: "local-2" });
+  await browsers.event(mac.clientId, mac.auth, {
+    type: "attached",
+    ...known,
+    localTabId: "local-2",
+  });
+  await browsers.event(mac.clientId, mac.auth, { type: "detached", ...known });
+  const pending = browsers.pin(mac.clientId, "parent", known.tabId);
+  mac.res.destroy();
+  await assert.rejects(pending, /not replayed/);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, previewOpens + 1);
+});
+
 test("inventory reconnects retain child-tab ownership rather than moving a page to the parent", async (t) => {
   const { browsers, connect } = fixture(t);
   const mac = connect("mac"),

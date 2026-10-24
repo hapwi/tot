@@ -7,7 +7,7 @@ import { useSyncExternalStore } from "react";
 export type UiState = {
   /** The agent bar's open state. Only the user's own toggle changes it; data never does. */
   readonly agentBarOpen: boolean;
-  /** The task summary's open state, likewise changed only by the user's toggle. */
+  /** The user's task list toggle; selecting a task also closes it. */
   readonly workSummaryOpen: boolean;
   /** Asks the questions panel to select and focus one pending question. */
   readonly focusQuestion: { readonly key: string; readonly nonce: number } | null;
@@ -40,6 +40,9 @@ export const uiState = () => state;
 /** The user's toggle: click, or Enter/Space on the header button. */
 export const toggleAgentBar = () => set({ agentBarOpen: !state.agentBarOpen });
 export const toggleWorkSummary = () => set({ workSummaryOpen: !state.workSummaryOpen });
+export const closeWorkSummary = () => {
+  if (state.workSummaryOpen) set({ workSummaryOpen: false });
+};
 
 export const requestQuestionFocus = (key: string) =>
   set({ focusQuestion: { key, nonce: (state.focusQuestion?.nonce ?? 0) + 1 } });

@@ -84,7 +84,7 @@ type ModelPickerProps = {
 };
 
 function modelPickerSources(
-  state: Pick<Meta, "discovery" | "selection">,
+  state: Pick<Meta, "discovery" | "selection" | "harnessPending">,
   railProvider: string | null,
 ) {
   const providers = state.discovery?.providers ?? [];
@@ -109,7 +109,9 @@ function modelPickerSources(
     known,
     shownProviderId,
     shownProvider,
-    label: modelPickerLabel(known, activeModel, selection, ready.length),
+    label: state.harnessPending && selection
+      ? selection.modelTitle
+      : modelPickerLabel(known, activeModel, selection, ready.length),
   };
 }
 
@@ -301,6 +303,7 @@ function LegacyModelPicker({
   } = modelPickerSources(
     {
       discovery: state.discovery,
+      harnessPending: state.harnessPending,
       selection: choice
         ? {
             ...state.selection,

@@ -9,6 +9,8 @@ test("child reports and orchestration payloads stay internal while Tot answers a
     { type: "dynamic_tool", toolName: "mcp__t3_code__delegate_task" },
     { type: "dynamic_tool", toolName: "task_status" },
     { type: "dynamic_tool", toolName: "task_cancel" },
+    { type: "dynamic_tool", toolName: "t3-code.tot_requests", status: "running", input: { action: "read" } },
+    { type: "dynamic_tool", toolName: "t3-code.tot_requests", status: "completed", input: { action: "addressed" } },
   ])
     assert.equal(internalBackgroundItem(item), true);
   for (const type of [
@@ -19,4 +21,6 @@ test("child reports and orchestration payloads stay internal while Tot answers a
   ])
     assert.equal(internalBackgroundItem({ type }), false);
   assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName: "preview_open" }), false);
+  assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName: "tot_requests", status: "failed", input: { action: "read" } }), false);
+  assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName: "tot_requests", status: "completed", input: { action: "blocked" } }), false);
 });

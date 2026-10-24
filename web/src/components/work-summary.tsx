@@ -1,5 +1,5 @@
-// Tot's task panel attaches to the composer; agents live in the header popover.
-import { useState } from "react";
+// Compact task access shares the composer's utility row with background activity.
+import { useState, type ReactNode } from "react";
 import {
   ChevronDownIcon,
   CircleAlertIcon,
@@ -214,48 +214,58 @@ function Row({ item }: { item: WorkSummaryItem }) {
   );
 }
 
-/** One line while closed; the user's own toggle opens the task list. Finished work folds away. */
-export function WorkSummary() {
+/** A compact task card opens the existing list. Background cards share its row. */
+export function WorkSummary({ children }: { children?: ReactNode }) {
   const allItems = useWorkSummary();
   const now = useNow(15_000);
   const items = allItems.filter((item) => taskVisible(item, now));
   const open = useUiState((state) => state.workSummaryOpen);
   const [showFinished, setShowFinished] = useState(false);
-  if (!items.length) return null;
   const active = items.filter((item) => !finished(item)),
     done = items.filter(finished);
   return (
     <section
       aria-label="Tasks"
       data-slot="work-summary"
-      className="pointer-events-auto mx-5 rounded-t-xl border border-b-0 border-border/80 bg-(--tot-composer-surface) px-1 py-0.5 text-xs sm:mx-7"
+      className="pointer-events-auto mx-3 mb-1.5 flex shrink-0 flex-col gap-1.5 text-xs sm:mx-5"
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls="work-summary-rows"
-        onClick={toggleWorkSummary}
-        onPointerDown={preserveEditorFocus}
-        aria-label={`Tasks: ${headline(items)}. ${open ? "Hide" : "Show"} list`}
-        className="flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+      <div
+        data-slot="composer-activity-row"
+        className="flex min-h-7 max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto overscroll-contain"
       >
-        <ListChecksIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="font-medium text-foreground/80">Tasks</span>
-        <span className="truncate tabular-nums">{headline(items)}</span>
-        <ChevronDownIcon
-          aria-hidden
-          className={cn(
-            "ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none",
-            !open && "rotate-180",
-          )}
-        />
-      </button>
+        {items.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls="work-summary-rows"
+            onClick={toggleWorkSummary}
+            onPointerDown={preserveEditorFocus}
+            aria-label={`Tasks: ${headline(items)}. ${open ? "Hide" : "Show"} list`}
+            title={headline(items)}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-(--tot-composer-surface) px-2.5 text-[11px] text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+          >
+            <ListChecksIcon aria-hidden className="size-3.5 shrink-0" />
+            <span>Tasks</span>
+            <span className="text-muted-foreground tabular-nums">
+              {active.length || done.length}
+            </span>
+            <ChevronDownIcon
+              aria-hidden
+              className={cn(
+                "size-3 text-muted-foreground transition-transform motion-reduce:transition-none",
+                open && "rotate-180",
+              )}
+            />
+          </button>
+        )}
+        {children}
+      </div>
       <div
         id="work-summary-rows"
-        hidden={!open}
-        className="max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.3),16rem)] overflow-y-auto overscroll-contain"
+        hidden={!open || !items.length}
+        className="max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.3),16rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-(--tot-composer-surface) p-1"
       >
-        {open && (
+        {open && items.length > 0 && (
           <ul className="flex flex-col pb-0.5">
             {active.map((item) => (
               <Row key={item.id} item={item} />

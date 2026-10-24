@@ -32,7 +32,11 @@ const fields: Record<string, Record<string, unknown>> = {
     urlIncludes: { type: "string" },
     timeoutMs: { type: "number" },
   },
-  snapshot: { includeImage: { type: "boolean" }, save: { type: "boolean" } },
+  snapshot: {
+    includeImage: { type: "boolean" },
+    save: { type: "boolean" },
+    confirm: { type: "array" },
+  },
 };
 const catalog = Object.entries(fields).map(([name, properties]) => ({
   name: `preview_${name}`,
@@ -118,6 +122,43 @@ test("compound textual observations do not repeat the accessibility tree", async
       .map((block) => block.text)
       .join("") ?? "";
   assert.equal(text.split("unique-fixture-tree").length - 1, 1);
+});
+
+test("compound results keep one distinct omission warning inside 20000 text bytes", async () => {
+  const r = runner();
+  const warning =
+    "Snapshot text was bounded. Omitted: visibleText kept 8 of 50 characters (80 bytes).";
+  const tree = `[ref=t3-1-e1]\n${"y".repeat(30_000)}`;
+  r.respond(async (operation) =>
+    operation === "preview_snapshot"
+      ? {
+          structuredContent: {
+            accessibilityTree: tree,
+            visibleText: "😀".repeat(8_000),
+            omitted: ["visibleText kept 8000 of 50000 characters (200000 bytes)"],
+          },
+          content: [
+            { type: "text", text: JSON.stringify({ accessibilityTree: tree }) },
+            { type: "text", text: warning },
+          ],
+        }
+      : success(),
+  );
+  const result = await r.run();
+  const blocks = result.content?.filter((block) => block.type === "text") ?? [];
+  const text = blocks.map((block) => block.text).join("");
+  assert.equal(text.split(warning).length - 1, 1);
+  assert.equal(text.split("[ref=t3-1-e1]").length - 1, 1);
+  assert.match(text, /visibleText kept 8000 of 50000 characters/);
+  assert.match(text, /remaining accessibilityTree refs stay current/);
+  assert.ok(Buffer.byteLength(text) <= 20_000, String(Buffer.byteLength(text)));
+  for (const block of blocks) {
+    const code = block.text.charCodeAt(block.text.length - 1);
+    assert.ok(!(code >= 0xd800 && code <= 0xdbff), "clipped text ends on a surrogate");
+  }
+  const forwarded = runner();
+  await forwarded.run({ ...input, observation: { confirm: ["IR"] } });
+  assert.deepEqual(forwarded.calls.at(-1)?.args.confirm, ["IR"]);
 });
 
 test("compound catalog embeds exact supported action, wait and snapshot schemas", () => {
@@ -326,6 +367,8 @@ function gateway(t: test.TestContext) {
     runId: "run",
     createdAt: "2026-10-24",
   });
+  store.set("work-client:input", { clientId: "web-client" });
+  store.set("desktop-browser-thread:thread", { binding: "host", clientId: null });
   chat.synchronized = true;
   t.mock.method(chat, "recover", () => {});
   const projection = nativeProjection({
@@ -460,6 +503,61 @@ test("parent cancellation and runtime/session generation changes stop compound o
     assert.equal(result.isError, true, change);
     assert.equal(f.calls.length, 1, change);
   }
+});
+
+test("an unresolved child adopts one known device and a locked route never moves", async (t) => {
+  const f = gateway(t);
+  const seen: unknown[] = [];
+  f.chat.nativeMcp.browsers = {
+    pin: async (client: unknown) => {
+      seen.push(client);
+      return {
+        tabId: "exact-tab",
+        run: (_name: string, args: Record<string, unknown>, invoke: Function) =>
+          invoke("preview_snapshot", args),
+      };
+    },
+  } as any;
+  const child = nativeProjection({
+    thread: nativeThread("child", {
+      lineage: {
+        parentThreadId: "thread",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread",
+      },
+    }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "provider" })],
+    providerThreads: f.projection.providerThreads,
+  });
+  f.projections.set("child", child);
+  const claims = { threadId: "child" };
+  f.store.set("desktop-browser-thread:child", { binding: "unresolved" });
+  f.store.set("desktop-browser-thread:thread", { binding: "device", clientId: "mac-device" });
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.deepEqual(seen, ["mac-device"]);
+  assert.deepEqual(f.store.get("desktop-browser-thread:child"), {
+    binding: "device",
+    clientId: "mac-device",
+  });
+  f.store.set("desktop-browser-thread:thread", { binding: "host", clientId: null });
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.deepEqual(seen, ["mac-device", "mac-device"]);
+  f.store.set("desktop-browser-thread:child", { clientId: null });
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.equal(seen.at(-1), null);
+  assert.deepEqual(f.store.get("desktop-browser-thread:child"), { clientId: null });
+  f.store.db.prepare("DELETE FROM settings WHERE key=?").run("desktop-browser-thread:thread");
+  f.store.db.prepare("DELETE FROM settings WHERE key=?").run("desktop-browser-thread:child");
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
+  assert.deepEqual(f.store.get("desktop-browser-thread:child"), { binding: "unresolved" });
+  f.store.set("work-client:mac-work", { browserClientId: "disconnected:mac" });
+  f.store.set("chat-child-receipt:only", {
+    taskId: "only",
+    childThreadId: "child",
+    sourceWorkId: "mac-work",
+  });
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
+  assert.equal(seen.length, 3);
 });
 
 test("children receive compound tool but must validate ancestry and provider on every invocation", async (t) => {
