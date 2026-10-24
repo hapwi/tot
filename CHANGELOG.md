@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.27
+## 0.6.0-alpha.27 - 2026-10-24
+
+Published [v0.6.0-alpha.27](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.27) from `215a54281917545042c7cbd72e89470db29566c2` through [PR #137](https://github.com/hapwi/tot/pull/137). [Release workflow 40074632571](https://github.com/hapwi/tot/actions/runs/40074632571) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T07:38:03Z` and marked Latest.
+
+51 focused checks passed across capture/masking, compound actions, native authority, instruction bounds, device routing, duplex transport, paired-device revocation and backend-process pipe integration. Controlled counts show two model tool boundaries and parent projection reads reduced to one; a 1,500-event burst uses zero per-event HTTP posts, and 500 ordered backend commands use one initial ticket POST and zero per-command HTTP posts. These are synthetic/fixture results, not physical Mac or model-inference latency measurements. No full-suite or typecheck was run. Installed runtimes were not changed by this shipment. Packages remain unsigned and unnotarized.
 
 - Combine a grounded browser action, optional semantic wait and text-only observation in one Tot tool call, preserving partial outcomes without replaying actions.
 - Skip screenshots for text-only snapshots while retaining password masking, image/save capture and references; remove invisible desktop cursor pacing and post-action favicon waits.
