@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.26
+## 0.6.0-alpha.26 - 2026-10-24
+
+Published [v0.6.0-alpha.26](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.26) from `5824f42b955a4cc052ef5a325faa650d4b5f5a5e` through [PR #135](https://github.com/hapwi/tot/pull/135). [Release workflow 40071683643](https://github.com/hapwi/tot/actions/runs/40071683643) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T06:53:16Z` and marked Latest.
+
+Four focused checks passed: three update-status checks and an isolated paired-device API regression covering shared name/color saves, normal/native snapshots, state deltas, read-only delta access and rejected read-only writes. Before the fix, that regression reproduced a successful preference save followed by a rejected state delta. No full-suite, typecheck or interactive Mac/UI verification was run. Installed runtimes were not changed by this shipment. Packages remain unsigned and unnotarized.
 
 - Keep Updates last in Settings, check for newer host releases when its page opens, and show outdated status without treating an earlier completed update as proof that Tot is current.
 - Allow authenticated paired devices to read state deltas, so saved names, colors and other shared settings remain visible after refresh instead of reverting to stale values.
