@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.30
+## 0.6.0-alpha.30 - 2026-10-24
+
+Published [v0.6.0-alpha.30](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.30) from `013a25cf5a5a5581c023c8315c6d8869b8d15353` through [PR #143](https://github.com/hapwi/tot/pull/143). Publication at `2026-10-24T21:50:00Z` is verified by [release workflow 40135658735](https://github.com/hapwi/tot/actions/runs/40135658735), with the release marked Latest.
 
 - Ask for one final response to ordinary chat without a separate commentary reply, including after context compaction. Show “Refreshing memory” in the compact activity card while the provider actually compacts context.
 
