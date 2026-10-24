@@ -7,6 +7,8 @@ import type { T3ChatCoordinator } from "./chat/coordinator.ts";
 import type { WorkClientAccess } from "./shared/work-area.ts";
 import { isRecord } from "./shared/json.ts";
 import { desktopBrowserKey, type DesktopBrowserKey } from "./shared/browser-transport.ts";
+import { BrowserSockets, socketSink, type BrowserSink } from "./browser-sockets.ts";
+import type { WebSocket } from "ws";
 
 type NativeResult = Awaited<ReturnType<T3["rpc"]>>;
 type Tab = DesktopBrowserKey & {
@@ -15,7 +17,7 @@ type Tab = DesktopBrowserKey & {
   attached?: boolean;
   closed?: boolean;
 };
-type Client = { id: string; device: string; response?: ServerResponse; label: string };
+type Client = { id: string; device: string; response?: BrowserSink; label: string };
 const device = (access: WorkClientAccess) => access.device?.deviceId ?? "local";
 const identity = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length < 500;
@@ -30,7 +32,8 @@ export class DesktopBrowsers {
   chat: T3ChatCoordinator;
   clients = new Map<string, Client>();
   tabs = new Map<string, Tab>();
-  runtime?: ServerResponse;
+  runtime?: BrowserSink;
+  sockets = new BrowserSockets();
   waiting = new Map<string, { promise: Promise<void>; resolve: () => void }>();
   constructor(store: Store, chat: T3ChatCoordinator) {
     this.store = store;
@@ -82,7 +85,7 @@ export class DesktopBrowsers {
       );
     return client;
   }
-  write(response: ServerResponse | undefined, value: unknown) {
+  write(response: BrowserSink | undefined, value: unknown) {
     if (!response || response.destroyed) return false;
     if (response.writableLength > 32 * 1024 * 1024) {
       response.destroy();
@@ -101,10 +104,19 @@ export class DesktopBrowsers {
     response.once("close", () => clearInterval(heartbeat));
   }
   attachClient(id: unknown, access: WorkClientAccess, response: ServerResponse) {
-    const client = this.client(id, access);
-    client.response?.destroy();
-    client.response = response;
     this.stream(response);
+    this.connectClient(id, access, response);
+  }
+  private connectClient(id: unknown, access: WorkClientAccess, response: BrowserSink) {
+    const client = this.client(id, access);
+    const previous = client.response;
+    client.response = response;
+    for (const tab of this.tabs.values())
+      if (tab.clientId === client.id && tab.attached) {
+        tab.attached = false;
+        this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
+      }
+    previous?.destroy();
     response.once("close", () => {
       if (client.response !== response) return;
       client.response = undefined;
@@ -115,6 +127,50 @@ export class DesktopBrowsers {
         }
     });
     this.write(response, { type: "inventory" });
+  }
+  deviceTicket(id: unknown, access: WorkClientAccess, connected: (socket: WebSocket) => void) {
+    const client = this.client(id, access);
+    return this.sockets.ticket(
+      "/api/desktop-browser/socket",
+      (socket) => {
+        connected(socket);
+        const sink = socketSink(socket);
+        socket.send(JSON.stringify({ type: "ready" }));
+        this.connectClient(client.id, access, sink);
+        socket.on("message", (data, binary) => {
+          if (client.response !== sink || sink.destroyed) return;
+          if (binary) return socket.terminate();
+          try {
+            void this.event(client.id, access, JSON.parse(data.toString())).catch(() =>
+              socket.terminate(),
+            );
+          } catch {
+            socket.terminate();
+          }
+        });
+      },
+      `device:${client.id}`,
+    );
+  }
+  runtimeTicket() {
+    return this.sockets.ticket(
+      "/chat/browser-runtime/socket",
+      (socket) => {
+        const sink = socketSink(socket, "runtime");
+        socket.send(JSON.stringify({ type: "ready" }));
+        this.connectRuntime(sink);
+        socket.on("message", (data, binary) => {
+          if (this.runtime !== sink || sink.destroyed) return;
+          if (binary) return socket.terminate();
+          try {
+            this.command(JSON.parse(data.toString()));
+          } catch {
+            socket.terminate();
+          }
+        });
+      },
+      "runtime",
+    );
   }
   async authorizeRuntime(req: IncomingMessage) {
     if (
@@ -132,15 +188,34 @@ export class DesktopBrowsers {
       throw new Error("Invalid backend browser channel.");
   }
   attachRuntime(response: ServerResponse) {
+    this.stream(response);
+    this.connectRuntime(response);
+  }
+  private connectRuntime(response: BrowserSink) {
     this.runtime?.destroy();
     this.runtime = response;
-    this.stream(response);
-    for (const tab of this.tabs.values())
-      if (tab.attached)
-        this.write(response, { type: "attached", threadId: tab.threadId, tabId: tab.tabId });
+    // A new pipe generation must establish fresh CDP sessions, never replay prior commands.
+    for (const tab of this.tabs.values()) {
+      tab.attached = false;
+      this.write(this.clients.get(tab.clientId)?.response, {
+        type: "release",
+        threadId: tab.threadId,
+        tabId: tab.tabId,
+      });
+    }
     for (const client of this.clients.values()) this.write(client.response, { type: "inventory" });
     response.once("close", () => {
-      if (this.runtime === response) this.runtime = undefined;
+      if (this.runtime === response) {
+        this.runtime = undefined;
+        for (const tab of this.tabs.values()) {
+          tab.attached = false;
+          this.write(this.clients.get(tab.clientId)?.response, {
+            type: "release",
+            threadId: tab.threadId,
+            tabId: tab.tabId,
+          });
+        }
+      }
     });
   }
   command(value: unknown) {
@@ -163,8 +238,11 @@ export class DesktopBrowsers {
       tab = this.tabs.get(id);
     if (!tab || tab.clientId !== client.id) throw new Error("This tab belongs to another device.");
     if (value.type === "closed") {
-      if (!tab.closed) await this.chat.rpc.request("preview.close", key);
-      this.tabs.delete(id);
+      const wasClosed = tab.closed;
+      tab.closed = true;
+      tab.attached = false;
+      if (!wasClosed) await this.chat.rpc.request("preview.close", key);
+      if (this.tabs.get(id) === tab) this.tabs.delete(id);
       this.save();
     } else if (value.type === "attached") {
       if (identity(value.localTabId)) {
@@ -229,6 +307,23 @@ export class DesktopBrowsers {
       url: input.url ?? "about:blank",
     });
     return tab;
+  }
+  restoreThread(clientId: string, input: Record<string, unknown>) {
+    if (!identity(input.localTabId)) {
+      if (input.threadId !== undefined || input.tabId !== undefined)
+        throw new Error("Invalid local page identity.");
+      return undefined;
+    }
+    const owned = [...this.tabs.values()].filter(
+      (tab) => tab.clientId === clientId && !tab.closed && tab.localTabId === input.localTabId,
+    );
+    if (input.threadId !== undefined || input.tabId !== undefined) {
+      const tab = owned.find((tab) => tab.threadId === input.threadId && tab.tabId === input.tabId);
+      if (!tab) throw new Error("This page is not registered to that device and conversation.");
+      return tab.threadId;
+    }
+    if (owned.length > 1) throw new Error("This local page has ambiguous conversation ownership.");
+    return owned[0]?.threadId;
   }
   async call(
     clientId: string,
@@ -367,9 +462,67 @@ export class DesktopBrowsers {
           browser: { owner: "tot", route: "host", device: "Tot host" },
           note: "This request has no desktop Tot browser, so it uses Tot's host browser. No host tab is open for this conversation yet. Use tot_browser_open.",
         });
-      throw new Error("No Tot host browser tab is open for this conversation. Use tot_browser_open.");
+      throw new Error(
+        "No Tot host browser tab is open for this conversation. Use tot_browser_open.",
+      );
     }
     return this.filtered(await invoke(name, { ...args, tabId: tab.tabId }), owned);
+  }
+  /** Resolve once for a compound action; a changed channel invalidates the lease, never retries it. */
+  async pin(clientId: string | null, threadId: string, tabId?: unknown) {
+    if (tabId !== undefined && !identity(tabId)) throw new Error("Invalid browser tab.");
+    const client = clientId ? this.connected(clientId) : null;
+    const channel = client?.response;
+    const runtime = this.runtime;
+    const owned = clientId
+      ? [...this.tabs.values()].filter(
+          (tab) => tab.clientId === clientId && tab.threadId === threadId && !tab.closed,
+        )
+      : (await this.chat.rpc.request("preview.list", { threadId })).sessions.filter(
+          (tab) => !tab.desktopRequired,
+        );
+    const tab =
+      tabId === undefined
+        ? (owned.filter((tab) => "attached" in tab && tab.attached).at(-1) ?? owned.at(-1))
+        : owned.find((tab) => tab.tabId === tabId);
+    if (!tab)
+      throw new Error(
+        "No matching Tot browser tab exists on the requesting computer. Open it first.",
+      );
+    const assertCurrent = () => {
+      if (!clientId) return;
+      const current = this.connected(clientId);
+      if (
+        current.response !== channel ||
+        this.runtime !== runtime ||
+        this.tabs.get(desktopBrowserKey({ threadId, tabId: tab.tabId })) !== tab ||
+        !("attached" in tab && tab.attached) ||
+        ("closed" in tab && tab.closed)
+      )
+        throw new Error("The browser tab or connection changed. The action was not replayed.");
+    };
+    assertCurrent();
+    return {
+      tabId: tab.tabId,
+      run: async (
+        operation: string,
+        args: Record<string, unknown>,
+        invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
+      ) => {
+        assertCurrent();
+        if (args.tabId !== undefined && args.tabId !== tab.tabId)
+          throw new Error("The browser target changed.");
+        if (operation === "preview_open" || operation === "preview_close")
+          throw new Error("Open and close tabs separately.");
+        const value = await invoke(operation, { ...args, tabId: tab.tabId });
+        if (operation === "preview_snapshot" || operation === "preview_wait_for") assertCurrent();
+        return this.filtered(value, owned, client?.label);
+      },
+    };
+  }
+  close() {
+    this.runtime?.destroy();
+    for (const client of this.clients.values()) client.response?.destroy();
   }
   /**
    * Keeps only the caller's tabs. The backend's visible flag counts host screencast viewers,

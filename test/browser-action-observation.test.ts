@@ -1,0 +1,547 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  browserActionTool,
+  prepareBrowserAction,
+  runBrowserAction,
+} from "../src/chat/browser-actions.ts";
+import { browserTiming } from "../src/chat/browser-performance.ts";
+import { totBrowserTools } from "../src/chat/tot-browser.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { McpTool, McpResult } from "../src/shared/worker-mcp.ts";
+import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { ChatProjection } from "../src/chat/contracts.ts";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
+
+const fields: Record<string, Record<string, unknown>> = {
+  click: { locator: { type: "string" }, button: { enum: ["left", "right", "middle"] } },
+  type: { locator: { type: "string" }, text: { type: "string" }, clear: { type: "boolean" } },
+  press: { key: { type: "string" } },
+  hover: { locator: { type: "string" } },
+  select: { locator: { type: "string" }, values: { type: "array" } },
+  scroll: { deltaY: { type: "number" } },
+  navigate: { url: { type: "string" }, readiness: { enum: ["load", "domContentLoaded", "none"] } },
+  wait_for: {
+    locator: { type: "string" },
+    selector: { type: "string" },
+    text: { type: "string" },
+    urlIncludes: { type: "string" },
+    timeoutMs: { type: "number" },
+  },
+  snapshot: { includeImage: { type: "boolean" }, save: { type: "boolean" } },
+};
+const catalog = Object.entries(fields).map(([name, properties]) => ({
+  name: `preview_${name}`,
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: { tabId: { type: "string" }, ...properties },
+  },
+})) as McpTool[];
+const input = { action: { kind: "click", input: { locator: "aria-ref=e1", button: "right" } } };
+const success = (): McpResult => ({
+  content: [{ type: "text", text: "observed" }],
+  structuredContent: { ok: true },
+});
+
+function runner() {
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  let resolutions = 0;
+  let live = true;
+  let routeLive = true;
+  let backend = async (_name: string): Promise<McpResult> => success();
+  const assertCurrent = () => {
+    if (!live) throw Error("Invocation cancelled");
+  };
+  const pin = async () => {
+    resolutions++;
+    if (!routeLive) throw Error("Stale device or mismatched tab");
+    return {
+      tabId: "exact-tab",
+      run: async (
+        name: string,
+        args: Record<string, unknown>,
+        invoke: (name: string, args: Record<string, unknown>) => Promise<McpResult>,
+      ) => {
+        if (!routeLive) throw Error("Connection generation changed");
+        return invoke(name, args);
+      },
+    };
+  };
+  const run = (args: Record<string, unknown> = input) =>
+    runBrowserAction(
+      prepareBrowserAction(catalog, args),
+      pin,
+      assertCurrent,
+      async (name, args) => {
+        calls.push({ name, args });
+        return backend(name);
+      },
+    );
+  return {
+    run,
+    calls,
+    get resolutions() {
+      return resolutions;
+    },
+    cancel() {
+      live = false;
+    },
+    disconnect() {
+      routeLive = false;
+    },
+    respond(fn: typeof backend) {
+      backend = fn;
+    },
+  };
+}
+
+test("compound textual observations do not repeat the accessibility tree", async () => {
+  const r = runner();
+  const snapshot = { accessibilityTree: "unique-fixture-tree" };
+  r.respond(async (operation) =>
+    operation === "preview_snapshot"
+      ? {
+          structuredContent: snapshot,
+          content: [{ type: "text", text: JSON.stringify(snapshot) }],
+        }
+      : success(),
+  );
+  const result = await r.run();
+  const text =
+    result.content
+      ?.filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("") ?? "";
+  assert.equal(text.split("unique-fixture-tree").length - 1, 1);
+});
+
+test("compound catalog embeds exact supported action, wait and snapshot schemas", () => {
+  const tool = browserActionTool(catalog)!;
+  const schema = tool.inputSchema as any;
+  assert.equal(
+    schema.properties.wait,
+    catalog.find((t) => t.name === "preview_wait_for")!.inputSchema,
+  );
+  assert.equal(
+    schema.properties.observation,
+    catalog.find((t) => t.name === "preview_snapshot")!.inputSchema,
+  );
+  for (const variant of schema.properties.action.oneOf)
+    assert.equal(
+      variant.properties.input,
+      catalog.find((t) => t.name === `preview_${variant.properties.kind.const}`)!.inputSchema,
+    );
+  assert.equal(schema.properties.action.oneOf.length, 7);
+  assert.equal(browserActionTool(catalog.filter((t) => t.name !== "preview_snapshot")), undefined);
+  assert.ok(totBrowserTools(catalog).some((t) => t.name === "tot_browser_act"));
+  for (const kind of ["evaluate", "open", "close", "replay"])
+    assert.throws(
+      () => prepareBrowserAction(catalog, { action: { kind, input: {} } }),
+      /supported/,
+    );
+});
+
+test("one model tool call resolves once and executes exactly one grounded action plus text observation", async (t) => {
+  const r = runner();
+  const result = await r.run({ ...input, tabId: "exact-tab" });
+  assert.equal(result.isError, false);
+  assert.equal(r.resolutions, 1);
+  assert.deepEqual(r.calls, [
+    {
+      name: "preview_click",
+      args: { locator: "aria-ref=e1", button: "right", tabId: "exact-tab" },
+    },
+    { name: "preview_snapshot", args: { includeImage: false, tabId: "exact-tab" } },
+  ]);
+  t.diagnostic(
+    "Mock: 1 tool/model continuation boundary instead of 2; 1 target resolution; 2 backend operations. Real Mac/end-to-end latency unmeasured.",
+  );
+});
+
+test("navigation readiness defaults to domContentLoaded and preserves explicit choices; wait is semantic and bounded", async () => {
+  for (const readiness of [undefined, "load", "none", "domContentLoaded"]) {
+    const r = runner();
+    await r.run({
+      action: {
+        kind: "navigate",
+        input: { url: "https://example.test", ...(readiness ? { readiness } : {}) },
+      },
+      wait: { text: "Ready" },
+    });
+    assert.equal(r.calls[0]!.args.readiness, readiness ?? "domContentLoaded");
+    assert.deepEqual(r.calls[1], {
+      name: "preview_wait_for",
+      args: { text: "Ready", timeoutMs: 5000, tabId: "exact-tab" },
+    });
+    assert.equal(r.resolutions, 1);
+  }
+  assert.equal(
+    prepareBrowserAction(catalog, { ...input, wait: { locator: "aria-ref=e2", timeoutMs: 100 } })
+      .wait!.timeoutMs,
+    100,
+  );
+  for (const wait of [
+    {},
+    { text: "Ready", timeoutMs: 30001 },
+    { text: "Ready", timeoutMs: 0 },
+    { locator: "x", selector: "x" },
+    { script: "true" },
+  ])
+    assert.throws(() => prepareBrowserAction(catalog, { ...input, wait }));
+});
+
+test("conflicting nested targets and unsupported fields fail before action", () => {
+  for (const args of [
+    { ...input, tabId: "one", observation: { tabId: "two" } },
+    { ...input, tabId: "one", wait: { text: "Ready", tabId: "two" } },
+    { ...input, action: { kind: "click", input: { tabId: "two" } }, tabId: "one" },
+    { ...input, observation: { script: "true" } },
+  ])
+    assert.throws(() => prepareBrowserAction(catalog, args));
+});
+
+test("action success survives failed wait or observation, without replay", async () => {
+  for (const failure of ["preview_wait_for", "preview_snapshot"]) {
+    const r = runner();
+    r.respond(async (name) =>
+      name === failure
+        ? { isError: true, content: [{ type: "text", text: "Timeout" }] }
+        : success(),
+    );
+    const result = await r.run({ ...input, wait: { text: "Ready" } });
+    assert.equal(result.isError, true);
+    assert.equal((result.structuredContent as any).action.status, "success");
+    assert.match((result.structuredContent as any).guidance, /Do not replay/);
+    assert.equal(r.calls.filter((c) => c.name === "preview_click").length, 1);
+    if (failure === "preview_wait_for") assert.equal(r.calls.length, 2);
+  }
+});
+
+test("rejected action has unknown outcome and never implies timeout cancellation", async () => {
+  const r = runner();
+  r.respond(async () => {
+    throw Error("Timeout");
+  });
+  const result = await r.run();
+  assert.equal((result.structuredContent as any).action.status, "unknown");
+  assert.match((result.structuredContent as any).guidance, /does not prove cancellation/);
+  assert.equal(r.calls.length, 1);
+});
+
+test("failed action, stale routing or inactive authority prevents later backend operations", async () => {
+  const failed = runner();
+  failed.respond(async () => ({ isError: true, content: [] }));
+  await failed.run();
+  assert.equal(failed.calls.length, 1);
+  for (const before of [true, false]) {
+    for (const change of ["cancel", "disconnect"] as const) {
+      const r = runner();
+      if (before) r[change]();
+      else
+        r.respond(async () => {
+          r[change]();
+          return success();
+        });
+      const result = await r.run();
+      assert.equal(r.calls.length, before ? 0 : 1);
+      assert.equal(
+        (result.structuredContent as any).action.status,
+        before ? "not_started" : "success",
+      );
+    }
+  }
+});
+
+test("images are returned once only on explicit opt-in", async () => {
+  for (const includeImage of [false, true]) {
+    const r = runner();
+    r.respond(async () => ({
+      content: [{ type: "image", data: "fixture", mimeType: "image/png" }],
+    }));
+    const result = await r.run({ ...input, observation: { includeImage } });
+    assert.equal(result.content!.filter((b) => b.type === "image").length, includeImage ? 1 : 0);
+    assert.ok(!JSON.stringify(result.structuredContent).includes('"data":"fixture"'));
+  }
+});
+
+function gateway(t: test.TestContext) {
+  const { coordinator: chat, store, directory } = coordinatorFixture(t, T3ChatCoordinator);
+  const session: ChatProviderSession = {
+    id: "session",
+    backend: "tot-t3",
+    epoch: "epoch",
+    environmentId: "native",
+    threadId: "thread",
+    projectId: "scratch",
+    state: "running",
+    activeInputId: "input",
+    activeRunId: "run",
+    createdAt: "2026-10-24",
+    updatedAt: "2026-10-24",
+    selection: {
+      providerId: "fixture-provider",
+      providerTitle: "Fixture",
+      modelId: "model",
+      modelTitle: "Model",
+    },
+  };
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", "session");
+  store.set("chat-session:session", session);
+  store.put("work", {
+    id: "input",
+    project_id: "__workspace__",
+    coordinator_id: "tot-t3:session",
+    request: "Browse",
+    prompt: "",
+    status: "running",
+    thread_id: "thread",
+    run_id: "run",
+    message_id: "input",
+    created_at: "2026-10-24",
+    updated_at: "2026-10-24",
+  });
+  store.set("work-source:input", {
+    backend: "tot-t3",
+    sessionId: "session",
+    epoch: "epoch",
+    environmentId: "native",
+    threadId: "thread",
+    runId: "run",
+    messageId: "input",
+  });
+  store.set("provider-input:input", {
+    id: "input",
+    workId: "input",
+    backend: "tot-t3",
+    sessionId: "session",
+    messageId: "input",
+    phase: "accepted",
+    kind: "user",
+    runId: "run",
+    createdAt: "2026-10-24",
+  });
+  chat.synchronized = true;
+  t.mock.method(chat, "recover", () => {});
+  const projection = nativeProjection({
+    runs: [
+      nativeRun("run", "thread", "running", {
+        userMessageId: "input",
+        providerThreadId: "provider",
+      }),
+    ],
+    providerThreads: [
+      {
+        id: "provider",
+        providerInstanceId: "fixture-provider",
+        providerSessionId: "provider-session",
+      } as ChatProjection["providerThreads"][number],
+    ],
+  });
+  const projections = new Map([["thread", projection]]);
+  let reads = 0;
+  t.mock.method(chat.rpc, "request", async (_tag, args) => {
+    reads++;
+    return projections.get((args as { threadId: string }).threadId)!;
+  });
+  const secretFile = join(directory, "secret");
+  writeFileSync(secretFile, "fixture-signing-key");
+  let generation = 1;
+  t.mock.method(chat.rpc, "runtime", () => ({ environmentId: "native", secretFile, generation }));
+  const calls: { name: string; arguments: Record<string, unknown> }[] = [];
+  let afterAction = () => {};
+  const client = {
+    rpc: async (method: string, args: any) => {
+      if (method === "tools/list") return { tools: catalog };
+      calls.push(args);
+      if (args.name === "preview_click") afterAction();
+      return success();
+    },
+  };
+  t.mock.method(chat.nativeMcp, "client", () => client);
+  t.mock.method(chat.workerMcp, "tools", async () => []);
+  let pins = 0;
+  chat.nativeMcp.browsers = {
+    pin: async (_client: unknown, _thread: string, tab: unknown) => {
+      pins++;
+      return {
+        tabId: tab ?? "exact-tab",
+        run: (name: string, args: Record<string, unknown>, invoke: Function) => invoke(name, args),
+      };
+    },
+  } as any;
+  const invoke = async (
+    name = "tot_browser_act",
+    args: Record<string, unknown> = input,
+    overrides = {},
+  ) => {
+    const encoded = Buffer.from(
+      JSON.stringify({
+        environmentId: "native",
+        threadId: "thread",
+        providerInstanceId: "fixture-provider",
+        runtimeProviderSessionId: "provider-session",
+        nativeAuthorizationHeader: "fixture",
+        ...overrides,
+      }),
+    ).toString("base64url");
+    const signature = createHmac("sha256", "fixture-signing-key")
+      .update(encoded)
+      .digest("base64url");
+    let response: any;
+    await chat.handleMcp(
+      { method: "POST", headers: { authorization: `Bearer ${encoded}.${signature}` } } as any,
+      {
+        writeHead() {},
+        end(text: string) {
+          response = JSON.parse(text);
+        },
+      } as any,
+      { id: 1, method: name ? "tools/call" : "tools/list", params: { name, arguments: args } },
+    );
+    return response.result;
+  };
+  return {
+    invoke,
+    chat,
+    store,
+    session,
+    projection,
+    projections,
+    calls,
+    after(fn: () => void) {
+      afterAction = fn;
+    },
+    replaceRuntime() {
+      generation++;
+    },
+    get reads() {
+      return reads;
+    },
+    get pins() {
+      return pins;
+    },
+  };
+}
+
+test("signed gateway reuses one projection only inside each invocation", async (t) => {
+  const f = gateway(t);
+  assert.equal((await f.invoke()).isError, false);
+  assert.equal(f.reads, 1);
+  assert.equal(f.pins, 1);
+  assert.equal(f.calls.length, 2);
+  assert.equal((await f.invoke()).isError, false);
+  assert.equal(f.reads, 2, "a new invocation must read its own projection");
+  f.projection.runs[0]!.status = "cancelled";
+  assert.equal((await f.invoke()).isError, true);
+  assert.equal(f.calls.length, 4);
+  t.diagnostic(
+    "Mock signed gateway: projection reads 2→1 per call; compound backend operations=2, target resolutions=1.",
+  );
+});
+
+test("parent cancellation and runtime/session generation changes stop compound observation", async (t) => {
+  for (const change of ["stop", "runtime", "epoch", "terminal"] as const) {
+    const f = gateway(t);
+    f.after(() => {
+      if (change === "stop") f.store.set("stop:input", true);
+      if (change === "runtime") f.replaceRuntime();
+      if (change === "epoch")
+        f.store.set("chat-session:session", { ...f.session, epoch: "replacement" });
+      if (change === "terminal") f.store.set("chat-run:session:run", { status: "completed" });
+    });
+    const result = await f.invoke();
+    assert.equal(result.structuredContent.action.status, "success", change);
+    assert.equal(result.isError, true, change);
+    assert.equal(f.calls.length, 1, change);
+  }
+});
+
+test("children receive compound tool but must validate ancestry and provider on every invocation", async (t) => {
+  const f = gateway(t);
+  const child = nativeProjection({
+    thread: nativeThread("child", {
+      lineage: {
+        parentThreadId: "thread",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread",
+      },
+    }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "provider" })],
+    providerThreads: f.projection.providerThreads,
+  });
+  f.projections.set("child", child);
+  const claims = { threadId: "child" };
+  assert.ok(
+    (await f.invoke("", {}, claims)).tools.some((tool: McpTool) => tool.name === "tot_browser_act"),
+  );
+  const before = f.reads;
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.equal(
+    f.reads - before,
+    2,
+    "one child projection and one ancestry read, no duplicate scope lookup",
+  );
+  child.runs[0]!.status = "cancelled";
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
+  child.runs[0]!.status = "running";
+  child.thread.lineage.relationshipToParent = "fork";
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
+  assert.equal(f.calls.length, 2);
+});
+
+test("child cancellation observed during an action prevents its snapshot", async (t) => {
+  const f = gateway(t);
+  const child = nativeProjection({
+    thread: nativeThread("child", {
+      lineage: {
+        parentThreadId: "thread",
+        relationshipToParent: "subagent",
+        rootThreadId: "thread",
+      },
+    }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "provider" })],
+    providerThreads: f.projection.providerThreads,
+  });
+  f.projections.set("child", child);
+  f.after(() =>
+    f.chat.nativeMcp.observeChildState({
+      childThreadId: "child",
+      id: "child-task",
+      runId: "run",
+      status: "cancelled",
+    } as any),
+  );
+  const result = await f.invoke("tot_browser_act", input, { threadId: "child" });
+  assert.equal(result.structuredContent.action.status, "success");
+  assert.equal(result.isError, true);
+  assert.equal(f.calls.length, 1);
+});
+
+test("opt-in performance records metadata only", async (t) => {
+  const previous = process.env.TOT_BROWSER_PERFORMANCE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOT_BROWSER_PERFORMANCE;
+    else process.env.TOT_BROWSER_PERFORMANCE = previous;
+  });
+  const logs: string[] = [];
+  t.mock.method(console, "info", (line: string) => logs.push(line));
+  delete process.env.TOT_BROWSER_PERFORMANCE;
+  await browserTiming("action", async () => ({ url: "secret", text: "private" }));
+  assert.equal(logs.length, 0);
+  process.env.TOT_BROWSER_PERFORMANCE = "1";
+  await runner().run();
+  assert.equal(logs.length, 3);
+  for (const log of logs)
+    assert.deepEqual(Object.keys(JSON.parse(log)).sort(), [
+      "durationMs",
+      "metric",
+      "outcome",
+      "phase",
+    ]);
+});

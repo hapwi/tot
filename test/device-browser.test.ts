@@ -85,7 +85,7 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
     browsers.event(linux.clientId, linux.auth, { type: "attached", ...tab }),
     /another device/,
   );
-  assert.throws(() => browsers.client(mac.clientId, linux.auth), /another/);
+  assert.throws(() => browsers.client(mac.clientId, linux.auth), /not registered/);
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
   browsers.command({
     type: "cdp",
@@ -118,6 +118,56 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
     /disconnected/,
   );
   assert.equal(requests.filter((r) => r.name === "preview.open").length, 1);
+});
+
+test("a compound browser target preserves a completed action but rejects observation after disconnect", async (t) => {
+  const { browsers, requests, connect } = fixture(t);
+  const mac = connect("mac");
+  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-1" });
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
+  const before = requests.length;
+  const target = await browsers.pin(mac.clientId, "parent", tab.tabId);
+  const calls: string[] = [];
+  const invoke = async (operation: string) => {
+    calls.push(operation);
+    mac.res.destroy();
+    return { structuredContent: { completed: true } };
+  };
+  const action = await target.run("preview_click", {}, invoke);
+  assert.equal(action.structuredContent?.completed, true);
+  await assert.rejects(target.run("preview_snapshot", {}, invoke), /disconnected/);
+  assert.deepEqual(calls, ["preview_click"]);
+  assert.equal(
+    requests.length,
+    before,
+    "a device target does not need another backend tab/status lookup",
+  );
+});
+
+test("inventory reconnects retain child-tab ownership rather than moving a page to the parent", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const mac = connect("mac"),
+    other = connect("other");
+  const tab = await browsers.open(mac.clientId, "private-child", { localTabId: "page" });
+  assert.equal(browsers.restoreThread(mac.clientId, { localTabId: "page" }), "private-child");
+  assert.equal(
+    browsers.restoreThread(mac.clientId, { localTabId: "page", ...tab }),
+    "private-child",
+  );
+  assert.throws(
+    () => browsers.restoreThread(other.clientId, { localTabId: "page", ...tab }),
+    /not registered/,
+  );
+  assert.throws(
+    () =>
+      browsers.restoreThread(mac.clientId, {
+        localTabId: "page",
+        tabId: tab.tabId,
+        threadId: "parent",
+      }),
+    /not registered/,
+  );
+  assert.equal(browsers.restoreThread(mac.clientId, { localTabId: "new-user-page" }), undefined);
 });
 
 test("browser command transport handles split UTF-8 messages and rejects malformed messages", async () => {

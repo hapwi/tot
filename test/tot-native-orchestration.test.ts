@@ -263,7 +263,9 @@ test("child gateways expose native tools only and enforce exact descendant/sessi
   assert.ok(list.result.tools.some((tool: { name: string }) => tool.name === "delegate_task"));
   assert.ok(
     list.result.tools.every(
-      (tool: { name: string }) => !tool.name.startsWith("tot_") && !tool.name.startsWith("worker_"),
+      (tool: { name: string }) =>
+        (!tool.name.startsWith("tot_") || tool.name.startsWith("tot_browser_")) &&
+        !tool.name.startsWith("worker_"),
     ),
   );
   assert.ok((await f.invoke("task_status", { taskId: "nested-task" }, claims)).result);

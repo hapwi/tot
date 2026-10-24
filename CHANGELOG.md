@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.27
+
+- Combine a grounded browser action, optional semantic wait and text-only observation in one Tot tool call, preserving partial outcomes without replaying actions.
+- Skip screenshots for text-only snapshots while retaining password masking, image/save capture and references; remove invisible desktop cursor pacing and post-action favicon waits.
+- Use persistent authenticated browser channels with bounded queues, one-use upgrade tickets and connection-generation checks. Retain device/child ownership, local logins, human takeover and older-client compatibility.
+- Add opt-in browser timing and transfer metadata to measure tool, capture and transport costs without logging page contents or credentials.
+
 ## 0.6.0-alpha.26 - 2026-10-24
 
 Published [v0.6.0-alpha.26](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.26) from `5824f42b955a4cc052ef5a325faa650d4b5f5a5e` through [PR #135](https://github.com/hapwi/tot/pull/135). [Release workflow 40071683643](https://github.com/hapwi/tot/actions/runs/40071683643) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T06:53:16Z` and marked Latest.

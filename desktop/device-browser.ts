@@ -7,6 +7,7 @@ import {
   desktopBrowserKey,
   type DesktopBrowserKey,
 } from "../src/shared/browser-transport.ts";
+import { connectBrowserDuplex, type BrowserDuplex } from "../src/shared/browser-duplex.ts";
 
 type Page = { id: string; wc: WebContents };
 type Attached = Page & {
@@ -32,6 +33,8 @@ export class DeviceBrowser {
   closed = false;
   controller = new AbortController();
   connection?: AbortController;
+  duplex?: BrowserDuplex;
+  usingDuplex = false;
   outboxBytes = 0;
   pending = new Map<string, Promise<void>>();
   sending = false;
@@ -61,7 +64,10 @@ export class DeviceBrowser {
       method: "POST",
       headers: { "content-type": "application/json", "x-tot-request": "1" },
       body: JSON.stringify({ clientId: this.clientId, ...input }),
-      signal: AbortSignal.any([AbortSignal.timeout(20000), ...(this.connection ? [this.connection.signal] : [])]),
+      signal: AbortSignal.any([
+        AbortSignal.timeout(20000),
+        ...(this.connection ? [this.connection.signal] : []),
+      ]),
     });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error ?? "The device browser connection failed.");
@@ -69,6 +75,14 @@ export class DeviceBrowser {
   }
   send(event: Record<string, unknown>) {
     if (this.closed) return;
+    if (this.duplex) {
+      try {
+        this.duplex.send(event);
+      } catch {
+        this.reconnect("Browser automation is reconnecting after a channel interruption.");
+      }
+      return;
+    }
     const size = Buffer.byteLength(JSON.stringify(event));
     // CDP can emit hundreds of small lifecycle events in one microtask. Match the
     // upstream byte-bounded transport rather than dropping valid bursts by count.
@@ -78,12 +92,16 @@ export class DeviceBrowser {
     }
     this.outboxBytes += size;
     this.outbox.push(event);
-    if (!this.sending) {
+    if (!this.sending && !this.usingDuplex) {
       this.sending = true;
       queueMicrotask(() => void this.flush());
     }
   }
   async flush() {
+    if (this.usingDuplex) {
+      this.sending = false;
+      return;
+    }
     const connection = this.connection;
     try {
       while (this.outbox.length && !this.closed && connection === this.connection) {
@@ -114,6 +132,7 @@ export class DeviceBrowser {
     this.outboxBytes = 0;
     for (const tab of this.attached.values()) tab.relay = null;
     this.error = reason;
+    this.duplex?.close();
     this.connection?.abort();
     this.changed();
   }
@@ -133,13 +152,35 @@ export class DeviceBrowser {
         this.clientId = registration.clientId;
         this.error = undefined;
         this.changed();
-        const response = await this.fetchHost(
-          `${this.origin}/api/desktop-browser/stream?clientId=${encodeURIComponent(this.clientId!)}`,
-          { signal: AbortSignal.any([this.controller.signal, this.connection.signal]) },
-        );
-        if (!response.ok || !response.body)
-          throw new Error("Could not connect this computer's browser.");
-        await readBrowserLines(response.body, (command) => this.command(command));
+        if (typeof registration.ticket === "string" && registration.transport === "websocket") {
+          this.usingDuplex = true;
+          const connection = this.connection;
+          this.duplex = await connectBrowserDuplex(
+            `${this.origin}/api/desktop-browser/socket`,
+            registration.ticket,
+            {
+              signal: AbortSignal.any([this.controller.signal, connection.signal]),
+              role: "device",
+              onMessage: (command) => {
+                if (connection !== this.connection || connection.signal.aborted) return;
+                return this.command(command, connection);
+              },
+            },
+          );
+          // Inventory can arrive immediately after ready; pending events belong to this generation.
+          for (const event of this.outbox.splice(0)) this.duplex.send(event);
+          this.outboxBytes = 0;
+          await this.duplex.closed;
+          if (!this.closed) throw new Error(this.duplex.error ?? "Browser channel disconnected.");
+        } else {
+          const response = await this.fetchHost(
+            `${this.origin}/api/desktop-browser/stream?clientId=${encodeURIComponent(this.clientId!)}`,
+            { signal: AbortSignal.any([this.controller.signal, this.connection.signal]) },
+          );
+          if (!response.ok || !response.body)
+            throw new Error("Could not connect this computer's browser.");
+          await readBrowserLines(response.body, (command) => this.command(command));
+        }
       } catch (error) {
         if (!this.closed) {
           this.error = error instanceof Error ? error.message : "Browser connection lost";
@@ -147,6 +188,9 @@ export class DeviceBrowser {
         }
       }
       for (const tab of this.attached.values()) tab.relay = null;
+      this.connection?.abort();
+      this.duplex = undefined;
+      this.usingDuplex = false;
       this.outbox = [];
       this.outboxBytes = 0;
       if (!this.closed) await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -155,13 +199,26 @@ export class DeviceBrowser {
   share(page: Page) {
     const existing = this.pending.get(page.id);
     if (existing) return existing;
+    const connection = this.connection;
+    const previous = this.attached.get(page.id)?.key;
     const request = this.post({
       action: "open",
       localTabId: page.id,
+      ...(previous ?? {}),
       url: page.wc.getURL() || "about:blank",
     })
-      .then(async (key) => this.attach(page, key))
-      .finally(() => this.pending.delete(page.id));
+      .then(async (key) => {
+        if (connection !== this.connection || connection?.signal.aborted)
+          throw new Error("Browser connection changed while sharing the tab.");
+        if (page.wc.isDestroyed()) {
+          this.send({ type: "closed", ...key });
+          return;
+        }
+        this.attach(page, key);
+      })
+      .finally(() => {
+        if (this.pending.get(page.id) === request) this.pending.delete(page.id);
+      });
     this.pending.set(page.id, request);
     return request;
   }
@@ -211,7 +268,9 @@ export class DeviceBrowser {
     this.send({ type: "attached", ...key, localTabId: page.id });
   }
   relay(tab: Attached) {
-    return (tab.relay ??= createCdpRelayConnection(
+    if (tab.relay) return tab.relay;
+    const connection = this.connection;
+    const relay = createCdpRelayConnection(
       {
         send: async (method, params, sessionId) => {
           if (/^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(method)) {
@@ -234,7 +293,19 @@ export class DeviceBrowser {
             method === "Page.setInterceptFileChooserDialog"
           )
             return {};
-          return tab.wc.debugger.sendCommand(method, params, sessionId);
+          const started = performance.now();
+          try {
+            return await tab.wc.debugger.sendCommand(method, params, sessionId);
+          } finally {
+            if (process.env.TOT_BROWSER_TIMING === "1")
+              console.error(
+                JSON.stringify({
+                  event: "tot.browser.cdp",
+                  method: /^[A-Z][A-Za-z]+\.[A-Za-z]+$/.test(method) ? method : "other",
+                  elapsedMs: Math.round((performance.now() - started) * 100) / 100,
+                }),
+              );
+          }
         },
         targetId: async () =>
           (await tab.wc.debugger.sendCommand("Target.getTargetInfo")).targetInfo.targetId,
@@ -245,10 +316,15 @@ export class DeviceBrowser {
           /* Native user downloads stay on this device. */
         },
       },
-      (message) => this.send({ type: "cdp", ...tab.key, message }),
-    ));
+      (message) => {
+        if (tab.relay === relay && connection === this.connection && !connection?.signal.aborted)
+          this.send({ type: "cdp", ...tab.key, message });
+      },
+    );
+    tab.relay = relay;
+    return relay;
   }
-  async command(command: Record<string, unknown>) {
+  async command(command: Record<string, unknown>, connection = this.connection) {
     if (command.type === "heartbeat") return;
     if (command.type === "inventory") {
       for (const page of this.pages())
@@ -270,8 +346,10 @@ export class DeviceBrowser {
         this.send({ type: "closed", ...key });
         return;
       }
-      const page = existing ??
+      const page =
+        existing ??
         (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
+      if (connection !== this.connection || connection?.signal.aborted) return;
       this.attach(page, key);
       return;
     }
@@ -284,6 +362,7 @@ export class DeviceBrowser {
   stop() {
     this.closed = true;
     this.controller.abort();
+    this.duplex?.close();
     this.connection?.abort();
     this.outbox = [];
     this.outboxBytes = 0;
