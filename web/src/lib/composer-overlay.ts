@@ -128,7 +128,9 @@ export function useComposerOverlayHost(
     maxHeight: 0,
   });
   const acked = useRef(0);
-  const menuOpen = useOverlayOpen();
+  // This hook lives in the shell, so watching for overlays only while the composer floats keeps every
+  // Settings or menu open from re-rendering the whole shell during its opening animation.
+  const menuOpen = useOverlayOpen(active);
   const activeNow = useRef(active);
   activeNow.current = active;
 

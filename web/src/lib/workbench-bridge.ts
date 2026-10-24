@@ -1,8 +1,10 @@
 import type { PreviewAnnotationPayload, DesktopPreviewAnnotationTheme } from "../../../desktop/browser-annotation-types.ts";
+import type { BrowserViewport } from "../../../desktop/browser-viewport.ts";
 /** Tot's isolated desktop shell contract. Browser guests never receive this bridge. */
 
 /** Controls a version-2 desktop shell advertises in `capabilities`. A version-1 shell has none of them. */
 export type BridgeCapability =
+  | "deviceToolbar"
   | "annotate"
   | "composerOverlay"
   | "stop"
@@ -35,6 +37,7 @@ export type PreviewTab = {
   origin?: PreviewOrigin;
   requestId?: string | null;
   creationKey?: string | null;
+  viewport?: BrowserViewport | null;
 };
 
 export type DesktopSnapshot = {
@@ -74,6 +77,7 @@ export type PreviewCommand =
       tabId: string;
     }
   | { type: "navigate"; tabId: string; url: string }
+  | { type: "viewport"; tabId: string; value: BrowserViewport | null }
   | { type: "zoom"; tabId: string; value: "in" | "out" | "reset" }
   | { type: "colorScheme"; tabId: string; value: ColorScheme }
   | { type: "clearData"; tabId: string; data: "cookies" | "cache" }

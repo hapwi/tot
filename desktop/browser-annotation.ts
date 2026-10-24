@@ -8,7 +8,7 @@ const active = new WeakMap<WebContents, () => void>();
 export function cancelBrowserAnnotation(wc: WebContents) {
   active.get(wc)?.();
 }
-export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnnotationTheme): Promise<PreviewAnnotationPayload | null> {
+export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnnotationTheme, viewportScale = 1): Promise<PreviewAnnotationPayload | null> {
   active.get(wc)?.();
   if (wc.isDestroyed()) return Promise.resolve(null);
   const ipc = wc.ipc;
@@ -48,7 +48,7 @@ export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnn
         if (settled || wc.isDestroyed()) return;
         const size = image.getSize();
         const rect = rawRect as { x?: number; y?: number; width?: number; height?: number } | null;
-        const scale = typeof rawScale === "number" && Number.isFinite(rawScale) && rawScale > 0 && rawScale <= 8 ? rawScale : 1;
+        const scale = (typeof rawScale === "number" && Number.isFinite(rawScale) && rawScale > 0 && rawScale <= 8 ? rawScale : 1) * viewportScale;
         if (rect && [rect.x, rect.y, rect.width, rect.height].every(v => typeof v === "number" && Number.isFinite(v))) {
           const x = Math.max(0, Math.min(size.width - 1, Math.floor(rect.x! * scale)));
           const y = Math.max(0, Math.min(size.height - 1, Math.floor(rect.y! * scale)));

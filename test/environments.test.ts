@@ -83,13 +83,13 @@ test("a saved continuation cannot be reused for a different worker computer", as
   );
 });
 
-test("worker settings require host controls and leave the Tot conversation intact", async (t) => {
+test("worker settings require full control and leave the Tot conversation intact", async (t) => {
   const { handleEnvironmentRequest } = await import("../src/environment-api.ts");
   const { store, connections } = fixture(t);
   store.set("chat-current-session", "same-conversation");
   const context = {
     connections,
-    hostControls: false,
+    manage: false,
     redirectOrigin: "http://127.0.0.1:4317",
     changed() {},
   };
@@ -108,7 +108,7 @@ test("worker settings require host controls and leave the Tot conversation intac
     "/api/environments/local",
     { enabled: false },
     new URLSearchParams(),
-    { ...context, hostControls: true },
+    { ...context, manage: true },
   );
   assert.ok(accepted && "status" in accepted);
   assert.equal(accepted.status, 200);
@@ -446,14 +446,16 @@ test("the launch schema names an environment only when additional computers are 
   stub(connections.worker, () => ({ tools: [base] }));
   (connections.worker as unknown as { rpc: unknown }).rpc = async () => ({ tools: [base] });
   const mcp = new WorkerMcp({ worker: connections.worker, store } as never);
-  assert.equal((await mcp.tools())[0], base, "single computer: schema is the T3 schema, untouched");
+  const [single] = await mcp.tools();
+  assert.deepEqual(Object.keys(single.inputSchema.properties as Record<string, unknown>), ["projectId", "specialistId"]);
+  assert.deepEqual(Object.keys(base.inputSchema.properties), ["projectId"], "the T3 schema is not mutated");
   addRemote("mac-env", [project("p-mac", "/Users/me/app")]);
   const [launch] = await mcp.tools();
   const schema = launch.inputSchema as {
     additionalProperties: boolean;
     properties: Record<string, unknown>;
   };
-  assert.deepEqual(Object.keys(schema.properties), ["projectId", "environmentId"]);
+  assert.deepEqual(Object.keys(schema.properties), ["projectId", "specialistId", "environmentId"]);
   assert.equal(schema.additionalProperties, false);
   assert.equal(
     (base.inputSchema.properties as Record<string, unknown>).environmentId,

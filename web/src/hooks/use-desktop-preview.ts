@@ -24,10 +24,15 @@ const overlayPresent = () =>
       element.getAnimations().some((animation) => animation.playState === "running"),
   );
 
-export function useOverlayOpen() {
-  const [open, setOpen] = useState(overlayPresent);
+/**
+ * Whether a menu or dialog covers the page. Disabled, it watches nothing and reports false, so a
+ * caller that only needs the answer sometimes does not re-render each time a dialog opens.
+ */
+export function useOverlayOpen(enabled = true) {
+  const [open, setOpen] = useState(() => enabled && overlayPresent());
 
   useEffect(() => {
+    if (!enabled) return;
     let frame = 0;
     const check = () => {
       frame = 0;
@@ -52,9 +57,9 @@ export function useOverlayOpen() {
       document.removeEventListener("animationcancel", schedule, true);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [enabled]);
 
-  return open;
+  return enabled && open;
 }
 
 function useDocumentHidden() {

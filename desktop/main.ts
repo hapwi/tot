@@ -1,6 +1,7 @@
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
+import { browserViewport } from "./browser-viewport.ts";
 import { repairAppImageLauncher } from "./appimage-launcher.ts";
 import { homedir } from "node:os";
 import type {
@@ -142,6 +143,7 @@ let browserAutomation: DeviceBrowser | undefined;
 let revision = 1;
 let previewHost: DesktopSnapshot["previewHost"] = null;
 const capabilities: BridgeCapability[] = [
+  "deviceToolbar",
   "annotate",
   "composerOverlay",
   "stop",
@@ -437,6 +439,11 @@ async function command(input: DesktopCommand) {
   const tab = current(input?.tabId),
     wc = tab.view.webContents;
   switch (input?.type) {
+    case "viewport":
+      tab.state.viewport = browserViewport(input.value);
+      if (tab.state.viewport) applyViewport(tab);
+      else wc.disableDeviceEmulation();
+      break;
     case "activate":
       activate(tab.state.id);
       break;
@@ -546,7 +553,25 @@ async function command(input: DesktopCommand) {
   emit();
   return snapshot();
 }
+function applyViewport(tab: NativePreview) {
+  const wc = tab.view.webContents;
+  if (wc.isDestroyed()) return;
+  const viewport = tab.state.viewport;
+  if (!viewport) return;
+  const bounds = tab.view.getBounds();
+  if (bounds.width < 1 || bounds.height < 1) return;
+  wc.enableDeviceEmulation({
+    screenPosition: "desktop",
+    screenSize: { width: viewport.width, height: viewport.height },
+    viewPosition: { x: 0, y: 0 },
+    deviceScaleFactor: 0,
+    viewSize: { width: viewport.width, height: viewport.height },
+    scale: Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height),
+  });
+}
 async function bounds(input: PreviewBounds) {
+  // React cleanup can arrive after the close command has already removed its native tab.
+  if (input?.visible === false && !tabs.has(input.tabId)) return;
   const tab = current(input?.tabId);
   if (!window || window.isDestroyed()) throw new Error("The Tot window has closed.");
   if (typeof input.visible !== "boolean") throw new Error("Invalid preview visibility.");
@@ -565,6 +590,7 @@ async function bounds(input: PreviewBounds) {
     return;
   }
   tab.view.setBounds(rectangle);
+  applyViewport(tab);
   const resuming = !tab.attached;
   if (!tab.attached) {
     tab.view.setVisible(true);
@@ -945,7 +971,10 @@ async function start() {
         const tab=current(request.input.tabId);
         annotationPicking=true;syncComposerOverlay();
         try {
-          const annotation=await pickBrowserAnnotation(tab.view.webContents,request.input.theme);
+          const viewport = tab.state.viewport;
+          const bounds = tab.view.getBounds();
+          const scale = viewport ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height) : 1;
+          const annotation=await pickBrowserAnnotation(tab.view.webContents,request.input.theme, scale);
           if(annotation && window && !window.isDestroyed()) {
             const target=composerRequested && composerView && !composerView.webContents.isDestroyed()?composerView.webContents:window.webContents;
             const rows=annotationQueue.get(target.id)??[];

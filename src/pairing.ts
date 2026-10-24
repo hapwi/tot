@@ -32,6 +32,9 @@ export const PAIRING_SCOPES = [
   "work:manage",
 ];
 const writes: Record<string, string> = {
+  // Browser registration/events and the control stream also pass the server's full-control check.
+  "/api/desktop-browser": "agents:operate",
+  "/api/desktop-browser/stream": "agents:operate",
   "/api/host-app-update": "settings:write",
   "/api/push/subscribe": "settings:write",
   "/api/push/unsubscribe": "settings:write",

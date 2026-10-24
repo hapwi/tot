@@ -7,8 +7,8 @@ export const ENVIRONMENT_CALLBACK = "/auth/environment/callback";
 
 export interface EnvironmentApiContext {
   connections: Connections;
-  /** True only for the Tot host's own owner session, the same gate as connecting T3. */
-  hostControls: boolean;
+  /** The host's owner session or a paired device with full control, the same gate as connecting T3. */
+  manage: boolean;
   /** Origin the browser reaches Tot at; T3 redirects the approval back here. */
   redirectOrigin: string;
   /** Event streams for additional environments; without them remote work cannot report back. */
@@ -45,7 +45,7 @@ const flag = (input: unknown) => {
 
 /**
  * Worker-environment routes for the ONE Tot conversation. Returns null for any other path.
- * Reads are open to authorized clients; every change needs host controls.
+ * Reads are open to authorized clients; every change needs full control.
  */
 export async function handleEnvironmentRequest(
   method: string,
@@ -68,10 +68,10 @@ export async function handleEnvironmentRequest(
     }
   }
   if (method !== "POST" || !pathname.startsWith("/api/environments/")) return null;
-  if (!ctx.hostControls)
+  if (!ctx.manage)
     return {
       status: 403,
-      body: { error: "Change worker environments from Tot on the host computer." },
+      body: { error: "Changing worker computers requires full control access." },
     };
   const action = pathname.slice("/api/environments/".length);
   let body: unknown = { ok: true };
