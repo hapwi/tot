@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.24
+## 0.6.0-alpha.24 - 2026-10-24
+
+Published [v0.6.0-alpha.24](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.24) from `08b780ce9cd105aa2994ab7f3e54f069c0f7a92b` through [PR #130](https://github.com/hapwi/tot/pull/130). [Release workflow 40068668067](https://github.com/hapwi/tot/actions/runs/40068668067) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T06:07:13Z` and marked Latest.
+
+Earlier focused browser transport, context and sizing checks passed before the user requested manual testing. Later annotation, floating-composer, picker and Settings changes were not browser-tested; a source-level instruction-size check passed. No full-suite, lint, typecheck or physical Mac-to-Linux verification claim is made. Dev Tot was relaunched from merged main; the user's installed host was not updated. Packages remain unsigned and unnotarized. Browser tools use Tot's own gateway; the inherited provider server label remains `t3-code`.
 
 - Give updates their own Settings page, keep Routines with the other navigation items, and shorten unnecessary helper text.
 - Improve Graphite and Silver companion faces; distinguish the development app with a yellow companion and the name Dev Tot without changing saved preferences.
