@@ -3,6 +3,9 @@
 Tot keeps the page and login profile on the requesting desktop. Its bundled backend executes the
 supported browser operations; regular T3 is not part of this browser path.
 
+See [harness efficiency evidence](harness-efficiency.md) for request ownership, discovery
+caching, measured tool counts and opt-in timing outside the browser path.
+
 ## Fewer observation turns
 
 `tot_browser_act` combines one grounded action, an optional semantic wait, and a snapshot. It
@@ -26,6 +29,39 @@ Text-only snapshots skip PNG capture/transfer while retaining masking and refere
 requests retain real captures. Other capture consumers keep their defaults. Invisible desktop
 cursor pacing and optional post-action favicon lookups no longer delay actions. This is a focused
 patch to the pinned backend, not an upstream upgrade.
+
+## One reattach
+
+A compound action pins its tab once. If that desktop tab is detached and Tot still knows its
+local page id, the host asks that same computer to reconnect the debugger for up to 15 seconds.
+The request carries no URL, so it does not open a blank page, reload the page, or move the tab.
+One reconnect is in flight per tab. A missing local page id fails immediately. A channel, runtime,
+or tab change during the wait aborts before the action. A disconnect after a successful action
+does not replay it.
+
+## Child browser route
+
+A child starts unresolved until a deliberate host or device route is known. It may adopt the
+parent thread's current route, or the single saved request that owns that child, and then that
+choice stays put. A later change of the parent's computer does not move the child. An explicit
+host binding stays on the host. `disconnected:` is an error and does not fall back to the host
+browser. A missing route is not stored as a host binding.
+
+## Omission and literal checks
+
+Page text and the accessibility tree are still capped. The omitted note reports how many
+characters were kept against the original character and byte counts, including text removed
+before the model-facing cap. Cutting the tree prefers a line boundary so a ref token is not
+split; refs in the kept text stay current, and omitted tree text was not registered. Unread or
+cross-origin frames are reported as unknown. They are not evidence that something is absent.
+
+`confirm` accepts at most eight literal strings, each 1–120 characters. The check runs on the
+scanned text and tree before truncation and also on a snapshot with no action. Each hit is
+`found` or `not-found-in-scanned-text`. A miss is only a miss in the scanned text. The check
+does not run JavaScript, click, or return image bytes.
+
+The compound result keeps one copy of the accessibility tree, keeps a distinct truncation
+warning, and keeps text blocks within 20,000 bytes. Screenshots stay opt-in.
 
 ## Persistent transport
 

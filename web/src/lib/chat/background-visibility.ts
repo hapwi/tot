@@ -4,8 +4,17 @@ export function internalBackgroundItem(item: {
   toolName?: string | null;
   createdBy?: string;
   creationSource?: string;
+  status?: string;
+  input?: unknown;
 }) {
+  const action = item.input && typeof item.input === "object" && "action" in item.input
+    ? item.input.action : null;
+  const requestBookkeeping = item.type === "dynamic_tool" &&
+    /(?:^|[_.:/-])tot_requests$/.test(item.toolName ?? "") &&
+    !["failed", "interrupted"].includes(item.status ?? "") &&
+    ["read", "retain", "focus", "addressed"].includes(String(action));
   return (
+    requestBookkeeping ||
     item.type === "subagent" ||
     (item.type === "user_message" &&
       item.createdBy === "agent" &&

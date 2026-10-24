@@ -29,8 +29,9 @@ export function Segmented<T extends string>({
       type="single"
       value={value}
       aria-label={label}
+      variant="outline"
       size="sm"
-      spacing={0}
+      spacing={1}
       loop
       className={cn("min-w-0 shrink-0", className)}
       onValueChange={(next) => {

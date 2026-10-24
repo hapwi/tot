@@ -1,4 +1,5 @@
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
+import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
@@ -379,7 +380,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     };
   }
   command(command: ChatCommand) {
-    return this.rpc.request("orchestration.dispatchCommand", command, { mutation: true });
+    return harnessTiming("dispatch_acceptance", () => this.rpc.request("orchestration.dispatchCommand", command, { mutation: true }));
   }
   refreshInstructions() {
     if (this.instructionRefresh) return this.instructionRefresh;
@@ -820,7 +821,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     return true;
   }
-  async requestToolCall(sessionId: string, args: unknown) {
+  requestToolCall(sessionId: string, args: unknown, projection?: ChatProjection) {
+    return harnessTiming("request_reconciliation", () => this.reconcileRequest(sessionId, args, projection));
+  }
+  private async reconcileRequest(sessionId: string, args: unknown, projection?: ChatProjection) {
     if (!isRecord(args)) throw new Error("Use request actions with an exact work ID and revision.");
     const session = this.requireSession(sessionId),
       input = this.store.get(`provider-input:${session.activeInputId}`),
@@ -832,14 +836,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const completionWorkIds = completion
       ? this.nativeMcp.completionWorkIds(completion.taskIds)
       : [];
-    if ((!input.nativeClient || input.kind !== "user") && !controlRun && !completionWorkIds.length)
+    const savedSource = this.store.get(`work-source:${source.id}`);
+    const workerEvent = this.store.get(`work-kind:${source.id}`) === "provider-control"
+      ? this.store.get(`worker-control:${source.id}`) : null;
+    const workerWorkId = workerEvent?.workId && workerEvent.workId === savedSource?.assignmentWorkId
+      ? workerEvent.workId : null;
+    if ((!input.nativeClient || input.kind !== "user") && !controlRun && !completionWorkIds.length && !workerWorkId)
       throw new Error("Only a genuine user turn or its own request check can reconcile intake.");
     const authority = this.source({
-      workId: source.id,
+      workId: workerWorkId ?? source.id,
       sourceWorkId: source.id,
       coordinatorRunId: source.run_id,
+      completedOutcome: true,
     });
-    await authority.verify();
+    await authority.verify(projection);
     authority.assertCurrent();
     const rows = requests(this.store, session);
     if (args.action === "read") {
@@ -859,9 +869,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
       };
     }
-    const id = args.workId ?? source.id,
+    const boundId = workerWorkId ?? input.assignmentWorkId ??
+        (completionWorkIds.length === 1 ? completionWorkIds[0] : source.id),
+      id = args.workId ?? boundId,
       row = rows.find((row) => row.workId === id);
-    if (!row || args.revision !== row.revision)
+    const implicitRevision = args.revision === undefined && id === boundId &&
+      (id === source.id || id === workerWorkId || completionWorkIds.includes(String(id)) ||
+        this.store.get(`chat-request-focus:${source.id}`)?.workId === id);
+    if (!row || (!implicitRevision && args.revision !== row.revision))
       throw new Error("Read this request's current revision first.");
     if (
       (!input.nativeClient || input.kind !== "user") &&
@@ -869,7 +884,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         !this.store
           .get(`chat-request-review:${session.id}:${controlRun}`)
           ?.workIds.includes(row.workId)) &&
-      !completionWorkIds.includes(row.workId)
+      !completionWorkIds.includes(row.workId) && row.workId !== workerWorkId
     )
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
@@ -965,6 +980,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       }
     });
     this.notify();
+    if (args.action === "addressed") {
+      const target = this.work(row.workId);
+      if (target) harnessLatency("request_closeout", Date.now() - Date.parse(target.created_at));
+    }
     return next;
   }
   async send(session: ChatProviderSession, work: WorkRow, eventBatch: unknown[] | null) {
@@ -1662,6 +1681,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const id = `tot-chat-message:${session.environmentId}:${message.id}`,
       old = this.store.all("messages", "id=?", id)[0],
       text = factEnvelope(message.text).text;
+    if (harnessPerformanceEnabled() && text.trim()) {
+      const elapsed = Date.parse(message.updatedAt ?? message.createdAt) - Date.parse(work.created_at);
+      if (!old?.text.trim()) harnessLatency("first_reply", elapsed);
+      if (!message.streaming && this.store.get(`message-source:${id}`)?.streaming !== false)
+        harnessLatency("final_reply", elapsed);
+    }
     this.store.put("messages", {
       id,
       project_id: work.project_id,
@@ -2761,9 +2786,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           });
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
-        const projection = await this.rpc.request("orchestration.getThreadProjection", {
+        const projection = await harnessTiming("source_projection", () => this.rpc.request("orchestration.getThreadProjection", {
           threadId: session.threadId,
-        });
+        }));
         if (this.store?.get("chat-native-client-since")) {
           this.observeNativeSelection(projection.thread);
           for (const current of projection.runs ?? [])
@@ -2807,7 +2832,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ) {
           const value =
               params.name === requestTool.name
-                ? await this.requestToolCall(session.id, params.arguments ?? {})
+                ? await this.requestToolCall(session.id, params.arguments ?? {}, projection)
                 : await this.tool(session.id, body.params.name, params.arguments ?? {}),
             text = JSON.stringify(value);
           if (Buffer.byteLength(text ?? "") > 32000)

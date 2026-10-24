@@ -70,8 +70,15 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     rmSync(directory, { recursive: true, force: true });
   });
   store.set("coordinator-backend", "tot-t3");
-  const { text } = providerInstructions(store);
+  const policy = providerInstructions(store);
+  assert.equal(policy.version, 32);
+  const { text } = policy;
   for (const expected of [
+    /Tools bind the current request; accepted children retain it/,
+    /omit internal bookkeeping and unrelated finished work/,
+    /Dispatch independent work before investigating/,
+    /Answer quick follow-ups directly while accepted children continue/,
+    /New messages never cancel unrelated work/,
     /Each independent request has its own canonical task and owner/,
     /Parallel authorized tasks use focused ordinary threads/,
     /tot_task_activity with workerThreadId associates contributors without transferring ownership/,
@@ -81,7 +88,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /confers no task ownership or merge\/shipping authority/,
     /tot_wake without threadId\/runId creates a one-off timer/,
     /Holds\/stops never auto-resume/,
-    /Reply directly to ordinary chat without tools/,
+    /Reply to ordinary chat directly, without tools/,
     /answer informational questions without claiming work/,
     /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
     /Be proactive without ritual: ordinary chat needs no tools/,
@@ -94,6 +101,12 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /background work stays pending across later messages/,
     /one user-facing assistant/,
     /Do not create or name specialist profiles/,
+    /Omit target to inherit this thread's provider, model, options and mode/,
+    /pass target only for an explicit user request/,
+    /Rate limits and roles never switch provider or model/,
+    /Named facts need evidence or an explicit unconfirmed status/,
+    /cannot prove absence/,
+    /A failed read never replays a successful action/,
   ])
     assert.match(text, expected);
   // Each default is stated once.

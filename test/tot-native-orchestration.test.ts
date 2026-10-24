@@ -441,8 +441,8 @@ test("a repeated native catalog read returns one small marker, and fresh, a new 
   assert.deepEqual(await read({ fresh: true }), full("v1"));
   assert.deepEqual(
     f.nativeCalls.map((call) => call.arguments),
-    [{}, {}, {}],
-    "fresh is never forwarded",
+    [{}, {}],
+    "a warm repeat makes no backend call; fresh is never forwarded",
   );
   assert.deepEqual(
     await read({ search: "other" }),
@@ -451,10 +451,10 @@ test("a repeated native catalog read returns one small marker, and fresh, a new 
   );
   assert.equal((await read()).unchanged, true);
   f.catalog.revision = "v2";
-  assert.deepEqual(await read(), full("v2"), "a changed catalog is returned whole");
+  assert.deepEqual(await read({ fresh: true }), full("v2"), "fresh explicitly recovers a changed catalog");
   assert.equal((await read()).unchanged, true);
   f.catalog.fail = true;
-  const failed = (await f.invoke("orchestrator_capabilities")).result;
+  const failed = (await f.invoke("orchestrator_capabilities", { fresh: true })).result;
   assert.equal(failed.isError, true);
   f.catalog.fail = false;
   assert.deepEqual(await read(), full("v2"), "an error does not leave a marker behind");
@@ -521,9 +521,9 @@ test("regular T3 and native catalogs are separate scopes behind the real worker_
   assert.equal((await readWorker()).unchanged, true);
   assert.equal((await readNative()).unchanged, true);
   assert.deepEqual(await readWorker({ fresh: true }), { providers: ["regular"], revision: "r1" });
-  assert.deepEqual(regular.seen, [{}, {}, {}]);
+  assert.deepEqual(regular.seen, [{}, {}]);
   regular.revision = "r2";
-  assert.deepEqual(await readWorker(), { providers: ["regular"], revision: "r2" });
+  assert.deepEqual(await readWorker({ fresh: true }), { providers: ["regular"], revision: "r2" });
   assert.equal(
     (await readNative()).unchanged,
     true,
@@ -552,7 +552,10 @@ test("native browser calls and delegated children retain the requesting desktop"
     clientRequestId: "browser-child",
     mode: "async",
   });
-  assert.deepEqual(f.store.get("desktop-browser-thread:child"), { clientId: "mac-device" });
+  assert.deepEqual(f.store.get("desktop-browser-thread:child"), {
+    binding: "device",
+    clientId: "mac-device",
+  });
 });
 
 test("background delegation retains the request after its turn and returns the original owner", async (t) => {
@@ -582,6 +585,52 @@ test("background delegation retains the request after its turn and returns the o
     (await f.invoke("task_status", { taskId: "task" })).result.structuredContent.sourceWorkId,
     "input",
   );
+});
+
+test("two in-flight accepted children keep their original owner through a new user message and router restart", async (t) => {
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  const f = fixture(t);
+  observeRequest(f.store, f.session, "input", "run");
+  const original = f.chat.nativeMcp.client({});
+  const releases: (() => void)[] = [];
+  let bothStarted!: () => void;
+  const started = new Promise<void>(resolve => { bothStarted = resolve; });
+  const client = { rpc: async (method: string, input: any, timeout?: number) => {
+    if (method !== "tools/call" || input.name !== "delegate_task") return original.rpc(method, input, timeout);
+    await new Promise<void>(resolve => { releases.push(resolve); if (releases.length === 2) bothStarted(); });
+    const id = input.arguments.clientRequestId;
+    return { structuredContent: { taskId: `task-${id}`, childThreadId: `child-${id}`, status: "running" } };
+  } };
+  t.mock.method(f.chat.nativeMcp, "client", () => client);
+  const first = f.invoke("delegate_task", { task: "First research", mode: "async", clientRequestId: "first" });
+  const second = f.invoke("delegate_task", { task: "Second research", mode: "async", clientRequestId: "second" });
+  await started;
+  f.chat.receiveMessage(nativeMessage("question", { threadId: "thread", runId: "run", role: "user", createdBy: "user", creationSource: "web", text: "A quick unrelated question" }));
+  for (const release of releases) release();
+  for (const result of await Promise.all([first, second])) assert.equal(result.result.structuredContent.sourceWorkId, "input");
+  const Native = f.chat.nativeMcp.constructor as typeof import("../src/chat/native-mcp.ts").NativeMcp;
+  f.chat.nativeMcp = new Native(f.chat);
+  assert.deepEqual(f.chat.nativeMcp.requestChildren("input").items.map(child => child.taskId).sort(), ["task-first", "task-second"]);
+  assert.deepEqual(f.chat.nativeMcp.requestChildren("question").items, []);
+  assert.equal(releases.length, 2, "two accepted dispatches, with no replay after restart");
+});
+
+test("request tools reuse the gateway projection instead of fetching authority twice", async (t) => {
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  const f = fixture(t);
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input"), nativeClient: true });
+  observeRequest(f.store, f.session, "input", "run");
+  const reads = t.mock.method(f.chat.rpc, "request");
+  const reconcile = f.chat.requestToolCall.bind(f.chat);
+  const oldPath = t.mock.method(f.chat, "requestToolCall", (sessionId: string, args: unknown) => reconcile(sessionId, args));
+  assert.notEqual((await f.invoke("tot_requests", { action: "read" })).result.isError, true);
+  assert.equal(reads.mock.callCount(), 2, "baseline without projection reuse");
+  oldPath.mock.restore();
+  const before = reads.mock.callCount();
+  const result = await f.invoke("tot_requests", { action: "retain", reason: "Deliver the requested investigation." });
+  assert.notEqual(result.result.isError, true, JSON.stringify(result));
+  assert.equal(reads.mock.callCount() - before, 1);
+  assert.equal(f.store.get("chat-retained-request:input")?.retained, true);
 });
 
 test("focused child ownership supersedes early projections but cannot be reassigned by a later request", async (t) => {

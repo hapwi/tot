@@ -151,7 +151,6 @@ export function Routines({
         <SurfaceHeader
           icon={<CalendarClockIcon />}
           title="Routines"
-          subtitle="Scheduled by Tot"
           actions={<RefreshButton variant="ghost" loading={loading} onRefresh={refresh} />}
         />
       )}

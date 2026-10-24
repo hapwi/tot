@@ -113,20 +113,19 @@ export function ProjectSurfaceView({
           <TabsList
             variant="line"
             aria-label={`${project.title} views`}
-            className="h-9 shrink-0 gap-3"
+            className="h-8 shrink-0 gap-3 p-0"
           >
             {views.map((view) => (
               <TabsTrigger
                 key={view.id}
                 value={view.id}
-                className="h-9 rounded-none border-0 border-b-2 border-transparent px-1 data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:font-semibold"
+                className="h-8 rounded-none border-0 px-1 group-data-horizontal/tabs:after:bottom-0 data-[state=active]:text-foreground data-[state=active]:font-semibold"
               >
                 {view.label}
               </TabsTrigger>
             ))}
           </TabsList>
-          {/* Narrow panels give the workspace its own full-width row; wide ones keep it beside the tabs. */}
-          <div className="max-w-full min-w-0 basis-full pb-1 @lg:ml-auto @lg:basis-auto @lg:pb-0">
+          <div className="ml-auto flex max-w-full min-w-0 justify-end">
             <WorkspacePicker
               projectId={project.id}
               target={surface.target}

@@ -205,7 +205,6 @@ export class TotStore {
   private agentsAgain = false;
   private agentsEnabled = false;
   private startupGeneration = 0;
-  private stopStartupWait: (() => void) | null = null;
   private stopChanges: (() => void) | null = null;
   private stopFocus: (() => void) | null = null;
   private durableById: ReadonlyMap<string, ChatMessage> = new Map();
@@ -282,8 +281,6 @@ export class TotStore {
     };
     const hydrate = () => {
       if (generation !== this.startupGeneration) return;
-      this.stopStartupWait?.();
-      this.stopStartupWait = null;
       this.needFull = true;
       void this.refresh();
       this.stopChanges?.();
@@ -311,14 +308,10 @@ export class TotStore {
           hydrate();
           return;
         }
-        // Subscribe before starting the conversation stream. Worker metadata follows chat startup.
-        window.addEventListener("tot-native-client-ready", hydrate, { once: true });
-        const timer = setTimeout(hydrate, 15000);
-        this.stopStartupWait = () => {
-          clearTimeout(timer);
-          window.removeEventListener("tot-native-client-ready", hydrate);
-        };
         this.applySnapshot(shell);
+        // The conversation stream and shell metadata have independent identities/cursors.
+        // Fetch metadata alongside the stream, rather than waiting for its round trip first.
+        hydrate();
       })
       .catch((error) => {
         if (generation !== this.startupGeneration) return;
@@ -334,8 +327,6 @@ export class TotStore {
     this.startupGeneration++;
     this.stopFocus?.();
     this.stopFocus = null;
-    this.stopStartupWait?.();
-    this.stopStartupWait = null;
     this.stopChanges?.();
     this.stopChanges = null;
     this.frame?.cancel();

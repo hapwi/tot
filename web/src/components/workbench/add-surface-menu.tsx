@@ -234,7 +234,6 @@ function MobileAddPicker({
             <ArrowLeftIcon data-icon="inline-start" />
             Back
           </Button>
-          <h2 className="text-sm font-medium">{copy.title}</h2>
         </div>
       )}
       <Command className="h-auto min-h-0" loop>

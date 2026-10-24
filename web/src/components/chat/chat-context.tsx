@@ -11,7 +11,7 @@ import { useStoreSelector } from "@/state/selectors";
 import { ChatRpc } from "@/lib/chat/rpc";
 import { machineStorageKey } from "@/lib/machines";
 import { importFramedDraft } from "@/lib/chat/draft";
-import { ChatSession } from "@/lib/chat/session";
+import { ChatSession, type ChatSessionState } from "@/lib/chat/session";
 import { SharedBrowserProvider } from "@/components/workbench/shared-browser-context";
 
 const Context = createContext<ChatSession | null>(null);
@@ -38,13 +38,8 @@ function ConnectedChat({
   const lifecycle = useRef(0);
   useEffect(() => {
     const generation = ++lifecycle.current;
-    const release = session.thread.subscribe(() => {
-      if (session.thread.getState().status === "live")
-        window.dispatchEvent(new Event("tot-native-client-ready"));
-    });
     session.thread.start();
     return () => {
-      release();
       session.thread.stop();
       queueMicrotask(() => {
         if (generation === lifecycle.current) session.close();
@@ -80,7 +75,24 @@ export function DirectChatProvider({
 }
 
 export function useDirectChatState() {
+  return useDirectChatSelector((state) => state);
+}
+
+/** Keep message controls subscribed to the facts they use, rather than every streamed token. */
+export function useDirectChatSelector<T>(selector: (state: ChatSessionState) => T): T {
   const session = useDirectChat();
   if (!session) throw new Error("Tot's direct conversation is unavailable.");
-  return useSyncExternalStore(session.subscribe, session.getState, session.getState);
+  const cache = useRef<{ state: ChatSessionState; selector: typeof selector; value: T } | null>(
+    null,
+  );
+  const snapshot = () => {
+    const state = session.getState();
+    const prior = cache.current;
+    if (prior?.state === state && prior.selector === selector) return prior.value;
+    const value = selector(state);
+    const kept = prior && Object.is(prior.value, value) ? prior.value : value;
+    cache.current = { state, selector, value: kept };
+    return kept;
+  };
+  return useSyncExternalStore(session.subscribe, snapshot, snapshot);
 }

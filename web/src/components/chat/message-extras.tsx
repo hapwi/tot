@@ -7,12 +7,12 @@ import { PullRequestCard } from "@/components/pull-request-card";
 import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
 
-export function MessageTask({ item, text }: { item: TurnItem; text: string }) {
+export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
   const task = liveTotTask(
     text,
-    item.runId,
-    "messageId" in item ? String(item.messageId) : item.id,
+    item?.runId,
+    item ? ("messageId" in item ? String(item.messageId) : item.id) : undefined,
   );
   const navigation = useContext(LocalNavigationContext);
   if (!task) return null;
@@ -23,7 +23,7 @@ export function MessageTask({ item, text }: { item: TurnItem; text: string }) {
       onClick={() => navigation?.work(task.reference.taskId)}
     >
       <span className="truncate">{task.reference.title}</span>
-      {item.type === "assistant_message" && task.live && (
+      {item?.type === "assistant_message" && task.live && (
         <span className="shrink-0">{task.live.label}</span>
       )}
     </button>

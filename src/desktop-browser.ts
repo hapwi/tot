@@ -34,7 +34,15 @@ export class DesktopBrowsers {
   tabs = new Map<string, Tab>();
   runtime?: BrowserSink;
   sockets = new BrowserSockets();
-  waiting = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+  waiting = new Map<
+    string,
+    {
+      promise: Promise<void>;
+      resolve: () => void;
+      reject: (error: Error) => void;
+      requested: boolean;
+    }
+  >();
   constructor(store: Store, chat: T3ChatCoordinator) {
     this.store = store;
     this.chat = chat;
@@ -85,6 +93,76 @@ export class DesktopBrowsers {
       );
     return client;
   }
+  private connectionChanged() {
+    return new Error("The browser tab or connection changed. The action was not replayed.");
+  }
+  /** A replaced client, runtime, or closed tab aborts a pending reattach. Detach itself does not. */
+  private failWaits(match: (tab: Tab) => boolean) {
+    const error = this.connectionChanged();
+    for (const tab of this.tabs.values()) {
+      if (match(tab)) this.waiting.get(desktopBrowserKey(tab))?.reject(error);
+    }
+  }
+  /**
+   * Reattach one known page for at most 15 seconds. One open, with no URL, is sent per
+   * tab generation. pin() requires the local page id; call() still waits without one.
+   */
+  private async ensureAttached(tab: Tab, requireLocalId: boolean) {
+    if (tab.attached || tab.closed) return;
+    if (requireLocalId && !tab.localTabId)
+      throw new Error(
+        `Tot browser tab ${tab.tabId} has no known local page. It was not reopened, reloaded, or moved to another computer.`,
+      );
+    const key = desktopBrowserKey(tab);
+    const channel = this.clients.get(tab.clientId)?.response;
+    const runtime = this.runtime;
+    let waiting = this.waiting.get(key);
+    if (!waiting) {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((resolveWait, rejectWait) => {
+        let settled = false;
+        const finish = (done: () => void) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (this.waiting.get(key)?.promise === promise) this.waiting.delete(key);
+          done();
+        };
+        const timer = setTimeout(() => {
+          finish(() =>
+            rejectWait(
+              new Error(
+                `Tot browser tab ${tab.tabId} on ${this.client(tab.clientId).label} exists but its debugger link did not reconnect within 15 seconds. The page was not reloaded or reopened, and no other computer was used.`,
+              ),
+            ),
+          );
+        }, 15000);
+        resolve = () => finish(resolveWait);
+        reject = (error) => finish(() => rejectWait(error));
+      });
+      waiting = { promise, resolve, reject, requested: false };
+      this.waiting.set(key, waiting);
+    }
+    if (tab.localTabId && !waiting.requested) {
+      waiting.requested = true;
+      this.write(channel, {
+        type: "open",
+        threadId: tab.threadId,
+        tabId: tab.tabId,
+        localTabId: tab.localTabId,
+      });
+    }
+    await waiting.promise;
+    if (
+      this.clients.get(tab.clientId)?.response !== channel ||
+      this.runtime !== runtime ||
+      this.tabs.get(key) !== tab ||
+      !tab.attached ||
+      tab.closed
+    )
+      throw this.connectionChanged();
+  }
   write(response: BrowserSink | undefined, value: unknown) {
     if (!response || response.destroyed) return false;
     if (response.writableLength > 32 * 1024 * 1024) {
@@ -116,6 +194,7 @@ export class DesktopBrowsers {
         tab.attached = false;
         this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
       }
+    if (previous && previous !== response) this.failWaits((tab) => tab.clientId === client.id);
     previous?.destroy();
     response.once("close", () => {
       if (client.response !== response) return;
@@ -125,6 +204,7 @@ export class DesktopBrowsers {
           tab.attached = false;
           this.write(this.runtime, { type: "detached", threadId: tab.threadId, tabId: tab.tabId });
         }
+      this.failWaits((tab) => tab.clientId === client.id);
     });
     this.write(response, { type: "inventory" });
   }
@@ -203,6 +283,7 @@ export class DesktopBrowsers {
         tabId: tab.tabId,
       });
     }
+    this.failWaits(() => true);
     for (const client of this.clients.values()) this.write(client.response, { type: "inventory" });
     response.once("close", () => {
       if (this.runtime === response) {
@@ -215,6 +296,7 @@ export class DesktopBrowsers {
             tabId: tab.tabId,
           });
         }
+        this.failWaits(() => true);
       }
     });
   }
@@ -242,6 +324,7 @@ export class DesktopBrowsers {
       tab.closed = true;
       tab.attached = false;
       if (!wasClosed) await this.chat.rpc.request("preview.close", key);
+      this.waiting.get(id)?.reject(this.connectionChanged());
       if (this.tabs.get(id) === tab) this.tabs.delete(id);
       this.save();
     } else if (value.type === "attached") {
@@ -375,40 +458,7 @@ export class DesktopBrowsers {
         `This conversation has no Tot browser tab on ${label}. Use tot_browser_open.`,
       );
     }
-    if (!tab.attached) {
-      const key = desktopBrowserKey(tab);
-      let waiting = this.waiting.get(key);
-      if (!waiting) {
-        let complete!: () => void;
-        const promise = new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            this.waiting.delete(key);
-            reject(
-              new Error(
-                `Tot browser tab ${tab!.tabId} on ${label} exists but its debugger link did not reconnect within 15 seconds. The page was not reloaded or reopened, and no other computer was used.`,
-              ),
-            );
-          }, 15000);
-          complete = () => {
-            clearTimeout(timer);
-            this.waiting.delete(key);
-            resolve();
-          };
-        });
-        waiting = { promise, resolve: complete };
-        this.waiting.set(key, waiting);
-      }
-      // Reattach only the exact known page after a debugger/transport disconnect.
-      // Without a local page id the desktop would create a blank page instead.
-      if (tab.localTabId)
-        this.write(this.client(clientId).response, {
-          type: "open",
-          threadId: tab.threadId,
-          tabId: tab.tabId,
-          localTabId: tab.localTabId,
-        });
-      await waiting.promise;
-    }
+    if (!tab.attached) await this.ensureAttached(tab, false);
     if (reused && typeof args.url === "string") {
       const navigated = await invoke("preview_navigate", { tabId: tab.tabId, url: args.url });
       if (navigated.isError) return navigated;
@@ -489,6 +539,7 @@ export class DesktopBrowsers {
       throw new Error(
         "No matching Tot browser tab exists on the requesting computer. Open it first.",
       );
+    if (clientId) await this.ensureAttached(tab as Tab, true);
     const assertCurrent = () => {
       if (!clientId) return;
       const current = this.connected(clientId);

@@ -37,7 +37,7 @@ const descriptions: Record<string, string> = {
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:
-    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. visibleText is shed first when the page is large and omitted says so; interactiveElements is empty in this backend because elements are in accessibilityTree. Use tot_browser_evaluate to read more text. includeImage=true only when you must see the page; save=true writes a PNG path you can embed.",
+    "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. omitted reports kept text against the original character and byte counts. Bounded, truncated or unread-frame text cannot prove absence. Optional confirm is up to 8 literal strings; each is found or not-found-in-scanned-text, and unread frames are unknown. A miss is not page-wide absence. includeImage=true only for visual ambiguity; save=true writes a PNG path you can embed.",
 };
 
 /** Tot-owned browser definitions over the backend's exact input schemas. */

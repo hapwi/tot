@@ -626,15 +626,13 @@ export class WorkerMcp {
       authority.assertCurrent();
       assertPrepared();
       dispatchAttempted = true;
-      const result = await worker.rpc("tools/call", { name, arguments: args });
       if (name === CATALOG_TOOL)
-        return this.catalogs.settle(
-          `worker:${environmentId}`,
-          binding.coordinatorRunId,
-          args,
-          freshCatalog,
-          result,
+        return this.catalogs.read(
+          `worker:${environmentId}:${worker.connection()?.credentialId ?? ""}`,
+          binding.coordinatorRunId, args, freshCatalog,
+          () => worker.rpc("tools/call", { name, arguments: args }),
         );
+      const result = await worker.rpc("tools/call", { name, arguments: args });
       if (name === "list_thread_pull_requests")
         rememberNativePullRequests(store, worker, sourceWorkId, threadId, result);
       if (launch || send) {

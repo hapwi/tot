@@ -29,7 +29,7 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   return {
     name: BROWSER_ACT,
     description:
-      "Prefer this to separate action and snapshot calls. Perform ONE grounded action in Tot's requesting-device browser, then an optional semantic wait (default 5s, maximum 30s), then observe the same pinned tab. Use current snapshot locators. Navigation defaults to domContentLoaded; explicit readiness is preserved. Observation is text-only unless observation.includeImage=true. No scripts, opening tabs or action batches. Action success remains success if waiting/observation fails; inspect before any retry. Unknown action outcome or timeout never proves cancellation. Children use their own authorized tabs.",
+      "Prefer this to separate action and snapshot calls. Perform ONE grounded action in Tot's requesting-device browser, then an optional semantic wait for hydration (default 5s, maximum 30s), then observe the same pinned tab. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree; a visible label alone is not a locator. Navigation defaults to domContentLoaded; explicit readiness is preserved. Observation is text-only unless observation.includeImage=true for visual ambiguity. Use observation.confirm for requested literal facts before text truncation. Bounded or unread-frame text cannot prove absence. Prefer a focused read to another full snapshot. A failed read never replays a successful action. Unknown action outcome or timeout never proves cancellation. Children use their own authorized tabs.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -110,6 +110,47 @@ export function prepareBrowserAction(tools: McpTool[], args: Record<string, unkn
   };
 }
 
+const TEXT_BUDGET = 20_000;
+
+/** Keep a distinct backend warning. Drop JSON that only repeats structuredContent. */
+function diagnosticText(content: McpResult["content"], structured: unknown) {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block) => {
+    if (block.type !== "text" || typeof block.text !== "string") return [];
+    const trimmed = block.text.trim();
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return [block.text];
+    try {
+      const parsed = JSON.parse(block.text) as unknown;
+      if (!isRecord(parsed) || !isRecord(structured)) return [block.text];
+      const subset = Object.keys(parsed).every(
+        (key) =>
+          Object.hasOwn(structured, key) &&
+          JSON.stringify(parsed[key]) === JSON.stringify(structured[key]),
+      );
+      return subset ? [] : [block.text];
+    } catch {
+      return [block.text];
+    }
+  });
+}
+
+function clipBytes(value: string, maxBytes: number) {
+  if (Buffer.byteLength(value) <= maxBytes) return value;
+  let low = 0;
+  let high = value.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(value.slice(0, mid)) <= maxBytes) low = mid;
+    else high = mid - 1;
+  }
+  if (low > 0) {
+    const code = value.charCodeAt(low - 1);
+    if (code >= 0xd800 && code <= 0xdbff) low -= 1;
+  }
+  const newline = value.lastIndexOf("\n", low);
+  return value.slice(0, newline > 0 ? newline : low);
+}
+
 type Step = {
   status: "not_started" | "success" | "failed" | "unknown";
   result?: McpResult;
@@ -130,6 +171,7 @@ export async function runBrowserAction(
     let step = action;
     let tabId: string | undefined;
     let images: NonNullable<McpResult["content"]> = [];
+    const diagnostics: string[] = [];
     try {
       assertCurrent();
       const target = await pin();
@@ -147,10 +189,13 @@ export async function runBrowserAction(
             return invoke(name, args);
           }),
         );
-        if (phase === "observation" && plan.observation.includeImage === true)
-          images = value.content?.filter((block) => block.type === "image") ?? [];
+        if (phase === "observation") {
+          if (plan.observation.includeImage === true)
+            images = value.content?.filter((block) => block.type === "image") ?? [];
+          diagnostics.push(...diagnosticText(value.content, value.structuredContent));
+        }
         const { content, ...metadata } = value;
-        // Backend text repeats structuredContent. Keep one tree in textual model history.
+        // Backend JSON repeats structuredContent. Keep one tree in textual model history.
         step.result = {
           ...metadata,
           ...(!isRecord(value.structuredContent) && content
@@ -190,10 +235,37 @@ export async function runBrowserAction(
             }
           : {}),
     };
+    const guidance = typeof structuredContent.guidance === "string" ? structuredContent.guidance : "";
+    const nested = isRecord(observation.result?.structuredContent)
+      ? observation.result.structuredContent
+      : undefined;
+    let note = "";
+    const parts = () =>
+      [guidance, note, ...diagnostics, JSON.stringify(structuredContent)].filter(Boolean);
+    const size = () => parts().reduce((total, part) => total + Buffer.byteLength(part), 0);
+    const shrink = (field: "visibleText" | "accessibilityTree") => {
+      if (!nested || typeof nested[field] !== "string" || nested[field].length === 0) return false;
+      const over = size() - TEXT_BUDGET;
+      const next = clipBytes(nested[field], Math.max(0, Buffer.byteLength(nested[field]) - over));
+      nested[field] = next === nested[field] ? "" : next;
+      return true;
+    };
+    if (size() > TEXT_BUDGET) {
+      note =
+        "Compound result was bounded to 20000 bytes. Nested snapshot text was shortened; remaining accessibilityTree refs stay current. Backend omission counts are unchanged.";
+      for (let attempt = 0; size() > TEXT_BUDGET && attempt < 8; attempt++) {
+        if (shrink("visibleText")) continue;
+        if (shrink("accessibilityTree")) continue;
+        break;
+      }
+    }
     return {
       isError: observation.status !== "success",
       structuredContent,
-      content: [{ type: "text", text: JSON.stringify(structuredContent) }, ...images],
+      content: [
+        ...parts().map((text) => ({ type: "text" as const, text })),
+        ...images,
+      ],
     };
   });
 }

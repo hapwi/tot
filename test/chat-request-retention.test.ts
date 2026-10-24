@@ -117,6 +117,44 @@ test("ordinary chat completes without a review or an assignment", (t) => {
   assert.equal(store.get("ordered-work"), null);
 });
 
+test("a task-owned wake reconciles only its bound original request after the original turn ends", async (t) => {
+  const { store, chat, overlap, finish, control } = fixture(t);
+  overlap();
+  finish();
+  const notification = await control();
+  const id = notification.work.id;
+  store.set(`work-kind:${id}`, "provider-control");
+  store.set(`chat-request-control:${id}`, null);
+  store.set(`work-source:${id}`, { ...store.get(`work-source:${id}`), assignmentWorkId: "first" });
+  store.set(`worker-control:${id}`, {
+    workId: "first", environmentId: "tot", threadId: "task-thread", runId: "task-run",
+    taskOwned: true, sessionId: "session", epoch: "epoch",
+  });
+  const wake = store.get(`worker-control:${id}`);
+  store.set(`worker-control:${id}`, { ...wake, epoch: "another-epoch" });
+  await assert.rejects(chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 }), /ownership transfer/);
+  store.set(`worker-control:${id}`, wake);
+  store.set("stop:first", { requestedAt: "2026-10-22" });
+  await assert.rejects(chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 }), /exact active/);
+  store.set("stop:first", null);
+  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 });
+  await assert.rejects(chat.requestToolCall("session", { action: "focus", workId: "second", revision: 1 }), /own original requests/);
+  chat.update("first", { status: "completed" });
+  await chat.requestToolCall("session", { action: "addressed", workId: "first", revision: 1, reason: "The requested result was delivered." });
+  assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
+  assert.equal(store.get("chat-retained-request:second")?.status, "pending");
+});
+
+test("current-request identity and revision are supplied without a discovery read; stale explicit revisions still fail", async (t) => {
+  const { chat, start, store } = fixture(t);
+  start();
+  await chat.requestToolCall("session", { action: "retain", reason: "Deliver the investigation." });
+  assert.equal(store.get("chat-retained-request:first")?.retained, true);
+  await assert.rejects(chat.requestToolCall("session", { action: "focus", revision: 0 }), /current revision/);
+  await chat.requestToolCall("session", { action: "focus" });
+  assert.equal(store.get("chat-request-focus:first")?.workId, "first");
+});
+
 test("replayed terminal history does not enroll requests or rearm old notifications", (t) => {
   const { store, chat, session, message } = fixture(t);
   chat.receiveRun(nativeRun("run", "thread", "completed", { userMessageId: "first" }));
