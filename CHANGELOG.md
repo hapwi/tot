@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.26
+
+- Keep Updates last in Settings, check for newer host releases when its page opens, and show outdated status without treating an earlier completed update as proof that Tot is current.
+- Allow authenticated paired devices to read state deltas, so saved names, colors and other shared settings remain visible after refresh instead of reverting to stale values.
+
 ## 0.6.0-alpha.25 - 2026-10-24
 
 Published [v0.6.0-alpha.25](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.25) from `c71bd450382449d2f2e479b6a32aebe22e54766e` through [PR #132](https://github.com/hapwi/tot/pull/132) and [PR #133](https://github.com/hapwi/tot/pull/133). [Release workflow 40070506789](https://github.com/hapwi/tot/actions/runs/40070506789) passed Linux and Mac builds, package verification, isolated host/backend startup and publication. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source/archive identities and the tagged installer. Published at `2026-10-24T06:34:56Z` and marked Latest.

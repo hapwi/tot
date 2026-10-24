@@ -99,6 +99,7 @@ const writes: Record<string, string> = {
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
+  "/api/state/delta",
   "/api/host-app-update",
   "/api/desktop-updates",
   "/api/machines",

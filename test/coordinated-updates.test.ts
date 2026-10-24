@@ -236,6 +236,31 @@ test("installer feedback preserves the actual failure instead of the command wra
   assert.match(hostInstallerError(new Error("unstructured")).message, /installer failed/);
 });
 
+test("completed host updates do not claim the latest release is installed", async () => {
+  const { hostUpdateOffer, hostUpdateMessage } =
+    await import("../web/src/lib/host-update-status.ts");
+  const installed = view("completed");
+  const newer = "0.6.0-alpha.8";
+  const offer = hostUpdateOffer(installed, { available: true, version: newer });
+  assert.equal(offer, newer);
+  assert.match(hostUpdateMessage(installed, null, offer), /Outdated.*alpha\.8/);
+  assert.doesNotMatch(hostUpdateMessage(installed, null), /up to date/i);
+  assert.equal(hostUpdateOffer(installed, { available: false, version: target }), null);
+  assert.equal(hostUpdateOffer(installed, { available: false, version: old }), null);
+  assert.equal(
+    hostUpdateOffer({ ...installed, appVersion: old }, { available: false, version: target }),
+    target,
+  );
+  assert.match(
+    hostUpdateMessage(
+      { ...installed, request: { ...installed.request!, phase: "downloading" } },
+      null,
+      newer,
+    ),
+    /downloading/,
+  );
+});
+
 test("one Tot version is shown only for a complete host, including partial update recovery", async () => {
   const { hostUpdateVersion, hostUpdateMessage, completedHostUpdate } =
     await import("../web/src/lib/host-update-status.ts");
