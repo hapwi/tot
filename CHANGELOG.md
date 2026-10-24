@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-Candidate: `0.6.0-alpha.25`. Not published yet.
+Candidate: 0.6.0-alpha.25
 
 - Allow already-approved control devices to register and reconnect their local browser through the pairing guard, retaining the full-control and device-ownership checks.
 - Avoid unnecessary Settings-opening work when the native composer is inactive, and ignore late hide requests for browser tabs that have already closed.
 - Manage worker computers and paired devices from any approved full-control device, with clearer host/device grouping, access expiry and copyable T3 approval links.
+- Keep Tot's name and color shared across connected devices; save only changed preferences so unrelated saves cannot overwrite a newer choice from another device.
 - Add a browser device toolbar with Responsive dimensions, all 17 standard T3 device presets, editable sizes, rotation and aspect-ratio locking for local desktop and host browser tabs.
 
 ## 0.6.0-alpha.24 - 2026-10-24

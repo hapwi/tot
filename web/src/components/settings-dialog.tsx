@@ -110,7 +110,8 @@ function usePreferenceSaver(onError: (message: string) => void, refresh: () => P
       setPreview(value);
       inFlight.current += 1;
       try {
-        await post("/api/preferences", value);
+        // The host merges this patch. A stale device must not overwrite another device's choices.
+        await post("/api/preferences", next);
         await refresh();
       } catch (error) {
         onError(error instanceof Error ? error.message : "Settings were not saved.");
