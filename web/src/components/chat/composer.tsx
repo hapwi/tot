@@ -17,7 +17,9 @@ import {
   useComposerSize,
   useDurableDraft,
 } from "@/components/composer";
-import { contextId } from "@/lib/chat/draft-context";
+import { desktopBridge } from "@/lib/workbench-bridge";
+import type { PreviewAnnotationPayload } from "../../../../desktop/browser-annotation-types";
+import { contextId, draftContextRecords } from "@/lib/chat/draft-context";
 import {
   REPLY_EVENT,
   REPLY_JUMP_EVENT,
@@ -36,6 +38,13 @@ import { isPasteAsTextShortcut } from "@/lib/text-paste";
 import { PastedTextViewer } from "@/components/pasted-text-viewer";
 import type { DraftPhoto } from "@/components/composer-attachments";
 import { useStableCallback } from "@/hooks/use-stable-callback";
+import {
+  BrowserReferences,
+  browserReferences,
+  isBrowserReference,
+  screenshotAnnotationId,
+  type BrowserReference,
+} from "./browser-references";
 
 export function DirectComposer({
   editorRef,
@@ -135,6 +144,51 @@ export function DirectComposer({
   );
   const { photos, setAttachments, readingFiles, fileInput, attach, removePhoto, retry } =
     attachments;
+  const receiveAnnotation = useStableCallback((annotation: PreviewAnnotationPayload) => {
+    changeRecords([
+      ...recordsRef.current,
+      ...draftContextRecords({ previewAnnotations: [annotation] }),
+    ]);
+    if (annotation.screenshot?.dataUrl.startsWith("data:image/png;base64,")) {
+      const raw = atob(annotation.screenshot.dataUrl.split(",")[1]);
+      const bytes = Uint8Array.from(raw, (character) => character.charCodeAt(0));
+      void attach([new File([bytes], `annotation-${annotation.id}.png`, { type: "image/png" })]);
+    }
+    editorRef.current?.focus();
+  });
+  useEffect(
+    () => desktopBridge()?.subscribeBrowserAnnotation?.(receiveAnnotation),
+    [receiveAnnotation],
+  );
+  // An annotation is one draft item: its record (page, targets and comment) and its screenshot
+  // leave together, from either control. Screenshots pair only by exact annotation ID.
+  const { references, linked: linkedScreenshots } = browserReferences(records, photos);
+  const removedAnnotations = useRef(new Set<string>());
+  function removeReference(reference: BrowserReference) {
+    if (reference.annotationId) removedAnnotations.current.add(reference.annotationId);
+    changeRecords(recordsRef.current.filter((record) => record !== reference.record));
+    for (const screenshot of reference.screenshots) removePhoto(screenshot.id);
+  }
+  function removeAttachment(id: string) {
+    const owner = references.find((reference) =>
+      reference.screenshots.some((photo) => photo.id === id),
+    );
+    if (owner) removeReference(owner);
+    else removePhoto(id);
+  }
+  // A screenshot still being read when its annotation was removed arrives afterwards; drop it too.
+  useEffect(() => {
+    for (const photo of photos) {
+      const id = screenshotAnnotationId(photo.name);
+      if (
+        id &&
+        removedAnnotations.current.has(id) &&
+        !records.some((record) => isBrowserReference(record) && record.annotationId === id)
+      )
+        removePhoto(photo.id);
+    }
+  }, [photos, records]);
+
   // Sent text leaves the editor in the same frame the durable receipt is saved. The editor stays
   // typeable; only a second send waits for acceptance of the first.
   locked.current = busy || Boolean(state.pending);
@@ -546,10 +600,10 @@ export function DirectComposer({
               </div>
             </div>
           )}
-          {records.some((record) => !asReplyRecord(record)) && (
+          {records.some((record) => !asReplyRecord(record) && !isBrowserReference(record)) && (
             <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
               {records.map((record, index) =>
-                asReplyRecord(record) ? null : (
+                asReplyRecord(record) || isBrowserReference(record) ? null : (
                   <span
                     key={index}
                     className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
@@ -609,11 +663,17 @@ export function DirectComposer({
             </div>
           )}
           <ComposerAttachments
-            photos={photos}
+            photos={photos.filter((photo) => !linkedScreenshots.has(photo.id))}
             sending={busy}
-            onRemove={removePhoto}
+            onRemove={removeAttachment}
             onRetry={retry}
             onOpen={setViewing}
+          />
+          <BrowserReferences
+            references={references}
+            sending={busy}
+            onRemove={removeReference}
+            onRetry={retry}
           />
           <label htmlFor="composer" className="sr-only">
             Message {prefs.nickname || "Tot"}

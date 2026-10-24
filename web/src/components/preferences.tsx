@@ -1,11 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { defaultPreferences, type Preferences } from "@/lib/api";
+import { devLook } from "@/lib/companion";
 import { normalizeAppearance, normalizeColor } from "../../../src/shared/companion.ts";
 import { useMediaQuery, useReducedMotion } from "@/hooks/use-media-query";
 
 type PreferencesContextValue = {
-  /** What the UI shows right now: saved preferences plus any unsaved preview. */
+  /** What the UI shows right now: saved preferences plus any unsaved preview (and the dev name). */
   prefs: Preferences;
   saved: Preferences;
   /** True when the OS asks for reduced motion; overrides the motion preference. */
@@ -37,7 +38,11 @@ export function PreferencesProvider({
       color: normalizeColor(merged.color),
     };
   }, [savedInput]);
-  const prefs = useMemo(() => ({ ...saved, ...preview }), [saved, preview]);
+  // Saves merge into `saved`, so the development name is shown but never stored.
+  const prefs = useMemo(
+    () => ({ ...saved, ...preview, ...(devLook && { nickname: devLook.nickname }) }),
+    [saved, preview],
+  );
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = prefs.theme === "dark" || (prefs.theme !== "light" && systemDark);
 
@@ -76,7 +81,7 @@ export function PreferencesProvider({
   }, [saved.theme, saved.color, saved.appearance]);
 
   useEffect(() => {
-    document.documentElement.dataset.totColor = prefs.color;
+    document.documentElement.dataset.totColor = devLook?.accent ?? prefs.color;
   }, [prefs.color]);
 
   // Companion animation clocks freeze while the page is hidden (see index.css).

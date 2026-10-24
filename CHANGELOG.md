@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.24
+
+- Give updates their own Settings page, keep Routines with the other navigation items, and shorten unnecessary helper text.
+- Improve Graphite and Silver companion faces; distinguish the development app with a yellow companion and the name Dev Tot without changing saved preferences.
+- Add browser annotations for selected elements, regions and drawings, attached to chat with page references and screenshots.
+- Exit annotation mode with the toolbar toggle or Escape, and keep the page painted during browser-menu transitions.
+- Group browser annotations into compact reference cards and remove their linked screenshots and comments together without changing separately typed message text.
+- Make model-picker hover and current selection clearer, and keep model and favorite changes visually stable while saving.
+- Float the composer over covering work-area pages, keeping content visible around it; start collapsed and remember each tab's choice for the session.
+- Keep browser navigation and the address bar at the top of blank, closed and restored tabs; use Brave Search for address-bar searches.
+- Show recent pages directly when a browser tab has closed, with no extra New tab step.
+- Avoid leaving a keyboard focus ring on the work-area Add button after dismissing its menu with the mouse.
+- Improve desktop browser automation recovery during busy pages and reconnects, preserve shared login profiles across new tabs, and prevent a tab-close crash.
+- Give Tot's browser tools explicit names and attachment status, and avoid recreating closed local pages during reconnects.
+- Reduce duplicate application context in chat while retaining the native conversation and on-demand project retrieval.
+- Allow wider work areas while preserving a useful minimum chat width and existing full-screen behavior.
+- Close work-area tabs first with Cmd/Ctrl+W, then allow the app window to close normally when no work-area tab is open.
+- Simplify Saved prompts with compact previews, clearer keyboard controls and separate restore/delete actions.
+
 ## 0.6.0-alpha.23 - 2026-10-24
 
 Published [v0.6.0-alpha.23](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.23) from `cb8d077a3e84cd1c36ece02949331bd6b9d177a5`, including [PR #127](https://github.com/hapwi/tot/pull/127) and [release metadata PR #128](https://github.com/hapwi/tot/pull/128).

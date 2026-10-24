@@ -61,9 +61,8 @@ function browserLabel(
   name: string,
 ): SurfaceLabel {
   const project = projects.find((item) => item.id === (tab?.projectId ?? surface.projectId));
-  const pending = surface.pending ? "New tab" : "Closed tab";
   return {
-    label: tab ? tab.title.trim() || hostOf(tab.url) || "New tab" : pending,
+    label: tab ? tab.title.trim() || hostOf(tab.url) || "New tab" : "New tab",
     icon: <TabFavicon src={tab?.favicon} />,
     live: Boolean(tab?.loading),
     badge: project ? (isScratch(project) ? "Workspace" : project.title) : undefined,

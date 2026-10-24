@@ -5,12 +5,15 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
   CameraIcon,
+  MousePointer2Icon,
   CheckIcon,
+  CircleAlertIcon,
   ExternalLinkIcon,
   GlobeIcon,
   SearchIcon,
@@ -42,6 +45,7 @@ import {
   InputGroupAddon,
   InputGroupButton,
 } from "@/components/ui/input-group";
+import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { resolveBrowserAddress } from "../../../../desktop/browser-address";
 import {
   DropdownMenu,
@@ -272,9 +276,8 @@ function DiscoveryNotes({
         </p>
       )}
       {data && !data.unavailable && data.servers.length === 0 && (
-        <p role="status" className="text-ui text-muted-foreground">
-          No running HTTP page was verified for this project. Enter an address above or refresh
-          discovery.
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          No running pages found for this project. Enter an address above or check again.
         </p>
       )}
       {data?.notice && (
@@ -284,9 +287,8 @@ function DiscoveryNotes({
       )}
       {data && !canOpenLocal && (
         <p role="status" className="text-ui-xs text-muted-foreground">
-          These addresses belong to the service host. Automatic opening requires a matching desktop
-          host. Open the newly installed Tot normally on that host, or enter an already reachable
-          private URL. No ports are forwarded.
+          These pages run on the computer hosting Tot. Open Tot on that computer to view them here,
+          or enter an address this computer can reach.
         </p>
       )}
     </>
@@ -307,7 +309,7 @@ function RunningPages({
       <CommandInput placeholder="Choose a running page…" />
       <CommandList className="max-h-60 overscroll-contain">
         <CommandEmpty>No matching pages.</CommandEmpty>
-        <CommandGroup heading="Verified project pages">
+        <CommandGroup heading="Project pages">
           {servers.map((server) => (
             <CommandItem
               key={server.url}
@@ -329,109 +331,210 @@ function RunningPages({
     </Command>
   );
 }
-function RecentPages({
-  projectId,
-  onOpen,
-}: {
-  projectId: string | null;
-  onOpen: (url: string) => void;
-}) {
-  const recent = readRecent(projectId);
+function pageLabel(url: string) {
+  try {
+    const parsed = new URL(url);
+    const rest = `${parsed.pathname}${parsed.search}`;
+    return { host: parsed.host, rest: rest === "/" ? "" : rest };
+  } catch {
+    return { host: url, rest: "" };
+  }
+}
+function RecentPages({ onOpen }: { onOpen: (url: string) => void }) {
+  const [recent] = useState(() => readRecent(null));
   if (!recent.length) return null;
   return (
-    <div className="flex flex-col gap-1">
-      <h3 className="text-ui-xs text-muted-foreground">Recent pages</h3>
-      {recent.map((url) => (
-        <button
-          key={url}
-          className="focus-ring truncate rounded-md px-2 py-1.5 text-left text-ui text-muted-foreground hover:bg-accent"
-          onClick={() => onOpen(url)}
+    <section aria-label="Recent pages" className="flex flex-col gap-1">
+      <h3 className="px-2 text-ui-xs font-medium text-muted-foreground">Recent</h3>
+      <ul className="flex flex-col">
+        {recent.map((url) => {
+          const { host, rest } = pageLabel(url);
+          return (
+            <li key={url}>
+              <button
+                type="button"
+                title={url}
+                className="focus-ring flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-accent"
+                onClick={() => onOpen(url)}
+              >
+                <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="shrink-0 truncate text-ui">{host}</span>
+                {rest && (
+                  <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+                    {rest}
+                  </span>
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+type ChromeNavigation = {
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  loading?: boolean;
+  reloadDisabled?: boolean;
+  reloadTitle?: string;
+  onBack?: () => void;
+  onForward?: () => void;
+  onReload?: () => void;
+};
+
+/** Navigation and address row that stays at the top of every browser tab state. */
+function BrowserChrome({
+  navigation = {},
+  children,
+}: {
+  navigation?: ChromeNavigation;
+  children: ReactNode;
+}) {
+  const { canGoBack, canGoForward, loading, onBack, onForward, onReload } = navigation;
+  return (
+    <div
+      role="toolbar"
+      aria-label="Browser controls"
+      className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border/70 px-2 py-1.5 [&_svg]:size-4"
+    >
+      <div role="group" aria-label="Navigation" className="flex items-center gap-0.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Back"
+          disabled={!canGoBack || !onBack}
+          onClick={onBack}
         >
-          {url}
-        </button>
-      ))}
+          <ArrowLeftIcon />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Forward"
+          disabled={!canGoForward || !onForward}
+          onClick={onForward}
+        >
+          <ArrowRightIcon />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={loading ? "Stop loading" : "Reload page"}
+          disabled={!onReload || navigation.reloadDisabled}
+          title={navigation.reloadTitle}
+          onClick={onReload}
+        >
+          {loading ? <SquareIcon /> : <RotateCwIcon />}
+        </Button>
+      </div>
+      {children}
     </div>
   );
 }
-export function NewPage({
-  projectId,
-  onOpen,
-  onEdit,
-  address,
-  discovery,
-  onRetry,
-  canOpenLocal,
-  locked,
+
+const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** Quiet content below the chrome while a tab shows no website. */
+function BlankPage({
+  title,
+  description,
+  children,
 }: {
-  projectId: string | null;
-  onOpen: (url: string, explicitServer?: boolean) => void;
-  onEdit: (text: string) => void;
-  address: string;
-  discovery: Discovery | null;
-  onRetry: () => void;
-  canOpenLocal: boolean;
-  locked: boolean;
+  title: string;
+  description?: ReactNode;
+  children?: ReactNode;
 }) {
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5">
-        <Button variant="ghost" size="icon-sm" aria-label="Back" disabled>
-          <ArrowLeftIcon />
-        </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Forward" disabled>
-          <ArrowRightIcon />
-        </Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Reload page" disabled>
-          <RotateCwIcon />
-        </Button>
-        <Address initial={address} onEdit={onEdit} onOpen={(url) => onOpen(url)} large />
-      </div>
-      <div className="flex min-h-0 flex-1 overflow-y-auto px-5 py-8">
-        <div className="m-auto flex w-full max-w-md flex-col gap-5">
-          <div className="flex flex-col items-center gap-2 py-5 text-center">
-            <GlobeIcon className="size-7 text-muted-foreground" />
-            <h2 className="text-sm font-medium">Browse with Tot</h2>
-            <p className="text-ui-xs text-muted-foreground">
-              Search the web or open a website above.
-            </p>
-          </div>
-          <RecentPages projectId={null} onOpen={onOpen} />
-          {projectId && (
-            <details className="rounded-lg border p-3">
-              <summary className="cursor-pointer text-ui-xs text-muted-foreground">
-                Local development pages
-              </summary>
-              <div className="mt-3 flex flex-col gap-3">
-                <DiscoveryNotes
-                  discovery={discovery}
-                  canOpenLocal={canOpenLocal}
-                  onRetry={onRetry}
-                />
-                <RunningPages
-                  servers={discovery?.kind === "ready" ? discovery.data.servers : []}
-                  canOpenLocal={canOpenLocal}
-                  onOpen={onOpen}
-                />
-                {projectId && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={onRetry}
-                    disabled={discovery?.kind === "loading" || locked}
-                  >
-                    Refresh running pages
-                  </Button>
-                )}
-              </div>
-            </details>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-5 pt-[min(14vh,7rem)] pb-10">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <span className="mb-1 flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-4">
+            <GlobeIcon />
+          </span>
+          <h2 className="text-sm font-medium">{title}</h2>
+          {description && (
+            <p className="text-ui-xs text-pretty text-muted-foreground">{description}</p>
           )}
         </div>
+        {children}
       </div>
     </div>
   );
 }
 
-const unadvertised = "This desktop version does not advertise this control.";
+function NewTabPage({
+  onOpen,
+  description,
+  children,
+}: {
+  onOpen: (url: string) => void;
+  description?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <BlankPage
+      title="New tab"
+      description={
+        description ?? (
+          <>
+            Search the web or enter an address.{" "}
+            <KbdGroup className="align-middle">
+              <Kbd>{mac ? "⌘" : "Ctrl"}</Kbd>
+              <Kbd>L</Kbd>
+            </KbdGroup>{" "}
+            focuses the address bar.
+          </>
+        )
+      }
+    >
+      <RecentPages onOpen={onOpen} />
+      {children}
+    </BlankPage>
+  );
+}
+
+function ProjectPages({
+  discovery,
+  onRetry,
+  onOpen,
+  canOpenLocal,
+  locked,
+}: {
+  discovery: Discovery | null;
+  onRetry: () => void;
+  onOpen: (url: string, explicitServer?: boolean) => void;
+  canOpenLocal: boolean;
+  locked: boolean;
+}) {
+  return (
+    <details className="rounded-lg border border-border/70">
+      <summary className="focus-ring cursor-pointer rounded-lg px-3 py-2 text-ui-xs font-medium text-muted-foreground hover:text-foreground">
+        Project pages
+      </summary>
+      <div className="flex flex-col gap-3 px-3 pb-3">
+        <DiscoveryNotes discovery={discovery} canOpenLocal={canOpenLocal} onRetry={onRetry} />
+        <RunningPages
+          servers={discovery?.kind === "ready" ? discovery.data.servers : []}
+          canOpenLocal={canOpenLocal}
+          onOpen={onOpen}
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={onRetry}
+          disabled={discovery?.kind === "loading" || locked}
+        >
+          Check again
+        </Button>
+      </div>
+    </details>
+  );
+}
+
+const unadvertised = "Not available in this version of Tot.";
 
 export function BrowserMenu({
   tab,
@@ -531,44 +634,64 @@ function BrowserToolbar({
   onCapture: (file: File) => void;
 }) {
   const [capturing, setCapturing] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const cancelPicking = () =>
+    run(async (api) => { await api.cancelPreviewAnnotation?.({ tabId: tab.id }); });
+  useEffect(() => {
+    if (!picking) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelPicking();
+    };
+    document.addEventListener("keydown", escape, true);
+    return () => document.removeEventListener("keydown", escape, true);
+  }, [picking, run, tab.id]);
   const unavailable = (capability: BridgeCapability) => !hasCapability(snapshot, capability);
   const web = /^https?:\/\//i.test(tab.url);
   const stopUnavailable = tab.loading && unavailable("stop");
   return (
-    <div
-      role="toolbar"
-      aria-label="Browser controls"
-      className="flex shrink-0 items-center gap-1 border-b border-border/70 px-2 py-1.5 [&_svg]:size-4"
+    <BrowserChrome
+      navigation={{
+        canGoBack: tab.canGoBack,
+        canGoForward: tab.canGoForward,
+        loading: tab.loading,
+        reloadDisabled: stopUnavailable,
+        reloadTitle: stopUnavailable ? unadvertised : undefined,
+        onBack: () => command({ type: "back", tabId: tab.id }),
+        onForward: () => command({ type: "forward", tabId: tab.id }),
+        onReload: () => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id }),
+      }}
     >
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Back"
-        disabled={!tab.canGoBack}
-        onClick={() => command({ type: "back", tabId: tab.id })}
-      >
-        <ArrowLeftIcon />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Forward"
-        disabled={!tab.canGoForward}
-        onClick={() => command({ type: "forward", tabId: tab.id })}
-      >
-        <ArrowRightIcon />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={tab.loading ? "Stop loading" : "Reload page"}
-        disabled={stopUnavailable}
-        title={stopUnavailable ? unadvertised : undefined}
-        onClick={() => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id })}
-      >
-        {tab.loading ? <SquareIcon /> : <RotateCwIcon />}
-      </Button>
       <Address initial={tab.url} onOpen={onOpen} />
+      <Button
+        variant="ghost" size="icon-sm"
+        aria-label="Annotate elements, regions, and drawings"
+        title={picking ? "Exit annotation mode (Esc)" : "Annotate elements, regions, and drawings"}
+        aria-pressed={picking}
+        disabled={!web || unavailable("annotate")}
+        className={picking ? "bg-accent text-accent-foreground" : undefined}
+        onClick={() => {
+          if (picking) { void cancelPicking(); return; }
+          setPicking(true);
+          void run(async api => {
+            if (!api.pickPreview) return;
+            const style=getComputedStyle(document.documentElement);
+            const color=(name:string,fallback:string)=>style.getPropertyValue(name).trim()||fallback;
+            await api.pickPreview({tabId:tab.id,theme:{
+              colorScheme:style.colorScheme.includes("dark")?"dark":"light",
+              radius:"8px",background:color("--background","#202126"),foreground:color("--foreground","#eeeeee"),
+              popover:color("--popover","#26272b"),popoverForeground:color("--popover-foreground","#eeeeee"),
+              primary:color("--primary","#6d83f2"),primaryForeground:color("--primary-foreground","#ffffff"),
+              muted:color("--muted","#303136"),mutedForeground:color("--muted-foreground","#a0a0a8"),
+              accent:color("--accent","#383a41"),accentForeground:color("--accent-foreground","#eeeeee"),
+              border:color("--border","#45464d"),input:color("--input","#45464d"),ring:color("--ring","#6d83f2"),
+              fontSans:"system-ui, sans-serif",fontMono:"ui-monospace, monospace",
+            }});
+          }).finally(()=>setPicking(false));
+        }}
+      ><MousePointer2Icon /></Button>
       <Button
         variant="ghost"
         size="icon-sm"
@@ -596,7 +719,7 @@ function BrowserToolbar({
         <ExternalLinkIcon />
       </Button>
       <BrowserMenu tab={tab} web={web} unavailable={unavailable} command={command} />
-    </div>
+    </BrowserChrome>
   );
 }
 
@@ -661,7 +784,6 @@ function PendingBrowser({
   error,
   run,
   onRebind,
-  onClose,
 }: {
   surface: BrowserSurface;
   bridge: DesktopBridge;
@@ -669,7 +791,6 @@ function PendingBrowser({
   error: string | null;
   run: DesktopRun;
   onRebind: (surface: Surface) => void;
-  onClose: () => void;
 }) {
   const active = useSurfaceActive();
   const identity = useStoreSelector(
@@ -771,7 +892,7 @@ function PendingBrowser({
       if (!canOpenLocal || discovery?.kind !== "ready") return;
       const data = discovery.data;
       if (!data.expiresAt || data.expiresAt < Date.now()) {
-        setOpenError("Refresh running pages before choosing this address.");
+        setOpenError("This list is out of date. Check again before opening this page.");
         setRefresh((value) => value + 1);
         return;
       }
@@ -791,76 +912,129 @@ function PendingBrowser({
     open(url);
   };
   const failure = openError || error;
+  const retry = () => {
+    setOpenError(null);
+    setRefresh((value) => value + 1);
+  };
   return (
     <section className="flex h-full min-h-0 flex-col">
-      {failure && <SurfaceState kind="error" message={failure} />}
-      {surface.pending ? (
-        <NewPage
-          projectId={project}
-          onOpen={manualOpen}
-          address={session.address}
+      <BrowserChrome>
+        <Address
+          initial={session.address}
           onEdit={(text) => {
             session.manual = true;
             session.address = text;
             savePendingBrowser(key, session);
           }}
-          discovery={discovery}
-          onRetry={() => {
-            setOpenError(null);
-            setRefresh((value) => value + 1);
-          }}
-          canOpenLocal={canOpenLocal}
-          locked={Boolean(session.creation)}
+          onOpen={(url) => manualOpen(url)}
+          large
         />
-      ) : (
-        <SurfaceState
-          kind="empty"
-          title="This browser tab has closed"
-          description={
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                onClick={() => onRebind(surfaces.browser(`new-${crypto.randomUUID()}`, true))}
-              >
-                Open a new page
-              </Button>
-              <Button variant="ghost" onClick={onClose}>
-                Close tab
-              </Button>
-            </div>
-          }
-        />
-      )}
+      </BrowserChrome>
       {opening && <SurfaceState kind="loading" label="Opening page…" />}
+      {failure && <SurfaceState kind="error" message={failure} />}
+      <NewTabPage onOpen={(url) => manualOpen(url)}>
+        {project && (
+          <ProjectPages
+            discovery={discovery}
+            onRetry={retry}
+            onOpen={manualOpen}
+            canOpenLocal={canOpenLocal}
+            locked={Boolean(session.creation)}
+          />
+        )}
+      </NewTabPage>
     </section>
   );
 }
+
+/** Opens an address in a fresh desktop tab and moves this surface onto it. */
+function useNewDesktopTab(
+  bridge: DesktopBridge,
+  onRebind: (surface: Surface) => void,
+  projectId: string | null = null,
+) {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const busy = useRef(false);
+  const open = async (url: string) => {
+    if (busy.current) return;
+    busy.current = true;
+    setOpening(true);
+    setError(null);
+    try {
+      const next = await bridge.createPreview({ url, activate: true });
+      if (!next.activeTabId) throw new Error("The page did not open.");
+      onRebind(surfaces.browser(next.activeTabId, false, projectId));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not open this page.");
+    } finally {
+      busy.current = false;
+      setOpening(false);
+    }
+  };
+  return { open, opening, error };
+}
+
+function ClosedBrowser({
+  surface,
+  bridge,
+  error,
+  onRebind,
+}: {
+  surface: BrowserSurface;
+  bridge: DesktopBridge;
+  error: string | null;
+  onRebind: (surface: Surface) => void;
+}) {
+  const reopen = useNewDesktopTab(bridge, onRebind, surface.projectId);
+  const failure = reopen.error || error;
+  return (
+    <section className="flex h-full min-h-0 flex-col">
+      <BrowserChrome>
+        <Address initial="" onOpen={(url) => void reopen.open(url)} />
+      </BrowserChrome>
+      {reopen.opening && <SurfaceState kind="loading" label="Opening page…" />}
+      {failure && <SurfaceState kind="error" message={failure} />}
+      <NewTabPage onOpen={(url) => void reopen.open(url)} />
+    </section>
+  );
+}
+
+const blankUrl = (url: string) => url === "" || url === "about:blank";
 
 function OpenBrowser({
   tab,
   snapshot,
   error,
+  notice,
   run,
   onCapture,
 }: {
   tab: PreviewTab;
   snapshot: DesktopSnapshot | null;
   error: string | null;
+  notice?: string;
   run: DesktopRun;
   onCapture: (file: File) => void;
 }) {
   const active = useSurfaceActive();
   const host = useRef<HTMLDivElement>(null);
   const { prefs } = usePreferences();
-  const frozen = usePreviewBounds(host, tab.id, active);
-  useEffect(() => {
+  // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
+  const blank = !tab.loading && !tab.error && blankUrl(tab.url);
+  const frozen = usePreviewBounds(host, tab.id, active && !blank);
+  const activateSurface = useEffectEvent(() => {
     if (active && snapshot?.activeTabId !== tab.id)
       void run((api) => api.command({ type: "activate", tabId: tab.id }));
-  }, [active, tab.id, snapshot?.activeTabId, run]);
+  });
+  // Select when the user changes surfaces, not on every automation snapshot.
+  // Otherwise an agent opening another tab triggers a focus-command loop.
+  useEffect(() => { activateSurface(); }, [active, tab.id]);
   useEffect(() => {
     if (!tab.loading && !tab.error) remember(tab.projectId, tab.url);
   }, [tab.url, tab.loading, tab.error, tab.projectId]);
   const command = (input: PreviewCommand) => void run((api) => api.command(input));
+  const navigate = (url: string) => command({ type: "navigate", tabId: tab.id, url });
   return (
     <section className="flex h-full min-h-0 flex-col">
       <BrowserToolbar
@@ -868,9 +1042,18 @@ function OpenBrowser({
         snapshot={snapshot}
         run={run}
         command={command}
-        onOpen={(url) => command({ type: "navigate", tabId: tab.id, url })}
+        onOpen={navigate}
         onCapture={onCapture}
       />
+      {notice && (
+        <p
+          role="status"
+          className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5 text-ui-xs text-muted-foreground"
+        >
+          <CircleAlertIcon className="size-3.5 shrink-0" />
+          <span className="min-w-0">{notice}</span>
+        </p>
+      )}
       {tab.origin === "tot" && (
         <p className="shrink-0 px-3 py-1 text-ui-xs text-muted-foreground">
           Opened by {prefs.nickname.trim() || "Tot"} · Manual browser
@@ -886,9 +1069,10 @@ function OpenBrowser({
       )}
       <div
         ref={host}
-        className="relative min-h-0 flex-1 bg-background"
+        className="relative flex min-h-0 flex-1 flex-col bg-background"
         aria-label="Native page preview"
       >
+        {blank && <NewTabPage onOpen={navigate} />}
         {frozen && (
           <img
             src={frozen}
@@ -901,10 +1085,67 @@ function OpenBrowser({
   );
 }
 
+/** Empty, closed or connecting shared tab; a live shared tab renders in SharedBrowserView. */
+function SharedBlankTab({
+  surface,
+  onRebind,
+}: {
+  surface: BrowserSurface;
+  onRebind: (surface: Surface) => void;
+}) {
+  const browser = useSharedBrowsers()!;
+  const state = useSharedBrowserState();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const opening = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const open = (url: string) => {
+    if (opening.current) return;
+    opening.current = true;
+    setBusy(true);
+    setError(null);
+    void browser
+      .open(url)
+      .then((tab) => {
+        if (mounted.current) onRebind(surfaces.browser(browser.key(tab), false, surface.projectId));
+      })
+      .catch((reason) =>
+        setError(reason instanceof Error ? reason.message : "The browser could not open."),
+      )
+      .finally(() => {
+        opening.current = false;
+        setBusy(false);
+      });
+  };
+  const failure = error || state.error;
+  return (
+    <section className="flex h-full min-h-0 flex-col">
+      <BrowserChrome>
+        <Address initial="" onOpen={open} large={surface.pending} />
+      </BrowserChrome>
+      {busy && <SurfaceState kind="loading" label="Opening page…" />}
+      {failure && <SurfaceState kind="error" message={failure} />}
+      {surface.pending || state.connected ? (
+        <NewTabPage
+          onOpen={open}
+          description="Search the web or enter an address. Take control of a page to use it yourself, then hand it back to Tot."
+        />
+      ) : (
+        <SurfaceState kind="loading" label="Connecting to the browser…" />
+      )}
+    </section>
+  );
+}
+
 export function BrowserSurfaceView({
   surface,
   onRebind,
-  onClose,
   onCapture,
 }: {
   surface: BrowserSurface;
@@ -917,21 +1158,27 @@ export function BrowserSurfaceView({
   const { bridge, snapshot, error, run } = useDesktop();
   const tab = useDesktopTab(surface.tabId);
   if (shared && !bridge && (surface.pending || surface.tabId.startsWith("t3:")))
-    return <SharedBrowserView surface={surface} onRebind={onRebind} onCapture={onCapture} />;
+    return !surface.pending &&
+      sharedState.tabs.some((item) => shared.key(item) === surface.tabId) ? (
+      <SharedBrowserView surface={surface} onRebind={onRebind} onCapture={onCapture} />
+    ) : (
+      <SharedBlankTab surface={surface} onRebind={onRebind} />
+    );
   if (!bridge)
     return (
-      <div className="flex h-full flex-col gap-4 p-5">
-        <SurfaceState
-          kind="empty"
-          title="Previews run in the Tot desktop app"
-          description="Open the address in a new browser tab from here."
+      <section className="flex h-full min-h-0 flex-col">
+        <BrowserChrome>
+          <Address
+            initial={tab?.url ?? ""}
+            onOpen={(url) => window.open(url, "_blank", "noopener")}
+            large
+          />
+        </BrowserChrome>
+        <BlankPage
+          title="Browse in the Tot desktop app"
+          description="From here, pages open in a new browser tab."
         />
-        <Address
-          initial={tab?.url ?? ""}
-          onOpen={(url) => window.open(url, "_blank", "noopener")}
-          large
-        />
-      </div>
+      </section>
     );
   if (surface.tabId.startsWith("t3:")) {
     const previous = sharedState.tabs.find((item) => shared?.key(item) === surface.tabId);
@@ -945,7 +1192,7 @@ export function BrowserSurfaceView({
     );
   }
   if (!tab)
-    return (
+    return surface.pending ? (
       <PendingBrowser
         surface={surface}
         bridge={bridge}
@@ -953,20 +1200,24 @@ export function BrowserSurfaceView({
         error={error}
         run={run}
         onRebind={onRebind}
-        onClose={onClose}
+      />
+    ) : (
+      <ClosedBrowser
+        surface={surface}
+        bridge={bridge}
+        error={error}
+        onRebind={onRebind}
       />
     );
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {snapshot?.browserError && (
-        <p role="status" className="border-b p-2 text-xs text-muted-foreground">
-          Tot browser connection: {snapshot.browserError}
-        </p>
-      )}
-      <div className="min-h-0 flex-1">
-        <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
-      </div>
-    </div>
+    <OpenBrowser
+      tab={tab}
+      snapshot={snapshot}
+      error={error}
+      notice={snapshot?.browserError}
+      run={run}
+      onCapture={onCapture}
+    />
   );
 }
 
@@ -979,35 +1230,35 @@ function LocalBrowserMigration({
   initial: string;
   onRebind: (surface: Surface) => void;
 }) {
-  const [error, setError] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
-  const open = async (url: string) => {
-    if (opening) return;
-    setOpening(true);
-    try {
-      const next = await bridge.createPreview({ url, activate: true });
-      if (!next.activeTabId) throw new Error("The local tab did not open.");
-      onRebind(surfaces.browser(next.activeTabId));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not open this page.");
-    } finally {
-      setOpening(false);
-    }
-  };
+  const { open, opening, error } = useNewDesktopTab(bridge, onRebind);
   return (
-    <div className="flex h-full flex-col gap-4 p-5">
-      <SurfaceState
-        kind="empty"
-        title="Open this page on this computer"
-        description="This older tab ran on your Tot host. Reopen its address here to browse locally with this computer's logins."
-      />
-      <Address initial={initial} onOpen={(url) => void open(url)} large />
-      {initial && (
-        <Button disabled={opening} onClick={() => void open(initial)}>
-          Open on this computer
-        </Button>
-      )}
-      {error && <p role="alert">{error}</p>}
-    </div>
+    <section className="flex h-full min-h-0 flex-col">
+      <BrowserChrome
+        navigation={{
+          onReload: initial ? () => void open(initial) : undefined,
+          reloadDisabled: opening,
+        }}
+      >
+        <Address initial={initial} onOpen={(url) => void open(url)} large />
+      </BrowserChrome>
+      {opening && <SurfaceState kind="loading" label="Opening page…" />}
+      {error && <SurfaceState kind="error" message={error} />}
+      <BlankPage
+        title="Open this page here"
+        description={
+          initial
+            ? "This tab was open on the computer running Tot. Reopen it here to browse with this computer's sign-ins."
+            : "This tab was open on the computer running Tot. Enter an address above to browse here with this computer's sign-ins."
+        }
+      >
+        {initial && (
+          <div className="flex justify-center">
+            <Button size="sm" disabled={opening} onClick={() => void open(initial)}>
+              Reopen page
+            </Button>
+          </div>
+        )}
+      </BlankPage>
+    </section>
   );
 }

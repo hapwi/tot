@@ -5,8 +5,9 @@ import {
   CalendarClockIcon,
   ChevronDownIcon,
   CpuIcon,
+  DownloadIcon,
   FolderIcon,
-  InfoIcon,
+  LaptopIcon,
   MessageSquareTextIcon,
   MonitorIcon,
   MoonIcon,
@@ -21,7 +22,8 @@ import {
 } from "lucide-react";
 
 import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
-import { appearances, colors, companionArt, companionColors } from "@/lib/companion";
+import { appearances, colors, companionArt, companionColors, devLook } from "@/lib/companion";
+import { settingsSources, useSetting } from "@/lib/settings-data";
 import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
@@ -31,6 +33,7 @@ import { useHasActiveWork, useMeta } from "@/state/selectors";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
 import { HostConnections } from "@/components/host-connections";
+import { HostUpdateSettings } from "@/components/host-update-settings";
 import { ConnectForm, IntegrationRows } from "@/components/integrations";
 import { ModelPicker } from "@/components/model-picker";
 import { usePreferences } from "@/components/preferences";
@@ -55,15 +58,17 @@ export type SettingsTab =
   | "providers"
   | "connection"
   | "workers"
-  | "hapstack";
+  | "hapstack"
+  | "updates";
 
 const settingsPages = [
   { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
   { tab: "tot", label: "Appearance", icon: PaletteIcon },
   { tab: "providers", label: "Providers", icon: CpuIcon },
-  { tab: "connection", label: "Connections", icon: NetworkIcon },
   { tab: "workers", label: "T3 Code", icon: PlugIcon },
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
+  { tab: "connection", label: "Connections", icon: NetworkIcon },
+  { tab: "updates", label: "Updates", icon: DownloadIcon },
 ] as const;
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
@@ -146,7 +151,7 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex h-[min(42rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[52rem]">
         <DialogDescription className="sr-only">
-          Preferences, appearance, models and connected devices.
+          Preferences, appearance, models, connections and updates.
         </DialogDescription>
         <Tabs
           orientation={wide ? "vertical" : "horizontal"}
@@ -166,16 +171,19 @@ export function SettingsDialog({
                 </TabsTrigger>
               ))}
             </TabsList>
-            <div className="hidden flex-col gap-1 px-3 pt-3 pb-4 sm:mt-auto sm:flex">
+            {/* Routines opens its own view, so it sits with the pages but outside the tab list. */}
+            <div className="hidden px-3 pt-0.5 sm:block">
               <Button
                 variant="ghost"
                 size="sm"
-                className="justify-start gap-2.5 px-2.5 font-medium text-muted-foreground hover:text-foreground"
+                className="h-8 w-full justify-start gap-2.5 px-2.5 font-medium text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground"
                 onClick={onRoutines}
               >
                 <CalendarClockIcon />
                 Routines
               </Button>
+            </div>
+            <div className="hidden px-3 pt-3 pb-4 sm:mt-auto sm:block">
               <VersionLine
                 app={client.version}
                 appLabel={client.label}
@@ -198,6 +206,7 @@ export function SettingsDialog({
             "hapstack",
             <HapstackPage hapstack={state.hapstack} save={save} onError={onError} />,
           )}
+          {page("updates", <UpdatesPage onError={onError} />)}
         </Tabs>
       </DialogContent>
     </Dialog>
@@ -284,16 +293,46 @@ function GeneralPage({
           }
         />
       </SettingsSection>
-      <AboutSection />
+    </>
+  );
+}
+
+/** This app and the hosting computer update separately, so each keeps its own status and action. */
+function UpdatesPage({ onError }: { onError: (message: string) => void }) {
+  const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
+  return (
+    <>
+      <AppUpdateSection />
+      <HostUpdateSettings manage={machines?.host.canManageDevices ?? false} onError={onError} />
+      <SettingsSection title="Release channel" icon={<DownloadIcon />}>
+        <SettingsRow
+          title="Alpha"
+          description="Tot only publishes alpha releases right now."
+        />
+      </SettingsSection>
     </>
   );
 }
 
 /** Installed-app version and update status; the header button owns the quick download/install path. */
-function AboutSection() {
-  const host = useMeta().service?.version ?? null;
+function AppUpdateSection() {
+  const client = useClientVersion();
   const { supported, state, error, run } = useDesktopUpdates();
-  if (!supported || !state) return null;
+  if (!supported || !state)
+    return (
+      <SettingsSection title="This app" icon={<LaptopIcon />}>
+        <SettingsRow
+          title={
+            <span className="inline-flex items-baseline gap-2">
+              <span>Version</span>
+              <code className="text-xs font-medium text-muted-foreground">
+                {client.version ? `v${client.version}` : "unknown"}
+              </code>
+            </span>
+          }
+        />
+      </SettingsSection>
+    );
   const step = updateStep(state);
   const busy = state.phase === "checking" || step === "downloading";
   const checked = state.checkedAt
@@ -322,7 +361,7 @@ function AboutSection() {
     check: state.phase === "error" ? "Try again" : "Check for updates",
   }[step ?? "check"];
   return (
-    <SettingsSection title="About" icon={<InfoIcon />}>
+    <SettingsSection title="This app" icon={<LaptopIcon />}>
       <SettingsRow
         title={
           <span className="inline-flex items-baseline gap-2">
@@ -347,22 +386,6 @@ function AboutSection() {
             {actionLabel}
           </Button>
         }
-      />
-      {host && host !== state.currentVersion && (
-        <SettingsRow
-          title={
-            <span className="inline-flex items-baseline gap-2">
-              <span>Host</span>
-              <code className="text-xs font-medium text-muted-foreground">v{host}</code>
-            </span>
-          }
-          description="Remote hosts update separately. Local hosting updates with this app."
-        />
-      )}
-      <SettingsRow
-        title="Update track"
-        description="Tot publishes alpha releases only, so there is no other track to choose."
-        control={<span className="text-sm text-muted-foreground">Alpha</span>}
       />
     </SettingsSection>
   );
@@ -464,7 +487,12 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
   return (
     <>
       <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/40 px-5 py-4">
-        <Companion className="size-16" shadow label={`Preview of ${name || "Tot"}`} />
+        <Companion
+          className="size-16"
+          color={prefs.color}
+          shadow
+          label={`Preview of ${name || "Tot"}`}
+        />
         <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor="nickname" className="text-xs text-muted-foreground">
             Name
@@ -481,6 +509,12 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
             }}
             className="h-9 w-56 text-base font-semibold"
           />
+          {devLook && (
+            <p className="text-xs text-muted-foreground">
+              This development build appears as {devLook.nickname} in yellow. Your choices here
+              still save and show in the preview.
+            </p>
+          )}
         </div>
       </div>
 
@@ -504,7 +538,12 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
                 disabled={!choices.appearances.includes(appearance)}
                 className="h-auto flex-col gap-1.5 rounded-lg border-border/60 py-3 data-[state=on]:border-primary data-[state=on]:bg-primary/5"
               >
-                <Companion appearance={appearance} className="size-12" motion={false} />
+                <Companion
+                  appearance={appearance}
+                  color={prefs.color}
+                  className="size-12"
+                  motion={false}
+                />
                 <span className="text-xs">{companionArt[appearance].label}</span>
               </ToggleGroupItem>
             ))}

@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -27,6 +28,7 @@ import {
   activeSurface,
   mountedSurfaces,
   WIDTH,
+  workbenchMaxWidth,
   type Surface,
   type WorkbenchAction,
   type WorkbenchState,
@@ -48,6 +50,7 @@ export function WorkbenchPanel({
   overlay,
   narrow,
   composerInset,
+  composerReserved = false,
   composerHidden,
   onToggleComposer,
   add,
@@ -61,6 +64,8 @@ export function WorkbenchPanel({
   overlay: boolean;
   narrow: boolean;
   composerInset: number;
+  /** A native page would paint over a DOM composer, so the surface ends above it instead. */
+  composerReserved?: boolean;
   composerHidden: boolean;
   /** Offered only while the panel covers the conversation, where the dock's height can be reclaimed. */
   onToggleComposer?: () => void;
@@ -93,6 +98,18 @@ export function WorkbenchPanel({
       drag.current = null;
     };
   }, [finishResize, state.open, overlay]);
+  // The cap follows the row beside the conversation; the saved width is kept for larger rows.
+  const [maxWidth, setMaxWidth] = useState(() => workbenchMaxWidth(window.innerWidth));
+  useLayoutEffect(() => {
+    const row = panel.current?.parentElement;
+    if (overlay || !row) return;
+    const measure = () => setMaxWidth(workbenchMaxWidth(row.clientWidth));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [overlay, state.open]);
+  const width = Math.min(state.width, maxWidth);
   const current = activeSurface(state);
   if (!state.open || !current) return null;
 
@@ -156,7 +173,7 @@ export function WorkbenchPanel({
       return;
     }
     const next = Math.min(
-      WIDTH.max,
+      maxWidth,
       Math.max(WIDTH.min, drag.current.width + drag.current.x - event.clientX),
     );
     panel.current.style.setProperty("--workbench-width", `${next}px`);
@@ -168,11 +185,11 @@ export function WorkbenchPanel({
     const step = event.shiftKey ? 96 : 24;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      dispatch({ type: "width", value: state.width + step });
+      dispatch({ type: "width", value: Math.min(maxWidth, width + step) });
     }
     if (event.key === "ArrowRight") {
       event.preventDefault();
-      dispatch({ type: "width", value: state.width - step });
+      dispatch({ type: "width", value: width - step });
     }
   }
 
@@ -182,17 +199,18 @@ export function WorkbenchPanel({
       id="workbench"
       aria-label="Work area"
       data-overlay={overlay || undefined}
+      data-composer-floating={(overlay && composerInset > 0 && !composerReserved) || undefined}
       onKeyDown={onPanelKey}
       style={
         {
-          "--workbench-width": `${state.width}px`,
+          "--workbench-width": `${width}px`,
           "--workbench-bottom": `${composerInset}px`,
         } as CSSProperties
       }
       className={cn(
         "tot-workbench flex min-h-0 min-w-0 flex-col",
         overlay
-          ? "absolute inset-x-0 top-0 z-20 bottom-(--workbench-bottom)"
+          ? "absolute inset-0 z-20"
           : "relative w-(--workbench-width) shrink-0 border-l border-border/70",
       )}
     >
@@ -202,8 +220,8 @@ export function WorkbenchPanel({
           aria-orientation="vertical"
           aria-label="Resize work area"
           aria-valuemin={WIDTH.min}
-          aria-valuemax={WIDTH.max}
-          aria-valuenow={state.width}
+          aria-valuemax={maxWidth}
+          aria-valuenow={width}
           tabIndex={0}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -290,7 +308,14 @@ export function WorkbenchPanel({
           </TooltipContent>
         </Tooltip>
       </div>
-      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+      {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
+          it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
+      <div
+        className={cn(
+          "relative min-h-0 min-w-0 flex-1 overflow-hidden",
+          overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
+        )}
+      >
         {/* The shown surface and the two most recent stay mounted, hidden; the rest unmount. */}
         {mountedSurfaces(state).map((surface) => {
           const shown = surface.id === current.id;

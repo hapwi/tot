@@ -2718,7 +2718,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         result = {
           tools: [
             ...(child
-              ? await this.nativeMcp.tools(claims)
+              ? await this.nativeMcp.catalog(claims)
               : await this.nativeMcp.advertised(claims)),
             ...(child
               ? []

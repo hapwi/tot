@@ -1,10 +1,11 @@
-import { useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { ChevronDownIcon, StarIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { CheckIcon, ChevronDownIcon, StarIcon } from "lucide-react";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
 import { useMeta, useChatModelMeta } from "@/state/selectors";
 import type { Meta } from "@/state/tot-store";
 import { cn } from "@/lib/utils";
+import { holdComposerPopup } from "@/lib/composer-overlay";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -26,6 +27,8 @@ import { usePreferences } from "@/components/preferences";
 // rail beside a searchable list, where typing ranks models across every ready provider.
 
 type Entry = { provider: Provider; id: string; name: string };
+type Favorite = { providerId: string; modelId: string };
+type Selection = TotState["selection"];
 
 const isReady = (p: Provider) => p.canRunChildTask && p.models.length > 0;
 const key = (providerId: string, modelId: string) =>
@@ -130,9 +133,14 @@ function modelPickerDisabled(
   return saving || Boolean(locked) || readyCount === 0;
 }
 
-function savedFavorites(models: { providerId: string; modelId: string }[] | null | undefined) {
+function savedFavorites(models: Favorite[] | null | undefined) {
   return models ?? [];
 }
+
+const selectionKey = (selection: Selection | undefined) =>
+  selection ? key(selection.providerId, selection.modelId) : "";
+const favoritesKey = (favorites: Favorite[]) =>
+  favorites.map((favorite) => key(favorite.providerId, favorite.modelId)).join(" ");
 
 function ModelPickerButton({
   id,
@@ -160,7 +168,8 @@ function ModelPickerButton({
       size={size}
       disabled={disabled}
       aria-label={`Model that leads Tot: ${label}`}
-      className={cn("min-w-0 justify-start gap-1.5", className)}
+      // Saving keeps full opacity; the spinner already says the choice is on its way.
+      className={cn("min-w-0 justify-start gap-1.5", saving && "disabled:opacity-100", className)}
     >
       {saving ? (
         <Spinner />
@@ -263,11 +272,24 @@ function LegacyModelPicker({
   const { saved } = usePreferences();
   const state = useChatModelMeta();
   const [open, setOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [favoriting, setFavoriting] = useState(false);
+  // Saves refresh the store without waiting for it, so a choice and a favorite show at once and give
+  // way when the refreshed state differs from the one they were made over; otherwise the trigger
+  // and stars would show the old value in between.
+  const [pending, setPending] = useState<{ entry: Entry; from: string; posting: boolean } | null>(
+    null,
+  );
+  const [pendingFavorites, setPendingFavorites] = useState<{
+    from: string;
+    models: Favorite[];
+  } | null>(null);
+  const favoriting = useRef(false);
   const [query, setQuery] = useState("");
   const [railProvider, setRailProvider] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const storedKey = selectionKey(state.selection);
+  if (pending && pending.from !== storedKey) setPending(null);
+  const choice = pending?.from === storedKey ? pending : null;
+  const saving = Boolean(choice?.posting);
   const {
     selection,
     ready,
@@ -276,8 +298,26 @@ function LegacyModelPicker({
     shownProviderId,
     shownProvider,
     label,
-  } = modelPickerSources(state, railProvider);
-  const favorites = savedFavorites(saved.favoriteModels);
+  } = modelPickerSources(
+    {
+      discovery: state.discovery,
+      selection: choice
+        ? {
+            ...state.selection,
+            providerId: choice.entry.provider.providerInstanceId,
+            providerTitle: providerName(choice.entry.provider),
+            modelId: choice.entry.id,
+            modelTitle: choice.entry.name,
+          }
+        : state.selection,
+    },
+    railProvider,
+  );
+  const stored = savedFavorites(saved.favoriteModels);
+  const storedFavoritesKey = favoritesKey(stored);
+  if (pendingFavorites && pendingFavorites.from !== storedFavoritesKey) setPendingFavorites(null);
+  const favorites =
+    pendingFavorites?.from === storedFavoritesKey ? pendingFavorites.models : stored;
   const favoriteKeys = new Set(
     favorites.map((favorite) => key(favorite.providerId, favorite.modelId)),
   );
@@ -308,57 +348,106 @@ function LegacyModelPicker({
       entry.id === selection?.modelId
     )
       return;
-    setSaving(true);
+    const next = { entry, from: storedKey, posting: true };
+    setPending(next);
     try {
       // Options are omitted so the backend applies the new model's own advertised defaults.
       await post(
         state.coordinator?.backend === "tot-t3" ? "/api/chat/selection" : "/api/selection",
         { providerId: entry.provider.providerInstanceId, modelId: entry.id },
       );
+      setPending((current) => (current === next ? { ...next, posting: false } : current));
       onChanged();
     } catch (e) {
+      setPending((current) => (current === next ? null : current));
       onError(e instanceof Error ? e.message : "Could not change the model.");
-    } finally {
-      setSaving(false);
     }
   }
 
   async function toggleFavorite(entry: Entry) {
-    if (favoriting) return;
+    if (favoriting.current) return;
     const providerId = entry.provider.providerInstanceId;
     const present = favoriteKeys.has(key(providerId, entry.id));
-    setFavoriting(true);
+    const models = present
+      ? favorites.filter((f) => f.providerId !== providerId || f.modelId !== entry.id)
+      : [...favorites, { providerId, modelId: entry.id }];
+    const next = { from: storedFavoritesKey, models };
+    favoriting.current = true;
+    setPendingFavorites(next);
     try {
-      await post("/api/preferences", {
-        ...saved,
-        favoriteModels: present
-          ? favorites.filter((f) => f.providerId !== providerId || f.modelId !== entry.id)
-          : [...favorites, { providerId, modelId: entry.id }],
-      });
+      await post("/api/preferences", { ...saved, favoriteModels: models });
       onChanged();
     } catch (e) {
+      setPendingFavorites((current) => (current === next ? null : current));
       onError(e instanceof Error ? e.message : "Could not save the favorite.");
     } finally {
-      setFavoriting(false);
+      favoriting.current = false;
     }
   }
 
-  function onOpenChange(next: boolean) {
-    setOpen(next);
-    if (next) {
-      setQuery("");
-      setRailProvider(null);
-      if (state.coordinator?.backend === "tot-t3") {
-        void post<{ sourceError?: string }>("/api/chat/catalog", {})
-          .then((catalog) => {
-            onChanged();
-            if (catalog.sourceError) onError(catalog.sourceError);
-          })
-          .catch((error) =>
-            onError(error instanceof Error ? error.message : "Could not refresh T3 providers."),
-          );
-      }
+  function openList() {
+    setOpen(true);
+    setQuery("");
+    setRailProvider(null);
+    if (state.coordinator?.backend === "tot-t3") {
+      void post<{ sourceError?: string }>("/api/chat/catalog", {})
+        .then((catalog) => {
+          onChanged();
+          if (catalog.sourceError) onError(catalog.sourceError);
+        })
+        .catch((error) =>
+          onError(error instanceof Error ? error.message : "Could not refresh T3 providers."),
+        );
     }
+  }
+
+  // In the floating composer the list opens only once its native view has room for it, and keeps
+  // that room while open; elsewhere it opens at once.
+  const popup = useRef<{ release: () => void } | null>(null);
+  const opening = useRef(0);
+  const lockedNow = useRef(locked);
+  lockedNow.current = locked;
+  const listOpen = open && !locked;
+  useEffect(() => {
+    if (!listOpen) return;
+    return () => {
+      popup.current?.release();
+      popup.current = null;
+    };
+  }, [listOpen]);
+  useEffect(() => () => {
+    opening.current += 1;
+    popup.current?.release();
+  }, []);
+
+  function onOpenChange(next: boolean) {
+    if (!next) {
+      opening.current += 1;
+      popup.current?.release();
+      popup.current = null;
+      setOpen(false);
+      return;
+    }
+    const request = ++opening.current;
+    popup.current?.release();
+    const hold = holdComposerPopup();
+    popup.current = hold;
+    if (!hold) {
+      openList();
+      return;
+    }
+    void hold.ready.then(() => {
+      if (opening.current !== request) { hold.release(); return; }
+      if (lockedNow.current) {
+        hold.release();
+        popup.current = null;
+      } else openList();
+    }).catch(() => {
+      hold.release();
+      if (opening.current !== request) return;
+      popup.current = null;
+      if (!lockedNow.current) openList();
+    });
   }
 
   const disabled = modelPickerDisabled(saving, locked, ready.length);
@@ -379,6 +468,7 @@ function LegacyModelPicker({
     const selected =
       entry.provider.providerInstanceId === selection?.providerId &&
       entry.id === selection?.modelId;
+    const favorite = favoriteKeys.has(key(entry.provider.providerInstanceId, entry.id));
     return (
       <CommandItem
         key={key(entry.provider.providerInstanceId, entry.id)}
@@ -386,25 +476,32 @@ function LegacyModelPicker({
         data-current={selected || undefined}
         aria-current={selected || undefined}
         onSelect={() => void choose(entry)}
+        // Pointer and keyboard share cmdk's highlight; the current model keeps a check instead of a
+        // fill, so the two never read alike. `--muted` is almost `--popover` in dark, hence foreground.
         className={cn(
-          "gap-2.5 py-2 [&>svg:last-child]:hidden",
-          selected &&
-            "bg-primary/10 font-medium data-selected:bg-primary/15",
+          "gap-2.5 py-2 data-selected:bg-foreground/[0.07] dark:data-selected:bg-foreground/10 [&>svg:last-child]:hidden",
+          selected && "font-medium",
         )}
       >
         {showProvider && (
           <ProviderIcon driverKind={entry.provider.driverKind} className="size-3.5" />
         )}
         <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-        {selected && <span className="sr-only">Current model</span>}
+        {selected && (
+          <span className="text-primary">
+            <CheckIcon aria-hidden className="size-3.5" />
+            <span className="sr-only">Current model</span>
+          </span>
+        )}
         <Button
           variant="ghost"
           size="icon-xs"
           type="button"
-          disabled={favoriting}
-          aria-label={`${favoriteKeys.has(key(entry.provider.providerInstanceId, entry.id)) ? "Unfavorite" : "Favorite"} ${entry.name}`}
-          aria-pressed={favoriteKeys.has(key(entry.provider.providerInstanceId, entry.id))}
+          aria-label={`${favorite ? "Unfavorite" : "Favorite"} ${entry.name}`}
+          aria-pressed={favorite}
           onPointerDown={(event) => event.stopPropagation()}
+          // Keeps focus, and so arrow keys, in the search field.
+          onMouseDown={(event) => event.preventDefault()}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") event.stopPropagation();
           }}
@@ -413,13 +510,7 @@ function LegacyModelPicker({
             void toggleFavorite(entry);
           }}
         >
-          <StarIcon
-            className={
-              favoriteKeys.has(key(entry.provider.providerInstanceId, entry.id))
-                ? "fill-current text-primary"
-                : "text-muted-foreground"
-            }
-          />
+          <StarIcon className={favorite ? "fill-current text-primary" : "text-muted-foreground"} />
         </Button>
       </CommandItem>
     );
@@ -427,7 +518,7 @@ function LegacyModelPicker({
 
   return (
     // A turn that starts while the list is open locks the model, so the list closes with it.
-    <Popover open={open && !locked} onOpenChange={onOpenChange}>
+    <Popover open={listOpen} onOpenChange={onOpenChange}>
       <ModelPickerTrigger locked={locked} trigger={trigger} />
       <PopoverContent
         align="start"
@@ -450,9 +541,9 @@ function LegacyModelPicker({
                 aria-label="Favorite models"
                 aria-pressed={shownProviderId === "__favorites__"}
                 className={cn(
-                  "flex size-8 shrink-0 items-center justify-center rounded-lg outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex size-8 shrink-0 items-center justify-center rounded-lg outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring",
                   shownProviderId === "__favorites__" &&
-                    "bg-background shadow-xs ring-1 ring-border",
+                    "bg-background shadow-xs ring-1 ring-border hover:bg-background",
                 )}
                 onClick={() => {
                   setRailProvider("__favorites__");
@@ -481,8 +572,8 @@ function LegacyModelPicker({
                       inputRef.current?.focus();
                     }}
                     className={cn(
-                      "relative flex size-8 items-center justify-center rounded-lg outline-none hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/50",
-                      isShown && "bg-background shadow-xs ring-1 ring-border",
+                      "relative flex size-8 items-center justify-center rounded-lg outline-none hover:bg-foreground/10 focus-visible:ring-3 focus-visible:ring-ring/50",
+                      isShown && "bg-background shadow-xs ring-1 ring-border hover:bg-background",
                     )}
                   >
                     <ProviderIcon driverKind={provider.driverKind} />
@@ -493,7 +584,12 @@ function LegacyModelPicker({
             );
           })}
         </nav>
-        <Command shouldFilter={false} className="min-w-0 flex-1 rounded-none! bg-transparent">
+        {/* Opens highlighting the current model, not whichever row cmdk would pick first. */}
+        <Command
+          shouldFilter={false}
+          defaultValue={selectionKey(selection) || undefined}
+          className="min-w-0 flex-1 rounded-none! bg-transparent"
+        >
           <CommandInput
             ref={inputRef}
             value={query}

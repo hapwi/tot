@@ -1,7 +1,10 @@
+import type { PreviewAnnotationPayload, DesktopPreviewAnnotationTheme } from "../../../desktop/browser-annotation-types.ts";
 /** Tot's isolated desktop shell contract. Browser guests never receive this bridge. */
 
 /** Controls a version-2 desktop shell advertises in `capabilities`. A version-1 shell has none of them. */
 export type BridgeCapability =
+  | "annotate"
+  | "composerOverlay"
   | "stop"
   | "hardReload"
   | "zoom"
@@ -81,6 +84,15 @@ export type PreviewBounds = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 export type DesktopBridge = {
+  pickPreview?(input: {tabId: string; theme?: DesktopPreviewAnnotationTheme}): Promise<PreviewAnnotationPayload | null>;
+  cancelPreviewAnnotation?(input: {tabId: string}): Promise<void>;
+  closeWindow?(): Promise<void>;
+  subscribeWorkbenchShortcut?(listener: (shortcut: "close-tab" | "open") => void): () => void;
+  subscribeBrowserAnnotation?(listener: (annotation: PreviewAnnotationPayload) => void): () => void;
+  setComposerOverlay?(input: {visible: boolean; focus?:boolean; bounds: {x:number;y:number;width:number;height:number}}): Promise<void>;
+  composerOverlaySize?(input: {height:number}): Promise<void>;
+  subscribeComposerOverlaySize?(listener: (height:number) => void): () => void;
+
   subscribeBrowserFocus?(listener: () => void): () => void;
   updates?(
     action: "state" | "check" | "download" | "install" | "release" | "host",

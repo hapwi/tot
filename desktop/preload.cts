@@ -3,6 +3,30 @@ import type { DesktopRequest } from "./types.ts";
 const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
+  pickPreview: (input) => invoke({action:"pick",input}),
+  cancelPreviewAnnotation: (input) => invoke({action:"cancel-pick",input}),
+  closeWindow: () => invoke({action:"close-window"}),
+  subscribeWorkbenchShortcut: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, shortcut: unknown) => {
+      if (shortcut === "close-tab" || shortcut === "open") listener(shortcut);
+    };
+    ipcRenderer.on("tot:workbench-shortcut", handler);
+    return () => ipcRenderer.removeListener("tot:workbench-shortcut", handler);
+  },
+  subscribeBrowserAnnotation: (listener) => {
+    let active=true;
+    const receive=()=>{void invoke({action:"annotations"}).then(rows=>{if(active)for(const row of rows)listener(row);}).catch(()=>{});};
+    ipcRenderer.on("tot:browser-annotation",receive);receive();
+    return ()=>{active=false;ipcRenderer.removeListener("tot:browser-annotation",receive);};
+  },
+  setComposerOverlay: (input) => invoke({action:"composer-overlay",input}),
+  composerOverlaySize: (input) => invoke({action:"composer-overlay-size",input}),
+  subscribeComposerOverlaySize: (listener) => {
+    const handler=(_event:Electron.IpcRendererEvent,height:number)=>listener(height);
+    ipcRenderer.on("tot:composer-overlay-size",handler);
+    return ()=>ipcRenderer.removeListener("tot:composer-overlay-size",handler);
+  },
+
   subscribeBrowserFocus: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("tot:browser-focus-address", handler);

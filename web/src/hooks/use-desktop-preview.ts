@@ -13,11 +13,16 @@ const OVERLAYS = [
   "[data-radix-popper-content-wrapper]:not(:has([role=tooltip]))",
   "[data-slot=sheet-content]",
   "[data-slot=dialog-content]",
-]
-  .map((selector) => `${selector}:not([data-state=closed])`)
-  .join(",");
+].join(",");
 
-const overlayPresent = () => document.body.querySelector(OVERLAYS) !== null;
+// A closing overlay still covers the page until its exit animation ends and it unmounts; one left
+// mounted closed, without an animation, does not.
+const overlayPresent = () =>
+  Array.from(document.body.querySelectorAll(OVERLAYS)).some(
+    (element) =>
+      element.getAttribute("data-state") !== "closed" ||
+      element.getAnimations().some((animation) => animation.playState === "running"),
+  );
 
 export function useOverlayOpen() {
   const [open, setOpen] = useState(overlayPresent);
@@ -38,9 +43,13 @@ export function useOverlayOpen() {
       attributes: true,
       attributeFilter: ["data-state"],
     });
+    document.addEventListener("animationend", schedule, true);
+    document.addEventListener("animationcancel", schedule, true);
     check();
     return () => {
       observer.disconnect();
+      document.removeEventListener("animationend", schedule, true);
+      document.removeEventListener("animationcancel", schedule, true);
       if (frame) cancelAnimationFrame(frame);
     };
   }, []);
@@ -60,6 +69,8 @@ function useDocumentHidden() {
 
 const NO_BOUNDS = { x: 0, y: 0, width: 0, height: 0 };
 const SETTLE_MS = 400;
+const PAINT_ONLY =
+  /^(opacity|visibility|color|fill|stroke|filter|backdrop-filter|box-shadow|outline.*|background.*|border-.*color|text-decoration.*)$/;
 
 export function usePreviewBounds(
   host: RefObject<HTMLElement | null>,
@@ -81,9 +92,15 @@ export function usePreviewBounds(
     const id = tabId;
     const push = (visible: boolean, bounds = NO_BOUNDS) => {
       const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
-      if (sent.current.get(id) === key) return;
+      if (sent.current.get(id) === key) return Promise.resolve(false);
       sent.current.set(id, key);
-      bridge.setPreviewBounds({ tabId: id, visible, bounds }).catch(() => {});
+      return bridge.setPreviewBounds({ tabId: id, visible, bounds }).then(
+        () => true,
+        () => {
+          if (sent.current.get(id) === key) sent.current.delete(id);
+          return false;
+        },
+      );
     };
     const hide = () => push(false);
     const release = () => {
@@ -102,11 +119,17 @@ export function usePreviewBounds(
     if (overlay) {
       void bridge
         .capturePreview({ tabId: id })
-        .then(({ dataUrl }) => {
+        .then(async ({ dataUrl }) => {
+          const image = new Image();
+          image.src = dataUrl;
+          await image.decode();
           if (disposed) return;
           setFrozen(dataUrl);
+          // Paint the decoded replacement before removing the native surface above it.
           requestAnimationFrame(() => {
-            if (!disposed) hide();
+            requestAnimationFrame(() => {
+              if (!disposed) hide();
+            });
           });
         })
         .catch(() => {
@@ -114,7 +137,6 @@ export function usePreviewBounds(
         });
       return release;
     }
-    setFrozen(null);
     const el = host.current;
     if (!el) {
       hide();
@@ -130,7 +152,15 @@ export function usePreviewBounds(
         height: Math.round(rect.height),
       };
       if (bounds.width <= 0 || bounds.height <= 0) hide();
-      else push(true, bounds);
+      else void push(true, bounds).then((updated) => {
+        if (!updated || disposed) return;
+        // Keep the captured page behind the guest until its restored surface can paint.
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (!disposed) setFrozen(null);
+          });
+        });
+      });
     };
     let frame = 0;
     const schedule = () => {
@@ -148,7 +178,17 @@ export function usePreviewBounds(
       schedule();
       if (performance.now() < settleUntil) settling = requestAnimationFrame(settle);
     };
-    const startSettling = () => {
+    // Only motion that can move the page's box; icons, popups, the page box's own contents and
+    // paint-only transitions cannot.
+    const startSettling = (event: Event) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        el.contains(target) ||
+        target.closest(`svg,[data-radix-popper-content-wrapper],${OVERLAYS}`) ||
+        (event instanceof TransitionEvent && PAINT_ONLY.test(event.propertyName))
+      )
+        return;
       settleUntil = performance.now() + SETTLE_MS;
       if (!settling) settling = requestAnimationFrame(settle);
     };

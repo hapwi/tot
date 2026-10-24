@@ -21,6 +21,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type CSSProperties,
   type Dispatch,
   type RefObject,
   type ReactNode,
@@ -94,6 +95,16 @@ import { FileSurfaceView } from "@/components/workbench/project-files";
 import { WorkAssignment } from "@/components/workbench/work-assignment";
 import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { cn } from "@/lib/utils";
+import {
+  isComposerOverlay,
+  OVERLAY_PAD,
+  useComposerOverlayGuest,
+  useComposerOverlayHost,
+} from "@/lib/composer-overlay";
+
+/** This document is the native composer overlay above a browser page, not the main window. */
+const composerOverlayMode = isComposerOverlay();
+if (composerOverlayMode) document.documentElement.dataset.totComposerOverlay = "";
 
 export function App() {
   const store = useCreateTotStore();
@@ -110,6 +121,8 @@ function AppGate() {
   const preferences = useSavedPreferences();
 
   if (!loaded) {
+    // The overlay stays transparent until it can show the composer.
+    if (composerOverlayMode) return null;
     return (
       <div className="flex h-dvh items-center justify-center p-6">
         {error ? (
@@ -216,17 +229,44 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
   return composerInset;
 }
 
-function useComposerCollapse(covering: boolean) {
-  // Only a work area covering the chat can use the dock's height, so only then does hiding apply.
-  const KEY = machineStorageKey("tot:composerHidden");
-  const [preferred, setPreferred] = useState(() => localStorage.getItem(KEY) !== "0");
+function useComposerCollapse(covering: boolean, bench: WorkbenchState) {
+  // Only a work area covering the chat hides the composer. Each of its tabs starts collapsed and
+  // remembers, for this session, being opened there; hiding never touches the draft.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const surfaceId = bench.activeId;
   const toggle = useCallback(() => {
-    setPreferred((hidden) => {
-      localStorage.setItem(KEY, hidden ? "0" : "1");
-      return !hidden;
+    if (!surfaceId) return;
+    setOpened((current) => {
+      const next = new Set(current);
+      if (!next.delete(surfaceId)) next.add(surfaceId);
+      return next;
     });
-  }, [KEY]);
-  return { collapsed: preferred && covering, toggle };
+  }, [surfaceId]);
+  /** A tab that takes a new identity (a browser page binding to its native tab) keeps its state. */
+  const carry = useCallback(
+    (from: string, to: string) =>
+      setOpened((current) => {
+        if (!current.has(from)) return current;
+        const next = new Set(current);
+        next.delete(from);
+        next.add(to);
+        return next;
+      }),
+    [],
+  );
+  // A closed tab forgets, so opening it again starts collapsed.
+  useEffect(() => {
+    setOpened((current) => {
+      const live = new Set<string>(bench.surfaces.map((surface) => surface.id));
+      const kept = [...current].filter((id) => live.has(id));
+      return kept.length === current.size ? current : new Set(kept);
+    });
+  }, [bench.surfaces]);
+  return {
+    collapsed: covering && !(surfaceId && opened.has(surfaceId)),
+    toggle,
+    carry,
+  };
 }
 
 function useShellNotice() {
@@ -245,7 +285,8 @@ function useShellNotice() {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (params.has("connectionError")) setNotice(params.get("connectionError"));
-    if (location.search) history.replaceState(null, "", "/");
+    if (location.search)
+      history.replaceState(null, "", composerOverlayMode ? "/?tot-composer-overlay=1" : "/");
   }, []);
 
   return { notice, setNotice, showNotice };
@@ -297,6 +338,34 @@ function useShellShortcuts(
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, benchRef, dispatch, composerRef]);
+}
+
+// Mod+W closes the work area's active tab, and once none is open, the window as usual. A shell that
+// forwards the shortcut from its native views (page, floating composer) owns it, so this window's
+// keydown never acts twice; on the web only a tab it closed stops the browser's default.
+function useCloseTabShortcut(
+  benchRef: RefObject<WorkbenchState>,
+  closeSurface: (surface: Surface) => void,
+) {
+  const closeTab = useStableCallback(() => {
+    const now = benchRef.current;
+    const surface = now.open ? activeSurface(now) : null;
+    if (surface) closeSurface(surface);
+    return Boolean(surface);
+  });
+  useEffect(() => {
+    const bridge = desktopBridge();
+    const forwarded = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
+      if (shortcut === "close-tab" && !closeTab()) void bridge.closeWindow?.().catch(() => {});
+    });
+    if (forwarded) return forwarded;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "w" || event.altKey || event.shiftKey) return;
+      if ((event.metaKey || event.ctrlKey) && closeTab()) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [closeTab]);
 }
 
 function useProjectContext(current: Surface | null, projects: Project[]) {
@@ -591,7 +660,11 @@ function Shell() {
   const directChat = canUseNativeClient() && ownsChat;
   return (
     <DirectChatProvider enabled={directChat}>
-      <ShellContent directChat={directChat} />
+      {composerOverlayMode ? (
+        <ComposerOverlayShell directChat={directChat} />
+      ) : (
+        <ShellContent directChat={directChat} />
+      )}
     </DirectChatProvider>
   );
 }
@@ -624,12 +697,24 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   };
   const composerOverlay = useRef<HTMLDivElement>(null);
   const measuredInset = useComposerInset(composerOverlay);
-  const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(
-    overlay && Boolean(current),
-  );
-  const composerInset = composerCollapsed ? 0 : measuredInset;
+  const {
+    collapsed: composerCollapsed,
+    toggle: toggleComposer,
+    carry: carryComposer,
+  } = useComposerCollapse(overlay && Boolean(current), bench);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
+  // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
+  const composerHost = useComposerOverlayHost(
+    overlay && current?.kind === "browser" && !composerCollapsed,
+    "workbench",
+    attachRef,
+  );
+  const composerInset = composerCollapsed || composerHost.floating ? 0 : measuredInset;
+  // Without the native overlay (an older shell, or one that failed) a desktop page would cover the
+  // DOM composer, so that page alone ends above it. Every other surface runs behind it.
+  const composerReserved =
+    current?.kind === "browser" && desktopAvailable() && !composerHost.floating;
   const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
     overlay,
     dispatch,
@@ -661,10 +746,10 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     (surface: Surface) => dispatch({ type: "open", surface, primaryEnvironmentId }),
     [dispatch, primaryEnvironmentId],
   );
-  const returnToComposer = useCallback(
-    () => composerRef.current?.focus({ preventScroll: true }),
-    [],
-  );
+  const returnToComposer = useStableCallback(() => {
+    if (composerHost.floating) composerHost.focus();
+    else composerRef.current?.focus({ preventScroll: true });
+  });
 
   // Leaving the cover (reply, reference, closing the work area) brings the composer back; focus it
   // unless focus is still in the work area, as after the Show composer button.
@@ -675,9 +760,9 @@ function ShellContent({ directChat }: { directChat: boolean }) {
       !composerCollapsed &&
       !document.activeElement?.closest("#workbench")
     )
-      composerRef.current?.focus({ preventScroll: true });
+      returnToComposer();
     wasCollapsed.current = composerCollapsed;
-  }, [composerCollapsed]);
+  }, [composerCollapsed, returnToComposer]);
 
   const benchRef = useRef(bench);
   useEffect(() => {
@@ -705,6 +790,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     [store, showNotice],
   );
   const { closeSurface, newBrowser } = useWorkbenchTabActions(bench, open, dispatch);
+  useCloseTabShortcut(benchRef, closeSurface);
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(), []);
 
   const add = useShellAddContext(current, projects, capabilities, open, newBrowser, connected);
@@ -733,14 +819,23 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   useOpenedPreviews(dispatch);
 
   const onReference = useStableCallback((text: string) => {
+    // The overlay inserts before it hands the composer, with the text in its draft, back to this window.
+    if (composerHost.native) composerHost.insert(text, false);
     if (overlay) dispatch({ type: "hide" });
-    insertIntoComposer(composerRef.current, text);
+    if (!composerHost.native) insertIntoComposer(composerRef.current, text);
   });
+  const surfaceDispatch = useCallback(
+    (action: WorkbenchAction) => {
+      if (action.type === "rebind") carryComposer(action.id, action.surface.id);
+      dispatch(action);
+    },
+    [dispatch, carryComposer],
+  );
   const surfaceContext = useMemo(
     () => ({
       projects,
       add,
-      dispatch,
+      dispatch: surfaceDispatch,
       closeSurface,
       attachRef,
       name,
@@ -756,7 +851,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     [
       projects,
       add,
-      dispatch,
+      surfaceDispatch,
       closeSurface,
       name,
       showNotice,
@@ -807,6 +902,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               directChat={directChat}
               composerOverlay={composerOverlay}
               collapsed={composerCollapsed}
+              standby={!composerHost.domComposer}
               notice={notice}
               onDismissNotice={() => setNotice(null)}
               name={name}
@@ -824,6 +920,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 overlay
                 narrow={narrow}
                 composerInset={composerInset}
+                composerReserved={composerReserved}
                 composerHidden={composerCollapsed}
                 onToggleComposer={toggleComposer}
                 add={add}
@@ -1065,6 +1162,8 @@ function ShellComposerDock({
   directChat,
   composerOverlay,
   collapsed,
+  standby = false,
+  floatingWidth,
   notice,
   onDismissNotice,
   name,
@@ -1079,6 +1178,10 @@ function ShellComposerDock({
   composerOverlay: RefObject<HTMLDivElement | null>;
   /** Hidden but mounted, so the draft, attachments, reply target and focus state survive. */
   collapsed: boolean;
+  /** The native overlay owns the composer; this dock stays empty so only one composer writes the draft. */
+  standby?: boolean;
+  /** Inside the native overlay: the composer's width, centred on the overlay's bottom edge. */
+  floatingWidth?: number;
   notice: string | null;
   onDismissNotice: () => void;
   name: string;
@@ -1096,6 +1199,10 @@ function ShellComposerDock({
   );
   const pendingInputs = usePendingInputs();
   const onSent = useCallback(() => void store.refresh(), [store]);
+  if (standby)
+    return (
+      <div ref={composerOverlay} id="tot-composer-dock" data-chat-composer-overlay hidden inert />
+    );
   return (
     // One composer node for every surface: the draft, caret, attachments and reply target never remount.
     <div
@@ -1103,8 +1210,18 @@ function ShellComposerDock({
       id="tot-composer-dock"
       data-chat-composer-overlay
       inert={collapsed}
+      style={
+        floatingWidth === undefined
+          ? undefined
+          : {
+              width: floatingWidth + 2 * OVERLAY_PAD.side,
+              padding: `${OVERLAY_PAD.top}px ${OVERLAY_PAD.side}px ${OVERLAY_PAD.bottom}px`,
+            }
+      }
       className={cn(
-        "tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]",
+        floatingWidth === undefined
+          ? "tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]"
+          : "pointer-events-none absolute bottom-0 left-1/2 flex -translate-x-1/2 flex-col",
         collapsed && "hidden",
       )}
     >
@@ -1159,3 +1276,44 @@ function ShellComposerDock({
     </div>
   );
 }
+
+/** The whole document of the native composer overlay: the composer alone, on a transparent page. */
+function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
+  const { prefs } = usePreferences();
+  const name = prefs.nickname.trim() || "Tot";
+  const dock = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const attachRef = useRef<((files: File[]) => void) | null>(null);
+  const { notice, setNotice, showNotice } = useShellNotice();
+  const overlay = useComposerOverlayGuest({
+    dock,
+    onAttach: (files) => attachRef.current?.(files),
+    onInsert: (text, replace) => insertIntoComposer(composerRef.current, text, replace),
+    onFocus: () => composerRef.current?.focus({ preventScroll: true }),
+  });
+  if (!overlay.active) return null;
+  return (
+    <div
+      className="fixed inset-0"
+      style={{ "--tot-overlay-max-height": `${overlay.maxHeight}px` } as CSSProperties}
+    >
+      <ShellComposerDock
+        directChat={directChat}
+        composerOverlay={dock}
+        collapsed={false}
+        floatingWidth={overlay.width}
+        notice={notice}
+        onDismissNotice={() => setNotice(null)}
+        name={name}
+        showNotice={showNotice}
+        composerRef={composerRef}
+        attachRef={attachRef}
+        onSubmitted={noop}
+        replyTo={null}
+        onClearReply={noop}
+      />
+    </div>
+  );
+}
+
+const noop = () => {};

@@ -9,7 +9,7 @@ const stages = join(root, "out/desktop-source");
 await mkdir(stages, { recursive: true });
 const directory = await mkdtemp(join(stages, "development-"));
 await stageDesktopSource(join(root, "desktop"), directory);
-await stageDesktopClient(root, directory);
+if (!process.env.TOT_DESKTOP_DEV_URL) await stageDesktopClient(root, directory);
 const executable = join(
   root,
   "node_modules/electron/dist",

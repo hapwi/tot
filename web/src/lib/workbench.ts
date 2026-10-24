@@ -80,7 +80,21 @@ export type WorkbenchAction =
   | { type: "maximize"; value: boolean }
   | { type: "width"; value: number };
 
-export const WIDTH = { min: 360, max: 960, initial: 520 } as const;
+/** Bounds for the saved width; beside the conversation it shows at most `workbenchMaxWidth`. */
+export const WIDTH = { min: 360, max: 4096, initial: 520 } as const;
+// Follows T3 Code usePreviewPanelInlineSize: a share of the row, never squeezing the conversation.
+const WIDTH_MAX_FRACTION = 0.7;
+const CONVERSATION_MIN_WIDTH = 360;
+/** The widest the work area may sit beside the conversation in a row this wide. */
+export function workbenchMaxWidth(rowWidth: number) {
+  return Math.max(
+    WIDTH.min,
+    Math.min(
+      Math.floor(rowWidth * WIDTH_MAX_FRACTION),
+      Math.floor(rowWidth) - CONVERSATION_MIN_WIDTH,
+    ),
+  );
+}
 export const MAX_TABS = 12;
 /** The active surface plus this many recently active ones stay mounted, hidden. */
 export const KEEP_ALIVE_EXTRA = 2;

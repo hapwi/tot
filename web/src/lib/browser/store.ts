@@ -144,7 +144,7 @@ export class SharedBrowsers {
   async open(url?: string) {
     const tab = await this.rpc.request(
       "preview.open",
-      { threadId: this.threadId, runtime: "server", reveal: true, ...(url ? { url } : {}) },
+      { threadId: this.threadId, runtime: "server", profileId: "default", reveal: true, ...(url ? { url } : {}) },
       { mutation: true },
     );
     if (tab.threadId !== this.threadId || tab.runtime !== "server" || tab.desktopRequired)

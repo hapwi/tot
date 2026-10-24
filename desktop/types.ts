@@ -12,6 +12,13 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
+  | { action: "pick"; input: { tabId:string; theme?: import("./browser-annotation-types.ts").DesktopPreviewAnnotationTheme } }
+  | { action: "cancel-pick"; input: { tabId:string } }
+  | { action: "annotations" }
+  | { action: "close-window" }
+  | { action: "composer-overlay"; input: {visible:boolean;focus?:boolean;bounds:{x:number;y:number;width:number;height:number}} }
+  | { action: "composer-overlay-size"; input: {height:number} }
+
   | { action: "updates"; input: "state" | "check" | "download" | "install" | "release" | "host" }
   | { action: "state" }
   | { action: "create"; input?: CreatePreview }
