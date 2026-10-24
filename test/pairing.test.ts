@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { Pairing, pairingCommand } from "../src/pairing.ts";
+import { randomUUID } from "node:crypto";
+import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
 
 const frontend = "https://approved.example";
 async function freePort() {
@@ -204,6 +206,47 @@ test("paired devices retain shared color and name saves through snapshot and del
   );
   assert.equal((await snapshot(mac)).preferences.color, "graphite");
 });
+
+test(
+  "paired native browser sockets require full control and close when access is revoked",
+  { timeout: 15000 },
+  async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "tot-browser-socket-api-"));
+    let host: Instance | undefined;
+    t.after(async () => {
+      await host?.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    host = await instance(directory, "Socket host");
+    const { record: owner } = await pair(host, "control");
+    const { record: reader } = await pair(host, "read");
+    const register = (record: PairedClient) =>
+      call(host!, "/api/desktop-browser", {
+        record,
+        method: "POST",
+        body: { action: "register", instanceId: randomUUID(), label: "Mac fixture" },
+      });
+    assert.equal((await register(reader)).status, 403);
+    const response = await register(owner);
+    assert.equal(response.status, 200);
+    const registration = await response.json();
+    assert.equal(registration.transport, "websocket");
+    const peer = await connectBrowserDuplex(
+      `${host.endpoint}/api/desktop-browser/socket`,
+      registration.ticket,
+      {
+        signal: new AbortController().signal,
+        role: "device",
+        onMessage: () => {},
+      },
+    );
+    t.after(() => peer.close());
+    await pairingCommand(directory, { command: "revoke", deviceId: owner.deviceId });
+    await peer.closed;
+    const pending = await register(reader);
+    assert.equal(pending.status, 403);
+  },
+);
 
 test("real Tot APIs isolate paired state and authenticate reads, mutations, media, and SSE", async () => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-api-"));

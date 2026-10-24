@@ -18,6 +18,8 @@ Read the [product brief](docs/product-brief.md) before implementation.
 
 ## Status
 
+The next release candidate is `0.6.0-alpha.27`; it is not published yet.
+
 The latest published release is [`0.6.0-alpha.26`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.26); its publication and package checks are recorded in [the changelog](CHANGELOG.md#060-alpha26---2026-10-24).
 
 A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
@@ -66,6 +68,8 @@ Tot’s desktop Browser runs on the computer where you open it. Mac tabs stay on
 The workbench's file browser and Git changes are read-only views of authorized registered project roots on this machine. They do not imply that a remote T3 filesystem or a worker's separate worktree is available. Secret/runtime/build paths are excluded, and symlinks cannot escape a project root. T3 still owns execution and permissions. An unavailable terminal is not presented as a working control.
 
 ## Implementation and verification
+
+See [browser performance](docs/browser-performance.md) for combined browser actions, persistent device transport and opt-in timing diagnostics.
 
 See [integration findings](docs/integration-research.md) and [local architecture and limitations](docs/local-architecture.md). The targeted milestone checks run with `npm run test:milestone`; they cover persistence, recovery without duplicate launches/sends, project context scope, failure reporting, OAuth callback validation and the workflow toggle. They use an isolated test store and controlled T3 responses; they do not establish a live provider run.
 

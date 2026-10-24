@@ -2,7 +2,7 @@ import { retainDelegatedRequest } from "./requests.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
-import type { ChatSubagent } from "./contracts.ts";
+import type { ChatProjection, ChatSubagent } from "./contracts.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
@@ -10,6 +10,20 @@ import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { browserOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
+import {
+  BROWSER_ACT,
+  browserActionTool,
+  prepareBrowserAction,
+  runBrowserAction,
+} from "./browser-actions.ts";
+import { browserTiming } from "./browser-performance.ts";
+
+type Invocation = {
+  claims: unknown;
+  binding?: CoordinatorBinding;
+  projection: ChatProjection;
+  assertCurrent: () => void;
+};
 
 // Native tool names belong to Tot's own V2 backend. Explicit worker_ aliases
 // keep regular-T3 project operations on their existing authority path; this
@@ -38,6 +52,10 @@ export class NativeMcp {
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
+  private childStates = new Map<
+    string,
+    { sessionId: string; status: string; taskId: string; runId: string | null }
+  >();
   private toolCatalogs = new WeakMap<
     Pick<T3, "rpc">,
     { expiresAt: number; result: Promise<McpTool[]> }
@@ -114,8 +132,58 @@ export class NativeMcp {
   async advertised(claims: unknown) {
     return (await this.catalog(claims)).map(withFreshCatalog).map(withSpecialist);
   }
+  /** Local generation checks survive async gaps; this closure is never cached across calls. */
+  invocationGuard(claims: unknown) {
+    if (!isRecord(claims)) throw new Error("Missing native invocation identity.");
+    const session = this.chat.requireSession();
+    const identity = JSON.stringify(claims);
+    const runtime = JSON.stringify(this.chat.rpc.runtime());
+    const child = claims.threadId !== session.threadId;
+    const generation = [session.id, session.epoch, session.environmentId, session.threadId];
+    const input = session.activeInputId;
+    const run = session.activeRunId;
+    const initialChildState = this.childStates.get(String(claims.threadId));
+    return () => {
+      const current = this.chat.requireSession();
+      const state = this.childStates.get(String(claims.threadId));
+      const receipt =
+        state && this.chat.store.get<ChildReceipt>(`chat-child-receipt:${state.taskId}`);
+      const liveRun = !child && run && this.chat.store.get(`chat-run:${session.id}:${run}`);
+      if (
+        !this.chat.active() ||
+        JSON.stringify(claims) !== identity ||
+        JSON.stringify(this.chat.rpc.runtime()) !== runtime ||
+        JSON.stringify([current.id, current.epoch, current.environmentId, current.threadId]) !==
+          JSON.stringify(generation) ||
+        (!child && (current.activeInputId !== input || current.activeRunId !== run)) ||
+        (liveRun &&
+          ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
+            liveRun.status,
+          )) ||
+        (child &&
+          ((state?.runId && this.chat.store.get(`stopped-run:${state.runId}`)) ||
+            (receipt && this.chat.store.get(`stop:${receipt.sourceWorkId}`)))) ||
+        (child &&
+          state !== initialChildState &&
+          state?.sessionId === session.id &&
+          ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(state.status))
+      )
+        throw new Error("The native invocation session changed or is no longer active.");
+    };
+  }
+  observeChildState(child: ChatSubagent) {
+    if (child.childThreadId)
+      this.childStates.set(child.childThreadId, {
+        sessionId: this.chat.requireSession().id,
+        status: child.status,
+        taskId: child.id,
+        runId: child.runId,
+      });
+  }
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
   private async operation(claims: unknown, name: string) {
+    if (name === BROWSER_ACT)
+      return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
     const operation = browserOperation(name) ?? name;
     return (await this.tools(claims)).some((tool) => tool.name === operation) ? operation : null;
   }
@@ -173,8 +241,37 @@ export class NativeMcp {
     }
     return projection;
   }
-  async childCall(claims: unknown, name: string, args: Record<string, unknown>) {
-    const projection = await this.childScope(claims, true);
+  async childCall(
+    claims: unknown,
+    name: string,
+    args: Record<string, unknown>,
+    invocation?: Invocation,
+  ) {
+    const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
+    if (invocation && invocation.claims !== claims)
+      throw new Error("Mismatched native invocation.");
+    const projection = invocation?.projection ?? (await this.childScope(claims, true));
+    const assertCurrent = () => {
+      guard();
+      if (
+        !isRecord(claims) ||
+        projection.thread.id !== claims.threadId ||
+        !projection.runs.some((run) => {
+          const provider = projection.providerThreads.find(
+            (item) => item.id === run.providerThreadId,
+          );
+          return (
+            ["preparing", "queued", "starting", "running", "waiting"].includes(run.status) &&
+            provider?.providerInstanceId === claims.providerInstanceId &&
+            provider?.providerSessionId === claims.runtimeProviderSessionId &&
+            !this.chat.store.get(`stopped-run:${run.id}`)
+          );
+        }) ||
+        (name === BROWSER_ACT && !this.chat.synchronized)
+      )
+        throw new Error("The child provider session is no longer active.");
+    };
+    assertCurrent();
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     const key = `desktop-browser-thread:${projection.thread.id}`;
@@ -188,6 +285,17 @@ export class NativeMcp {
     }
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+    if (operation === BROWSER_ACT) {
+      if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+      const plan = prepareBrowserAction(await this.tools(claims), args);
+      return runBrowserAction(
+        plan,
+        () => this.browsers!.pin(route.clientId, projection.thread.id, plan.tabId),
+        assertCurrent,
+        (tool, input) => invoke(tool, input).then(totBrowserResult),
+      );
+    }
+    assertCurrent();
     if (!browserOperation(operation)) return invoke(operation, args);
     if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
     return totBrowserResult(
@@ -327,18 +435,28 @@ export class NativeMcp {
     claims: unknown,
     name: string,
     args: Record<string, unknown>,
+    invocation?: Invocation,
   ) {
     if (name === "task_status") return this.retainedResult(claims, args);
     if (this.chat.store?.get(`report-only:${binding.sourceWorkId}`))
       throw new Error("This pending report permits visible delivery only.");
     const authority = this.chat.source(binding);
-    await authority.verify();
+    if (invocation && (invocation.claims !== claims || invocation.binding !== binding))
+      throw new Error("Mismatched native invocation.");
+    const guard =
+      invocation?.assertCurrent ?? (name === BROWSER_ACT ? this.invocationGuard(claims) : () => {});
+    const assertCurrent = () => {
+      guard();
+      authority.assertCurrent();
+    };
+    assertCurrent();
+    await browserTiming("verification", () => authority.verify(invocation?.projection));
     const operation = await this.operation(claims, name);
     if (!operation)
       throw new Error(
         "Tot Code does not advertise this native tool for the current provider session.",
       );
-    authority.assertCurrent();
+    assertCurrent();
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
@@ -352,6 +470,16 @@ export class NativeMcp {
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, { clientId: browserId });
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+    if (operation === BROWSER_ACT) {
+      if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+      const plan = prepareBrowserAction(await this.tools(claims), forwarded);
+      return runBrowserAction(
+        plan,
+        () => this.browsers!.pin(browserId, sessionThread, plan.tabId),
+        assertCurrent,
+        (tool, input) => invoke(tool, input).then(totBrowserResult),
+      );
+    }
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
     const result = !browserOperation(operation)

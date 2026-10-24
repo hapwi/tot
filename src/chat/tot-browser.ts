@@ -1,5 +1,6 @@
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
+import { BROWSER_ACT, browserActionTool } from "./browser-actions.ts";
 
 // Tot's browser tool family. Tot's own pinned backend executes each operation
 // through its T3-derived preview_* handler; the provider sees Tot names so the
@@ -9,6 +10,7 @@ const BACKEND_PREFIX = "preview_";
 
 /** The backend operation for a Tot browser tool, or a legacy preview_* call from a live session. */
 export function browserOperation(name: string) {
+  if (name === BROWSER_ACT) return null;
   if (name.startsWith(TOT_BROWSER_PREFIX))
     return `${BACKEND_PREFIX}${name.slice(TOT_BROWSER_PREFIX.length)}`;
   return name.startsWith(BACKEND_PREFIX) ? name : null;
@@ -33,34 +35,38 @@ const descriptions: Record<string, string> = {
   preview_open:
     "Open a page in a Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. Device tabs use the computer's own Tot browser logins, so profileId is not needed.",
   preview_navigate:
-    "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Localhost means the browser's own computer.",
+    "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:
     "Read a Tot browser page. Returns url, title, loading, an accessibilityTree with refs (the page's elements; pass locator=aria-ref=<ref> to act on one), visibleText, console/network entries and action history. visibleText is shed first when the page is large and omitted says so; interactiveElements is empty in this backend because elements are in accessibilityTree. Use tot_browser_evaluate to read more text. includeImage=true only when you must see the page; save=true writes a PNG path you can embed.",
 };
 
 /** Tot-owned browser definitions over the backend's exact input schemas. */
 export function totBrowserTools(tools: McpTool[]): McpTool[] {
-  return tools.map((tool) => {
-    if (!tool.name.startsWith(BACKEND_PREFIX)) return tool;
-    // Results gain Tot routing fields, so the backend output schema no longer describes them.
-    const { outputSchema: _output, ...definition } = tool as McpTool & { outputSchema?: unknown };
-    const annotations = isRecord(definition.annotations) ? definition.annotations : undefined;
-    const title = typeof annotations?.title === "string" ? annotations.title : undefined;
-    return {
-      ...definition,
-      name: totName(tool.name),
-      description: `${descriptions[tool.name] ?? totBrowserText(tool.description ?? "")} ${routing}`,
-      inputSchema: JSON.parse(totBrowserText(JSON.stringify(tool.inputSchema ?? {}))),
-      ...(annotations
-        ? {
-            annotations: {
-              ...annotations,
-              ...(title ? { title: `Tot browser: ${totBrowserText(title)}` } : {}),
-            },
-          }
-        : {}),
-    } as McpTool;
-  });
+  const compound = browserActionTool(tools);
+  return [
+    ...(compound ? [compound] : []),
+    ...tools.map((tool) => {
+      if (!tool.name.startsWith(BACKEND_PREFIX)) return tool;
+      // Results gain Tot routing fields, so the backend output schema no longer describes them.
+      const { outputSchema: _output, ...definition } = tool as McpTool & { outputSchema?: unknown };
+      const annotations = isRecord(definition.annotations) ? definition.annotations : undefined;
+      const title = typeof annotations?.title === "string" ? annotations.title : undefined;
+      return {
+        ...definition,
+        name: totName(tool.name),
+        description: `${descriptions[tool.name] ?? totBrowserText(tool.description ?? "")} ${routing}`,
+        inputSchema: JSON.parse(totBrowserText(JSON.stringify(tool.inputSchema ?? {}))),
+        ...(annotations
+          ? {
+              annotations: {
+                ...annotations,
+                ...(title ? { title: `Tot browser: ${totBrowserText(title)}` } : {}),
+              },
+            }
+          : {}),
+      } as McpTool;
+    }),
+  ];
 }
 
 /** Tool names the provider should use in backend errors and omitted-field hints. */

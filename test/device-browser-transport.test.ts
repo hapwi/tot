@@ -51,3 +51,46 @@ test("closing an attached Electron page never reads destroyed native debugger ob
   assert.equal(bridge.attached.size,0);
   bridge.stop();
 });
+
+test("late CDP replies never cross into a new connection generation", async (t) => {
+  for (const generation of ["device", "runtime"]) {
+    const bridge = fixture();
+    t.mock.method(bridge, "post", async () => ({}));
+    bridge.connection = new AbortController();
+    let finish!: (value: unknown) => void;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const debug = Object.assign(new EventEmitter(), {
+      isAttached: () => true,
+      attach() {},
+      sendCommand: () => pending,
+    });
+    const wc = Object.assign(new EventEmitter(), {
+      debugger: debug,
+      ipc: new EventEmitter(),
+      isDestroyed: () => false,
+      getURL: () => "https://fixture.invalid",
+      getTitle: () => "Fixture",
+      getUserAgent: () => "Fixture",
+    });
+    bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
+    const replies: unknown[] = [];
+    t.mock.method(bridge, "send", (value) => {
+      replies.push(value);
+    });
+    bridge
+      .relay(bridge.attached.get("page")!)
+      .receive(JSON.stringify({ id: 7, method: "Target.getTargets" }));
+    if (generation === "device") {
+      bridge.connection.abort();
+      bridge.connection = new AbortController();
+    } else {
+      await bridge.command({ type: "release", threadId: "thread", tabId: "tab" });
+    }
+    finish({ targetInfo: { targetId: "native" } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(replies, []);
+    bridge.stop();
+  }
+});

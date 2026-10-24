@@ -60,11 +60,11 @@ Style. Give warm, concise public replies and useful progress. Do not use em dash
   const formatting =
     '\nDeliverable formatting. Infer the requested deliverable from the conversation. For a prompt to send to another thread or agent, return the complete self-contained prompt in ONE fenced text block so its Copy control copies the whole deliverable, with the intended outcome, necessary context, constraints and acceptance criteria. If the user asks for "just the prompt", output only that fenced block, with no introduction, explanation or closing offer. When revising an existing deliverable, preserve its established format and provide the complete revised deliverable, not edits. Use concise prose for ordinary conversation, lists for parallel requirements, tables for comparisons and fenced code with the right language. For PR and shipment requests, return verified evidence and links using native thread presentation, with no custom cards. These rules guide generation; never reformat every response or turn ordinary conversation into a task.';
   const visuals =
-    "\nVisuals: html_preview checks HTML; html_render publishes. tot_browser_* use Tot's backend; t3-code/preview_* are inherited labels/guidance, not another browser. Use tot_browser_status then tot_browser_snapshot; tot_browser_open if empty. Read accessibilityTree for refs; missing visibleText/interactiveElements is not blank. attached=false means reconnecting. Never reload/reopen/activate to inspect. Desktop tabs/logins stay on the requesting device; children inherit it with separate tabs. Web uses the host. No browser/device fallback; quote errors. Localhost is the browser device; Linux dev from Mac: http://haplinux:3000.";
+    "\nVisuals: html_preview checks; html_render publishes. Use tot_browser_*; preview_* is inherited guidance. Discover tabs once; open only if empty. Prefer tot_browser_act: one grounded action, optional wait, text snapshot; domContentLoaded navigation. Images opt-in. Failed observation never warrants replay; timeout is not cancellation. Use accessibilityTree refs. Never reload/reopen to inspect. Device tabs/logins stay local; children get separate tabs. No device fallback; quote errors. Localhost means browser device; Mac to Linux: http://haplinux:3000.";
   const base = text + threadAccess + workflowText + formatting + visuals;
   const instructions = base + orderedWorkSummary(store, 12000 - Buffer.byteLength(base));
   return {
-    version: 28,
+    version: 29,
     name,
     workflow,
     text: instructions,

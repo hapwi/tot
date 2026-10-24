@@ -1,0 +1,365 @@
+--- a/packages/contracts/src/previewAutomation.ts
++++ b/packages/contracts/src/previewAutomation.ts
+@@ -714,6 +714,12 @@
+ });
+ export type PreviewAutomationActionEvent = typeof PreviewAutomationActionEvent.Type;
+ 
++/** Internal capture policy: absent preserves image capture for existing consumers. */
++export const PreviewAutomationSnapshotInput = Schema.Struct({
++  captureImage: Schema.optional(Schema.Boolean),
++});
++export type PreviewAutomationSnapshotInput = typeof PreviewAutomationSnapshotInput.Type;
++
+ export const PreviewAutomationSnapshot = Schema.Struct({
+   url: Schema.String,
+   title: Schema.String,
+@@ -726,7 +732,8 @@
+   actionTimeline: Schema.Array(PreviewAutomationActionEvent),
+   screenshot: Schema.Struct({
+     mimeType: Schema.Literal("image/png"),
+-    data: Schema.String,
++    // Text-only snapshots retain dimensions, but carry no PNG bytes.
++    data: Schema.optional(Schema.String),
+     width: Schema.Int,
+     height: Schema.Int,
+   }),
+--- a/apps/server/src/preview/ServerBrowserPage.ts
++++ b/apps/server/src/preview/ServerBrowserPage.ts
+@@ -13,6 +13,7 @@
+   type PreviewAutomationSelectInput,
+   type PreviewAutomationSelectResult,
+   type PreviewAutomationSnapshot,
++  type PreviewAutomationSnapshotInput,
+   type PreviewAutomationTypeInput,
+   type PreviewAutomationUploadInput,
+   type PreviewAutomationWaitForInput,
+@@ -398,7 +399,23 @@
+   return data;
+ };
+ 
+-type SnapshotInput = {
++export type CaptureTiming = {
++  readonly phase:
++    | "readers"
++    | "passwordsBefore"
++    | "page"
++    | "screenshot"
++    | "accessibility"
++    | "passwordsAfter"
++    | "total";
++  readonly elapsedMs: number;
++  readonly imageBytes: number;
++  readonly screenshotCount: number;
++};
++
++type SnapshotInput = PreviewAutomationSnapshotInput & {
++  /** Optional metadata-only observer. It cannot alter capture success or failure. */
++  readonly onCaptureTiming?: (timing: CaptureTiming) => void;
+   readonly page: Page;
+   readonly cdp: CDPSession;
+   readonly renderScale: number;
+@@ -407,36 +424,73 @@
+   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
+ };
+ 
++const reportCaptureTiming = (input: SnapshotInput, timing: CaptureTiming) => {
++  try {
++    input.onCaptureTiming?.(timing);
++  } catch {
++    // Instrumentation is observational, never a reason to retry a user operation.
++  }
++};
++
+ const capture = async (
+   input: SnapshotInput,
+   deadline: number,
+ ): Promise<PreviewAutomationSnapshot> => {
++  const measure = async <A>(phase: CaptureTiming["phase"], run: () => Promise<A>): Promise<A> => {
++    if (!input.onCaptureTiming) return run();
++    const started = performance.now();
++    let imageBytes = 0;
++    try {
++      const result = await run();
++      if (phase === "screenshot" && typeof result === "string") {
++        imageBytes =
++          Math.floor((result.length * 3) / 4) -
++          (result.endsWith("==") ? 2 : result.endsWith("=") ? 1 : 0);
++      }
++      return result;
++    } finally {
++      reportCaptureTiming(input, {
++        phase,
++        elapsedMs: performance.now() - started,
++        imageBytes,
++        screenshotCount: phase === "screenshot" ? 1 : 0,
++      });
++    }
++  };
+   const viewport = input.page.viewportSize() ?? { width: 1280, height: 800 };
+   const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * input.renderScale));
+   const state = refsFor(input.page);
+   invalidateRefs(input.page);
+   const generation = state.generation;
+-  const { readers, read } = await openReaders(input.page, input.cdp);
+-  const before = await read();
++  const { readers, read } = await measure("readers", () => openReaders(input.page, input.cdp));
++  const before = await measure("passwordsBefore", () => read());
+   // Taken between the reads, so a value that changes during either fails the comparison.
+   // Awaited after the tree: a capture that fails has finished its tree before a retry starts.
+   const pageAndScreenshot = Promise.all([
+-    input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
+-      Pick<
+-        PreviewAutomationSnapshot,
+-        "url" | "title" | "loading" | "visibleText" | "interactiveElements"
+-      >
+-    >,
+-    captureViewport(input.page, input.cdp, { format: "png", scale }),
++    measure("page", () =>
++      input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
++        Pick<
++          PreviewAutomationSnapshot,
++          "url" | "title" | "loading" | "visibleText" | "interactiveElements"
++        >
++      >,
++    ),
++    input.captureImage === false
++      ? undefined
++      : measure("screenshot", () =>
++          captureViewport(input.page, input.cdp, { format: "png", scale }),
++        ),
+   ]);
+   void pageAndScreenshot.catch(constVoid);
+   // Leaves time for the second read; a frame that never loads holds the tree until then.
+-  const tree = await input.page.ariaSnapshot({
+-    mode: "ai",
+-    boxes: true,
+-    timeout: Math.max(1, deadline - Date.now() - 2_000),
+-  });
+-  const after = await read(before);
++  const tree = await measure("accessibility", () =>
++    input.page.ariaSnapshot({
++      mode: "ai",
++      boxes: true,
++      timeout: Math.max(1, deadline - Date.now() - 2_000),
++    }),
++  );
++  const after = await measure("passwordsAfter", () => read(before));
+   // A value that changed meanwhile may be in the tree under neither reading.
+   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
+     throw pageChanged();
+@@ -473,7 +527,7 @@
+     actionTimeline: [...input.actionTimeline],
+     screenshot: {
+       mimeType: "image/png",
+-      data,
++      ...(data === undefined ? {} : { data }),
+       width: Math.round(viewport.width * input.renderScale * scale),
+       height: Math.round(viewport.height * input.renderScale * scale),
+     },
+@@ -484,6 +538,7 @@
+ const snapshotTurns = new WeakMap<Page, number>();
+ 
+ export const snapshot = async (input: SnapshotInput): Promise<PreviewAutomationSnapshot> => {
++  const started = input.onCaptureTiming ? performance.now() : 0;
+   const deadline = Date.now() + SNAPSHOT_TIMEOUT_MS;
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const expired = new Promise<never>((_, reject) => {
+@@ -507,6 +562,14 @@
+     throw cause instanceof Error && cause.name === "TimeoutError" ? tooBusy() : cause;
+   } finally {
+     clearTimeout(timer);
++    if (input.onCaptureTiming) {
++      reportCaptureTiming(input, {
++        phase: "total",
++        elapsedMs: performance.now() - started,
++        imageBytes: 0,
++        screenshotCount: 0,
++      });
++    }
+   }
+ };
+ 
+--- a/apps/server/src/preview/ServerBrowser.ts
++++ b/apps/server/src/preview/ServerBrowser.ts
+@@ -30,6 +30,7 @@
+   type PreviewAutomationSelectInput,
+   type PreviewAutomationSetColorSchemeInput,
+   type PreviewAutomationStatus,
++  type PreviewAutomationSnapshotInput,
+   type PreviewAutomationTypeInput,
+   type PreviewAutomationUploadInput,
+   type PreviewAutomationWaitForInput,
+@@ -452,6 +453,7 @@
+ const make = Effect.gen(function* () {
+   const config = yield* ServerConfig.ServerConfig;
+   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
++  const captureTimingEnabled = (yield* HostProcess.Environment).TOT_BROWSER_CAPTURE_TIMING === "1";
+   const manager = yield* PreviewManager.PreviewManager;
+   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+   const environment = yield* ServerEnvironment.ServerEnvironment;
+@@ -1581,18 +1583,13 @@
+     async ({ x, y }, phase) => {
+       const encoder = tab.recording?.encoder;
+ 
+-      if (tab.viewers.size === 0 && !encoder && !tab.desktop) return;
++      // Tot's DeviceBrowser does not render the desktop pointer channel. Only
++      // stream viewers and recordings need presentation or its pacing.
++      if (tab.viewers.size === 0 && !encoder) return;
+       const show = (next: "move" | "click") => {
+         const sequence = ++pointerSequence;
+         for (const viewer of tab.viewers)
+           viewer.push({ _tag: "pointer", phase: next, x, y, sequence });
+-        if (tab.desktop)
+-          runFork(
+-            desktopChannel.pointer(
+-              { threadId: tab.threadId, tabId: tab.tabId },
+-              { phase: next, x, y },
+-            ),
+-          );
+         void encoder
+           ?.evaluate(
+             ([px, py, click]) =>
+@@ -1899,9 +1896,22 @@
+         return { tabId: tab.tabId, colorScheme };
+       }
+       case "snapshot": {
+-        return withScreencastsPaused(tab, () =>
+-          ServerBrowserPage.snapshot({ ...tab, renderScale: RENDER_SCALE }),
+-        );
++        const captureImage = (input as PreviewAutomationSnapshotInput).captureImage !== false;
++        const capture = () =>
++          ServerBrowserPage.snapshot({
++            ...tab,
++            renderScale: RENDER_SCALE,
++            captureImage,
++            ...(captureTimingEnabled
++              ? {
++                  onCaptureTiming: (timing: ServerBrowserPage.CaptureTiming) => {
++                    runFork(Effect.logInfo("tot.browser.capture", timing));
++                  },
++                }
++              : {}),
++          });
++        // Text-only observations do not repaint, pause streams, or acquire their lock.
++        return captureImage ? withScreencastsPaused(tab, capture) : capture();
+       }
+       case "click": {
+         const clickInput = input as PreviewAutomationClickInput;
+--- a/apps/server/src/mcp/toolkits/preview/handlers.ts
++++ b/apps/server/src/mcp/toolkits/preview/handlers.ts
+@@ -61,11 +61,7 @@
+ > {
+   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+-  let targetTabId = tabId;
+   const result = yield* broker.invoke<A>({
+-    onTargetTab: (resolvedTabId) => {
+-      targetTabId = resolvedTabId;
+-    },
+     scope,
+     operation,
+     input,
+@@ -73,24 +69,16 @@
+     ...(tabId === undefined ? {} : { tabId }),
+   });
+   if (["status", "open", "navigate", "snapshot"].includes(operation)) return { result };
+-  const statusTabId =
+-    (operation !== "evaluate" && typeof result === "object" && result !== null
+-      ? (result as { tabId?: PreviewTabId }).tabId
+-      : undefined) ?? targetTabId;
+-  const page = yield* broker
+-    .invoke<PreviewAutomationStatus>({
+-      scope,
+-      operation: "status",
+-      input: {},
+-      timeoutMs: 500,
+-      updateCurrentTab: false,
+-      ...(statusTabId === undefined ? {} : { tabId: statusTabId }),
+-    })
+-    .pipe(Effect.orElseSucceed(() => null));
++  // Presentation must never add a second browser round trip to an action. Use only
++  // metadata already returned by the operation; evaluate returns arbitrary page data.
++  const pageUrl =
++    operation !== "evaluate" && typeof result === "object" && result !== null
++      ? (result as { url?: unknown }).url
++      : undefined;
+   return {
+     result,
+-    ...(page?.url && /^https?:\/\//i.test(page.url) && page.url.length <= 4096
+-      ? { toolIcon: { _tag: "website" as const, pageUrl: page.url } }
++    ...(typeof pageUrl === "string" && /^https?:\/\//i.test(pageUrl) && pageUrl.length <= 4096
++      ? { toolIcon: { _tag: "website" as const, pageUrl } }
+       : {}),
+   };
+ });
+@@ -204,8 +192,11 @@
+     invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
+   ),
+   preview_snapshot: McpToolAccess.readsAsCaller((input) => {
+-    const { includeImage: _includeImage, save: _save, ...operationInput } = input ?? {};
+-    return invokeTargeted<PreviewAutomationSnapshot>("snapshot", operationInput);
++    const { includeImage, save, ...operationInput } = input ?? {};
++    return invokeTargeted<PreviewAutomationSnapshot>("snapshot", {
++      ...operationInput,
++      captureImage: includeImage === true || save === true,
++    });
+   }),
+   preview_click: McpToolAccess.actsAsCaller((input) =>
+     invokeTargeted<object>("click", input, input.timeoutMs),
+--- a/apps/server/src/mcp/toolkits/preview/tools.ts
++++ b/apps/server/src/mcp/toolkits/preview/tools.ts
+@@ -145,7 +145,7 @@
+       includeImage: Schema.optional(
+         Schema.Boolean.annotate({
+           description:
+-            "Include the PNG image in the tool response. Defaults to false. Set true only when you need to see the page.",
++            "Include the PNG image in the tool response. Defaults to false; no screenshot is captured unless this or save is true. Set true only when you need to see the page.",
+         }),
+       ),
+       save: Schema.optional(
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -469,18 +469,30 @@
+                 readonly url: string;
+                 readonly screenshot: {
+                   readonly mimeType: "image/png";
+-                  readonly data: string;
++                  readonly data?: string;
+                   readonly width: number;
+                   readonly height: number;
+                 };
+               };
+               const { screenshot, ...page } = snapshot;
+-              const png = new Uint8Array(Buffer.from(screenshot.data, "base64"));
++              // Decode only when the caller needs bytes, including saves without inline images.
++              const includeImage = payload?.includeImage === true;
++              const needsImage = includeImage || payload?.save === true;
++              if (needsImage && !screenshot.data) {
++                return yield* Effect.fail(
++                  new Error("The browser did not return the requested PNG capture."),
++                );
++              }
++              const png =
++                needsImage && screenshot.data !== undefined
++                  ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
++                  : undefined;
+               const screenshotPath =
+-                payload?.save === true ? yield* saveScreenshot(snapshot.url, png) : undefined;
++                payload?.save === true && png !== undefined
++                  ? yield* saveScreenshot(snapshot.url, png)
++                  : undefined;
+               // Images stay out of tool history unless asked for: providers replay them on every
+               // later request, and some reject inline images outright.
+-              const includeImage = payload?.includeImage === true;
+               if (screenshotPath !== undefined && !includeImage) {
+                 const saved = {
+                   url: cutText(snapshot.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
+@@ -524,7 +536,7 @@
+                           text: `Snapshot text was bounded. Omitted: ${bounded.omitted.join("; ")}.`,
+                         },
+                       ]),
+-                  ...(includeImage
++                  ...(includeImage && png !== undefined
+                     ? [{ type: "image" as const, data: png, mimeType: screenshot.mimeType }]
+                     : []),
+                 ],

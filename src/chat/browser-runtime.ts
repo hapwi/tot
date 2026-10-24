@@ -2,13 +2,11 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createHmac, randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
+import { once } from "node:events";
 import type { Writable, Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  readBrowserLines,
-  desktopBrowserKey,
-  type DesktopBrowserKey,
-} from "../shared/browser-transport.ts";
+import { desktopBrowserKey, type DesktopBrowserKey } from "../shared/browser-transport.ts";
+import { connectBrowserDuplex, type BrowserDuplex } from "../shared/browser-duplex.ts";
 
 const [entry, ...args] = process.argv.slice(2);
 if (!entry) throw new Error("Select the owned backend entry.");
@@ -18,8 +16,10 @@ const child = spawn(process.execPath, [entry, ...args], {
   env: { ...process.env, ...(bridge ? { T3CODE_BOOTSTRAP_FD: "5", T3CODE_MODE: "web" } : {}) },
 });
 let closed = false;
+const shutdown = new AbortController();
 const stop = () => {
   closed = true;
+  shutdown.abort();
   child.kill("SIGTERM");
 };
 process.once("SIGTERM", stop);
@@ -56,42 +56,55 @@ if (bridge) {
   const origin = new URL(process.env.TOT_CHAT_GATEWAY_URL!).origin;
   const headers = { authorization, "content-type": "application/json" };
   const attached = new Map<string, DesktopBrowserKey>();
-  const send = (value: Record<string, unknown>) =>
-    (child.stdio[3] as Writable).write(JSON.stringify(value) + "\n");
-  let outgoing = Promise.resolve();
+  const send = async (value: Record<string, unknown>) => {
+    const pipe = child.stdio[3] as Writable;
+    if (!pipe.write(JSON.stringify(value) + "\n")) await once(pipe, "drain");
+  };
+  let channel: BrowserDuplex | undefined;
   const lines = createInterface({ input: child.stdio[4] as Readable, crlfDelay: Infinity });
   lines.on("line", (line) => {
-    outgoing = outgoing
-      .then(async () => {
-        const response = await fetch(`${origin}/chat/browser-runtime`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ command: JSON.parse(line) }),
-          signal: AbortSignal.timeout(15000),
-        });
-        if (!response.ok) throw new Error("Desktop browser command was not delivered.");
-      })
-      .catch(() => {
-        for (const key of attached.values()) send({ type: "detached", ...key });
-        attached.clear();
-      });
+    try {
+      const command = JSON.parse(line);
+      if (!channel) {
+        if (typeof command.threadId === "string" && typeof command.tabId === "string")
+          void send({ type: "detached", threadId: command.threadId, tabId: command.tabId }).catch(
+            () => {},
+          );
+        return;
+      }
+      channel.send(command);
+    } catch {
+      channel?.close();
+    }
   });
   while (!closed) {
     try {
-      const response = await fetch(`${origin}/chat/browser-runtime`, { headers });
-      if (!response.ok || !response.body) throw new Error("Browser bridge is unavailable.");
-      await readBrowserLines(response.body, (event) => {
-        if (event.type === "heartbeat") return;
-        if (typeof event.threadId !== "string" || typeof event.tabId !== "string") return;
-        const key = { threadId: event.threadId, tabId: event.tabId };
-        if (event.type === "attached") attached.set(desktopBrowserKey(key), key);
-        if (event.type === "detached") attached.delete(desktopBrowserKey(key));
-        send(event);
+      const response = await fetch(`${origin}/chat/browser-runtime`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "socket" }),
+        signal: AbortSignal.any([shutdown.signal, AbortSignal.timeout(10000)]),
       });
+      if (!response.ok) throw new Error("Browser bridge is unavailable.");
+      const { ticket } = await response.json();
+      channel = await connectBrowserDuplex(`${origin}/chat/browser-runtime/socket`, ticket, {
+        role: "runtime",
+        signal: shutdown.signal,
+        onMessage: async (event) => {
+          if (event.type === "heartbeat") return;
+          if (typeof event.threadId !== "string" || typeof event.tabId !== "string") return;
+          const key = { threadId: event.threadId, tabId: event.tabId };
+          if (event.type === "attached") attached.set(desktopBrowserKey(key), key);
+          if (event.type === "detached") attached.delete(desktopBrowserKey(key));
+          await send(event);
+        },
+      });
+      await channel.closed;
     } catch {
       /* The host may restart independently; reconnect without restarting the model. */
     }
-    for (const key of attached.values()) send({ type: "detached", ...key });
+    channel = undefined;
+    for (const key of attached.values()) await send({ type: "detached", ...key }).catch(() => {});
     attached.clear();
     if (!closed) await delay(1000);
   }

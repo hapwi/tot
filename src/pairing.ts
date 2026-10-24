@@ -171,7 +171,10 @@ export class Pairing {
   now: () => number;
   instanceId: string;
   pending = new Map<string, PairingGrant>();
-  streams = new Map<string, Set<ServerResponse<IncomingMessage>>>();
+  streams = new Map<
+    string,
+    Set<{ end(): unknown; once(event: "close", callback: () => void): unknown }>
+  >();
   controlServer?: ReturnType<typeof createServer>;
 
   constructor(
@@ -468,7 +471,7 @@ export class Pairing {
   }
   stream(
     device: PairedDevice | null | undefined,
-    response: ServerResponse<IncomingMessage> & { req: IncomingMessage },
+    response: { end(): unknown; once(event: "close", callback: () => void): unknown },
   ) {
     if (!device) return;
     const streams = this.streams.get(device.deviceId) ?? new Set();

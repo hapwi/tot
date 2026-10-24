@@ -374,7 +374,10 @@ const server = createServer(async (req, res) => {
       await desktopBrowsers.authorizeRuntime(req);
       if (req.method === "GET") return desktopBrowsers.attachRuntime(res);
       if (req.method === "POST") {
-        desktopBrowsers.command((await body(req, 32 * 1024 * 1024)).command);
+        const input = await body(req, 32 * 1024 * 1024);
+        if (input.action === "socket")
+          return json(res, 200, { ticket: desktopBrowsers.runtimeTicket() });
+        desktopBrowsers.command(input.command);
         return json(res, 200, { ok: true });
       }
       return json(res, 405, { error: "Unsupported browser transport." });
@@ -434,14 +437,35 @@ const server = createServer(async (req, res) => {
       if (req.method !== "POST")
         return json(res, 405, { error: "Use the desktop browser transport." });
       const input = await body(req, 32 * 1024 * 1024);
-      if (input.action === "register")
-        return json(res, 200, desktopBrowsers.register(input, access));
+      if (input.action === "register") {
+        const registration = desktopBrowsers.register(input, access);
+        const ticket = desktopBrowsers.deviceTicket(registration.clientId, access, (socket) => {
+          if (!access.device) return;
+          // Grants can expire or be revoked between the HTTP request and the upgrade.
+          const current = pairing.devices().find((row) => row.deviceId === access.device!.deviceId);
+          if (
+            !pairing.active(current) ||
+            !PAIRING_SCOPES.every((scope) => current.scopes.includes(scope))
+          )
+            throw new Error("The browser device no longer has full control.");
+          pairing.stream(current, {
+            end: () => socket.close(1008, "Device access ended"),
+            once: (_, callback) => socket.once("close", callback),
+          });
+        });
+        return json(res, 200, { ...registration, ticket, transport: "websocket" });
+      }
       const client = desktopBrowsers.client(input.clientId, access);
       if (input.action === "open")
         return json(
           res,
           200,
-          await desktopBrowsers.open(client.id, chatProvider.requireSession().threadId, input),
+          await desktopBrowsers.open(
+            client.id,
+            desktopBrowsers.restoreThread(client.id, input) ??
+              chatProvider.requireSession().threadId,
+            input,
+          ),
         );
       if (input.action === "events" && Array.isArray(input.events) && input.events.length <= 64) {
         for (const event of input.events) await desktopBrowsers.event(client.id, access, event);
@@ -1570,6 +1594,17 @@ const server = createServer(async (req, res) => {
   }
 });
 server.on("upgrade", (req, socket, head) => {
+  const path = new URL(req.url ?? "/", origin).pathname;
+  if (path === "/api/desktop-browser/socket" || path === "/chat/browser-runtime/socket") {
+    if (
+      !req.headers.host ||
+      !allowedHosts.has(req.headers.host) ||
+      (req.headers.origin && !allowedOrigins.has(req.headers.origin))
+    )
+      return socket.destroy();
+    desktopBrowsers.sockets.upgrade(req, socket, head);
+    return;
+  }
   if (
     !req.headers.host ||
     !allowedHosts.has(req.headers.host) ||
@@ -1670,6 +1705,7 @@ function close() {
   void workerTransport.close();
   provider.close();
   pairing.close();
+  desktopBrowsers.close();
   clearInterval(heartbeat);
   clearInterval(recovery);
   clearInterval(hapstackRefresh);

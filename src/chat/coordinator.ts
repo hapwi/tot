@@ -1188,6 +1188,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         runId: child.runId,
         status: child.status,
       });
+      this.nativeMcp.observeChildState(child);
     }
     // A verified V2 snapshot replaces the old quarantine for native child activity.
     if (snapshot && session.nativeChildGate)
@@ -2512,6 +2513,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         binding?.backend !== "tot-t3" ||
         hash(current) !== hash(binding) ||
         session?.environmentId !== binding.environmentId ||
+        session.epoch !== binding.epoch ||
         session.threadId !== binding.threadId ||
         session.activeRunId !== coordinatorRunId ||
         binding.runId !== coordinatorRunId ||
@@ -2638,11 +2640,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       source,
       target,
       assertCurrent,
-      verify: async () => {
+      verify: async (verifiedProjection?: ChatProjection) => {
         const session = this.requireSession(binding?.sessionId);
-        const projection = await this.rpc.request("orchestration.getThreadProjection", {
-          threadId: session.threadId,
-        });
+        const projection =
+          verifiedProjection ??
+          (await this.rpc.request("orchestration.getThreadProjection", {
+            threadId: session.threadId,
+          }));
         assertCurrent();
         const run = projection.runs.find((run) => run.id === coordinatorRunId);
         if (
@@ -2696,6 +2700,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         session = this.session();
       if (
         !session ||
+        hash(this.rpc.runtime()) !== hash(runtime) ||
         !this.active() ||
         claims.environmentId !== session.environmentId ||
         typeof claims.threadId !== "string"
@@ -2704,7 +2709,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           error: "This tool connection belongs to another Tot Chat environment or thread.",
         });
       const child = claims.threadId !== session.threadId;
-      if (child) await this.nativeMcp.childScope(claims, false);
+      const assertInvocation = this.nativeMcp.invocationGuard(claims);
+      const childProjection = child
+        ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
+        : undefined;
+      assertInvocation();
       if (body.id == null) return reply(202);
       let result;
       if (body.method === "initialize")
@@ -2745,7 +2754,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
         if (child) {
-          result = await this.nativeMcp.childCall(claims, params.name!, params.arguments ?? {});
+          result = await this.nativeMcp.childCall(claims, params.name!, params.arguments ?? {}, {
+            claims,
+            projection: childProjection!,
+            assertCurrent: assertInvocation,
+          });
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
         }
         const projection = await this.rpc.request("orchestration.getThreadProjection", {
@@ -2820,6 +2833,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 claims,
                 body.params.name,
                 body.params.arguments ?? {},
+                { claims, binding, projection, assertCurrent: assertInvocation },
               )
             : await this.workerMcp.call(
                 binding,

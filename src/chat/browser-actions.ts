@@ -1,0 +1,199 @@
+import { isRecord } from "../shared/json.ts";
+import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
+import type { DesktopBrowsers } from "../desktop-browser.ts";
+import { browserTiming } from "./browser-performance.ts";
+
+export const BROWSER_ACT = "tot_browser_act";
+const actions = ["click", "type", "press", "hover", "select", "scroll", "navigate"];
+const toolFor = (tools: McpTool[], name: string) =>
+  tools.find((tool) => tool.name === `preview_${name}` && isRecord(tool.inputSchema));
+
+/** Embed the advertised backend schemas verbatim, including their constraints. */
+export function browserActionTool(tools: McpTool[]): McpTool | undefined {
+  const snapshot = toolFor(tools, "snapshot");
+  const supported = actions.flatMap((kind) => {
+    const tool = toolFor(tools, kind);
+    return tool
+      ? [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind", "input"],
+            properties: { kind: { const: kind, type: "string" }, input: tool.inputSchema },
+          },
+        ]
+      : [];
+  });
+  if (!snapshot || !supported.length) return;
+  const wait = toolFor(tools, "wait_for");
+  return {
+    name: BROWSER_ACT,
+    description:
+      "Prefer this to separate action and snapshot calls. Perform ONE grounded action in Tot's requesting-device browser, then an optional semantic wait (default 5s, maximum 30s), then observe the same pinned tab. Use current snapshot locators. Navigation defaults to domContentLoaded; explicit readiness is preserved. Observation is text-only unless observation.includeImage=true. No scripts, opening tabs or action batches. Action success remains success if waiting/observation fails; inspect before any retry. Unknown action outcome or timeout never proves cancellation. Children use their own authorized tabs.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["action"],
+      properties: {
+        tabId: { type: "string", minLength: 1 },
+        action: { oneOf: supported },
+        ...(wait ? { wait: wait.inputSchema } : {}),
+        observation: snapshot.inputSchema,
+      },
+    },
+  } as McpTool;
+}
+
+export function prepareBrowserAction(tools: McpTool[], args: Record<string, unknown>) {
+  if (Object.keys(args).some((key) => !["tabId", "action", "wait", "observation"].includes(key)))
+    throw new Error("Unsupported compound browser argument.");
+  const action = args.action;
+  if (
+    !isRecord(action) ||
+    typeof action.kind !== "string" ||
+    !actions.includes(action.kind) ||
+    !isRecord(action.input) ||
+    Object.keys(action).some((key) => !["kind", "input"].includes(key))
+  )
+    throw new Error("Select one supported browser action and its backend input.");
+  const input = { ...action.input };
+  const observation = args.observation === undefined ? {} : args.observation;
+  if (!isRecord(observation) || (args.wait !== undefined && !isRecord(args.wait)))
+    throw new Error("Browser wait and observation must be backend input objects.");
+  const wait = args.wait as Record<string, unknown> | undefined;
+  // Reject unsupported fields before executing an action, including unsupported wait options.
+  for (const [name, value] of [
+    [action.kind, input],
+    ["snapshot", observation],
+    ...(wait ? [["wait_for", wait]] : []),
+  ] as [string, Record<string, unknown>][]) {
+    const tool = toolFor(tools, name);
+    if (!tool) throw new Error(`The backend does not advertise preview_${name}.`);
+    const schema = tool.inputSchema;
+    const properties = isRecord(schema) && isRecord(schema.properties) ? schema.properties : null;
+    if (properties && Object.keys(value).some((key) => !Object.hasOwn(properties, key)))
+      throw new Error(`Unsupported preview_${name} input field.`);
+  }
+  const targets = [args.tabId, input.tabId, wait?.tabId, observation.tabId].filter(
+    (id) => id !== undefined,
+  );
+  if (targets.some((id) => typeof id !== "string" || !id.trim()) || new Set(targets).size > 1)
+    throw new Error("Compound browser steps must target the same explicit tabId.");
+  if (action.kind === "navigate" && input.readiness === undefined)
+    input.readiness = "domContentLoaded";
+  if (wait) {
+    if (
+      !["locator", "selector", "text", "urlIncludes"].some(
+        (key) => typeof wait[key] === "string" && wait[key].trim(),
+      ) ||
+      (wait.locator !== undefined && wait.selector !== undefined)
+    )
+      throw new Error("Supply a semantic wait condition and at most one locator or selector.");
+    if (
+      wait.timeoutMs !== undefined &&
+      (typeof wait.timeoutMs !== "number" ||
+        !Number.isFinite(wait.timeoutMs) ||
+        wait.timeoutMs < 1 ||
+        wait.timeoutMs > 30000)
+    )
+      throw new Error("Compound wait timeoutMs must be between 1 and 30000.");
+  }
+  for (const key of ["includeImage", "save"])
+    if (observation[key] !== undefined && typeof observation[key] !== "boolean")
+      throw new Error(`Observation ${key} must be boolean.`);
+  return {
+    tabId: targets[0],
+    operation: `preview_${action.kind}`,
+    input,
+    wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,
+    observation: { ...observation, includeImage: observation.includeImage ?? false },
+  };
+}
+
+type Step = {
+  status: "not_started" | "success" | "failed" | "unknown";
+  result?: McpResult;
+  error?: string;
+};
+
+/** Never retry: a rejected transport call may already have changed the page. */
+export async function runBrowserAction(
+  plan: ReturnType<typeof prepareBrowserAction>,
+  pin: () => ReturnType<DesktopBrowsers["pin"]>,
+  assertCurrent: () => void,
+  invoke: (operation: string, args: Record<string, unknown>) => Promise<McpResult>,
+): Promise<McpResult> {
+  return browserTiming("compound", async () => {
+    const action: Step = { status: "not_started" };
+    const wait: Step = { status: "not_started" };
+    const observation: Step = { status: "not_started" };
+    let step = action;
+    let tabId: string | undefined;
+    let images: NonNullable<McpResult["content"]> = [];
+    try {
+      assertCurrent();
+      const target = await pin();
+      tabId = target.tabId;
+      const run = async (
+        phase: "action" | "wait" | "observation",
+        operation: string,
+        input: Record<string, unknown>,
+      ) => {
+        assertCurrent();
+        step.status = "unknown";
+        const value = await browserTiming(phase, () =>
+          target.run(operation, { ...input, tabId }, (name, args) => {
+            assertCurrent();
+            return invoke(name, args);
+          }),
+        );
+        if (phase === "observation" && plan.observation.includeImage === true)
+          images = value.content?.filter((block) => block.type === "image") ?? [];
+        const { content, ...metadata } = value;
+        // Backend text repeats structuredContent. Keep one tree in textual model history.
+        step.result = {
+          ...metadata,
+          ...(!isRecord(value.structuredContent) && content
+            ? { content: content.filter((block) => block.type !== "image") }
+            : {}),
+        };
+        step.status = value.isError ? "failed" : "success";
+        return !value.isError;
+      };
+      if (await run("action", plan.operation, plan.input)) {
+        step = wait;
+        if (!plan.wait || (await run("wait", "preview_wait_for", plan.wait))) {
+          step = observation;
+          await run("observation", "preview_snapshot", plan.observation);
+        }
+      }
+    } catch (error) {
+      step.error = (error instanceof Error ? error.message : "Browser step failed.")
+        .split(/\r?\n/)[0]!
+        .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
+        .slice(0, 1000);
+    }
+    const structuredContent = {
+      ...(tabId ? { tabId } : {}),
+      action,
+      ...(plan.wait ? { wait } : {}),
+      observation,
+      ...(action.status === "success" && observation.status !== "success"
+        ? {
+            guidance:
+              "The action succeeded. Do not replay it to recover observation; inspect the tab separately.",
+          }
+        : action.status === "unknown"
+          ? {
+              guidance:
+                "Action outcome is unknown; timeout does not prove cancellation. Inspect before deciding whether to retry.",
+            }
+          : {}),
+    };
+    return {
+      isError: observation.status !== "success",
+      structuredContent,
+      content: [{ type: "text", text: JSON.stringify(structuredContent) }, ...images],
+    };
+  });
+}
