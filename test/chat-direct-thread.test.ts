@@ -66,6 +66,7 @@ test("snapshot and replay use one native subscription and cancel it on stop", as
   const request = sockets[0].sent[0];
   assert.equal(request.tag, "orchestration.subscribeThread");
   assert.equal((request.payload as { threadId: string }).threadId, "thread");
+  assert.equal((request.payload as { acceptCompactTurnItems: boolean }).acceptCompactTurnItems, true);
   assert.match(tickets[0], /^wss:\/\/tot\.example\/ws\?/);
   sockets[0].receive({
     _tag: "Chunk",

@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
 import { ActivityPresentation } from "@/lib/chat/activity-presentation";
 import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
+import { chatNeedsInput } from "../../../../src/chat/request-state";
+import { chatWorking } from "@/lib/chat/session";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -22,9 +24,9 @@ const noChat = () => null;
 export function BackgroundActivity() {
   const session = useDirectChat();
   const chat = useSyncExternalStore(
-    session?.thread.subscribe ?? subscribeNothing,
-    session?.thread.getState ?? noChat,
-    session?.thread.getState ?? noChat,
+    session?.subscribe ?? subscribeNothing,
+    session?.getState ?? noChat,
+    session?.getState ?? noChat,
   );
   const agents = useAgentList();
   const projects = useDiscoveryProjects();
@@ -35,7 +37,9 @@ export function BackgroundActivity() {
     ["queued", "preparing", "starting", "running", "waiting"].includes(item.status),
   );
   const provider = projection?.providerThreads.find((item) => item.id === run?.providerThreadId);
-  const mood = useCompanionMood(Boolean(run));
+  const model = run?.modelSelection.model;
+  const local = Boolean(chat && chatWorking(chat));
+  const mood = useCompanionMood(Boolean(run) || local);
   const name = prefs.nickname.trim() || "Tot";
   const rows = backgroundActivity({
     children: projection?.subagents ?? [],
@@ -45,24 +49,25 @@ export function BackgroundActivity() {
     latestRunId: projection?.runs.at(-1)?.id,
     chatLive: chat?.status === "live",
     agentsLive: !agentsError,
-    coordinator: run ? {
+    coordinator: run || local ? {
       id: session!.thread.threadId,
       title: name,
       driver: typeof provider?.driver === "string" ? provider.driver : null,
-      model: run.modelSelection.model,
-      status: run.status,
-      request: projection?.messages.find((item) => item.id === run.userMessageId)?.text ?? "",
+      model: typeof model === "string" ? model : "",
+      status: run?.status ?? "starting",
+      request: projection?.messages.find((item) => item.id === run?.userMessageId)?.text ?? "",
       latest: projection?.turnItems.some((item) =>
-        item.runId === run.id && item.type === "compaction" && item.status === "running")
+        item.runId === run?.id && item.type === "compaction" && item.status === "running")
         ? { type: "compaction", status: "running" } : undefined,
     } : undefined,
   });
   // Tot's run is waiting on the user's approval or answer, not working.
-  const awaiting = Boolean(
-    projection?.runtimeRequests.some((request) => request.status === "pending"),
-  );
+  const incoming = local ? chat?.pending?.command.messageId ?? chat?.accepted?.messageId : undefined;
+  const awaiting = chatNeedsInput(projection, incoming);
+  const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
+  if (coordinator && local && (chat?.pending?.phase === "sending" || !run))
+    Object.assign(coordinator, { label: chat?.pending?.phase === "sending" ? "Sending…" : "Waiting for response" });
   if (awaiting) {
-    const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
     if (coordinator) Object.assign(coordinator, {
       label: "Needs you", spinning: false, attention: true,
     });

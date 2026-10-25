@@ -2,9 +2,16 @@ import { createHash } from "node:crypto";
 import type { Store, ReadStore } from "./store.ts";
 
 export interface WorkerHandoff {
+  decisions?: string[];
+  risks?: string[];
   summary: string;
   changedFiles: string[];
-  checks: { command: string; result: "passed" | "failed" | "not-run"; note?: string }[];
+  checks: {
+    command: string;
+    result: "passed" | "failed" | "not-run";
+    note?: string;
+    evidenceItemId?: string;
+  }[];
   unfinished: string[];
   proof: string[];
 }
@@ -51,6 +58,10 @@ export function checkedHandoff(
       throw new Error("Proof references must be proof you already showed for this task.");
   }
   return {
+    ...(input.decisions === undefined
+      ? {}
+      : { decisions: list(input.decisions, 8, 300, "Decisions") }),
+    ...(input.risks === undefined ? {} : { risks: list(input.risks, 8, 300, "Open risks") }),
     summary: summary.trim(),
     changedFiles: list(input.changedFiles, 50, 300, "Changed files"),
     checks: (checks ?? []).map((entry) => {
@@ -59,6 +70,9 @@ export function checkedHandoff(
         throw new Error("Each check result is passed, failed or not-run.");
       return {
         command: line(check.command, 300, "Check command"),
+        ...(check.evidenceItemId === undefined
+          ? {}
+          : { evidenceItemId: line(check.evidenceItemId, 1000, "Check evidence item") }),
         result: check.result as "passed" | "failed" | "not-run",
         ...(check.note === undefined ? {} : { note: line(check.note, 300, "Check note") }),
       };
@@ -117,3 +131,22 @@ export function handoffState(store: Store, receipt: HandoffReceipt): HandoffStat
     ? "delivered"
     : "confirmed-by-native-terminal";
 }
+
+export interface CheckVerification {
+  handoffId: string;
+  phase: "verified" | "unverified" | "unavailable";
+  runStatus: string | null;
+  workerStatus?: string;
+  sourceIdentity?: string;
+  verifiedAt: string;
+  checks: {
+    commandHash: string;
+    result: "passed" | "failed" | "not-run" | "unverified";
+    itemId?: string;
+    exitCode?: number | null;
+  }[];
+}
+export const checkVerificationKey = (handoffId: string) =>
+  `check-verification:${handoffId}` as const;
+export const handoffVerification = (store: ReadStore, handoffId: string) =>
+  store.get<CheckVerification>(checkVerificationKey(handoffId));

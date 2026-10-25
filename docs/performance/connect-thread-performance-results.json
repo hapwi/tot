@@ -1,0 +1,1389 @@
+{
+  "description": "Observed Tot transport and client-state measurements on deterministic synthetic fixtures. See connect-thread-performance.md for measurement scope and limits.",
+  "measurements": [
+    {
+      "base": "cfb8770dee7f5be9bda4b4629d55561e70d0a937",
+      "sourceSha256": {
+        "src/state-feed.ts": "5d49494a65abdfe38c09998adccaacd713acf27e65cfbdda7b9fc6f7231437bd",
+        "web/src/lib/chat/thread.ts": "4b256f2dc628700de2f67edacc7e54ce75b087f3bc7d19b44fa167dd5e057007",
+        "vendor/tot-chat/patches/0022-connect-thread-performance.patch": "e0a8ec92dfa7834d4e502b3e0aceeb453cf3cf4f8c8255932e909e55dd9ef987",
+        "scripts/benchmark-connect.ts": "6295adc6d5bb1a0cf32d16f8aefbfa39e9341c915efd3bf9b80631ba1b1e8a93",
+        "scripts/prepare-connect-benchmark.ts": "3d2c9e1b8ff1c8ff0bcb2eff18e7203e9a72c8a847784b9a91e4094a843dabf7"
+      },
+      "fixtureSha256": "c51827de33c0ecc62974e5454f352aa76f05322a7236d3e459a00836d340a967",
+      "head": "cfb8770dee7f5be9bda4b4629d55561e70d0a937",
+      "node": "v24.22.1",
+      "cores": 24,
+      "load": [
+        1,
+        1.1,
+        1.14
+      ],
+      "workload": {
+        "threads": 300,
+        "turns": 1,
+        "toolsPerTurn": 900,
+        "outputBytes": 8192,
+        "assignments": 150,
+        "activityPerAssignment": 40
+      },
+      "shaped": false,
+      "runs": 5,
+      "errors": 0,
+      "output": [
+        {
+          "side": "before",
+          "run": 0,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 121.70512099999905,
+          "shellParseMs": 11.10793399999966,
+          "coldMs": 343.2635190000001,
+          "reconnectMs": 259.76855500000056,
+          "cold": {
+            "ms": 194.0097420000002,
+            "synchronizedAt": 15690.271575,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.9385270000002492,
+            "workMs": 0.14476599999943573,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 121.7728189999998,
+            "synchronizedAt": 15954.561947,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.788379999999961,
+            "workMs": 0.029405000001133885,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 18.29515899999933,
+            "synchronizedAt": 15977.312197,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.016671999999744003,
+            "workMs": 0.983260999999402,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 0,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339132,
+          "shellTransferMs": 23.231869999999617,
+          "shellParseMs": 2.2385209999993094,
+          "coldMs": 66.79719899999873,
+          "reconnectMs": 45.759484999998676,
+          "cold": {
+            "ms": 39.11944599999879,
+            "synchronizedAt": 16044.465487,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.14051800000015646,
+            "workMs": 0.17429300000003423,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 18.364290999999866,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 20.66848899999968,
+            "synchronizedAt": 16237.805207,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.11540099999911035,
+            "workMs": 0.02330400000028021,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 10.908160999999382,
+            "synchronizedAt": 16249.173348,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.013425999999526539,
+            "workMs": 0.2788540000001376,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "before",
+          "run": 1,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 105.06060699999944,
+          "shellParseMs": 10.031494999999268,
+          "coldMs": 220.23590899999908,
+          "reconnectMs": 224.12257099999988,
+          "cold": {
+            "ms": 90.63736400000016,
+            "synchronizedAt": 16469.625331,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 2.124331999999413,
+            "workMs": 0.026218999999400694,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 93.30216899999868,
+            "synchronizedAt": 16698.20711,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.785475000000588,
+            "workMs": 0.02933599999960279,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 11.7307550000005,
+            "synchronizedAt": 16713.972963,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.013114999997924315,
+            "workMs": 0.25550900000234833,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 1,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339132,
+          "shellTransferMs": 20.24174100000164,
+          "shellParseMs": 1.6295669999999518,
+          "coldMs": 43.60726799999975,
+          "reconnectMs": 51.19819599999755,
+          "cold": {
+            "ms": 19.412485999997443,
+            "synchronizedAt": 16757.823426,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.12416799999846262,
+            "workMs": 0.0269719999996596,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 11.464394999999058,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 24.082597999997233,
+            "synchronizedAt": 16908.480987,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.12237399999867193,
+            "workMs": 0.06857099999979255,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 11.465789000001678,
+            "synchronizedAt": 16920.400824,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.01150200000120094,
+            "workMs": 0.09907000000021071,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "before",
+          "run": 2,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 116.15040600000066,
+          "shellParseMs": 8.092216000000917,
+          "coldMs": 238.7968359999977,
+          "reconnectMs": 229.72445599999992,
+          "cold": {
+            "ms": 99.06705499999953,
+            "synchronizedAt": 17159.433541,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.8995739999991201,
+            "workMs": 0.04254200000286801,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 98.16350699999748,
+            "synchronizedAt": 17393.328453,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.8812480000015057,
+            "workMs": 0.024056000002019573,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 11.922922999998264,
+            "synchronizedAt": 17409.558673,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.013114999997924315,
+            "workMs": 0.4994939999996859,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 2,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339132,
+          "shellTransferMs": 20.86495300000024,
+          "shellParseMs": 1.7832300000009127,
+          "coldMs": 43.19433800000115,
+          "reconnectMs": 45.42231999999785,
+          "cold": {
+            "ms": 17.860187000002043,
+            "synchronizedAt": 17453.038948,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.10348800000065239,
+            "workMs": 0.04608799999914481,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 19.565088000003016,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 20.371460999998817,
+            "synchronizedAt": 17602.577529,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.2008139999998093,
+            "workMs": 0.026480000000447035,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 15.3223739999994,
+            "synchronizedAt": 17618.514468,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.013365999999223277,
+            "workMs": 0.1191480000015872,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "before",
+          "run": 3,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 114.33378299999822,
+          "shellParseMs": 8.154074999998556,
+          "coldMs": 223.7190309999969,
+          "reconnectMs": 217.48147099999915,
+          "cold": {
+            "ms": 89.53705899999841,
+            "synchronizedAt": 17842.517652,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 2.1782960000018647,
+            "workMs": 0.022562999998626765,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 94.27349699999832,
+            "synchronizedAt": 18064.576467,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.7270530000023427,
+            "workMs": 0.02396500000031665,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 9.385910000000877,
+            "synchronizedAt": 18077.958359,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.010389999999460997,
+            "workMs": 0.36457700000028126,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 3,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339132,
+          "shellTransferMs": 18.116107000001648,
+          "shellParseMs": 1.5499740000013844,
+          "coldMs": 38.75540900000124,
+          "reconnectMs": 46.951514000000316,
+          "cold": {
+            "ms": 16.95982500000173,
+            "synchronizedAt": 18116.899944,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.1003420000015467,
+            "workMs": 0.05133899999782443,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 9.976700999999593,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 23.07484000000113,
+            "synchronizedAt": 18255.071606,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.15693000000101165,
+            "workMs": 0.02060899999924004,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 8.044404000000213,
+            "synchronizedAt": 18263.579858,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.011781999997765524,
+            "workMs": 0.09785700000065845,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "before",
+          "run": 4,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 96.69968699999663,
+          "shellParseMs": 5.77529499999946,
+          "coldMs": 201.70343599999978,
+          "reconnectMs": 203.13506300000154,
+          "cold": {
+            "ms": 87.81312199999957,
+            "synchronizedAt": 18465.474299,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.8277459999990242,
+            "workMs": 0.030367999999725726,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 89.90423999999985,
+            "synchronizedAt": 18672.466549,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30210,
+            "parseMs": 1.9531850000021223,
+            "workMs": 0.023273999999219086,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 9.576254000003246,
+            "synchronizedAt": 18686.350041,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.009137999997619772,
+            "workMs": 0.2777510000014445,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 4,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339132,
+          "shellTransferMs": 18.194977999999537,
+          "shellParseMs": 1.5544119999976829,
+          "coldMs": 37.7070440000025,
+          "reconnectMs": 41.22618399999919,
+          "cold": {
+            "ms": 15.955344000001787,
+            "synchronizedAt": 18724.235797,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.11588099999789847,
+            "workMs": 0.026170000001002336,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 10.9888260000007,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 18.812980000002426,
+            "synchronizedAt": 18852.42638,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.1038879999978235,
+            "workMs": 0.01898799999980838,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 8.313469000000623,
+            "synchronizedAt": 18861.139233,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.009618000000045868,
+            "workMs": 0.07898000000204775,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        }
+      ],
+      "summary": {
+        "before": {
+          "coldMs": {
+            "median": 223.7190309999969,
+            "min": 201.70343599999978,
+            "max": 343.2635190000001
+          },
+          "reconnectMs": {
+            "median": 224.12257099999988,
+            "min": 203.13506300000154,
+            "max": 259.76855500000056
+          },
+          "shellTransferMs": {
+            "median": 114.33378299999822,
+            "min": 96.69968699999663,
+            "max": 121.70512099999905
+          },
+          "shellParseMs": {
+            "median": 8.154074999998556,
+            "min": 5.77529499999946,
+            "max": 11.10793399999966
+          },
+          "cold.ms": {
+            "median": 90.63736400000016,
+            "min": 87.81312199999957,
+            "max": 194.0097420000002
+          },
+          "cold.parseMs": {
+            "median": 1.9385270000002492,
+            "min": 1.8277459999990242,
+            "max": 2.1782960000018647
+          },
+          "cold.workMs": {
+            "median": 0.030367999999725726,
+            "min": 0.022562999998626765,
+            "max": 0.14476599999943573
+          },
+          "cold.historyMs": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "reset.ms": {
+            "median": 94.27349699999832,
+            "min": 89.90423999999985,
+            "max": 121.7728189999998
+          },
+          "replay.ms": {
+            "median": 11.7307550000005,
+            "min": 9.385910000000877,
+            "max": 18.29515899999933
+          },
+          "shellJsonBytes": {
+            "median": 5152010,
+            "min": 5152010,
+            "max": 5152010
+          },
+          "shellEncodedBytes": {
+            "median": 1774060,
+            "min": 1774060,
+            "max": 1774060
+          },
+          "cold.jsonBytes": {
+            "median": 848932,
+            "min": 848932,
+            "max": 848932
+          },
+          "cold.wsWireBytes": {
+            "median": 30210,
+            "min": 30210,
+            "max": 30210
+          },
+          "reset.jsonBytes": {
+            "median": 848932,
+            "min": 848932,
+            "max": 848932
+          },
+          "reset.wsWireBytes": {
+            "median": 30210,
+            "min": 30210,
+            "max": 30210
+          },
+          "replay.jsonBytes": {
+            "median": 1941,
+            "min": 1941,
+            "max": 1941
+          },
+          "replay.wsWireBytes": {
+            "median": 626,
+            "min": 626,
+            "max": 626
+          },
+          "cold.visibleItems": {
+            "median": 902,
+            "min": 902,
+            "max": 902
+          }
+        },
+        "after": {
+          "coldMs": {
+            "median": 43.19433800000115,
+            "min": 37.7070440000025,
+            "max": 66.79719899999873
+          },
+          "reconnectMs": {
+            "median": 45.759484999998676,
+            "min": 41.22618399999919,
+            "max": 51.19819599999755
+          },
+          "shellTransferMs": {
+            "median": 20.24174100000164,
+            "min": 18.116107000001648,
+            "max": 23.231869999999617
+          },
+          "shellParseMs": {
+            "median": 1.6295669999999518,
+            "min": 1.5499740000013844,
+            "max": 2.2385209999993094
+          },
+          "cold.ms": {
+            "median": 17.860187000002043,
+            "min": 15.955344000001787,
+            "max": 39.11944599999879
+          },
+          "cold.parseMs": {
+            "median": 0.11588099999789847,
+            "min": 0.1003420000015467,
+            "max": 0.14051800000015646
+          },
+          "cold.workMs": {
+            "median": 0.04608799999914481,
+            "min": 0.026170000001002336,
+            "max": 0.17429300000003423
+          },
+          "cold.historyMs": {
+            "median": 11.464394999999058,
+            "min": 9.976700999999593,
+            "max": 19.565088000003016
+          },
+          "reset.ms": {
+            "median": 20.66848899999968,
+            "min": 18.812980000002426,
+            "max": 24.082597999997233
+          },
+          "replay.ms": {
+            "median": 10.908160999999382,
+            "min": 8.044404000000213,
+            "max": 15.3223739999994
+          },
+          "shellJsonBytes": {
+            "median": 964059,
+            "min": 964059,
+            "max": 964059
+          },
+          "shellEncodedBytes": {
+            "median": 339132,
+            "min": 339132,
+            "max": 339132
+          },
+          "cold.jsonBytes": {
+            "median": 41698,
+            "min": 41698,
+            "max": 41698
+          },
+          "cold.wsWireBytes": {
+            "median": 3003,
+            "min": 3003,
+            "max": 3003
+          },
+          "reset.jsonBytes": {
+            "median": 41698,
+            "min": 41698,
+            "max": 41698
+          },
+          "reset.wsWireBytes": {
+            "median": 3003,
+            "min": 3003,
+            "max": 3003
+          },
+          "replay.jsonBytes": {
+            "median": 1941,
+            "min": 1941,
+            "max": 1941
+          },
+          "replay.wsWireBytes": {
+            "median": 626,
+            "min": 626,
+            "max": 626
+          },
+          "cold.visibleItems": {
+            "median": 75,
+            "min": 75,
+            "max": 75
+          }
+        }
+      }
+    },
+    {
+      "base": "cfb8770dee7f5be9bda4b4629d55561e70d0a937",
+      "sourceSha256": {
+        "src/state-feed.ts": "5d49494a65abdfe38c09998adccaacd713acf27e65cfbdda7b9fc6f7231437bd",
+        "web/src/lib/chat/thread.ts": "4b256f2dc628700de2f67edacc7e54ce75b087f3bc7d19b44fa167dd5e057007",
+        "vendor/tot-chat/patches/0022-connect-thread-performance.patch": "e0a8ec92dfa7834d4e502b3e0aceeb453cf3cf4f8c8255932e909e55dd9ef987",
+        "scripts/benchmark-connect.ts": "6295adc6d5bb1a0cf32d16f8aefbfa39e9341c915efd3bf9b80631ba1b1e8a93",
+        "scripts/prepare-connect-benchmark.ts": "3d2c9e1b8ff1c8ff0bcb2eff18e7203e9a72c8a847784b9a91e4094a843dabf7"
+      },
+      "fixtureSha256": "c51827de33c0ecc62974e5454f352aa76f05322a7236d3e459a00836d340a967",
+      "head": "cfb8770dee7f5be9bda4b4629d55561e70d0a937",
+      "node": "v24.22.1",
+      "cores": 24,
+      "load": [
+        1.37,
+        1.63,
+        1.37
+      ],
+      "workload": {
+        "threads": 300,
+        "turns": 1,
+        "toolsPerTurn": 900,
+        "outputBytes": 8192,
+        "assignments": 150,
+        "activityPerAssignment": 40
+      },
+      "shaped": true,
+      "runs": 3,
+      "errors": 0,
+      "output": [
+        {
+          "side": "before",
+          "run": 0,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 36012.361782,
+          "shellParseMs": 5.9610499999980675,
+          "coldMs": 38460.78506,
+          "reconnectMs": 38363.44474500001,
+          "cold": {
+            "ms": 2427.298198000004,
+            "synchronizedAt": 54179.409003,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30211,
+            "parseMs": 1.779052000005322,
+            "workMs": 0.16701999999349937,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 2353.293914000009,
+            "synchronizedAt": 92546.881741,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30211,
+            "parseMs": 1.7549160000053234,
+            "workMs": 0.03631900002073962,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 1693.2077040000004,
+            "synchronizedAt": 94244.551288,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.025158000004012138,
+            "workMs": 2.1303750000079162,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 0,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339134,
+          "shellTransferMs": 7218.584401,
+          "shellParseMs": 1.9833729999954812,
+          "coldMs": 8988.788306999995,
+          "reconnectMs": 8975.370519000004,
+          "cold": {
+            "ms": 1765.8330369999894,
+            "synchronizedAt": 103233.815595,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.1653470000019297,
+            "workMs": 0.22883800001000054,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 477.69557799999893,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 1752.9793659999996,
+            "synchronizedAt": 115228.681805,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.14151099999435246,
+            "workMs": 0.03948599999421276,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 1686.9771300000139,
+            "synchronizedAt": 116916.27319,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.021401000005425885,
+            "workMs": 0.2401279999903636,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "before",
+          "run": 1,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 35989.593446,
+          "shellParseMs": 7.798674999998184,
+          "coldMs": 38377.775538,
+          "reconnectMs": 38379.344547999994,
+          "cold": {
+            "ms": 2368.842525999993,
+            "synchronizedAt": 155294.37378,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30211,
+            "parseMs": 1.8707069999945816,
+            "workMs": 0.03439500002423301,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 2363.337597000005,
+            "synchronizedAt": 193677.572819,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30211,
+            "parseMs": 2.922102000011364,
+            "workMs": 0.03865400000358932,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 1690.2493449999893,
+            "synchronizedAt": 195373.9362,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.030036999989533797,
+            "workMs": 0.4976920000044629,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 1,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339134,
+          "shellTransferMs": 7223.120361999987,
+          "shellParseMs": 2.5155329999979585,
+          "coldMs": 8977.31102199998,
+          "reconnectMs": 8970.916597000003,
+          "cold": {
+            "ms": 1749.2693600000057,
+            "synchronizedAt": 204351.707634,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.14067699998850003,
+            "workMs": 0.04627800002344884,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 472.6349559999944,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 1749.1645779999963,
+            "synchronizedAt": 216356.661872,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.13354299997445196,
+            "workMs": 0.04405299999052659,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 1682.515041000006,
+            "synchronizedAt": 218039.679164,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.01947699999436736,
+            "workMs": 0.12990599998738617,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "before",
+          "run": 2,
+          "shellJsonBytes": 5152010,
+          "shellEncodedBytes": 1774060,
+          "shellTransferMs": 36002.491309000005,
+          "shellParseMs": 7.280697999987751,
+          "coldMs": 38422.46158900001,
+          "reconnectMs": 38395.66933300003,
+          "cold": {
+            "ms": 2400.907902999985,
+            "synchronizedAt": 256462.468253,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30211,
+            "parseMs": 2.556133999984013,
+            "workMs": 0.04495600002701394,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 2373.8082799999975,
+            "synchronizedAt": 294862.595625,
+            "jsonBytes": 848932,
+            "wsWireBytes": 30211,
+            "parseMs": 1.7655180000001565,
+            "workMs": 0.03082899999571964,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 1687.9692839999916,
+            "synchronizedAt": 296554.644906,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.02107000001706183,
+            "workMs": 0.6073620000388473,
+            "frames": 2,
+            "visibleItems": 902,
+            "cursor": null,
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        },
+        {
+          "side": "after",
+          "run": 2,
+          "shellJsonBytes": 964059,
+          "shellEncodedBytes": 339134,
+          "shellTransferMs": 7218.560693000036,
+          "shellParseMs": 1.7717699999921024,
+          "coldMs": 8973.350181000016,
+          "reconnectMs": 8968.938734000025,
+          "cold": {
+            "ms": 1750.821501999977,
+            "synchronizedAt": 305528.357334,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.14276100002462044,
+            "workMs": 0.05613599997013807,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 75,
+            "historyMs": 473.5836230000132,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "reset": {
+            "ms": 1747.1877139999997,
+            "synchronizedAt": 317514.632362,
+            "jsonBytes": 41698,
+            "wsWireBytes": 3003,
+            "parseMs": 0.17742700001690537,
+            "workMs": 0.05245899996953085,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 1,
+            "events": 0,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          },
+          "replay": {
+            "ms": 1686.5456630000263,
+            "synchronizedAt": 319201.896338,
+            "jsonBytes": 1941,
+            "wsWireBytes": 626,
+            "parseMs": 0.03247200004989281,
+            "workMs": 0.1632599999429658,
+            "frames": 2,
+            "visibleItems": 75,
+            "cursor": "eyJ2IjoxLCJzZXEiOjEyMDgsInN0IjoidGhyZWFkIiwic2kiOiJpdGVtOjA6ODI3IiwicCI6Mn0",
+            "historyItems": 0,
+            "historyMs": 0,
+            "snapshots": 0,
+            "events": 2,
+            "newestItem": "eeba35b3d71310b0ad7add2aa144c16c7ec4ce94a15bcb6c612128b2fcb3ca4c"
+          }
+        }
+      ],
+      "summary": {
+        "before": {
+          "coldMs": {
+            "median": 38422.46158900001,
+            "min": 38377.775538,
+            "max": 38460.78506
+          },
+          "reconnectMs": {
+            "median": 38379.344547999994,
+            "min": 38363.44474500001,
+            "max": 38395.66933300003
+          },
+          "shellTransferMs": {
+            "median": 36002.491309000005,
+            "min": 35989.593446,
+            "max": 36012.361782
+          },
+          "shellParseMs": {
+            "median": 7.280697999987751,
+            "min": 5.9610499999980675,
+            "max": 7.798674999998184
+          },
+          "cold.ms": {
+            "median": 2400.907902999985,
+            "min": 2368.842525999993,
+            "max": 2427.298198000004
+          },
+          "cold.parseMs": {
+            "median": 1.8707069999945816,
+            "min": 1.779052000005322,
+            "max": 2.556133999984013
+          },
+          "cold.workMs": {
+            "median": 0.04495600002701394,
+            "min": 0.03439500002423301,
+            "max": 0.16701999999349937
+          },
+          "cold.historyMs": {
+            "median": 0,
+            "min": 0,
+            "max": 0
+          },
+          "reset.ms": {
+            "median": 2363.337597000005,
+            "min": 2353.293914000009,
+            "max": 2373.8082799999975
+          },
+          "replay.ms": {
+            "median": 1690.2493449999893,
+            "min": 1687.9692839999916,
+            "max": 1693.2077040000004
+          },
+          "shellJsonBytes": {
+            "median": 5152010,
+            "min": 5152010,
+            "max": 5152010
+          },
+          "shellEncodedBytes": {
+            "median": 1774060,
+            "min": 1774060,
+            "max": 1774060
+          },
+          "cold.jsonBytes": {
+            "median": 848932,
+            "min": 848932,
+            "max": 848932
+          },
+          "cold.wsWireBytes": {
+            "median": 30211,
+            "min": 30211,
+            "max": 30211
+          },
+          "reset.jsonBytes": {
+            "median": 848932,
+            "min": 848932,
+            "max": 848932
+          },
+          "reset.wsWireBytes": {
+            "median": 30211,
+            "min": 30211,
+            "max": 30211
+          },
+          "replay.jsonBytes": {
+            "median": 1941,
+            "min": 1941,
+            "max": 1941
+          },
+          "replay.wsWireBytes": {
+            "median": 626,
+            "min": 626,
+            "max": 626
+          },
+          "cold.visibleItems": {
+            "median": 902,
+            "min": 902,
+            "max": 902
+          }
+        },
+        "after": {
+          "coldMs": {
+            "median": 8977.31102199998,
+            "min": 8973.350181000016,
+            "max": 8988.788306999995
+          },
+          "reconnectMs": {
+            "median": 8970.916597000003,
+            "min": 8968.938734000025,
+            "max": 8975.370519000004
+          },
+          "shellTransferMs": {
+            "median": 7218.584401,
+            "min": 7218.560693000036,
+            "max": 7223.120361999987
+          },
+          "shellParseMs": {
+            "median": 1.9833729999954812,
+            "min": 1.7717699999921024,
+            "max": 2.5155329999979585
+          },
+          "cold.ms": {
+            "median": 1750.821501999977,
+            "min": 1749.2693600000057,
+            "max": 1765.8330369999894
+          },
+          "cold.parseMs": {
+            "median": 0.14276100002462044,
+            "min": 0.14067699998850003,
+            "max": 0.1653470000019297
+          },
+          "cold.workMs": {
+            "median": 0.05613599997013807,
+            "min": 0.04627800002344884,
+            "max": 0.22883800001000054
+          },
+          "cold.historyMs": {
+            "median": 473.5836230000132,
+            "min": 472.6349559999944,
+            "max": 477.69557799999893
+          },
+          "reset.ms": {
+            "median": 1749.1645779999963,
+            "min": 1747.1877139999997,
+            "max": 1752.9793659999996
+          },
+          "replay.ms": {
+            "median": 1686.5456630000263,
+            "min": 1682.515041000006,
+            "max": 1686.9771300000139
+          },
+          "shellJsonBytes": {
+            "median": 964059,
+            "min": 964059,
+            "max": 964059
+          },
+          "shellEncodedBytes": {
+            "median": 339134,
+            "min": 339134,
+            "max": 339134
+          },
+          "cold.jsonBytes": {
+            "median": 41698,
+            "min": 41698,
+            "max": 41698
+          },
+          "cold.wsWireBytes": {
+            "median": 3003,
+            "min": 3003,
+            "max": 3003
+          },
+          "reset.jsonBytes": {
+            "median": 41698,
+            "min": 41698,
+            "max": 41698
+          },
+          "reset.wsWireBytes": {
+            "median": 3003,
+            "min": 3003,
+            "max": 3003
+          },
+          "replay.jsonBytes": {
+            "median": 1941,
+            "min": 1941,
+            "max": 1941
+          },
+          "replay.wsWireBytes": {
+            "median": 626,
+            "min": 626,
+            "max": 626
+          },
+          "cold.visibleItems": {
+            "median": 75,
+            "min": 75,
+            "max": 75
+          }
+        }
+      }
+    }
+  ]
+}

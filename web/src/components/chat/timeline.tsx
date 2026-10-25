@@ -27,6 +27,8 @@ import {
 import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
 import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
 import { internalBackgroundItem } from "@/lib/chat/background-visibility";
+import { outcomeHosts } from "@/lib/chat/outcome-hosts";
+export { outcomeHosts } from "@/lib/chat/outcome-hosts";
 import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
@@ -167,28 +169,7 @@ function rowType(row: Row) {
 
 const NO_OUTCOMES: readonly string[] = [];
 
-/**
- * Each finished task's outcome sits once, under the latest reply from a Tot run about it, so a
- * task never repeats its result down the thread and ordinary replies stay plain.
- */
-export function outcomeHosts(
-  rows: readonly Row[],
-  tasks: readonly { id: string; chatRuns?: string[] }[],
-) {
-  const hosts = new Map<string, string[]>();
-  for (const task of tasks) {
-    const runs = new Set(task.chatRuns ?? []);
-    for (let index = rows.length - 1; index >= 0; index--) {
-      const row = rows[index]!;
-      if (row.kind !== "message" || row.row.item.type !== "assistant_message") continue;
-      if (!row.row.item.runId || !runs.has(row.row.item.runId)) continue;
-      hosts.set(row.key, [...(hosts.get(row.key) ?? []), task.id]);
-      break;
-    }
-  }
-  return hosts;
-}
-
+/** Public message content and the exact task outcome it hosts. */
 const MessageItem = memo(function MessageItem({
   item,
   showResults,

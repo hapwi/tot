@@ -62,7 +62,10 @@ export interface WorkerWake extends Partial<WorkerEvent> {
   error?: string;
   nextAttemptAt?: string;
   attempts?: number;
-  failure?: "transient" | "historical" | "needs-user";
+  retryStartedAt?: string;
+  exhaustedAt?: string;
+  recoveryKind?: "budget" | "fact";
+  failure?: "transient" | "historical" | "needs-user" | "exhausted";
   blockedBy?: string | null;
   blockedOn?: "grant" | "coordinator";
   attemptBase?: number;

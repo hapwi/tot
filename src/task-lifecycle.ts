@@ -1,5 +1,6 @@
 import { taskChangeCurrent } from "./task-change.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
+import type { TaskCheckVerifier } from "./task-checks.ts";
 import {
   closeoutSubjects,
   closeoutAttempt,
@@ -364,6 +365,7 @@ function canComplete(store: LifecycleRead, id: string, cleanupVerified = false) 
 }
 
 export class TaskLifecycle {
+  checkVerifier?: TaskCheckVerifier;
   store: Store;
   t3: T3;
   unsubscribe?: () => void;
@@ -647,12 +649,19 @@ export class TaskLifecycle {
         )
     )
       throw new Error("The connection or pending decisions changed.");
-    if (successful && !cleanup)
+    if (successful && !cleanup) {
+      await this.checkVerifier?.verifyTask(
+        id,
+        current.map((worker) => ({ threadId: worker.threadId, runId: worker.runId! })),
+      );
+      if (basis(this.store, id) !== before)
+        throw new Error("The task changed during check verification.");
       assertTaskEvidence(
         this.store,
         id,
         current.map((worker) => ({ threadId: worker.threadId, runId: worker.runId! })),
       );
+    }
     return checked;
   }
   async command(

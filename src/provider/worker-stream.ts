@@ -1,4 +1,5 @@
 import { traceHandoff } from "../handoff-timing.ts";
+import { retryFailure, retryExhaustedMessage } from "../retry-policy.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import type { SQLInputValue } from "node:sqlite";
 import { firstBy } from "../shared/first-by.ts";
@@ -951,22 +952,29 @@ export class WorkerStream {
     // A manual hold or stop is never answered with a resume; look again once it is lifted.
     if (continuationGate(this.store, event.workId)) return;
     const save = (next: Partial<typeof saved>) => this.store.set(key, { ...saved, ...next });
-    if (!this.view().authenticated)
-      return save({
-        error: "Reading public T3 state needs the separate orchestration:read pairing.",
-        nextAttemptAt: new Date(Date.now() + WAKE_RETRY_CEILING_MS).toISOString(),
+    const failedRead = (error: string) => {
+      const { exhausted, ...retry } = retryFailure(saved);
+      save({
+        ...retry,
+        phase: exhausted ? "exhausted" : saved.phase,
+        error: exhausted ? retryExhaustedMessage : error,
+        nextAttemptAt: exhausted
+          ? undefined
+          : new Date(Date.now() + wakeBackoffMs(retry.attempts)).toISOString(),
       });
+      if (exhausted) this.parkRecovery(event, "budget");
+    };
+    if (!this.view().authenticated)
+      return failedRead("Reading public T3 state needs the separate orchestration:read pairing.");
     let projection: ChatProjection;
     try {
       projection = await this.threadControls(event.threadId);
     } catch (error) {
-      const attempts = saved.attempts + 1;
-      return save({
-        attempts,
-        error: errorMessage(error),
-        nextAttemptAt: new Date(Date.now() + wakeBackoffMs(attempts)).toISOString(),
-      });
+      return failedRead(errorMessage(error));
     }
+    saved.attempts = 0;
+    saved.retryStartedAt = undefined;
+    saved.exhaustedAt = undefined;
     const failureItem = projection.turnItems
       .map(coordinatorTurnItem)
       .filter((item) => item?.runId === event.runId && item.type === "error")
@@ -1059,16 +1067,31 @@ export class WorkerStream {
           maxCharsPerItem: 1,
         });
         if (latest.thread?.latestRunId === saved.runId) {
-          this.store.set(key, { ...saved, ...later });
+          this.store.set(key, { ...saved, ...later, resumeFailures: undefined });
           continue;
         }
         // projectOwner verifies the exact native continuation before it advances the owner.
         // eslint-disable-next-line react-doctor/async-await-in-loop -- as above
         const { owner } = await projectOwner(this.store, this.worker, saved.workId, saved.threadId);
-        this.store.set(key, { ...saved, ...later, phase: "resumed", resumedRunId: owner.runId });
+        this.store.set(key, {
+          ...saved,
+          ...later,
+          resumeFailures: undefined,
+          phase: "resumed",
+          resumedRunId: owner.runId,
+        });
         void this.recover();
-      } catch {
-        this.store.set(key, { ...saved, ...later });
+      } catch (error) {
+        const { exhausted, ...retry } = retryFailure(saved.resumeFailures ?? {});
+        this.store.set(key, {
+          ...saved,
+          ...later,
+          resumeFailures: retry,
+          ...(exhausted
+            ? { phase: "exhausted", exhaustedAt: retry.exhaustedAt, error: retryExhaustedMessage }
+            : { error: errorMessage(error) }),
+        });
+        if (exhausted) this.parkRecovery(saved, "budget");
       }
     }
   }
@@ -1205,7 +1228,7 @@ export class WorkerStream {
         `SELECT key FROM settings WHERE key GLOB 'worker-report:*'
          AND json_extract(value,'$.phase')='pending'
          AND json_extract(value,'$.event.update.kind') IN ('completed','failed')
-         AND json_extract(value,'$.fact.phase') IS NOT 'visible'
+         AND (json_extract(value,'$.fact.phase') IS NULL OR json_extract(value,'$.fact.phase')='pending')
          AND COALESCE(julianday(json_extract(value,'$.fact.nextAttemptAt')),0)<=julianday(?)
          AND json_extract(value,'$.terminalScan.complete') IS NOT 0
          AND COALESCE(julianday(json_extract(value,'$.observedAt')),julianday(?))>=julianday(?)
@@ -1277,18 +1300,76 @@ export class WorkerStream {
           });
         }
       } catch (error) {
-        const attempts = fact.attempts + 1;
+        const { exhausted, ...retry } = retryFailure(fact);
         this.store.set(key, {
           ...this.store.get(key)!,
           fact: {
             ...fact,
-            attempts,
-            error: errorMessage(error),
-            nextAttemptAt: new Date(Date.now() + wakeBackoffMs(attempts)).toISOString(),
+            ...retry,
+            phase: exhausted ? "exhausted" : "pending",
+            error: exhausted ? retryExhaustedMessage : errorMessage(error),
+            nextAttemptAt: exhausted
+              ? undefined
+              : new Date(Date.now() + wakeBackoffMs(retry.attempts)).toISOString(),
           },
         });
+        if (exhausted) this.parkRecovery(event, "fact");
       }
     }
+  }
+  parkRecovery(
+    event: Pick<WorkerEvent, "workId" | "environmentId" | "threadId" | "runId">,
+    kind: "budget" | "fact",
+  ) {
+    const key =
+      `worker-wake:recovery-${hash([event.workId, event.environmentId, event.threadId, event.runId, kind])}` as const;
+    if (this.store.get(key)?.phase === "retry-blocked") return;
+    this.store.set(key, {
+      key,
+      ...event,
+      phase: "retry-blocked",
+      failure: "exhausted",
+      recoveryKind: kind,
+      error: retryExhaustedMessage,
+      exhaustedAt: now(),
+    });
+    this.notify();
+  }
+  /** Explicit reconciliation retries saved evidence only; task stops and uncertain sends stay gated. */
+  retryExhausted() {
+    let reset = 0;
+    this.store.transaction(() => {
+      for (const { key, value } of this.store.db
+        .prepare(
+          "SELECT key,value FROM settings WHERE (key GLOB 'worker-wake:*' AND json_extract(value,'$.failure')='exhausted') OR (key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase')='exhausted') OR (key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='exhausted') LIMIT 128",
+        )
+        .all()) {
+        const saved = JSON.parse(String(value));
+        const workId = saved.event?.workId ?? saved.workId;
+        if (typeof workId !== "string" || continuationGate(this.store, workId)) continue;
+        const clear = {
+          attempts: 0,
+          retryStartedAt: undefined,
+          exhaustedAt: undefined,
+          nextAttemptAt: undefined,
+          error: undefined,
+          resumeFailures: undefined,
+        };
+        this.store.set(
+          String(key),
+          saved.fact
+            ? { ...saved, fact: { ...saved.fact, ...clear, phase: "pending" } }
+            : {
+                ...saved,
+                ...clear,
+                failure: undefined,
+                phase: saved.recoveryKind ? "reconciled" : "pending",
+              },
+        );
+        reset++;
+      }
+    });
+    return { reset };
   }
   coordinatorFingerprint() {
     const session = this.coordinator?.session() as

@@ -126,10 +126,13 @@ export interface BudgetInspection {
   environmentId: string;
   threadId: string;
   runId: string;
-  phase: "pending" | "probing" | "armed" | "none" | "unknown" | "resumed";
+  phase: "pending" | "probing" | "armed" | "none" | "unknown" | "resumed" | "exhausted";
   resumeCheckAt?: string;
+  resumeFailures?: { attempts?: number; retryStartedAt?: string; exhaustedAt?: string };
   resumedRunId?: string;
   attempts: number;
+  retryStartedAt?: string;
+  exhaustedAt?: string;
   /** Times the provider was asked again for a reset time it had not reported. */
   probes?: number;
   nextAttemptAt?: string;
@@ -186,10 +189,12 @@ export interface CleanupReceipt {
   inventoryComplete?: boolean;
 }
 export interface WorkerFact {
-  phase: "pending" | "visible";
+  phase: "pending" | "visible" | "exhausted";
   messageId: string;
   text: string;
   attempts: number;
+  retryStartedAt?: string;
+  exhaustedAt?: string;
   nextAttemptAt?: string;
   error?: string;
   visibleAt?: string;

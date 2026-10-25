@@ -789,3 +789,27 @@ test("two tasks sharing Tot's one thread are woken only for the pull requests ex
     "an unassigned pull request wakes no task",
   );
 });
+
+test("persistent transient failures park durably instead of retrying forever", (t) => {
+  const f = fixture(t);
+  f.store.set("worker-wake:bounded", {
+    key: "worker-wake:bounded",
+    phase: "pending",
+    workId: "task",
+  });
+  for (let attempt = 0; attempt < 10; attempt++)
+    retryWake(
+      f.store,
+      "worker-wake:bounded",
+      new Error("Transport unavailable"),
+      instant + attempt * 1000,
+    );
+  const saved = f.store.get("worker-wake:bounded")!;
+  assert.equal(saved.phase, "retry-blocked");
+  assert.equal(saved.failure, "exhausted");
+  assert.equal(saved.attempts, 10);
+  assert.equal(saved.nextAttemptAt, undefined);
+  retryWake(f.store, "worker-wake:bounded", new Error("still unavailable"), instant + 60000);
+  assert.deepEqual(f.store.get("worker-wake:bounded"), saved);
+  assert.match(saved.error!, /Reconcile saved work/);
+});

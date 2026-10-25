@@ -34,6 +34,9 @@ import { nativeModelSelection, coordinatorEvent, coordinatorTurnItem } from "./c
 import type { PublicChatMessage } from "./contracts.ts";
 import { taskReference } from "../autonomous-coordination.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
+import { affectsTaskRecovery } from "../task-recovery-context.ts";
+import { blocksChatRun } from "./request-state.ts";
+import { recordProviderTurnUsage } from "../run-usage.ts";
 import { version } from "../version.ts";
 import { botName } from "../bot-name.ts";
 import { writeSessionInstructions } from "./session-instructions.ts";
@@ -125,14 +128,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (
         table !== "settings" ||
         !key ||
-        !["preferences", "hapstack-effective"].includes(key) ||
+        (!["preferences", "hapstack-effective"].includes(key) && !affectsTaskRecovery(key)) ||
         !this.active() ||
-        this.session()?.state !== "idle"
+        this.session()?.state !== "idle" ||
+        this.blockingPending().length > 0
       )
         return;
       queueMicrotask(() => {
-        if (!this.closed && this.session()?.state === "idle")
+        if (!this.closed && this.session()?.state === "idle" && !this.blockingPending().length)
           void this.refreshInstructions().catch((error) => {
+            if (this.closed) return;
             store.set("chat-instruction-error", errorMessage(error));
             this.notify(["connection"]);
           });
@@ -384,9 +389,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return harnessTiming("dispatch_acceptance", () => this.rpc.request("orchestration.dispatchCommand", command, { mutation: true }));
   }
   refreshInstructions() {
+    if (this.closed) return Promise.resolve();
     if (this.instructionRefresh) return this.instructionRefresh;
     this.instructionRefresh = (async () => {
       await this.applyPendingSelection();
+      if (this.closed) return;
       const session = this.session(),
         policy = providerInstructions(this.store),
         runtime = this.rpc.runtime();
@@ -394,6 +401,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (session.activeInputId || session.state !== "idle" || this.blockingPending().length)
         throw new Error("Tot Chat identity refresh waits for an idle conversation boundary.");
       await writeSessionInstructions(runtime, policy);
+      if (this.closed) return;
       // Native intake can arrive while files are written: retain its live state.
       this.saveSession({
         ...this.requireSession(session.id),
@@ -1145,6 +1153,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (item.projection?.thread?.id !== session.threadId)
           throw new Error("Tot Chat snapshot identity changed.");
         this.observeNativeSelection(item.projection.thread);
+        const attempts = new Map(
+          (item.projection.attempts ?? []).map((attempt) => [attempt.id, attempt.runId]),
+        );
+        for (const turn of item.projection.providerTurns ?? []) {
+          const runId = turn.runAttemptId && attempts.get(turn.runAttemptId);
+          if (runId)
+            recordProviderTurnUsage(
+              this.store,
+              { environmentId: session.environmentId, threadId: session.threadId, runId },
+              turn,
+            );
+        }
         this.receiveNativeChildren(item.projection.subagents ?? [], true);
         for (const run of item.projection.runs ?? [])
           this.store.set(`chat-run:${session.id}:${run.id}`, {
@@ -1161,6 +1181,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.receiveActivity(turnItem, sequence);
         this.settleProjection(item.projection);
       } else {
+        if (
+          item.event.type === "provider-turn.updated" &&
+          item.event.threadId === session.threadId &&
+          typeof item.event.runId === "string"
+        )
+          recordProviderTurnUsage(
+            this.store,
+            {
+              environmentId: session.environmentId,
+              threadId: session.threadId,
+              runId: item.event.runId,
+            },
+            item.event.payload,
+          );
         const event = coordinatorEvent(item.event);
         if (event?.type === "thread.updated") this.observeNativeSelection(event.payload);
         if (event?.type === "subagent.updated") this.receiveNativeChildren([event.payload]);
@@ -1371,6 +1405,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         });
       if (this.requireSession().state === "idle" && typeof this.rpc?.runtime === "function")
         void this.refreshInstructions().catch((error) => {
+          if (this.closed) return;
           this.store.set("chat-instruction-error", errorMessage(error));
           this.notify(["connection"]);
         });
@@ -1817,9 +1852,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .map((request) => ({
         key: request.id,
         kind: request.kind === "user_input" ? "question" : "permission",
-        blocking: !(
-          request.kind === "user_input" && request.responseCapability?.type === "message"
-        ),
+        blocking: blocksChatRun(request),
         status: this.store.get(`chat-decision:${request.id}`) ? "responding" : "pending",
         live: Boolean(this.synchronized && request.responseCapability?.type !== "not_resumable"),
         sessionId: request.sessionId,

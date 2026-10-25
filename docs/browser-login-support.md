@@ -1,0 +1,36 @@
+# Reuse browser logins on this device
+
+Open **Tot Desktop → Settings → Browser**. Choose a discovered browser profile and select **Import cookies**. Confirm the one-time copy in Tot's native dialog. Quit the source browser completely before importing. Tot rechecks Chromium and Firefox locks before reading and before writing. Safari supplies an atomic cookie file without a browser lock.
+
+All native Tot tabs on this computer use **Tot on this device**, the existing `persist:tot-project-preview` partition. A remote Tot host and another desktop keep separate cookies. Import does not create a host browser profile or copy anything to another computer.
+
+Matching cookies in Tot are replaced. Later login changes remain separate. Passwords, passkeys, extensions, browsing history and password vaults are not imported. Some sites require another sign-in. There is no extension or Web Store integration.
+
+**Cancel import** stops further copying. Cookies already copied remain in Tot. The result reports copied, skipped and rejected counts. It also reports whether copies were saved to disk. Failed persistence is never reported as a successful import. Refresh profiles after resolving a running-browser or permission error.
+
+## Source browser constraints
+
+- macOS and Linux discover Chrome, Chromium, Edge, Brave, Vivaldi, Opera, Helium and Firefox stores. macOS also discovers Arc and Safari. Linux includes native, Snap and Flatpak Firefox profiles. Profiles must have an existing cookie store.
+- Firefox imports only the default container. Containers and partitioned cookies cannot be represented in Tot's shared partition and are skipped. Firefox's schema-specific expiry and SameSite handling are preserved. An existing Firefox lock requires a working `/usr/bin/python3` lock probe. An unavailable probe is reported explicitly.
+- Chromium imports supported CBC cookies. macOS may ask for access to the browser's Safe Storage key through the system `security` utility. Denied access stops the import. Linux imports use `secret-tool` and the source browser's Secret Service application key. Missing tools, locked or missing keys and KWallet-only source keys produce an actionable limitation. Tot's own KWallet storage support is separate from source-key import.
+- Chromium app-bound encryption, including `v20`, is not bypassed. Undecryptable cookies are counted and the result explains the encryption constraint. Legacy Linux source-cookie decryption does not enable plaintext storage in Tot.
+- Safari requires **System Settings → Privacy & Security → Full Disk Access** for Tot. Use **Open Full Disk Access settings**, allow Tot, then refresh. macOS may require reopening Tot. Revoke this access after import if desired. Additional Safari stores use their directory identifiers when readable display-name metadata is unavailable.
+- Safari SameSite metadata is undocumented. Its imported cookies use Lax. Expired cookies are skipped. Unknown cookie formats fail without guessing or widening scope.
+
+The importer reads a private snapshot of SQLite stores and removes it after reading. Safari's atomic cookie file is read directly. Keys and cookie values stay in the desktop process and its local cookie store. The Settings bridge returns counts, fixed error reasons and browser/profile names. It never sends imported records, keys or raw OS errors to Tot's service, agents or logs. Existing authorized page automation still operates the logged-in browser.
+
+## Protected Linux storage
+
+Tot selects a protected password store before Electron readiness. Recognized GNOME and KDE sessions retain Chromium's backend selection. Other sessions select `gnome-libsecret`. `TOT_LINUX_PASSWORD_STORE` or `--password-store` may explicitly choose `gnome-libsecret`, `kwallet`, `kwallet5` or `kwallet6`. Plaintext and unknown overrides are rejected for persistent browsing. Avoid changing an existing installation's working backend.
+
+After readiness, Tot requires an available encrypted backend. `basic_text`, unknown or locked/unavailable storage disables persistent browser tabs and cookie import, with an explanation in Settings. Unlock GNOME Keyring or KWallet and reopen Tot to retry. Tot does not silently create a plaintext replacement, clear a profile, migrate keys or reset existing encrypted sessions. The original profile partition and user-data location are retained. Existing encrypted cookies still require their original accessible keyring.
+
+This implementation does not install, unlock, reconfigure or restart a system keyring. Synthetic tests cover selection and unavailable-storage behavior. Real GNOME and KWallet compatibility, upgrade continuity and locked-keyring prompts remain device checks.
+
+## Source and verification
+
+Adapted under MIT from T3 Code at `3d0049993`, primarily `apps/desktop/src/preview/BrowserImport` and `linuxSecretStorage.ts`. See [the retained T3 license](../desktop/T3-LICENSE.txt). Native passkeys are excluded from this integration. Cookie import does not copy passkeys.
+
+Run the bounded synthetic behavior checks with `node --test test/browser-login-support.test.ts`. They create temporary browser metadata, SQLite stores and cookie records. They do not inspect personal browsers, keyrings, vaults or accounts. The live Settings surface and real OS prompts require separate device verification.
+
+Electron's [safeStorage documentation](https://www.electronjs.org/docs/latest/api/safe-storage) describes protected backend detection and the `basic_text` limitation.

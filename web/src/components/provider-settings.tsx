@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronDownIcon, DownloadIcon, RefreshCwIcon, ServerCogIcon } from "lucide-react";
 import { ProviderIcon } from "@/components/provider-icon";
+import { ProviderPlugins } from "@/components/provider-plugins";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -302,6 +303,7 @@ function ProviderItem({
             ))}
         </CollapsibleContent>
       </Collapsible>
+      <ProviderPlugins instanceId={row.instanceId} local={local} />
     </SettingsRow>
   );
 }

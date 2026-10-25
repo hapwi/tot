@@ -13,8 +13,14 @@ export function internalBackgroundItem(item: {
     /(?:^|[_.:/-])tot_requests$/.test(item.toolName ?? "") &&
     !["failed", "interrupted"].includes(item.status ?? "") &&
     ["read", "retain", "focus", "addressed"].includes(String(action));
+  const kind = item.input && typeof item.input === "object" && "kind" in item.input
+    ? item.input.kind : null;
+  const progressBookkeeping = item.type === "dynamic_tool" && item.status === "completed" && (
+    (/(?:^|[_.:/-])tot_task_activity$/.test(item.toolName ?? "") && ["working", "idle"].includes(String(action))) ||
+    (/(?:^|[_.:/-])tot_task_update$/.test(item.toolName ?? "") && ["no-change", "progress"].includes(String(kind)))
+  );
   return (
-    requestBookkeeping ||
+    requestBookkeeping || progressBookkeeping ||
     item.type === "subagent" ||
     (item.type === "user_message" &&
       item.createdBy === "agent" &&

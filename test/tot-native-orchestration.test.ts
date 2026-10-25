@@ -109,6 +109,11 @@ function fixture(t: test.TestContext) {
     "t3_thread_launch",
     "preview_open",
     "request_secret",
+    "t3_thread_send",
+    "t3_thread_send_attachments",
+    "t3_thread_organize",
+    "t3_worktree_handoff",
+    "schedule_task",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
   const catalog = { revision: "v1", fail: false };
@@ -234,6 +239,62 @@ test("Tot owns the full native catalog and delegates exact provider/model/option
   assert.equal(f.nativeCalls.length, count);
 });
 
+test("native mutations are hidden and refused; sends need this request's accepted research child", async (t) => {
+  const f = fixture(t);
+  const list = await f.invoke();
+  const before = f.nativeCalls.length;
+  for (const name of [
+    "t3_thread_launch",
+    "t3_thread_send_attachments",
+    "t3_thread_organize",
+    "t3_worktree_handoff",
+    "schedule_task",
+  ]) {
+    assert.ok(!list.result.tools.some((tool: { name: string }) => tool.name === name));
+    assert.match((await f.invoke(name)).result.content[0].text, /unavailable through this gateway/);
+  }
+  assert.match(
+    (await f.invoke("t3_thread_send", { threadId: "unrelated" })).result.content[0].text,
+    /accepted research child/,
+  );
+  assert.equal(f.nativeCalls.length, before);
+  await f.invoke("delegate_task", { task: "Research" });
+  assert.ok(
+    !(await f.invoke("t3_thread_send", { threadId: "child", message: "Follow up" })).result.isError,
+  );
+  assert.equal(f.nativeCalls.at(-1)!.name, "t3_thread_send");
+});
+
+test("project gateway hides and refuses raw mutations before reaching T3", async (t) => {
+  const f = fixture(t);
+  const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
+  const gateway = new WorkerMcp(f.chat);
+  f.store.set("connection", { environmentId: "regular", credentialId: "credential" });
+  const names = [
+    "t3_thread_read",
+    "t3_thread_launch",
+    "t3_thread_send",
+    "t3_thread_organize",
+    "t3_pending_request_respond",
+    "t3_worktree_handoff",
+    "t3_thread_send_attachments",
+  ];
+  const rpc = t.mock.method(f.chat.worker, "rpc", async () => ({
+    tools: names.map((name) => ({ name, inputSchema: { type: "object" } })),
+  }));
+  assert.deepEqual(
+    (await gateway.tools()).map((tool) => tool.name),
+    names.slice(0, 3),
+  );
+  const before = rpc.mock.callCount();
+  for (const name of names.slice(3))
+    await assert.rejects(
+      gateway.call({ workId: "input", coordinatorRunId: "run" }, name, {}),
+      /unavailable through this gateway/,
+    );
+  assert.equal(rpc.mock.callCount(), before);
+});
+
 test("child gateways expose native tools only and enforce exact descendant/session scope", async (t) => {
   const f = fixture(t);
   const child = nativeProjection({
@@ -272,7 +333,7 @@ test("child gateways expose native tools only and enforce exact descendant/sessi
   const before = f.nativeCalls.length;
   assert.match(
     (await f.invoke("tot_remember", {}, claims)).result.content[0].text,
-    /does not advertise/,
+    /unavailable through this gateway/,
   );
   assert.match(
     (await f.invoke("task_status", {}, { ...claims, runtimeProviderSessionId: "wrong" })).result

@@ -432,6 +432,8 @@ export type WorkSummaryItem = {
   workIds: string[];
   /** Tot chat runs whose replies are about this task. */
   chatRuns?: string[];
+  /** Exact saved result messages, including worker facts with no coordinator run. */
+  chatMessages?: string[];
   followUps: number;
   threads: TaskThread[];
   pullRequests: TaskPullRequest[];

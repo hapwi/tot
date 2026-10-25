@@ -81,23 +81,26 @@ export function nativeStateView<
   T extends {
     rev?: number;
     work?:
-      | { id: string; kind?: string }[]
-      | { upsert?: { id: string; kind?: string }[]; remove?: string[] };
+      | { id: string; kind?: string; threadActivity?: unknown[] }[]
+      | { upsert?: { id: string; kind?: string; threadActivity?: unknown[] }[]; remove?: string[] };
     coordinator?: object | null;
   },
 >(value: T) {
   const { coordinator, ...shell } = value;
   const work = value.work;
   const upsert = work && !Array.isArray(work) ? (work.upsert ?? []) : [];
+  // The native timeline already loads these rows through its bounded thread stream.
+  const summary = <W extends { threadActivity?: unknown[] }>(row: W): W =>
+    row.threadActivity?.length ? { ...row, threadActivity: [] } : row;
   return {
     ...shell,
     ...(work
       ? {
           work: Array.isArray(work)
-            ? work.filter((work) => work.kind === "assignment")
+            ? work.filter((work) => work.kind === "assignment").map(summary)
             : {
                 ...work,
-                upsert: upsert.filter((work) => work.kind === "assignment"),
+                upsert: upsert.filter((work) => work.kind === "assignment").map(summary),
                 remove: [
                   ...new Set([
                     ...(work.remove ?? []),

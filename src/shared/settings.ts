@@ -139,6 +139,8 @@ export interface QueueItem {
   blockKind?: string | null;
 }
 export interface GoalRecord {
+  decisions?: string[];
+  risks?: string[];
   workId: string;
   projectId: string;
   projectIds?: string[];

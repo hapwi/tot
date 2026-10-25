@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.6.0-alpha.36 - Publication pending
+
+- Reuse logins by explicitly importing cookies from supported browsers on the same desktop. Keep the existing local browser profile, report partial imports accurately, and require protected Linux keyring storage for persistent browsing. Passwords and passkeys are not imported.
+
+- Add provider-scoped Plugins & services management in Settings, with supported native package actions and HTTPS MCP registration. Keep native scope and permission review explicit, service authentication manual, and unsupported or unconfirmed states visible.
+
+- Load long conversations in bounded pages, restore compact snapshots without duplicate turn items, and omit duplicate activity history from the native shell. Preserve older history, held work and cursor-based reconnect.
+
+- Refresh the README with current setup boundaries and fictional walkthrough images.
+
+- Keep a short worker-reported result visible when a worker finishes. Bind task outcome cards to their exact direct result messages even without a coordinator run, so unrelated project replies cannot take their place. Keep successful routine progress bookkeeping out of “Worked” rows while preserving failures and approval gates.
+
+- Show send activity from the local chat receipt before the streamed run arrives. Keep old message-based questions in history without letting them hold Tot's “Needs you” indicator after a newer user message. Live approvals and blocking questions retain their gates.
+
+- Keep a smaller coordinator policy in default context and load optional guides when needed. Restore bounded saved task requirements, owners, decisions, risks and next steps after context changes without a model lookup.
+
+- Stop repeated recovery failures after ten attempts or thirty minutes, retain their results and show a durable blocker. Explicit reconciliation retries saved work while preserving holds, stops and uncertain acceptance.
+
+- Make a compact task run receipt available through work context, including saved routes, owners, checks, recovery and delivery references. Record supported provider-turn usage once, disclose partial or shared coverage and keep unknown costs unknown.
+
+- Verify required worker checks against native command exit status for the exact accepted run before review or completion. Missing native evidence stays blocked. Cache verification reads and reject raw thread, workspace and schedule mutations through Tot's model gateways.
+
 - Run a fixed, bounded Linux harness check on pull requests, covering milestone, routing, recovery, contract and evidence gates without packaging or a full-suite run.
 
 - Keep project work unfinished when its accepted-run handoff has missing, unrun or failed checks. Review and completion require passing checks or a reasoned check exemption in the saved task contract; saving progress or a handoff remains available.

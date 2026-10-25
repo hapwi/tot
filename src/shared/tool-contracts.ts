@@ -136,6 +136,7 @@ type ChatRecord13 = {
   context: string;
   acceptanceCriteria: Array<string>;
   constraints?: Array<string>;
+  checkCommands?: Array<string>;
   checksNotApplicable?: string;
   environmentId?: string;
   projectId?: string;
@@ -152,6 +153,7 @@ type ChatRecord14 = {
     | "work"
     | "preferences"
     | "workflow"
+    | "guide"
     | "reply";
   query?: string;
   projectId?: string;
@@ -168,7 +170,11 @@ type ChatRecord15 = {
   scope: Array<string>;
   constraints: Array<string>;
   doneWhen: Array<string>;
-  requiredEvidence: { checks: "required" | "not-applicable"; reason?: string };
+  requiredEvidence: {
+    checks: "required" | "not-applicable";
+    reason?: string;
+    commands?: Array<string>;
+  };
 };
 type ChatRecord16 = {
   routeId: string;
@@ -195,6 +201,8 @@ type ChatRecord17 = {
   evidenceItemId?: string;
 };
 type ChatRecord18 = {
+  decisions?: Array<string>;
+  risks?: Array<string>;
   requestId: string;
   goalWorkId: string;
   projectId: string;

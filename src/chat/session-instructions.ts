@@ -1,4 +1,4 @@
-import { writeFile, rename } from "node:fs/promises";
+import { writeFile, rename, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** One backend policy; provider files are generated compatibility artifacts. */
@@ -18,6 +18,11 @@ This is Tot's private coordinator workspace, not a project checkout. Follow the 
     [join(runtime.workspace, "CLAUDE.md"), generated],
     [runtime.instructionsFile, policy.text],
   ]) {
+    const existing = await readFile(path, "utf8").catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing === text) continue;
     const next = `${path}.next`;
     await writeFile(next, text, { mode: 0o600 });
     await rename(next, path);

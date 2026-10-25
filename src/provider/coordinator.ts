@@ -386,6 +386,13 @@ const tools = [
         context: string,
         acceptanceCriteria: { type: "array", items: string },
         constraints: { type: "array", items: string },
+        checkCommands: {
+          type: "array",
+          items: string,
+          maxItems: 8,
+          description:
+            "Required focused check commands, when known. Tot checks actual native command results, never runs these strings itself.",
+        },
         checksNotApplicable: {
           type: "string",
           description:
@@ -415,6 +422,7 @@ const tools = [
             "work",
             "preferences",
             "workflow",
+            "guide",
             "reply",
           ],
         },
@@ -479,6 +487,8 @@ const tools = [
       "Record evidence-linked goal progress. Does not complete work or authorize shipping.",
     inputSchema: schema(
       {
+        decisions: { type: "array", items: string, maxItems: 8 },
+        risks: { type: "array", items: string, maxItems: 8 },
         requestId: string,
         goalWorkId: string,
         projectId: string,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm, readdir, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, readdir, mkdir, stat } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,15 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   const instructionsFile = join(directory, "instructions.txt");
   await writeSessionInstructions({ workspace: directory, instructionsFile }, { text: policy });
   assert.equal(await readFile(instructionsFile, "utf8"), policy);
+  const paths = [instructionsFile, join(directory, "AGENTS.md"), join(directory, "CLAUDE.md")];
+  const before = await Promise.all(paths.map((path) => stat(path)));
+  await writeSessionInstructions({ workspace: directory, instructionsFile }, { text: policy });
+  const after = await Promise.all(paths.map((path) => stat(path)));
+  assert.deepEqual(
+    after.map((file) => [file.ino, file.mtimeMs]),
+    before.map((file) => [file.ino, file.mtimeMs]),
+    "identical refreshes do not rewrite instruction files",
+  );
   for (const file of ["AGENTS.md", "CLAUDE.md"]) {
     const hint = await readFile(join(directory, file), "utf8");
     assert.ok(Buffer.byteLength(hint) < 500);

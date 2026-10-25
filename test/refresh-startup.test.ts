@@ -60,6 +60,18 @@ test("native shell state keeps assignments, pending input and card anchors witho
   assert.deepEqual(delta.work, { upsert: [assignment], remove: ["old", "greeting"] });
 });
 
+test("native shell omits duplicate activity in snapshots and deltas while keeping held work and detail intact", () => {
+  const assignment = { id: "held", kind: "assignment", threadActivity: [{ itemId: "retained", text: "history" }], activity: [{ text: "recent" }], goal: { state: "paused" }, workers: [{ threadId: "worker" }] };
+  const snapshot = nativeStateView({ work: [assignment], pendingInputs: [{ requestId: "permission" }] });
+  assert.deepEqual(snapshot.work, [{ ...assignment, threadActivity: [] }]);
+  assert.equal(snapshot.work[0].goal, assignment.goal);
+  assert.equal(snapshot.work[0].workers, assignment.workers);
+  assert.deepEqual(snapshot.pendingInputs, [{ requestId: "permission" }]);
+  const delta = nativeStateView({ work: { upsert: [assignment], remove: ["deleted"] } });
+  assert.deepEqual(delta.work, { upsert: [{ ...assignment, threadActivity: [] }], remove: ["deleted"] });
+  assert.equal(assignment.threadActivity[0].itemId, "retained");
+});
+
 test("large JSON and client assets use negotiated gzip while status, security headers and identity clients remain intact", async (t) => {
   const body = JSON.stringify({
     work: Array(1000).fill({ message: "retained assignment and worker evidence" }),

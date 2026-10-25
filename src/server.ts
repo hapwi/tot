@@ -77,12 +77,15 @@ import { projectIcon } from "./project-icons.ts";
 import { readMemory, exportPersonalMemory } from "./memory.ts";
 import { syncPullRequests } from "./pull-requests.ts";
 import { WorkerGateway } from "./worker-gateway.ts";
+import { TaskCheckVerifier } from "./task-checks.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
 import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
+import { ProviderPlugins } from "./provider-plugins.ts";
+import type { ExtensionRequest } from "./shared/provider-plugins.ts";
 import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.ts";
 import { EnvironmentStreams } from "./environment-streams.ts";
 import { resolveCompanionSave } from "./shared/companion.ts";
@@ -166,6 +169,10 @@ const providerMaintenance = new ProviderMaintenance({
   },
   notify,
 });
+const providerPlugins = new ProviderPlugins({
+  config: () => chatProvider.rpc.config(),
+  busy: () => providerMaintenance.host.busy(),
+});
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
@@ -197,6 +204,12 @@ const readWorkerControls = (threadId: string, environmentId?: string) => {
   return environmentStreams.stream(match[0]).threadControls(threadId);
 };
 shipmentSettlement.readControls = readWorkerControls;
+const taskChecks = new TaskCheckVerifier(store, readWorkerControls);
+workerGateway.checkVerifier = taskChecks;
+engine.checkVerifier = taskChecks;
+nativeProvider.checkVerifier = taskChecks;
+chatProvider.checkVerifier = taskChecks;
+taskLifecycle.checkVerifier = taskChecks;
 taskLifecycle.readControls = readWorkerControls;
 taskLifecycle.start();
 shipmentSettlement.start();
@@ -909,6 +922,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, chatHandoff.cancel(strings(input, ["epoch"])));
       if (url.pathname === "/api/chat/pause")
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
+      if (url.pathname === "/api/provider-plugins/action")
+        return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
       if (url.pathname === "/api/providers/check")
         return json(res, 200, await providerMaintenance.check(input.automatic === true));
       if (url.pathname === "/api/providers/update") {
@@ -1003,10 +1018,15 @@ const server = createServer(async (req, res) => {
         return json(res, 202, work);
       }
       if (url.pathname === "/api/work/progress") {
-        const receipt = await updateGoal(store, t3, {
-          ...toolInput("tot_progress", input),
-          ...bindingInput(input),
-        });
+        const receipt = await updateGoal(
+          store,
+          t3,
+          {
+            ...toolInput("tot_progress", input),
+            ...bindingInput(input),
+          },
+          taskChecks,
+        );
         notify(["work"]);
         return json(res, 200, receipt);
       }
@@ -1143,6 +1163,10 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { ...release, settlement, cleanup });
       }
       if (url.pathname === "/api/reconcile") {
+        if (hostControls) {
+          workerStream.retryExhausted();
+          taskChecks.retryUnavailable();
+        }
         const session = chatProvider.session();
         if (chatProvider.active() && session) await chatProvider.reconcile(session.id);
         engine.recover();
@@ -1230,6 +1254,10 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/coordinator/status")
       return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
+    if (url.pathname === "/api/provider-plugins") {
+      const instanceId = url.searchParams.get("instanceId") ?? "";
+      return json(res, 200, await providerPlugins.list(instanceId, url.searchParams.get("discover") === "1"));
+    }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
     if (url.pathname === "/api/runtime/workers") {

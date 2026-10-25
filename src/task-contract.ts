@@ -11,7 +11,7 @@ export interface TaskContract {
   scope: string[];
   constraints: string[];
   doneWhen: string[];
-  requiredEvidence: { checks: "required" | "not-applicable"; reason?: string };
+  requiredEvidence: { checks: "required" | "not-applicable"; reason?: string; commands?: string[] };
 }
 
 const text = { type: "string", minLength: 1, maxLength: 2400 };
@@ -31,7 +31,16 @@ export const taskContractSchema = {
     requiredEvidence: {
       type: "object",
       additionalProperties: false,
-      properties: { checks: { enum: ["required", "not-applicable"] }, reason: text },
+      properties: {
+        checks: { enum: ["required", "not-applicable"] },
+        reason: text,
+        commands: {
+          type: "array",
+          minItems: 1,
+          maxItems: 8,
+          items: { type: "string", minLength: 1, maxLength: 300 },
+        },
+      },
       required: ["checks"],
     },
   },
@@ -77,6 +86,13 @@ export function checkedTaskContract(
     !isRecord(value.requiredEvidence) ||
     !["required", "not-applicable"].includes(String(value.requiredEvidence.checks)) ||
     (value.requiredEvidence.reason !== undefined && !bounded(value.requiredEvidence.reason)) ||
+    (value.requiredEvidence.commands !== undefined &&
+      (!list(value.requiredEvidence.commands, 8) ||
+        value.requiredEvidence.commands.some(
+          (command) => command.length > 300 || /[\r\n]/.test(command),
+        ))) ||
+    (value.requiredEvidence.checks === "not-applicable" &&
+      value.requiredEvidence.commands !== undefined) ||
     (value.requiredEvidence.checks === "not-applicable" && !bounded(value.requiredEvidence.reason))
   )
     throw new Error(
@@ -91,6 +107,13 @@ export function checkedTaskContract(
     doneWhen: value.doneWhen.map((line) => line.trim()),
     requiredEvidence: {
       checks: value.requiredEvidence.checks as TaskContract["requiredEvidence"]["checks"],
+      ...(value.requiredEvidence.commands
+        ? {
+            commands: (value.requiredEvidence.commands as string[]).map((command) =>
+              command.trim(),
+            ),
+          }
+        : {}),
       ...(value.requiredEvidence.reason
         ? { reason: String(value.requiredEvidence.reason).trim() }
         : {}),

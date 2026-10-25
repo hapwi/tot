@@ -88,6 +88,12 @@ export type PreviewBounds = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 export type DesktopBridge = {
+  browserLogin?: {
+    (input: { type: "status" }): Promise<import("../../../desktop/browser-login-types.ts").BrowserLoginStatus>;
+    (input: { type: "sources" }): Promise<import("../../../desktop/browser-login-types.ts").BrowserImportSource[]>;
+    (input: { type: "import"; sourceId: string; profileId: string; operationId: string } | { type: "cancel"; operationId: string }): Promise<import("../../../desktop/browser-login-types.ts").CookieImportState>;
+    (input: { type: "safari-permission" }): Promise<void>;
+  };
   pickPreview?(input: {tabId: string; theme?: DesktopPreviewAnnotationTheme}): Promise<PreviewAnnotationPayload | null>;
   cancelPreviewAnnotation?(input: {tabId: string}): Promise<void>;
   closeWindow?(): Promise<void>;

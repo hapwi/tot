@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
@@ -130,6 +131,7 @@ test("a historical task-reference steer cannot disconnect current-session contro
       status: "completed",
     },
   ]);
+  seedTaskEvidence(store, "current", store.get("workers:current", [])[0]);
   t.mock.method(chat.worker, "call", async () => ({
     thread: {
       threadId: "worker",

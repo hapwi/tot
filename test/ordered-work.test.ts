@@ -51,7 +51,9 @@ const task = (
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-ordered-"));
   let store = new Store(directory);
+  let closeChat = () => {};
   t.after(() => {
+    closeChat();
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
@@ -164,9 +166,10 @@ function fixture(t: test.TestContext) {
     throw Error(name);
   });
   const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
-  t.after(() => chat.close());
+  closeChat = () => chat.close();
   t.mock.method(chat, "session", () => session);
   t.mock.method(chat, "active", () => true);
+  t.mock.method(chat, "refreshInstructions", async () => {});
   t.mock.method(chat, "pending", () => []);
   t.mock.method(chat, "source", () => ({
     assertCurrent() {},
@@ -298,7 +301,7 @@ test("reordering and cancellation change the next action without dropping deferr
       ["first", "ask"],
     ],
   );
-  assert.throws(() => f.update([task("first", "check")]), /instead of dropping/);
+  assert.throws(() => f.update([task("first", "check")]), /Keep unfinished scope and retained history/);
   assert.equal(orderedWork(f.store).items.length, 3);
 });
 
@@ -648,7 +651,7 @@ test("authoritative policy and generated compatibility files retain bounded orde
   assert.equal(readOrderedWork(f.store, 0).nextOffset, 4);
   assert.equal(readOrderedWork(f.store, 4).items.length, 4);
   const policy = providerInstructions(f.store);
-  assert.match(policy.text, /Record direct\/deferred work and order in tot_followthrough/);
+  assert.match(policy.guides.tasks, /Record direct\/deferred work and order in tot_followthrough/);
   assert.match(policy.text, /Ordered work v1/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
   const instructionsFile = join(f.directory, "instructions");
@@ -658,6 +661,11 @@ test("authoritative policy and generated compatibility files retain bounded orde
     readFileSync(join(f.directory, "AGENTS.md"), "utf8"),
     readFileSync(join(f.directory, "CLAUDE.md"), "utf8"),
   );
+});
+
+test("a task absent from the ordered plan points to task controls without a global paging repair", (t) => {
+  const f = fixture(t);
+  assert.throws(() => readOrderedWork(f.store, undefined, "ordinary-task"), /not in the ordered plan.*tot_task_activity.*Do not page or replace/);
 });
 
 test("managed workflow startup fits task context without dropping saved approval gates", async (t) => {
