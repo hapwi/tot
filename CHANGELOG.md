@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.31
+
 - Keep the new-tab button next to the last work-area tab when long page titles are truncated.
 
 - Align activity cards with Tasks without clipping their top borders in the composer row.
@@ -21,7 +23,7 @@
 - Group active T3 threads from the same project into one compact card with a count and expandable thread list. Keep composer activity in one horizontally scrollable row.
 - Name the project in activity for project-specific questions and research using known project names and run-scoped context, while leaving ambiguous requests unassigned.
 
-- Identify active T3 project threads by project name and favicon in the compact activity cards. Keep provider icons for Tot and its internal background tasks.
+- Identify active T3 project threads by project name and favicon in the compact activity cards. Keep provider icons for internal background tasks.
 - Describe project tool activity without treating an intermediate tool error as failure of the whole project; individual errors remain available in the expandable details.
 
 ## 0.6.0-alpha.30 - 2026-10-24
