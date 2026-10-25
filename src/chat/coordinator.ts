@@ -742,7 +742,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.synchronized = false;
           if (this.closed) return;
           this.store.set(
-            "chat-connection-error",
+            this.background ? "chat-background-error" : "chat-connection-error",
             "Tot Chat disconnected. Its accepted message IDs and stream cursor are retained.",
           );
           this.notify(["connection"]);
@@ -1199,7 +1199,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!session || !this.active()) return;
     if (item.kind === "synchronized") {
       this.synchronized = true;
-      this.store.set("chat-connection-error", null);
+      this.store.set(this.background ? "chat-background-error" : "chat-connection-error", null);
       this.notify(["connection"]);
       this.recover();
       return;
