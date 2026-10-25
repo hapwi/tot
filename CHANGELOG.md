@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
+
 ## 0.6.0-alpha.31 - 2026-10-25
 
 Published [v0.6.0-alpha.31](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31) from `7ce4f4197db895fc0823f77f2b09c4ba408dac3e` through [PR #152](https://github.com/hapwi/tot/pull/152), including changes from PRs #145–#151. Publication at `2026-10-25T01:34:37Z` is verified by [release workflow 40150913999](https://github.com/hapwi/tot/actions/runs/40150913999), with the release marked Latest.
