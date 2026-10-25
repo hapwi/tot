@@ -1,0 +1,42 @@
+name: Focused harness
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  harness:
+    name: Milestone and focused harness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      # These source tests use Node's built-ins. No dependency install or packaging is needed.
+      - name: Milestone
+        run: npm run test:milestone
+      - name: Fixed harness checks
+        run: >-
+          node --test
+          test/coordinator-policy.test.ts
+          test/coordinator-dispatcher.test.ts
+          test/project-routing.test.ts
+          test/worker-handoff.test.ts
+          test/request-lifecycle.test.ts
+          test/running-recovery.test.ts
+          test/task-resumption.test.ts
+          test/instruction-bound.test.ts
+          test/queue.test.ts
+          test/prepared-brief-dispatch.test.ts
+          test/task-evidence.test.ts

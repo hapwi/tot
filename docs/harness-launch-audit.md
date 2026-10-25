@@ -125,3 +125,17 @@ npm run test:milestone
 ```
 
 Contract PR [#163](https://github.com/hapwi/tot/pull/163) merged into main at `8f9c5e50765c285f0b9371bad32b12da70d2b456`; GitHub returned no PR workflow runs for its exact head. PR linkage succeeded. This is source delivery only.
+
+### Phase 2: fixed PR workflow
+
+`.github/workflows/harness.yml` adds one pull-request-only Ubuntu/Node 24 job, read-only permissions, pinned actions, five-minute timeout and cancellation by PR. Its fixed list is the nine planned harness files plus `prepared-brief-dispatch` and `task-evidence`, so the new native contract and completion refusals stay protected. It runs no dependency installation, build, Mac job, full suite or packaging. Release triggers are unchanged.
+
+Local exact fixed command: 98/98 passed; `npm run test:milestone`: 22/22 passed. The combined 120 tests also passed with a temporary Node resolve hook rejecting every external-package import, confirming that this source gate does not depend on the existing node_modules. This dependency-load check was local on `/usr/bin/node` v26.12.0, not hosted Node 24 acceptance. The exact command is:
+
+```sh
+/usr/bin/node --test test/coordinator-policy.test.ts test/coordinator-dispatcher.test.ts test/project-routing.test.ts test/worker-handoff.test.ts test/request-lifecycle.test.ts test/running-recovery.test.ts test/task-resumption.test.ts test/instruction-bound.test.ts test/queue.test.ts test/prepared-brief-dispatch.test.ts test/task-evidence.test.ts
+```
+
+Evidence PR [#164](https://github.com/hapwi/tot/pull/164) merged at `ecca4aaf443316366de0cd01c13832be9ea089ed`; GitHub returned no PR workflow runs for its exact head. PR linkage succeeded. The effective branch-rules endpoint returned an empty list as well as the branch-protection endpoint reporting unprotected. Repository policy settings were not changed: adding this workflow does not make it merge-required. Hosted workflow/budget state is to be inspected on the CI PR, not inferred from local success.
+
+Remaining launch acceptance: raw shell/T3 containment, hosted Node 24 check availability and required-check enforcement, independent task-specific verification beyond worker check labels, a single compact run-receipt projection, bounded escalation for the identified retry reads, current request-focus/long-compaction acceptance, known unrelated test failures, typecheck diagnostics, physical Mac/Tailscale and signing/notarization. Required checks still need a reachable reporting channel or an explicit contract exemption. The instruction map and run receipt remain proposals. No release, tag, publication, installation, app restart or live-provider/device action was performed.
