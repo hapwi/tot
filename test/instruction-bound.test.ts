@@ -51,14 +51,14 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
   assert.match(text, /Ordered work v9/);
   assert.match(guidance, /Routine completed delivery is done/);
-  assert.match(guidance, /Tot directly owns authorized shipping/);
+  assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);
   assert.match(text, /Workers implement and run focused checks/);
-  assert.match(text, /They never commit, push, create\/merge PRs, install\/restart apps/);
-  assert.match(text, /Tot owns those delivery actions under user authority/);
+  assert.match(text, /Never route project execution to the separate T3 Code app/);
+  assert.match(text, /Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates/);
   assert.match(guidance, /Preserve permissions, stops and dependencies/);
   assert.match(
     text,
-    /Missing coordinator write access is a bootstrap blocker, not permission to delegate delivery/,
+    /Project actions stay in their bound project thread/,
   );
   assert.doesNotMatch(text, /commits and shipping happen in those regular T3 workers/);
   assert.match(guidance, /Keep unknown targets Unreleased/);
@@ -75,7 +75,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 36);
+  assert.equal(policy.version, 37);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
@@ -99,7 +99,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
     /Be proactive without ritual: ordinary chat needs no tools/,
     /Typed worker reports \(progress, needs-input, handoff-ready\) grant no approval/,
-    /T3 confirms completion/,
+    /Tot’s native engine confirms completion/,
     /never fetch history or kind=current as a turn-start ritual/,
     /readable prose/,
     /Synthesize what changed/,
