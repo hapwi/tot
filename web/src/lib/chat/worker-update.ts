@@ -20,3 +20,34 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
   ).trim();
   return { title: subject || (failed ? "Worker problem" : "Worker result"), failed, body };
 }
+
+export type TaskReport = {
+  state: "done" | "ready-to-test" | "needs-input" | "blocked" | "failed" | "shipped";
+  status: string;
+  request: string;
+  body: string;
+  shipment: string | null;
+};
+
+/** Parse the generated report layout without changing ordinary replies or quoted examples. */
+export function parseTaskReport(text: string): TaskReport | null {
+  const match = /^\s*\*\*(Done|Ready for your review|Review ready|Needs your input|Blocked|Failed)\*\*\s*\n> Request: ([^\n]+)\n([\s\S]*)$/.exec(text);
+  if (!match) return null;
+  const states = {
+    Done: "done", "Ready for your review": "ready-to-test", "Review ready": "ready-to-test",
+    "Needs your input": "needs-input", Blocked: "blocked", Failed: "failed",
+  } as const;
+  const state = states[match[1] as keyof typeof states];
+  const shipped = /^- Shipped(?: in ([^\n]+))?$/m.exec(match[3]!);
+  const status = shipped ? `Shipped${shipped[1] ? ` in ${shipped[1]}` : ""}` :
+    state === "ready-to-test" ? "Ready for review" : match[1]!;
+  return {
+    state: shipped ? "shipped" : state,
+    status,
+    request: match[2]!.trim(),
+    body: match[3]!.replace(/^- (?:Not shipped|Shipped(?: in [^\n]+)?)\s*$/gm, "").trim(),
+    shipment: /^- Not shipped\s*$/m.test(match[3]!) ? "Not shipped" : null,
+  };
+}
+
+export const taskReport = (text: string) => parseTaskReport(text) !== null;

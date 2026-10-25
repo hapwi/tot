@@ -6,6 +6,7 @@ import { LocalNavigationContext } from "@/lib/local-navigation";
 import { PullRequestCard } from "@/components/pull-request-card";
 import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
+import { useOutcomePreviewIds } from "@/components/task-outcome";
 
 export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
@@ -42,6 +43,8 @@ export function MessageResults({ item }: { item: TurnItem }) {
   const previews = useStoreSelector((state) => state.meta?.coordinator?.resultPreviews);
   const prs = usePullRequests();
   const releases = useReleases();
+  // A preview an inline outcome already offers opens from that outcome alone.
+  const claimed = useOutcomePreviewIds();
   const display = displays?.find((entry) => entry.workId === workId);
   return (
     <div className="space-y-2">
@@ -56,7 +59,7 @@ export function MessageResults({ item }: { item: TurnItem }) {
           <ReleaseCard key={release.id} release={release} />
         ))}
       {previews
-        ?.filter((preview) => preview.displayWorkId === workId)
+        ?.filter((preview) => preview.displayWorkId === workId && !claimed.has(preview.id))
         .map((preview) => (
           <ResultPreviewEntry key={preview.id} id={preview.id} title={preview.title} />
         ))}

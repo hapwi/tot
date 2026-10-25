@@ -2,9 +2,27 @@
 
 ## Unreleased
 
+## 0.6.0-alpha.35 - Publication pending
+
 - Open the work-area add menu with a subtle anchored fade, starting after the native browser page clears the menu so its opening stays visible. Respect reduced-motion preferences.
 
+- Finish each task with one compact, expandable outcome under Tot's latest reply about it: whether it is ready for review, done or shipped, what changed, what still waits on you, and its pull request or verified shipment links. Open the result in the work area, or reply about that exact task. Review-ready or merged work is marked as not shipped until a verified shipment exists. Keep review checklists and generated report text inside the expansion instead of repeating them in the conversation. Apply the same compact presentation to earlier reports, keep Reply on the collapsed row, and use the project's own icon and name.
+
+- After you have been away or restarted Tot, show a short catch-up above the composer with newly finished tasks and decisions waiting on you, decisions first. Dismissing it marks those updates as seen for this host and conversation; open decisions stay on their tasks.
+
+- Let the companion show real state: it looks up while a decision needs you, leans into work during Tot's replies and background tasks, and gives one brief settle when an outcome lands. Short blips do not change its mood. Your appearance, color, nickname, animation setting and reduced-motion preference still apply; without motion it holds still poses.
+
+- Keep composer text the same size when activity details open, and reserve room for Mac window controls in the expanded work-area tab bar.
+
+- Show a quiet connection screen when the Tot host is unreachable, with automatic reconnection, Tailscale guidance and access to connection settings. Keep an existing conversation and draft in place during recovery.
+
+- Capture native browser screenshots without scaling the website's live surface, keeping agent inspection from flashing the page.
+
+- Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
+
 ## 0.6.0-alpha.34 - Publication pending
+
+The candidate is tagged at `072854b70af8a41c11c17293389182f065525e8a`; [publication workflow 40186189829](https://github.com/hapwi/tot/actions/runs/40186189829) was blocked before packaging by the GitHub Actions budget. The menu, outcome, catch-up and companion changes in alpha.35 are not included in that tag.
 
 - Keep composer text the same size when activity details open, and reserve room for Mac window controls in the expanded work-area tab bar.
 

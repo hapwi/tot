@@ -45,7 +45,9 @@ type HostMessage =
   | { type: "attach"; files: File[] }
   | { type: "insert"; text: string; replace: boolean }
   | { type: "focus" }
-  | { type: "bounds"; seq: number; height: number };
+  | { type: "bounds"; seq: number; height: number }
+  | { type: "task"; reference: unknown }
+  | { type: "opened"; id: string; error?: string };
 /** What the overlay has rendered for a lease. `seq` names its latest popup expansion request. */
 type StatusMessage = {
   type: "status";
@@ -56,7 +58,22 @@ type StatusMessage = {
   seq: number;
 };
 /** Overlay → main window. Ready is the overlay's hello: on load, reload and reconnect. */
-type GuestMessage = { type: "ready" } | StatusMessage;
+/** What the overlay asks the main window to open in the work area, which only it can do. */
+export type OverlayOpen =
+  | { kind: "work"; workId: string }
+  | { kind: "preview"; id: string }
+  | { kind: "changes"; projectId: string; threadId: string }
+  | { kind: "browser"; url: string }
+  | { kind: "thread"; threadId: string; environmentId?: string }
+  | { kind: "activity"; workId: string };
+export type OverlayOpenRequest = {
+  target: OverlayOpen;
+  complete: (error?: string) => void;
+};
+type GuestMessage = { type: "ready" } | StatusMessage |
+  { type: "open"; target: OverlayOpen; id?: string };
+/** Raised in the main window for each open the overlay hands over. */
+export const OVERLAY_OPEN_EVENT = "tot-overlay-open";
 
 type Peer = Omit<StatusMessage, "type"> & { connected: boolean };
 const NO_PEER: Peer = { connected: false, lease: "", active: false, height: 0, expanded: false, seq: 0 };
@@ -151,7 +168,17 @@ export function useComposerOverlayHost(
         setPeer({ ...status, connected: true });
         // A release answering a stale state must not hand back a composer this window still wants floating.
         if (!message.active && !activeNow.current) setOwner("dom");
-      }
+      } else if (message.type === "open")
+        window.dispatchEvent(new CustomEvent<OverlayOpenRequest>(OVERLAY_OPEN_EVENT, {
+          detail: {
+            target: message.target,
+            complete: (error) => {
+              if (message.id) port.postMessage({
+                type: "opened", id: message.id, ...(error && { error }),
+              } satisfies HostMessage);
+            },
+          },
+        }));
     };
     // An overlay still open from before this window (re)loaded answers, and drops any composer.
     port.postMessage(latest.current);
@@ -285,6 +312,17 @@ export function useComposerOverlayHost(
       if (attachRef.current === forward) attachRef.current = null;
     };
   }, [native, attachRef]);
+  // So does a task attached from this window, such as an outcome's Reply, while no composer is here.
+  useEffect(() => {
+    if (!native) return;
+    const forward = (event: Event) =>
+      channel.current?.postMessage({
+        type: "task",
+        reference: (event as CustomEvent).detail,
+      } satisfies HostMessage);
+    window.addEventListener("tot-task-reference", forward);
+    return () => window.removeEventListener("tot-task-reference", forward);
+  }, [native]);
 
   return {
     /** The composer floats in the overlay; the work area need not reserve space for it. */
@@ -379,6 +417,11 @@ export function useComposerOverlayGuest({
 }) {
   const [state, setState] = useState({ lease: "", active: false, width: 0, maxHeight: 0 });
   const channel = useRef<BroadcastChannel | null>(null);
+  const openings = useRef(new Map<string, {
+    resolve: () => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }>());
   const handlers = useRef({ onAttach, onInsert, onFocus });
   handlers.current = { onAttach, onInsert, onFocus };
   const menuOpen = useOverlayOpen();
@@ -413,6 +456,17 @@ export function useComposerOverlayGuest({
       else if (message.type === "insert") handlers.current.onInsert(message.text, message.replace);
       // The shell has already given the overlay keyboard focus; place it in the composer.
       else if (message.type === "focus") handlers.current.onFocus();
+      // The overlay's composer listens for attached tasks in its own document.
+      else if (message.type === "task")
+        window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: message.reference }));
+      else if (message.type === "opened") {
+        const pending = openings.current.get(message.id);
+        if (!pending) return;
+        openings.current.delete(message.id);
+        clearTimeout(pending.timer);
+        if (message.error) pending.reject(new Error(message.error));
+        else pending.resolve();
+      }
       else if (message.type === "bounds") {
         popups.acked = Math.max(popups.acked, message.seq);
         popups.height = message.height;
@@ -423,11 +477,45 @@ export function useComposerOverlayGuest({
     return () => {
       port.close();
       channel.current = null;
+      for (const pending of openings.current.values()) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error("The composer connection closed. Try opening the result again."));
+      }
+      openings.current.clear();
     };
   }, []);
 
   // Runs after the composer has mounted, or unmounted and saved its draft.
   useEffect(() => report.current(), [state, menuOpen]);
+
+  // Only the main window has the work area, so the overlay's navigation is a request to it.
+  const [navigation] = useState(() => {
+    const open = (target: OverlayOpen) =>
+      channel.current?.postMessage({ type: "open", target } satisfies GuestMessage);
+    const confirmedOpen = (target: OverlayOpen) => new Promise<void>((resolve, reject) => {
+      if (!channel.current) {
+        reject(new Error("The work area is not connected. Try opening the result again."));
+        return;
+      }
+      const id = newLease();
+      const timer = setTimeout(() => {
+        openings.current.delete(id);
+        reject(new Error("The work area did not confirm opening. Try again."));
+      }, 30_000);
+      openings.current.set(id, { resolve, reject, timer });
+      channel.current.postMessage({ type: "open", id, target } satisfies GuestMessage);
+    });
+    return {
+      work: (workId: string) => open({ kind: "work", workId }),
+      preview: (id: string) => confirmedOpen({ kind: "preview", id }),
+      changes: (projectId: string, threadId: string) => open({ kind: "changes", projectId, threadId }),
+      browser: (url: string) => confirmedOpen({ kind: "browser", url }),
+      thread: (threadId: string, environmentId?: string) =>
+        open({ kind: "thread", threadId, environmentId }),
+      activity: (workId: string) => open({ kind: "activity", workId }),
+      refine: () => {},
+    };
+  });
 
   useEffect(() => {
     popups.active = state.active;
@@ -447,5 +535,5 @@ export function useComposerOverlayGuest({
     return () => observer.disconnect();
   }, [state.active, dock]);
 
-  return state;
+  return { ...state, navigation };
 }

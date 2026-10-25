@@ -18,8 +18,14 @@ import { useWorkSummary } from "@/components/work-summary";
 import { useStoreSelector } from "@/state/selectors";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
+import {
+  MessageOutcome,
+  EarlierReport,
+  useInlineOutcomeTasks,
+  useOutcomePreviewIds,
+} from "@/components/task-outcome";
 import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
-import { workerFiles, workerUpdate } from "@/lib/chat/worker-update";
+import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
 import { internalBackgroundItem } from "@/lib/chat/background-visibility";
 import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
@@ -67,7 +73,10 @@ function hasVisibleContent(item: TurnItem) {
 }
 
 /** Contentless assistant messages that still carry result cards, which must stay reachable. */
-function useResultOnlyMessages(items: Projection["visibleTurnItems"]) {
+function useResultOnlyMessages(
+  items: Projection["visibleTurnItems"],
+  claimed: ReadonlySet<string>,
+) {
   const joined = useStoreSelector(
     useCallback(
       (state) => {
@@ -84,13 +93,15 @@ function useResultOnlyMessages(items: Projection["visibleTurnItems"]) {
           if (
             display?.pullRequests.length ||
             display?.releases.length ||
-            previews?.some((preview) => preview.displayWorkId === workId)
+            previews?.some(
+              (preview) => preview.displayWorkId === workId && !claimed.has(preview.id),
+            )
           )
             ids.push(id);
         }
         return ids.join("\n");
       },
-      [items],
+      [items, claimed],
     ),
   );
   return useMemo(() => new Set(joined ? joined.split("\n") : []), [joined]);
@@ -154,12 +165,38 @@ function rowType(row: Row) {
   return `message:${row.row.item.type}:${Math.max(0, Math.floor(Math.log2(Math.max(length, 1) / 500)))}`;
 }
 
+const NO_OUTCOMES: readonly string[] = [];
+
+/**
+ * Each finished task's outcome sits once, under the latest reply from a Tot run about it, so a
+ * task never repeats its result down the thread and ordinary replies stay plain.
+ */
+export function outcomeHosts(
+  rows: readonly Row[],
+  tasks: readonly { id: string; chatRuns?: string[] }[],
+) {
+  const hosts = new Map<string, string[]>();
+  for (const task of tasks) {
+    const runs = new Set(task.chatRuns ?? []);
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index]!;
+      if (row.kind !== "message" || row.row.item.type !== "assistant_message") continue;
+      if (!row.row.item.runId || !runs.has(row.row.item.runId)) continue;
+      hosts.set(row.key, [...(hosts.get(row.key) ?? []), task.id]);
+      break;
+    }
+  }
+  return hosts;
+}
+
 const MessageItem = memo(function MessageItem({
   item,
   showResults,
+  outcomes,
 }: {
   item: Exclude<TurnItem, { type: "user_message" }>;
   showResults: boolean;
+  outcomes: readonly string[];
 }) {
   const session = useDirectChat()!;
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
@@ -173,6 +210,7 @@ const MessageItem = memo(function MessageItem({
         {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
       </div>
       {showResults && <MessageResults item={item} />}
+      {outcomes.map((taskId) => <MessageOutcome key={taskId} taskId={taskId} />)}
     </div>
   );
   const fileCaption = item.type === "assistant_message" ? workerFiles(item.messageId, text, attachments) : null;
@@ -182,13 +220,23 @@ const MessageItem = memo(function MessageItem({
         {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
       </WorkerFilesCard>
       {showResults && <MessageResults item={item} />}
+      {outcomes.map((taskId) => <MessageOutcome key={taskId} taskId={taskId} />)}
     </div>
   );
+  const report = !streaming ? parseTaskReport(text) : null;
+  const replyToItem = () => {
+    if (item.type !== "assistant_message") return;
+    window.dispatchEvent(new CustomEvent(REPLY_EVENT, {
+      detail: replyRecord({ environmentId: session.environmentId, threadId: session.thread.threadId,
+        messageId: item.messageId, runId: item.runId, text: visibleText }),
+    }));
+  };
   const body = (
     <>
       {text && (
         <Markdown
-          text={visibleText}
+          text={report?.body ?? visibleText}
+          className={report ? "text-xs leading-relaxed" : undefined}
           streaming={streaming}
           messageId={
             "messageId" in item
@@ -204,11 +252,18 @@ const MessageItem = memo(function MessageItem({
       </div>
     </>
   );
+  const foldedReport = Boolean(report);
   return (
     <div className="group/message py-3" data-chat-message={item.id}>
-      <MessageTask item={item} text={text} />
-      <div className="min-w-0">{body}</div>
+      {!outcomes.length && !report && <MessageTask item={item} text={text} />}
+      {!foldedReport && <div className="min-w-0">{body}</div>}
+      {report && !outcomes.length && <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>{body}</EarlierReport>}
       {showResults && !streaming && <MessageResults item={item} />}
+      {!streaming && outcomes.map((taskId, index) => (
+        <MessageOutcome key={taskId} taskId={taskId}>
+          {foldedReport && index === 0 ? body : undefined}
+        </MessageOutcome>
+      ))}
       {visibleText && (
         <div
           className={cn("tot-message-actions mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none", streaming ? "pointer-events-none" : "group-hover/message:opacity-100 group-focus-within/message:opacity-100")}
@@ -260,7 +315,15 @@ const MessageItem = memo(function MessageItem({
 // Memoized so the jump button and follow state, which change as the reader starts scrolling, do
 // not re-render every visible message (and its markdown) in the middle of a touch scroll.
 const TimelineRow = memo(
-  function TimelineRow({ row, showResults }: { row: Row; showResults: boolean }) {
+  function TimelineRow({
+    row,
+    showResults,
+    outcomes,
+  }: {
+    row: Row;
+    showResults: boolean;
+    outcomes: readonly string[];
+  }) {
     return (
       <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
         {row.kind === "optimistic" ? (
@@ -273,7 +336,7 @@ const TimelineRow = memo(
         ) : row.kind === "message" ? (
           row.row.item.type === "user_message" ? (
             <UserMessageRow messageId={row.row.item.messageId} text={row.row.item.text} attachments={row.row.item.attachments ?? []} item={row.row.item} />
-          ) : <MessageItem item={row.row.item} showResults={showResults} />
+          ) : <MessageItem item={row.row.item} showResults={showResults} outcomes={outcomes} />
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
         ) : (
@@ -284,6 +347,7 @@ const TimelineRow = memo(
   },
   (previous, next) => {
     if (previous.showResults !== next.showResults) return false;
+    if (previous.outcomes.join("\n") !== next.outcomes.join("\n")) return false;
     const a = previous.row,
       b = next.row;
     if (a.kind !== b.kind || a.key !== b.key) return false;
@@ -325,7 +389,7 @@ export function DirectTimeline({
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection), smoothFollow);
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
-  const resultOnly = useResultOnlyMessages(items);
+  const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const rows = useMemo(
     () => [
       ...directTimelineRows(items, resultOnly),
@@ -431,17 +495,26 @@ export function DirectTimeline({
       setLoading(false);
     }
   }
+  const outcomeTasks = useInlineOutcomeTasks();
+  const hosts = useMemo(() => outcomeHosts(rows, outcomeTasks), [rows, outcomeTasks]);
   const renderItem = useCallback(
     ({ item }: { item: Row }) => (
       <TimelineRow
         row={item}
         showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
+        outcomes={hosts.get(item.key) ?? NO_OUTCOMES}
       />
     ),
-    [lastAssistant],
+    [lastAssistant, hosts],
   );
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation" aria-busy={initializing}>
+    <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation" aria-busy={initializing}
+      onClickCapture={(event) => {
+        // Opening a result is a reading action. Stop following the bottom before its height
+        // changes, so virtualization does not chase the expansion and flash the conversation.
+        if ((event.target as Element).closest?.('[data-slot="task-outcome"] [data-slot="collapsible-trigger"]')) pauseFollow();
+      }}
+    >
       {state.error && (
         <p
           role="status"

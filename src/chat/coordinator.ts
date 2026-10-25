@@ -1,4 +1,5 @@
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
+import { resultPreviewView } from "./result-previews.ts";
 import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
@@ -2915,6 +2916,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return {
       backend: "tot-t3",
       nativeClient: this.active(),
+      resultPreviews: resultPreviewView(this.store, this.worker.connection()?.environmentId),
       providerAccess: this.store.get("chat-catalog")?.providers.map((provider) => ({
         instanceId: provider.instanceId,
         name: provider.displayName ?? provider.instanceId,
