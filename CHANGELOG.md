@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+## 0.6.0-alpha.34 - Publication pending
+
 - Keep composer text the same size when activity details open, and reserve room for Mac window controls in the expanded work-area tab bar.
 
+- Show a quiet connection screen when the Tot host is unreachable, with automatic reconnection, Tailscale guidance and access to connection settings. Keep an existing conversation and draft in place during recovery.
+
+- Capture native browser screenshots without scaling the website's live surface, keeping agent inspection from flashing the page.
+
+- Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
+
 ## 0.6.0-alpha.33 - Publication pending
+
+The candidate is tagged at `79d30e985450548de3f0f7b3ccbb38b693cf5482`; [publication workflow 40184859135](https://github.com/hapwi/tot/actions/runs/40184859135) was blocked before packaging by the GitHub Actions budget. The composer and Mac tab-spacing fixes in alpha.34 are not included in that tag.
 
 - Show a quiet connection screen when the Tot host is unreachable, with automatic reconnection, Tailscale guidance and access to connection settings. Keep an existing conversation and draft in place during recovery.
 
