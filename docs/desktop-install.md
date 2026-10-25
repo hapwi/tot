@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The latest published release is [`0.6.0-alpha.30`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.30). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#060-alpha30---2026-10-24); installed hosts and apps require a separately authorized update.
+The latest published release is [`0.6.0-alpha.31`](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#060-alpha31---2026-10-25); installed hosts and apps require a separately authorized update.
 
 Releases follow the [alpha release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching alpha tag as the Latest GitHub release. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
