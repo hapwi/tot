@@ -26,7 +26,10 @@ type StreamTarget = {
 import type { T3 } from "../t3.ts";
 import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
-type PublicRead = "server.getConfig" | "orchestration.getThreadProjection";
+import type { AgentInventory } from "../agents.ts";
+type PublicRead = "server.getConfig" | "orchestration.getThreadProjection" | "orchestration.subscribeShell";
+type PublicOutput<K extends PublicRead> = K extends "orchestration.subscribeShell"
+  ? AgentInventory : ChatMethods[K]["output"];
 import {
   AutonomousCoordination,
   assertWriterAvailable,
@@ -219,11 +222,15 @@ export class WorkerStream {
       (value) => value.thread?.id === threadId,
     );
   }
+  agentInventory() {
+    return this.publicRead("orchestration.subscribeShell", {}, value =>
+      Array.isArray(value?.threads) && Array.isArray(value?.archivedThreads));
+  }
   async publicRead<K extends PublicRead>(
     tag: K,
     payload: ChatMethods[K]["input"],
-    valid: (value: ChatMethods[K]["output"]) => boolean,
-  ): Promise<ChatMethods[K]["output"]> {
+    valid: (value: PublicOutput<K>) => boolean,
+  ): Promise<PublicOutput<K>> {
     const auth = this.store.get(this.authKey),
       connection = this.worker.connection();
     if (!auth || !this.view().authenticated || auth.endpoint !== connection?.endpoint)
@@ -248,9 +255,9 @@ export class WorkerStream {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("wsTicket", ticket.ticket);
     url.searchParams.set("orchestrationProtocol", "2");
-    return new Promise<ChatMethods[K]["output"]>((resolve, reject) => {
+    return new Promise<PublicOutput<K>>((resolve, reject) => {
       const socket = new WebSocket(url);
-      const finish = (error: unknown, value?: ChatMethods[K]["output"]) => {
+      const finish = (error: unknown, value?: PublicOutput<K>) => {
         clearTimeout(timer);
         socket.close();
         if (error) reject(error);
@@ -273,11 +280,20 @@ export class WorkerStream {
             socket.send(JSON.stringify({ _tag: "Pong" }));
             return;
           }
+          if (tag === "orchestration.subscribeShell" && frame._tag === "Chunk" && frame.requestId === "1") {
+            const event = Array.isArray(frame.values) && frame.values.find(value => isRecord(value) && value.kind === "snapshot");
+            if (!isRecord(event)) return;
+            const value = event.snapshot as PublicOutput<K>;
+            if (this.worker.connection()?.environmentId !== auth.environmentId || !valid(value))
+              throw new Error("The public T3 inventory returned a different identity.");
+            finish(null, value);
+            return;
+          }
           if (frame._tag !== "Exit" || frame.requestId !== "1") return;
           const exit = isRecord(frame.exit) ? frame.exit : null;
           if (exit?._tag !== "Success")
             throw new Error("The read grant could not read public T3 state.");
-          const value = exit.value as ChatMethods[K]["output"];
+          const value = exit.value as PublicOutput<K>;
           if (this.worker.connection()?.environmentId !== auth.environmentId || !valid(value))
             throw new Error("The public T3 read returned a different identity.");
           finish(null, value);

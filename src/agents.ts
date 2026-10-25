@@ -7,17 +7,21 @@ import type { T3Item, WorkerRecord } from "./shared/settings.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 import type { PendingInput } from "../web/src/lib/api.ts";
-type AgentRow = T3ToolOutput<"t3_thread_list">["threads"][number] & {
+import type { ChatMethods } from "./shared/chat-contracts.ts";
+export type AgentInventory = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "snapshot" }>["snapshot"];
+type AgentRow = Pick<T3ToolOutput<"t3_thread_list">["threads"][number],
+  "threadId" | "title" | "providerInstanceId" | "model" | "status" | "updatedAt" | "parentThreadId" | "latestRunId" | "itemCount"> & {
   projectId: string;
   projectTitle: string;
   targetVersion?: string;
   startedAt?: string | null;
   requestedAt?: string | null;
   runId?: string | null;
+  role?: string | null;
 };
 const running = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
-export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[] = []) {
+export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[] = [], readInventory?: () => Promise<AgentInventory>) {
   const environmentId = t3.connection()?.environmentId ?? null;
   // Test doubles and older callers pass a bare client; the primary keys apply then.
   const discoveryKey = t3.discoveryKey ?? "discovery";
@@ -58,7 +62,29 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   const questionThreads = new Set(
     pendingInputs.filter((input) => input.status === "pending").map((input) => input.threadId),
   );
-  for (let index = 0; index < projects.length; index += 4) {
+  // T3's own client reads one shared shell snapshot, not one thread list per project.
+  const inventory = await readInventory?.().catch(() => null);
+  if (inventory) {
+    if (t3.connection()?.environmentId !== environmentId)
+      throw new Error("The agent inventory environment changed.");
+    const projectById = new Map(projects.map(project => [project.id, project]));
+    for (const thread of inventory.threads) {
+      const project = projectById.get(thread.projectId);
+      if (!project || thread.deletedAt || thread.archivedAt) continue;
+      const runId = thread.activeRunId ?? thread.latestRunId;
+      rows.push({
+        threadId: thread.id, projectId: project.id, projectTitle: project.title,
+        title: thread.title, providerInstanceId: thread.modelSelection.instanceId ?? thread.providerInstanceId,
+        model: thread.modelSelection.model,
+        status: thread.activeRunId ? thread.activityRunStatus ?? thread.status : thread.status,
+        updatedAt: thread.updatedAt,
+        parentThreadId: thread.lineage.parentThreadId, latestRunId: thread.latestRunId,
+        itemCount: thread.visibleItemCount ?? thread.itemCount, runId,
+        startedAt: runId === thread.latestRunId ? thread.latestRunStartedAt : thread.activityRunStartedAt,
+        requestedAt: runId === thread.latestRunId ? thread.latestRunRequestedAt : null,
+      });
+    }
+  } else for (let index = 0; index < projects.length; index += 4) {
     await Promise.all(
       projects.slice(index, index + 4).map(async (project) => {
         try {
@@ -130,7 +156,7 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
     (row) => !coordinators.has(row.threadId) && running.has(row.status),
   );
   // Thread timestamps change with every event. Read the run identity for an honest elapsed timer.
-  for (let index = 0; index < activeRows.length; index += 4) {
+  for (let index = 0; !inventory && index < activeRows.length; index += 4) {
     await Promise.all(
       activeRows.slice(index, index + 4).map(async (row) => {
         try {
@@ -252,13 +278,14 @@ export async function allAgents(
   connections: Connections,
   store: Store,
   pendingInputs: PendingInput[] = [],
+  readInventory?: (client: T3) => Promise<AgentInventory>,
 ) {
   const clients = [connections.worker, ...connections.remotes.values()].filter((client) =>
     client.connection(),
   );
   if (!clients.length) return agents(connections.worker, store, pendingInputs);
   const settled = await Promise.allSettled(
-    clients.map((client) => agents(client, store, pendingInputs)),
+    clients.map((client) => agents(client, store, pendingInputs, readInventory && (() => readInventory(client)))),
   );
   const results = settled.flatMap((result, index) =>
     result.status === "fulfilled" ? [{ client: clients[index], value: result.value }] : [],

@@ -108,6 +108,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   discovery: Promise<ChatCatalog> | null = null;
   instructionRefresh: Promise<void> | null = null;
   budgeting: Promise<void> | null = null;
+  private reportRetryChecks: { key: string; expiresAt: number; values: Map<string, boolean> } | null = null;
   synchronized = false;
   subscription = false;
   catalogSubscription = false;
@@ -2439,9 +2440,29 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const session = this.session();
     if (!session || input.sessionId !== session.id || !input.runId || !input.messageId)
       return false;
-    // One recovery pass may inspect many retained reports from this conversation.
-    // Read T3 once for that pass, then check each exact run against the same evidence.
-    const key = JSON.stringify([session.id, session.epoch, session.threadId]);
+    const snapshotKey = () => {
+      const auth = this.store.get("chat-t3-auth");
+      return JSON.stringify([session.id, session.epoch, session.environmentId, session.threadId,
+        this.store.get(`chat-cursor:${session.id}`, 0), auth?.grantId, auth?.expiresAt, auth?.endpoint]);
+    };
+    const key = snapshotKey(), inputKey = JSON.stringify([input.runId, input.messageId]);
+    const cached = this.reportRetryChecks;
+    if (this.synchronized && cached?.key === key && cached.expiresAt > Date.now() && cached.values.has(inputKey))
+      return cached.values.get(inputKey)!;
+    const remember = (value: boolean) => {
+      // The synchronized stream invalidates exact-run checks on its next event. A short backstop
+      // also refreshes quiet connections; errors and disconnected streams are never cached.
+      if (this.synchronized && snapshotKey() === key && this.session()?.id === session.id) {
+        const previous = this.reportRetryChecks;
+        const state = previous?.key === key && previous.expiresAt > Date.now()
+          ? previous : { key, expiresAt: Date.now() + 30000, values: new Map<string, boolean>() };
+        this.reportRetryChecks = state;
+        const checks = state.values;
+        if (checks.size >= 128) checks.delete(checks.keys().next().value!);
+        checks.set(inputKey, value);
+      }
+      return value;
+    };
     if (!reads.has(key))
       reads.set(
         key,
@@ -2450,6 +2471,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }),
       );
     const projection = await reads.get(key)!;
+    if (this.session()?.id !== session.id || this.session()?.epoch !== session.epoch) return false;
     const run = projection.runs?.find((run) => run.id === input.runId);
     if (
       projection.thread?.id !== session.threadId ||
@@ -2457,12 +2479,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       !run ||
       !["completed", "failed"].includes(run.status)
     )
-      return false;
+      return remember(false);
     for (const message of projection.messages ?? [])
       if (message.runId === input.runId) this.receiveMessage(message);
-    return !(projection.messages ?? []).some(
+    return remember(!(projection.messages ?? []).some(
       (message) => message.runId === input.runId && message.streaming,
-    );
+    ));
   }
   retainedEventWork(event: WorkerEventReference) {
     const original = this.work(event.workId),

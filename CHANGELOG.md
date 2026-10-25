@@ -5,6 +5,8 @@
 - Keep private background controls with their Tot coordinator during recovery instead of retrying them through the legacy worker connection. Check dispatch ordering without repeatedly loading historical prompts, so recovery leaves CPU time available for client connections and active work.
 - Use indexed reads for pending decisions and worker recovery receipts, and reuse task membership snapshots during wake checks instead of repeatedly scanning unrelated saved history.
 - Retain task and report caches across transport-cursor updates, share task snapshots with the state feed, and omit historical prompts from agent and pending-input metadata reads.
+- Refresh the agent inventory from one supported T3 shell snapshot per environment instead of listing threads separately for every project. Retain the existing scoped MCP reads when a shell read grant is unavailable.
+- Reuse exact-run report checks while the authenticated conversation stream is synchronized, refreshing on cursor or authorization changes and at a bounded interval instead of downloading unchanged conversation history on every recovery tick.
 
 - Add shared app connections alongside provider-native plugins, with recognizable local icons, categorized search, progressive HTTPS/OAuth setup and validated connection states. Keep credentials on the Tot host, bind sign-in callbacks to the initiating device and origin, and grant tools only to selected compatible Tot or project conversations. Reconnect clears grants; disconnect cancels pending sign-in and blocks further calls. Existing provider sessions may need a fresh session to refresh tools.
 
