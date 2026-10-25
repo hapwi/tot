@@ -49,6 +49,29 @@ const quote = (value: string, argument = false) =>
     .replaceAll("%", "%%")
     .replaceAll("$", () => (argument ? "$$" : "$"))}"`;
 
+export function sameHostIdentity(
+  previous: {
+    instanceId: string;
+    chatEnvironmentId: string | null;
+    workerEnvironmentId: string | null;
+  },
+  state: Record<string, unknown>,
+) {
+  if (
+    state.instanceId !== previous.instanceId ||
+    state.chatEnvironmentId !== previous.chatEnvironmentId
+  )
+    return false;
+  if (state.workerEnvironmentId === previous.workerEnvironmentId) return true;
+  // Only the recorded external-to-owned transition may change a worker environment.
+  return (
+    state.projectExecution === "tot" &&
+    typeof state.chatEnvironmentId === "string" &&
+    state.workerEnvironmentId === state.chatEnvironmentId &&
+    state.previousWorkerEnvironmentId === previous.workerEnvironmentId
+  );
+}
+
 /** Explicit host-role setup. Program versions and private state always have different locations. */
 export async function installHost(bundle = resolve(import.meta.dirname, "..")): Promise<
   HostInstallResult & {
@@ -397,8 +420,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       state.host.version !== metadata.version ||
       !("sourceCommit" in state.host) ||
       state.host.sourceCommit !== metadata.sourceCommit ||
-      (previousInstance &&
-        Object.entries(previousInstance).some(([key, value]) => state![key] !== value))
+      (previousInstance && !sameHostIdentity(previousInstance, state))
     )
       throw new Error(
         "The released host did not confirm its version, source, and the same instance and conversation. The previous host is being restored.",

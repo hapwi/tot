@@ -560,6 +560,8 @@ const server = createServer(async (req, res) => {
         },
         chatEnvironmentId: store.get("chat-t3-runtime")?.environmentId ?? null,
         workerEnvironmentId: t3.connection()?.environmentId ?? null,
+        projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
+        previousWorkerEnvironmentId: store.get("tot-project-import-source")?.environmentId ?? null,
       });
     if (req.method === "POST") {
       if (
