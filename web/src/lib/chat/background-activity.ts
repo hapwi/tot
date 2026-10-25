@@ -1,5 +1,5 @@
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
-import type { Agent } from "../api.ts";
+import type { Agent, Project } from "../api.ts";
 
 export type BackgroundActivityItem = {
   id: string;
@@ -10,6 +10,7 @@ export type BackgroundActivityItem = {
   spinning: boolean;
   attention: boolean;
   detail: string | null;
+  project?: Project;
 };
 
 const active = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
@@ -54,6 +55,7 @@ function presentation(status: string, title: string, connected: boolean, needsAn
 export function backgroundActivity(input: {
   children: readonly ChatSubagent[];
   agents: readonly Agent[];
+  projects?: readonly Project[];
   chatEnvironmentId?: string;
   latestRunId?: string | null;
   chatLive: boolean;
@@ -100,18 +102,31 @@ export function backgroundActivity(input: {
       childThreads.has(`${agent.environmentId}:${agent.threadId}`)
     )
       continue;
+    const candidates = (input.projects ?? []).filter((project) =>
+      project.id === agent.projectId &&
+      (!project.environmentId || project.environmentId === agent.environmentId),
+    );
+    const project = candidates.length === 1 ? candidates[0] :
+      agent.projectId && agent.projectTitle ? {
+        id: agent.projectId,
+        title: agent.projectTitle,
+        environmentId: agent.environmentId ?? undefined,
+      } : undefined;
+    const state = presentation(
+      agent.status,
+      agent.role === "research" ? "Research" : agent.title,
+      input.agentsLive,
+      agent.attention === "question",
+    );
     rows.push({
       id: `agent:${agent.environmentId ?? ""}:${agent.threadId}`,
       title: agent.title || "Project work",
       driver: agent.driverKind,
       model: agent.model,
       detail: null,
-      ...presentation(
-        agent.status,
-        agent.role === "research" ? "Research" : agent.title,
-        input.agentsLive,
-        agent.attention === "question",
-      ),
+      project,
+      ...state,
+      ...(project ? { label: state.attention ? `${project.title} · ${state.label}` : `Working in ${project.title}` } : {}),
     });
   }
   // The main conversation and its independent workers can execute at the same time.
