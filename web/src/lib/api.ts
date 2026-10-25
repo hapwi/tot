@@ -443,6 +443,8 @@ export type WorkSummaryItem = {
   activity?: string | null;
   result?: string | null;
   remaining: { title: string; gate: string }[];
+  /** The verified result's open review: a device check, decision or user test. */
+  review?: { kind: string; needs: string } | null;
 };
 /** The task the user picked for their next message. Exact ids travel hidden; only the title is shown. */
 export type TaskReference = {
@@ -456,7 +458,7 @@ export type TaskReference = {
 export type CoordinatorStatus = {
   nativeClient?: boolean;
   resultCardDisplays?: { workId: string; pullRequests: string[]; releases: string[] }[];
-  resultPreviews?: { id: string; displayWorkId: string; title: string }[];
+  resultPreviews?: { id: string; displayWorkId: string; workId?: string; title: string }[];
   backend: "legacy-t3" | "tot-provider" | "tot-t3" | "paused";
   providerAccess?: {
     instanceId: string;

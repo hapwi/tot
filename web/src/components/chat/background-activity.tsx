@@ -12,6 +12,8 @@ import { backgroundActivity, groupBackgroundActivity, type BackgroundActivityIte
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ActivityPresentation } from "@/lib/chat/activity-presentation";
+import { useCompanionMood } from "@/hooks/use-companion-mood";
+import type { CompanionMood } from "@/lib/companion-mood";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -33,6 +35,7 @@ export function BackgroundActivity() {
     ["queued", "preparing", "starting", "running", "waiting"].includes(item.status),
   );
   const provider = projection?.providerThreads.find((item) => item.id === run?.providerThreadId);
+  const mood = useCompanionMood(Boolean(run));
   const name = prefs.nickname.trim() || "Tot";
   const rows = backgroundActivity({
     children: projection?.subagents ?? [],
@@ -54,17 +57,47 @@ export function BackgroundActivity() {
         ? { type: "compaction", status: "running" } : undefined,
     } : undefined,
   });
-  return <BackgroundActivityCards rows={rows} animate={animate} name={name} />;
+  // Tot's run is waiting on the user's approval or answer, not working.
+  const awaiting = Boolean(
+    projection?.runtimeRequests.some((request) => request.status === "pending"),
+  );
+  if (awaiting) {
+    const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
+    if (coordinator) Object.assign(coordinator, {
+      label: "Needs you", spinning: false, attention: true,
+    });
+  }
+  // The main header is covered while the work area is open. Keep Tot visible for an actual
+  // decision or one brief finish there too; idle adds no extra card.
+  if (!rows.some((row) => row.id.startsWith("coordinator:")) &&
+      (mood === "waiting" || mood === "settled")) rows.unshift({
+    id: `coordinator:${session?.thread.threadId ?? "tot"}`,
+    title: name,
+    driver: null,
+    model: null,
+    label: mood === "waiting" ? "Needs you" : "All set",
+    spinning: false,
+    attention: mood === "waiting",
+    detail: null,
+  });
+  return (
+    <BackgroundActivityCards rows={rows} animate={animate} name={name} awaiting={awaiting} mood={mood} />
+  );
 }
 
 export function BackgroundActivityCards({
   rows,
   animate,
   name,
+  awaiting = false,
+  mood,
 }: {
   rows: BackgroundActivityItem[];
   animate: boolean;
   name: string;
+  /** The compact Tot looks to the user while its run waits on them. */
+  awaiting?: boolean;
+  mood?: CompanionMood;
 }) {
   const [presentation] = useState(() => new ActivityPresentation());
   const [shown, setShown] = useState(rows);
@@ -85,7 +118,7 @@ export function BackgroundActivityCards({
     <section aria-label="Background activity" data-slot="background-activity" className="contents">
       <ul className="contents">
         {groupBackgroundActivity(shown).map((group) => (
-          <ActivityCard key={group.id} row={group.row} members={group.members} animate={animate} name={name} />
+          <ActivityCard key={group.id} row={group.row} members={group.members} animate={animate} name={name} awaiting={awaiting} mood={mood} />
         ))}
       </ul>
     </section>
@@ -97,11 +130,15 @@ function ActivityCard({
   members,
   animate,
   name,
+  awaiting,
+  mood,
 }: {
   row: BackgroundActivityItem;
   members: BackgroundActivityItem[];
   animate: boolean;
   name: string;
+  awaiting: boolean;
+  mood?: CompanionMood;
 }) {
   const label = members.length > 1 ? `${row.label} · ${members.length}` : row.label;
   const card = useRef<HTMLButtonElement>(null);
@@ -147,7 +184,7 @@ function ActivityCard({
       title={members.map((member) => [member.title, member.model, member.detail].filter(Boolean).join("\n")).join("\n\n")}
     >
       <span data-activity-icon className={cn("inline-flex shrink-0 items-center justify-center", row.id.startsWith("coordinator:") ? "size-6" : "size-3.5")}>
-        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : row.id.startsWith("coordinator:") ? <Companion className="size-6" mood={row.spinning ? "working" : "idle"} label={name} /> : <ProviderIcon
+        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : row.id.startsWith("coordinator:") ? <Companion className="size-6" mood={mood ?? (awaiting ? "waiting" : row.spinning ? "working" : "idle")} label={name} /> : <ProviderIcon
           driverKind={row.driver}
           label={providerLabel(row.driver)}
           className="size-3.5"

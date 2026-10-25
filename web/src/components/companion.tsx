@@ -5,6 +5,7 @@ import type { Appearance, CompanionColor } from "@/lib/api";
 import { companionArt, companionColors, companionFaces, devLook } from "@/lib/companion";
 import { defaultAppearance, defaultColor } from "../../../src/shared/companion.ts";
 import { usePreferences } from "@/components/preferences";
+import type { CompanionMood } from "@/lib/companion-mood";
 
 type CompanionProps = {
   className?: string;
@@ -12,8 +13,11 @@ type CompanionProps = {
   appearance?: Appearance;
   color?: CompanionColor;
   motion?: boolean;
-  /** "working" makes Tot lean in and look at its work; pass it only while real T3 work is active. */
-  mood?: "idle" | "working";
+  /**
+   * Real state only: "working" while Tot or its tasks are executing, "waiting" while a decision
+   * needs the user, "settled" briefly when an outcome lands. See useCompanionMood.
+   */
+  mood?: CompanionMood;
   shadow?: boolean;
   label?: string;
 };

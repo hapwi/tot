@@ -10,6 +10,13 @@ export function resultPreviews(store: Store, environmentId: string | undefined) 
     .filter((preview) => preview.environmentId === environmentId);
 }
 
+/** What a client may see of a registered preview: enough to show and open it, never its location. */
+export function resultPreviewView(store: Store, environmentId: string | undefined) {
+  return resultPreviews(store, environmentId)
+    .slice(-50)
+    .map(({ id, displayWorkId, workId, title }) => ({ id, displayWorkId, workId, title }));
+}
+
 export async function showResultPreview(
   store: Store,
   worker: T3,

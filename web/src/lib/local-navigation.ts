@@ -7,4 +7,6 @@ export const LocalNavigationContext = createContext<{
   activity: (workId: string) => void;
   work: (workId: string) => void;
   refine: (workId: string, title: string) => void;
+  /** An accepted worker's own changes, in its thread workspace. */
+  changes?: (projectId: string, threadId: string) => void;
 } | null>(null);

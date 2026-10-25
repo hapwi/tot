@@ -22,6 +22,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type ContextType,
   type CSSProperties,
   type Dispatch,
   type RefObject,
@@ -73,6 +74,8 @@ import { Composer, type ReplyTarget } from "@/components/composer";
 import { Conversation } from "@/components/conversation";
 import { excerpt } from "@/lib/excerpt";
 import { PendingInputPanel } from "@/components/pending-input";
+import { CatchUp } from "@/components/task-outcome";
+import { useCompanionMood } from "@/hooks/use-companion-mood";
 import { Routines } from "@/components/routines";
 import { PreferencesProvider, usePreferences } from "@/components/preferences";
 import { SettingsDialog, type SettingsTab } from "@/components/settings-dialog";
@@ -101,6 +104,8 @@ import {
   OVERLAY_PAD,
   useComposerOverlayGuest,
   useComposerOverlayHost,
+  OVERLAY_OPEN_EVENT,
+  type OverlayOpenRequest,
 } from "@/lib/composer-overlay";
 
 /** This document is the native composer overlay above a browser page, not the main window. */
@@ -553,6 +558,8 @@ function useShellNavigation(
       },
       activity: (workId: string) => open(surfaces.coordinator(workId)),
       work: openWork,
+      changes: (projectId: string, threadId: string) =>
+        open(surfaces.project(projectId, "changes", "", null, { kind: "thread", threadId })),
       refine: (workId: string, title: string) => {
         const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId };
         chooseReply(next);
@@ -835,6 +842,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     chooseReply,
   );
   useOpenedPreviews(dispatch);
+  useOverlayOpens(navigation, showNotice);
 
   const onReference = useStableCallback((text: string) => {
     // The overlay inserts before it hands the composer, with the text in its draft, back to this window.
@@ -1075,7 +1083,7 @@ function ShellHeader({
         )}
       >
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
-        <Companion className="size-16" mood={working ? "working" : "idle"} />
+        <HeaderCompanion working={working} />
         <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
       </div>
       <div className="ml-auto flex items-center gap-1">
@@ -1104,6 +1112,11 @@ function ShellHeader({
       </div>
     </header>
   );
+}
+
+/** Its own component, so mood timers re-render only the companion. */
+function HeaderCompanion({ working }: { working: boolean }) {
+  return <Companion className="size-16" mood={useCompanionMood(working)} />;
 }
 
 function ShellStage({
@@ -1247,6 +1260,7 @@ function ShellComposerDock({
         data-tot-chat-surface=""
         className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
+        {stage === "ready" && <CatchUp />}
         <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
         {directChat && <ChatApprovals onError={showNotice} />}
         {notice && (
@@ -1313,27 +1327,57 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   });
   if (!overlay.active) return null;
   return (
-    <div
-      className="fixed inset-0"
-      style={{ "--tot-overlay-max-height": `${overlay.maxHeight}px` } as CSSProperties}
-    >
-      <ShellComposerDock
-        directChat={directChat}
-        composerOverlay={dock}
-        collapsed={false}
-        floatingWidth={overlay.width}
-        notice={notice}
-        onDismissNotice={() => setNotice(null)}
-        name={name}
-        showNotice={showNotice}
-        composerRef={composerRef}
-        attachRef={attachRef}
-        onSubmitted={noop}
-        replyTo={null}
-        onClearReply={noop}
-      />
-    </div>
+    <LocalNavigationContext.Provider value={overlay.navigation}>
+      <div
+        className="fixed inset-0"
+        style={{ "--tot-overlay-max-height": `${overlay.maxHeight}px` } as CSSProperties}
+      >
+        <ShellComposerDock
+          directChat={directChat}
+          composerOverlay={dock}
+          collapsed={false}
+          floatingWidth={overlay.width}
+          notice={notice}
+          onDismissNotice={() => setNotice(null)}
+          name={name}
+          showNotice={showNotice}
+          composerRef={composerRef}
+          attachRef={attachRef}
+          onSubmitted={noop}
+          replyTo={null}
+          onClearReply={noop}
+        />
+      </div>
+    </LocalNavigationContext.Provider>
   );
+}
+
+/** The floating composer's outcome and catch-up actions open here, in the work area. */
+function useOverlayOpens(
+  navigation: NonNullable<ContextType<typeof LocalNavigationContext>>,
+  showNotice: (message: string) => void,
+) {
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const request = (event as CustomEvent<OverlayOpenRequest>).detail;
+      if (!request?.target || typeof request.complete !== "function") return;
+      const { target, complete } = request;
+      void Promise.resolve().then(() => {
+        if (target.kind === "work") return navigation.work(target.workId);
+        if (target.kind === "activity") return navigation.activity(target.workId);
+        if (target.kind === "changes") return navigation.changes?.(target.projectId, target.threadId);
+        if (target.kind === "thread") return navigation.thread(target.threadId, target.environmentId);
+        if (target.kind === "browser") return navigation.browser?.(target.url);
+        if (target.kind === "preview") return navigation.preview(target.id);
+      }).then(() => complete(), (error: unknown) => {
+        const message = error instanceof Error ? error.message : "The result could not open.";
+        complete(message);
+        showNotice(message);
+      });
+    };
+    window.addEventListener(OVERLAY_OPEN_EVENT, receive);
+    return () => window.removeEventListener(OVERLAY_OPEN_EVENT, receive);
+  }, [navigation, showNotice]);
 }
 
 const noop = () => {};
