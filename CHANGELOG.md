@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.31
+## 0.6.0-alpha.31 - 2026-10-25
+
+Published [v0.6.0-alpha.31](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31) from `7ce4f4197db895fc0823f77f2b09c4ba408dac3e` through [PR #152](https://github.com/hapwi/tot/pull/152), including changes from PRs #145–#151. Publication at `2026-10-25T01:34:37Z` is verified by [release workflow 40150913999](https://github.com/hapwi/tot/actions/runs/40150913999), with the release marked Latest.
+
+Linux and Mac builds, package verification and isolated host/backend startup passed. Verified all ten uploaded asset records, six downloaded metadata/installer hashes, both manifest source identities and the tagged installer. Focused checks and affected-surface observations are recorded in the implementation PRs; no routine full-suite validation was run. Physical mouse dragging and Mac browser reconnection remain unverified. This release does not claim to resolve the newly observed request-focus rejections or remote browser streaming latency. Installed runtimes were not changed. Mac packages remain unsigned and unnotarized.
 
 - Keep the new-tab button next to the last work-area tab when long page titles are truncated.
 
