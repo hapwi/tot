@@ -22,6 +22,11 @@ export const macWindowChromeCss = `
   margin: 0;
   border-radius: 0;
 }
+/* A covering work area starts at the window edge, in the same row as the native buttons. */
+.tot-workbench[data-overlay] > [data-slot="workbench-header"] {
+  height: ${HEADER_ROW_HEIGHT}px;
+  padding-left: 84px;
+}
 header.pointer-events-none {
   height: ${HEADER_ROW_HEIGHT}px;
   padding-top: 0;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep composer text the same size when activity details open, and reserve room for Mac window controls in the expanded work-area tab bar.
+
 ## 0.6.0-alpha.33 - Publication pending
 
 - Show a quiet connection screen when the Tot host is unreachable, with automatic reconnection, Tailscale guidance and access to connection settings. Keep an existing conversation and draft in place during recovery.

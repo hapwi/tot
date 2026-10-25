@@ -19,7 +19,9 @@ test("the injected macOS chrome still targets the shell's header and sidebar", a
     "utf8",
   );
   // Only the floating shell header is a pointer-events-none <header>.
-  const headers = [...app.matchAll(/<header className="([^"]*)"/g)].map((match) => match[1]);
+  const headers = [...app.matchAll(/<header\s+className=(?:"([^"]*)"|\{cn\(\s*"([^"]*)")/g)].map(
+    (match) => match[1] ?? match[2],
+  );
   assert.equal(headers.filter((name) => name.split(" ").includes("pointer-events-none")).length, 1);
   for (const marker of [
     'data-slot="sidebar-inner"',
