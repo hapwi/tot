@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const vendor = path.join(root, "vendor/tot-chat");
 const pin = JSON.parse(readFileSync(path.join(vendor, "SOURCE.json"), "utf8"));
 const patchNames = readdirSync(path.join(vendor, "patches"))
-  .filter((name) => name.endsWith(".patch") && name <= "0020-browser-observation-bounds.patch")
+  .filter((name) => name.endsWith(".patch") && name <= "0021-native-snapshot-surface.patch")
   .sort();
 const patchedFiles = [
   ...new Set(
@@ -116,6 +116,28 @@ test("patch 0020 reports original omission and literal confirm scope", async (t)
   const result = await pageApi.snapshot(input);
   assert.equal(Object.hasOwn(result.screenshot, "data"), false);
   assert.equal(JSON.stringify(result).includes("iVBORw0KGgo"), false);
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const nativeCalls: string[] = [];
+  const native = await pageApi.snapshot({
+    ...input,
+    desktop: {},
+    captureImage: true,
+    renderScale: 2,
+    cdp: {
+      send: async (method: string, params: unknown) => {
+        nativeCalls.push(method);
+        if (method === "Page.captureScreenshot") {
+          assert.deepEqual(params, { format: "png", fromSurface: false });
+          return { data: png.toString("base64") };
+        }
+        return cdp.send(method);
+      },
+    },
+  });
+  assert.equal(nativeCalls.filter((method) => method === "Page.captureScreenshot").length, 1);
+  assert.equal(nativeCalls.includes("Page.getLayoutMetrics"), false, "native snapshots need no scaled compositor clip");
+  assert.equal(native.screenshot.width, 1, "dimensions come from captured PNG, not Playwright's fallback viewport");
+  assert.equal(native.screenshot.height, 1);
   assert.ok(result.sourceLengths.visibleTextChars > 20_000);
   assert.ok(result.sourceLengths.visibleTextBytes > result.sourceLengths.visibleTextChars);
   assert.ok(result.sourceLengths.accessibilityTreeChars > result.accessibilityTree.length);

@@ -94,3 +94,48 @@ test("late CDP replies never cross into a new connection generation", async (t) 
     bridge.stop();
   }
 });
+
+test("native viewport snapshots resize copied pixels without CDP capture or viewport commands", async (t) => {
+  for (const width of [900, 2400]) {
+    const bridge = fixture();
+    t.mock.method(bridge, "post", async () => ({}));
+    bridge.connection = new AbortController();
+    const commands: string[] = [];
+    const sizes: unknown[] = [];
+    const encoded = Buffer.from(`captured-${width}`);
+    let captures = 0;
+    const image = {
+      isEmpty: () => false,
+      getSize: () => ({ width, height: 800 }),
+      resize: (options: unknown) => { sizes.push(options); return image; },
+      toPNG: (options: unknown) => { assert.deepEqual(options, { scaleFactor: 1 }); return encoded; },
+    };
+    const debug = Object.assign(new EventEmitter(), {
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async (method: string) => { commands.push(method); return {}; },
+    });
+    const wc = Object.assign(new EventEmitter(), {
+      debugger: debug, ipc: new EventEmitter(), isDestroyed: () => false,
+      capturePage: async (rect: unknown, options: unknown) => {
+        assert.equal(rect, undefined);
+        assert.deepEqual(options, { stayHidden: true });
+        captures++;
+        return image;
+      },
+    });
+    bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
+    let reply!: (value: Record<string, unknown>) => void;
+    const done = new Promise<Record<string, unknown>>((resolve) => { reply = resolve; });
+    t.mock.method(bridge, "send", (value) => { reply(JSON.parse(value.message as string)); });
+    bridge.relay(bridge.attached.get("page")!).receive(JSON.stringify({
+      id: 11, sessionId: "t3-preview-page", method: "Page.captureScreenshot",
+      params: { format: "png", fromSurface: false },
+    }));
+    assert.deepEqual(await done, { id: 11, sessionId: "t3-preview-page", result: { data: encoded.toString("base64") } });
+    assert.equal(captures, 1);
+    assert.deepEqual(commands, [], "no live compositor capture, resize or navigation");
+    assert.deepEqual(sizes, width > 1280 ? [{ width: 1280 }] : [], "small screenshots are not upscaled");
+    bridge.stop();
+  }
+});

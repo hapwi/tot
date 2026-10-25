@@ -2,6 +2,7 @@ import type { WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
+import { captureBrowserSnapshot } from "./capture.ts";
 import {
   readBrowserLines,
   desktopBrowserKey,
@@ -293,6 +294,16 @@ export class DeviceBrowser {
             method === "Page.setInterceptFileChooserDialog"
           )
             return {};
+          // The backend marks whole native-view snapshots with fromSurface=false.
+          // Capture then resize the pixels, without scaling Chromium's live surface.
+          if (method === "Page.captureScreenshot" && !sessionId &&
+              params.fromSurface === false && params.format === "png" && !params.clip) {
+            const png = await captureBrowserSnapshot(tab.wc, () =>
+              this.attached.get(tab.id) === tab && tab.relay === relay &&
+              this.connection === connection && !connection?.signal.aborted,
+            );
+            return { data: png.toString("base64") };
+          }
           const started = performance.now();
           try {
             return await tab.wc.debugger.sendCommand(method, params, sessionId);

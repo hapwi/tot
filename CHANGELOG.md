@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-Candidate: 0.6.0-alpha.32
+- Capture native browser screenshots without scaling the website's live surface, keeping agent inspection from flashing the page.
+
+## 0.6.0-alpha.32 - Publication pending
+
+The release candidate is tagged at `5e745b560bb12300c496f2195742819172bd8210`; publication is blocked by the GitHub Actions budget. Later Unreleased changes are not included in that tag.
 
 - Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
 
