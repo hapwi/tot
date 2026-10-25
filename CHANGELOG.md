@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep loaded chat, composer and project state stable while renewing foreground authorization. Ignore retired stream callbacks and share the startup metadata read. Preserve original task and child-result owners across restart while allowing the private coordinator to inspect only its explicitly scoped parent results, without transferring execution or acknowledging delivery.
+
 - Keep virtualized chat rows stable during bookkeeping-only stream updates, and retain report checks across large recovery batches so they do not evict one another on every tick.
 
 - Keep private background controls with their Tot coordinator during recovery instead of retrying them through the legacy worker connection. Check dispatch ordering without repeatedly loading historical prompts, so recovery leaves CPU time available for client connections and active work.

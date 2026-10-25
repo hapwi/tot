@@ -730,6 +730,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return { recorded: true, status: args.status };
     }
     if (name === "tot_worker_activity") {
+      if (args.workId !== binding.workId)
+        this.source({ ...binding, workId: args.workId }).assertCurrent();
       const environmentId = workerEnvironment(this.store, args.workId);
       const worker = this.store
         .get(`workers:${args.workId}`, [])
