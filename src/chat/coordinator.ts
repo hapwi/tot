@@ -940,7 +940,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ...row,
           request: this.work(row.workId)?.request.slice(0, 2500),
           gate: requestGate(this.store, requestSession, row),
-          children: this.nativeMcp.requestChildren(row.workId),
+          children: this.nativeMcp.requestChildren(row.workId, source.id),
           reconciliations: requestReconciliations(this.store, row.workId),
         })),
         nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
@@ -2727,7 +2727,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !row ||
           row.status !== "pending" ||
           row.revision !== selected.revision ||
-          requestGate(this.store, session, row)
+          requestGate(this.store, backgroundScope?.parent ?? session, row) ||
+          (backgroundScope && !backgroundScope.workIds.includes(workId))
         )
           throw new Error("The selected request changed or is no longer allowed to continue.");
       }

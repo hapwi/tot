@@ -429,3 +429,123 @@ test("a default read repeats an unfinished or truncated item until it is whole, 
   const rolledBack = await f.read();
   assert.equal(rolledBack.items[0].text, "After a rollback", "a shorter thread is read from the start");
 });
+
+test("restart preserves original owners while a scoped background coordinator inspects worker and child results", async (t) => {
+  const { Store } = await import("../src/store.ts");
+  const { T3 } = await import("../src/t3.ts");
+  const { T3ChatCoordinator } = await import("../src/chat/coordinator.ts");
+  const { nativeProjection, nativeRun, nativeThread } = await import("./fixtures/native-projection.ts");
+  const f = coordinatorFixture(t, T3ChatCoordinator);
+  const parent = { id: "main", backend: "tot-t3", epoch: "main-epoch", environmentId: "env", threadId: "main-thread",
+    projectId: "scratch", state: "idle", createdAt: "2026-10-25", updatedAt: "2026-10-25",
+    selection: { providerId: "codex", providerTitle: "Codex", modelId: "model", modelTitle: "Model", runtimeMode: "approval-required" } } as const;
+  const background = { ...parent, id: "background", epoch: "background-epoch", threadId: "background-thread",
+    state: "running", activeInputId: "control", activeRunId: "control-run" } as const;
+  f.store.set("coordinator-backend", "tot-t3");
+  f.store.set("chat-current-session", parent.id);
+  f.store.set("chat-background-session", background.id);
+  f.store.set("chat-background-parent", { sessionId: parent.id, epoch: parent.epoch });
+  f.store.set("chat-session:main", parent);
+  f.store.set("chat-session:background", background);
+  const row = { id: "task", project_id: "project", coordinator_id: "tot-t3:main", request: "Fix the UI", prompt: "",
+    status: "waiting_for_workers", run_id: "original-run", created_at: "2026-10-25", updated_at: "2026-10-25" };
+  f.store.put("work", row);
+  const originalSource = { backend: "tot-t3", sessionId: parent.id, epoch: parent.epoch, environmentId: parent.environmentId,
+    threadId: parent.threadId, runId: "original-run", messageId: "original-message" } as const;
+  f.store.set("work-source:task", originalSource);
+  const owner = { environmentId: "env", projectId: "project", threadId: "worker", runId: "worker-run", status: "completed" };
+  f.store.set("workers:task", [owner]);
+  f.store.set("work-worker-environment:task", "env");
+  const pending = { workId: "task", sessionId: parent.id, epoch: parent.epoch, threadId: parent.threadId,
+    runId: "original-run", retained: true, status: "pending", reason: null, revision: 2 } as const;
+  f.store.set("chat-retained-request:task", pending);
+  f.store.put("work", { ...row, id: "control", coordinator_id: "tot-t3:background", run_id: "control-run", status: "running" });
+  f.store.set("work-kind:control", "request-control");
+  f.store.set("work-source:control", { ...originalSource, sessionId: background.id, epoch: background.epoch,
+    threadId: background.threadId, runId: "control-run", messageId: "control-message", lane: "background", assignmentWorkId: "task" });
+  f.store.set("provider-input:control", { id: "control", workId: "control", sessionId: background.id, phase: "accepted",
+    kind: "tool-result", assignmentWorkId: "task", runId: "control-run", createdAt: "2026-10-25" });
+  f.store.set("chat-request-focus:control", { workId: "task", revision: 2 });
+  f.store.set("chat-background-control:control", { source: originalSource, parentSessionId: parent.id, parentEpoch: parent.epoch, workIds: ["task"] });
+  const receipt = { taskId: "child-task", childThreadId: "child-thread", sessionId: parent.id, environmentId: "env",
+    threadId: parent.threadId, sourceWorkId: "task", parentRunId: "original-run", accepted: true };
+  f.store.set("chat-child-receipt:child-task", receipt);
+  // Open the persisted database through fresh coordinators, with no borrowed in-memory authority.
+  const reopened = new Store(f.directory), worker = new T3(reopened);
+  const chat = new T3ChatCoordinator(reopened, worker, f.directory, "http://127.0.0.1:4317", () => {}, true);
+  t.after(() => { chat.close(); reopened.close(); });
+  chat.synchronized = true;
+  let nativeReads = 0, workerReads = 0;
+  const child = { id: "child-task", origin: "app_owned", threadId: parent.threadId, runId: "original-run",
+    childThreadId: "child-thread", status: "completed", result: "Original child result" };
+  t.mock.method(chat.rpc, "request", async (_tag, args) => {
+    nativeReads++;
+    if (args.threadId === parent.threadId) return nativeProjection({ thread: nativeThread(parent.threadId), subagents: [child] as never });
+    assert.equal(args.threadId, background.threadId);
+    return nativeProjection({ thread: nativeThread(background.threadId), runs: [nativeRun("control-run", background.threadId, "running", { userMessageId: "control-message" })] });
+  });
+  t.mock.method(chat.nativeMcp, "client", () => { throw new Error("Background credentials must not impersonate the parent"); });
+  t.mock.method(worker, "connection", () => ({ environmentId: "env" }));
+  t.mock.method(worker, "call", async (name, args) => {
+    workerReads++; assert.equal(name, "t3_thread_read"); assert.equal(args.threadId, owner.threadId);
+    return { thread: { threadId: owner.threadId, projectId: owner.projectId, itemCount: 1 },
+      items: [{ itemId: "result", position: 0, runId: owner.runId, type: "assistant_message", status: "completed", text: "Original worker result" }],
+      nextPosition: 0, hasMore: false };
+  });
+  const binding = { workId: "task", sourceWorkId: "control", coordinatorRunId: "control-run" };
+  assert.doesNotThrow(() => chat.source(binding).assertCurrent());
+  const activity = await chat.tool(background.id, "tot_worker_activity", { workId: "task", threadId: owner.threadId, runId: owner.runId });
+  assert.ok(activity && "items" in activity && Array.isArray(activity.items));
+  assert.equal(activity.items[0].text, "Original worker result");
+  assert.deepEqual(chat.nativeMcp.requestChildren("task", "control").items, [{ taskId: "child-task", childThreadId: "child-thread" }]);
+  const claims = { environmentId: "env", threadId: background.threadId };
+  const read = () => chat.nativeMcp.call(binding, claims, "task_status", { taskId: "child-task" });
+  const result = await read() as { structuredContent: { summary: string; deliveryAcknowledged: boolean; sourceWorkId: string } };
+  assert.equal(result.structuredContent.summary, "Original child result");
+  assert.equal(result.structuredContent.deliveryAcknowledged, false);
+  assert.equal(result.structuredContent.sourceWorkId, "task");
+  for (const patch of [{ runId: "wrong-run" }, { threadId: "wrong-thread" }, { workId: "other-task" }])
+    await assert.rejects(chat.tool(background.id, "tot_worker_activity", { workId: "task", threadId: owner.threadId, runId: owner.runId, ...patch }));
+  for (const patch of [{ environmentId: "wrong-env" }, { threadId: "wrong-thread" }, { sessionId: "other-conversation" }, { sourceWorkId: "other-task" }, { taskId: "wrong-task" }]) {
+    reopened.set("chat-child-receipt:child-task", { ...receipt, ...patch });
+    await assert.rejects(read(), /authorized Tot conversation/);
+  }
+  reopened.set("chat-child-receipt:child-task", receipt);
+  child.runId = "wrong-run";
+  await assert.rejects(read(), /run changed/);
+  child.runId = "original-run";
+  reopened.set("chat-background-control:control", { ...reopened.get("chat-background-control:control"), workIds: ["other-task"] });
+  await assert.rejects(read(), /authorized Tot conversation/);
+  assert.throws(() => chat.source(binding), /selected request/);
+  reopened.set("chat-background-control:control", { ...reopened.get("chat-background-control:control"), workIds: ["task"] });
+  for (const patch of [{ epoch: "new-epoch" }, { environmentId: "new-env" }]) {
+    reopened.set("work-source:task", { ...originalSource, ...patch });
+    await assert.rejects(read(), /authorized Tot conversation/);
+  }
+  reopened.set("work-source:task", originalSource);
+  const savedResult = { structuredContent: { taskId: "child-task", childThreadId: "child-thread", summary: "Saved original result", status: "completed" } };
+  reopened.set("chat-child-receipt:child-task", { ...receipt, result: savedResult });
+  assert.equal((await read() as typeof result).structuredContent.summary, "Saved original result");
+  const foreground = new T3ChatCoordinator(reopened, worker, f.directory, "http://127.0.0.1:4317", () => {});
+  const foregroundResult = await foreground.nativeMcp.retainedResult({ environmentId: "env", threadId: parent.threadId }, { taskId: "child-task" }) as typeof result;
+  assert.equal(foregroundResult.structuredContent.summary, "Saved original result");
+  await assert.rejects(foreground.nativeMcp.retainedResult(claims, { taskId: "child-task" }), /authorized Tot conversation/);
+  foreground.close();
+  reopened.set("chat-child-receipt:child-task", receipt);
+  const request = t.mock.method(chat.rpc, "request", async () => {
+    reopened.set("chat-background-control:control", { ...reopened.get("chat-background-control:control"), workIds: ["other-task"] });
+    return nativeProjection({ thread: nativeThread(parent.threadId), subagents: [child] as never });
+  });
+  await assert.rejects(read(), /scope changed/);
+  request.mock.restore();
+  reopened.set("chat-background-control:control", { ...reopened.get("chat-background-control:control"), workIds: ["task"] });
+  reopened.set("stop:task", true);
+  assert.throws(() => chat.source(binding), /exact active/);
+  assert.equal(workerReads, 1);
+  assert.ok(nativeReads >= 2);
+  assert.deepEqual(reopened.get("work-source:task"), originalSource);
+  assert.deepEqual(reopened.get("workers:task"), [owner]);
+  assert.deepEqual(reopened.get("chat-retained-request:task"), pending);
+  assert.deepEqual(reopened.get("chat-child-receipt:child-task"), receipt);
+  assert.equal(reopened.all("work").length, 2, "result reads must not create or replay tasks");
+});

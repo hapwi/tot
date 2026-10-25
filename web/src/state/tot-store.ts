@@ -284,16 +284,19 @@ export class TotStore {
       this.needFull = true;
       void this.refresh();
       this.stopChanges?.();
+      let opened = false;
       this.stopChanges = subscribeChanges(
-        (event) => this.onChange(event),
+        (event) => { if (generation === this.startupGeneration) this.onChange(event); },
         (live) => {
+          if (generation !== this.startupGeneration) return;
           if (this.state.live !== live) this.set({ live });
-          if (live) {
+          if (live && opened) {
             this.needFull = true;
             void this.refresh();
           }
+          if (live) opened = true;
         },
-        (frame) => this.onThread(frame),
+        (frame) => { if (generation === this.startupGeneration) this.onThread(frame); },
         canUseNativeClient(),
       );
     };
@@ -308,7 +311,13 @@ export class TotStore {
           hydrate();
           return;
         }
-        this.applySnapshot(shell);
+        const current = this.state.meta;
+        // Bootstrap is a minimal first-paint shell, not a refresh snapshot. Applying it
+        // to the same loaded conversation clears projects/work and re-enters hydration.
+        if (!this.state.loaded || current?.instanceId !== shell.instanceId ||
+          current?.coordinator.session?.environmentId !== shell.coordinator.session?.environmentId ||
+          current?.coordinator.session?.threadId !== shell.coordinator.session?.threadId)
+          this.applySnapshot(shell);
         // The conversation stream and shell metadata have independent identities/cursors.
         // Fetch metadata alongside the stream, rather than waiting for its round trip first.
         hydrate();
