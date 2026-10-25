@@ -513,7 +513,7 @@ function WorkbenchTab({
         tabIndex={selected ? 0 : -1}
         onClick={onActivate}
         onKeyDown={onKeyDown}
-        className="flex h-full min-w-0 items-center gap-1.5 rounded-lg pr-7 pl-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        className="flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-lg pr-7 pl-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <span
           aria-hidden
