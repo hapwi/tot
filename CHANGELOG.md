@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Open ordinary chat web links in Tot's browser; preserve modified clicks for the external browser. Wait for a newly attached desktop page's backend connection before reporting browser availability, without reopening the page or replaying actions.
+
+- Group active T3 threads from the same project into one compact card with a count and expandable thread list. Keep composer activity in one horizontally scrollable row.
+- Name the project in activity for project-specific questions and research using known project names and run-scoped context, while leaving ambiguous requests unassigned.
+
 - Identify active T3 project threads by project name and favicon in the compact activity cards. Keep provider icons for Tot and its internal background tasks.
 - Describe project tool activity without treating an intermediate tool error as failure of the whole project; individual errors remain available in the expandable details.
 

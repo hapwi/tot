@@ -516,8 +516,25 @@ function useShellNavigation(
   showNotice: ShellSurfaceContext["showNotice"],
   chooseReply: (next: ReplyTarget | null) => void,
 ) {
+  const browsers = useSharedBrowsers();
   const navigation = useMemo(
     () => ({
+      browser: async (url: string) => {
+        try {
+          const bridge = desktopBridge();
+          if (bridge) {
+            const snapshot = await bridge.createPreview({ url, activate: true, origin: "user" });
+            const tab = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
+            if (!tab) throw new Error("Tot's browser did not confirm the new tab.");
+            open(surfaces.browser(tab.id, false, tab.projectId));
+          } else if (browsers) {
+            const tab = await browsers.open(url);
+            open(surfaces.browser(browsers.key(tab)));
+          } else throw new Error("Tot's browser is not connected. Refresh Tot and try again.");
+        } catch (error) {
+          showNotice(error instanceof Error ? error.message : "Tot's browser could not open the link.");
+        }
+      },
       preview: async (id: string) => {
         const target = await getJson<{
           projectId: string;
@@ -542,7 +559,7 @@ function useShellNavigation(
         returnConversation();
       },
     }),
-    [open, openWork, returnConversation, showNotice, chooseReply],
+    [open, openWork, returnConversation, showNotice, chooseReply, browsers],
   );
   const pushReady = useStoreSelector((state) => state.loaded && state.connected);
   const pushEnvironment = useStoreSelector((state) => state.meta?.connection?.environmentId);

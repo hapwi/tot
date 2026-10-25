@@ -32,3 +32,34 @@ test("saved ownership can identify a project; unverified names and unknown expli
   assert.equal(groups[0]?.project?.id, "tot");
   assert.equal(groups[1]?.project, undefined);
 });
+
+test("project questions scope otherwise unlabelled activity only within their own run", () => {
+  const unscoped = (runId: string) => ({ item: { type: "dynamic_tool", runId, input: {}, status: "completed" } }) as Row;
+  const groups = projectActivityGroups([unscoped("research"), unscoped("other")], {
+    projects, agents: [], tasks: [], works: [], requests: [
+      { runId: "research", text: "Research Nicolette and explain the current state." },
+      { runId: "other", text: "Compare personal assistants." },
+    ],
+  });
+  assert.equal(groups[0]!.project?.id, "nicolette");
+  assert.equal(projectActivityLabel(groups[0]!.rows, groups[0]!.project), "Worked in Nicolette");
+  assert.equal(groups[1]!.project, undefined);
+});
+
+test("ambiguous names and unknown explicit project IDs never inherit a guessed project", () => {
+  for (const text of ["Compare Tot and Nicolette", "Research totally new assistants", "Check Nicolette-other"]) {
+    const groups = projectActivityGroups([{ item: { type: "dynamic_tool", runId: "run", input: {}, status: "running" } } as Row], { projects, agents: [], tasks: [], works: [], requests: [{ runId: "run", text }] });
+    assert.equal(groups[0]!.project, undefined, text);
+  }
+  const groups = projectActivityGroups([{ item: { type: "dynamic_tool", runId: "run", input: { projectId: "unknown" }, status: "completed" } } as Row], { projects, agents: [], tasks: [], works: [], requests: [{ runId: "run", text: "Research Tot" }] });
+  assert.equal(groups[0]!.project, undefined);
+});
+
+test("exact project evidence scopes adjacent tools while multiple projects remain distinct", () => {
+  const scoped = { ...row("nicolette"), item: { ...row("nicolette").item, runId: "run" } } as Row;
+  const unscoped = { item: { type: "command_execution", runId: "run", status: "completed", input: "read file" } } as Row;
+  const context = { projects, agents: [], tasks: [], works: [], requests: [{ runId: "run", text: "Check both projects" }] };
+  assert.equal(projectActivityGroups([scoped, unscoped], context)[0]!.rows.length, 2);
+  const other = { ...row("tot"), item: { ...row("tot").item, runId: "run" } } as Row;
+  assert.equal(projectActivityGroups([scoped, other, unscoped], context).length, 3);
+});

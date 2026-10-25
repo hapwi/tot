@@ -7,7 +7,8 @@ import { ProviderIcon } from "@/components/provider-icon";
 import { ProjectFavicon } from "@/components/agent-task";
 import { usePreferences } from "@/components/preferences";
 import { providerLabel } from "@/lib/provider-label";
-import { backgroundActivity, type BackgroundActivityItem } from "@/lib/chat/background-activity";
+import { backgroundActivity, groupBackgroundActivity, type BackgroundActivityItem } from "@/lib/chat/background-activity";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ActivityPresentation } from "@/lib/chat/activity-presentation";
 
@@ -82,8 +83,8 @@ export function BackgroundActivityCards({
   return (
     <section aria-label="Background activity" data-slot="background-activity" className="contents">
       <ul className="contents">
-        {shown.map((row) => (
-          <ActivityCard key={row.id} row={row} animate={animate} name={name} />
+        {groupBackgroundActivity(shown).map((group) => (
+          <ActivityCard key={group.id} row={group.row} members={group.members} animate={animate} name={name} />
         ))}
       </ul>
     </section>
@@ -92,15 +93,17 @@ export function BackgroundActivityCards({
 
 function ActivityCard({
   row,
+  members,
   animate,
   name,
 }: {
   row: BackgroundActivityItem;
+  members: BackgroundActivityItem[];
   animate: boolean;
   name: string;
 }) {
-  const label = row.label;
-  const card = useRef<HTMLLIElement>(null);
+  const label = members.length > 1 ? `${row.label} · ${members.length}` : row.label;
+  const card = useRef<HTMLButtonElement>(null);
   const measure = useRef<HTMLSpanElement>(null);
   const [cardWidth, setCardWidth] = useState<number>();
   useLayoutEffect(() => {
@@ -127,15 +130,20 @@ function ActivityCard({
     };
   }, [label]);
   return (
-    <li
+    <li className="shrink-0 list-none">
+      <Popover>
+        <PopoverTrigger asChild>
+    <button
+      type="button"
+      disabled={!row.project}
       ref={card}
       style={{
         width: cardWidth,
         transition: animate && !row.attention ? "width 200ms ease-in-out" : "none",
       }}
-      className="tot-activity-card relative inline-flex h-7 max-w-full min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] motion-reduce:transition-none!"
+      className="tot-activity-card relative inline-flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
       data-motion={animate ? "on" : "off"}
-      title={[row.title, row.model, row.detail].filter(Boolean).join("\n")}
+      title={members.map((member) => [member.title, member.model, member.detail].filter(Boolean).join("\n")).join("\n\n")}
     >
       <span data-activity-icon className="inline-flex size-3.5 shrink-0 items-center justify-center">
         {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : <ProviderIcon
@@ -146,17 +154,31 @@ function ActivityCard({
       </span>
       <span
         role="status"
-        aria-label={`${name}, ${row.title}: ${label}`}
+        aria-label={`${name}, ${row.project?.title ?? row.title}: ${row.label}${members.length > 1 ? `, ${members.length} threads` : ""}`}
         className={cn("min-w-0", row.attention ? "text-(--tot-waiting)" : "text-foreground/80")}
       >
         <span
           ref={measure}
           className={cn("block w-max whitespace-nowrap", !row.attention && "tot-activity-text")}
-          data-motion={row.spinning && animate ? "on" : "off"}
+          data-motion={members.some((member) => member.spinning) && animate ? "on" : "off"}
         >
           {label}
         </span>
       </span>
+    </button>
+        </PopoverTrigger>
+        {row.project && <PopoverContent side="top" align="start" className="max-h-64 max-w-[calc(100vw-2rem)] overflow-y-auto" aria-label={`${row.project.title} threads`}>
+          <ul className="flex flex-col gap-3">
+            {members.map((member) => <li key={member.id} className="flex items-start gap-2">
+              <ProviderIcon driverKind={member.driver} label={providerLabel(member.driver)} className="mt-0.5 size-3.5 shrink-0" />
+              <div className="min-w-0 text-xs">
+                <p className="break-words text-foreground">{member.title}</p>
+                {member.attention && <p className="mt-0.5 text-(--tot-waiting)">{member.label}</p>}
+              </div>
+            </li>)}
+          </ul>
+        </PopoverContent>}
+      </Popover>
     </li>
   );
 }

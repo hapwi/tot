@@ -1,6 +1,18 @@
 import { useContext, type ReactNode } from "react";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 
+/** Ordinary web links stay in Tot; explicit modified clicks keep the browser's native behavior. */
+export function LocalBrowserLink({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+  const navigation = useContext(LocalNavigationContext);
+  return <a href={href} target="_blank" rel="noopener noreferrer" className={className} onClick={(event) => {
+    if (navigation?.browser && /^https?:\/\//i.test(href) && event.button === 0 &&
+      !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) {
+      event.preventDefault();
+      void navigation.browser(href);
+    }
+  }}>{children}</a>;
+}
+
 /** A canonical T3 thread link. Plain clicks open the thread in Tot; modified clicks keep the native link. */
 export function LocalThreadLink({
   href,

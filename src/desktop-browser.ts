@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3 } from "./t3.ts";
 import type { Store } from "./store.ts";
@@ -25,6 +26,18 @@ const result = (value: Record<string, unknown>) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
 });
+const unavailable = (value: NativeResult) => {
+  if (value.isError) return false;
+  if (isRecord(value.structuredContent)) return value.structuredContent.available === false;
+  for (const block of value.content ?? []) {
+    if (block.type !== "text" || typeof block.text !== "string") continue;
+    try {
+      const status: unknown = JSON.parse(block.text);
+      if (isRecord(status) && status.available === false) return true;
+    } catch { /* Non-status content is returned unchanged. */ }
+  }
+  return false;
+};
 
 /** Routes native T3 CDP only to the desktop which owns a tab; it never renders the page. */
 export class DesktopBrowsers {
@@ -415,7 +428,9 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
   ): Promise<NativeResult> {
-    this.connected(clientId);
+    const initialClient = this.connected(clientId);
+    const channel = initialClient.response;
+    const runtime = this.runtime;
     let owned = [...this.tabs.values()].filter(
       (tab) => tab.clientId === clientId && tab.threadId === threadId && !tab.closed,
     );
@@ -463,10 +478,29 @@ export class DesktopBrowsers {
       const navigated = await invoke("preview_navigate", { tabId: tab.tabId, url: args.url });
       if (navigated.isError) return navigated;
     }
-    const value = await invoke(
+    let value = await invoke(
       name === "preview_open" ? "preview_status" : name,
       name === "preview_open" ? { tabId: tab.tabId } : { ...args, tabId: tab.tabId },
     );
+    if ((name === "preview_open" || name === "preview_status") && unavailable(value)) {
+      // Device attachment precedes the backend's async CDP initialization. Only
+      // repeat this read of the exact tab; never repeat open, navigation or actions.
+      const deadline = Date.now() + 15000;
+      const assertCurrent = () => {
+        const current = this.connected(clientId);
+        if (current.response !== channel || this.runtime !== runtime || tab.closed || !tab.attached)
+          throw this.connectionChanged();
+      };
+      while (unavailable(value)) {
+        assertCurrent();
+        if (Date.now() >= deadline)
+          throw new Error("The Tot browser tab is open, but its backend connection is not ready. The page was not opened again; retry its status.");
+        await delay(100);
+        assertCurrent();
+        value = await invoke("preview_status", { tabId: tab.tabId });
+        assertCurrent();
+      }
+    }
     if (name === "preview_close") {
       tab.closed = true;
       this.write(this.client(clientId).response, { type: "close", threadId, tabId: tab.tabId });

@@ -13,6 +13,20 @@ export type BackgroundActivityItem = {
   project?: Project;
 };
 
+/** Only regular T3 workers share a project card; their thread identities stay intact. */
+export function groupBackgroundActivity(rows: readonly BackgroundActivityItem[]) {
+  const groups = new Map<string, { id: string; row: BackgroundActivityItem; members: BackgroundActivityItem[] }>();
+  for (const row of rows) {
+    const id = row.project ? `project:${JSON.stringify([row.project.environmentId ?? null, row.project.id])}` : row.id;
+    const group = groups.get(id);
+    if (group) {
+      group.members.push(row);
+      if (row.attention && !group.row.attention) group.row = row;
+    } else groups.set(id, { id, row, members: [row] });
+  }
+  return [...groups.values()];
+}
+
 const active = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
 const terminalAttention = new Set(["failed", "interrupted"]);
 
