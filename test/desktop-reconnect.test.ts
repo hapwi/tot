@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { servicePage } from "../desktop/service-startup.ts";
+import { servicePage, serviceRecovery } from "../desktop/service-startup.ts";
 
 test("service recovery retains the existing document and reloads only after a document failure", async () => {
   const events: string[] = [];
@@ -45,4 +45,63 @@ test("closing a window during service readiness never loads another document", a
   release();
   await waiting;
   assert.equal(loads, 0);
+});
+
+test("an unavailable host retries automatically and dismisses its screen after recovery", async () => {
+  let attempts = 0;
+  const states: boolean[] = [];
+  let hidden = 0;
+  const recovery = serviceRecovery({
+    ready: async () => { if (++attempts === 1) throw new Error("Host unreachable"); },
+    show: (state) => states.push(state.checking),
+    hide: () => { hidden++; },
+    closed: () => false,
+    retryMs: 1,
+  });
+  await recovery.recover();
+  assert.equal(attempts, 2);
+  assert.deepEqual(states, [true, false, true]);
+  assert.equal(hidden, 1);
+  recovery.close();
+});
+
+test("manual retries wake the same reconnect loop without overlapping attempts", async () => {
+  let attempts = 0;
+  let finish!: () => void;
+  const recovery = serviceRecovery({
+    ready: async () => {
+      if (++attempts === 1) throw new Error("offline");
+      await new Promise<void>((resolve) => { finish = resolve; });
+    },
+    show: () => {}, hide: () => {}, closed: () => false,
+    retryMs: 60_000,
+  });
+  const pending = recovery.recover();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(recovery.retry(), pending);
+  assert.equal(recovery.recover(), pending);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  assert.equal(recovery.retry(), pending);
+  assert.equal(attempts, 2);
+  finish();
+  await pending;
+  recovery.close();
+});
+
+test("closing during backoff cancels further attempts and screen updates", async () => {
+  let attempts = 0;
+  let hidden = 0;
+  const recovery = serviceRecovery({
+    ready: async () => { attempts++; throw new Error("offline"); },
+    show: () => {}, hide: () => { hidden++; }, closed: () => false,
+    retryMs: 60_000,
+  });
+  const pending = recovery.recover();
+  await new Promise((resolve) => setImmediate(resolve));
+  recovery.close();
+  await pending;
+  assert.equal(attempts, 1);
+  assert.equal(hidden, 0);
+  assert.equal(recovery.retry(), null);
 });
