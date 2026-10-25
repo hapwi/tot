@@ -28,6 +28,7 @@ type ShellProjects = Extract<
   ChatMethods["orchestration.subscribeShell"]["event"],
   { kind: "snapshot" }
 >["snapshot"]["projects"];
+type ShellSnapshot = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "snapshot" }>["snapshot"];
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
@@ -73,7 +74,8 @@ export class T3ChatClient {
       url.pathname !== "/"
     )
       throw new Error("Provision the isolated Tot T3 backend first.");
-    if (runtime.environmentId === this.store.get("connection")?.environmentId)
+    if (runtime.environmentId === this.store.get("connection")?.environmentId &&
+      this.store.get("connection")?.owner !== "tot")
       throw new Error("Tot chat and project workers must use different T3 environments.");
     return runtime;
   }
@@ -386,11 +388,14 @@ export class T3ChatClient {
       }),
     };
   }
-  async projectSnapshot() {
+  async projectSnapshot(): Promise<ShellProjects> {
+    return (await this.shellSnapshot()).projects;
+  }
+  async shellSnapshot() {
     // A short-lived public shell stream, not a poll of messages or private storage.
     const client = new T3ChatClient(this.store);
     try {
-      return await new Promise<ShellProjects>((resolve, reject) => {
+      return await new Promise<ShellSnapshot>((resolve, reject) => {
         const timer = setTimeout(
           () => reject(new Error("Tot Chat did not provide its project snapshot.")),
           15000,
@@ -403,7 +408,7 @@ export class T3ChatClient {
               onItem: (item) => {
                 if (item.kind === "snapshot") {
                   clearTimeout(timer);
-                  resolve(item.snapshot.projects);
+                  resolve(item.snapshot);
                 }
               },
             },

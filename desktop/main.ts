@@ -1023,6 +1023,12 @@ async function start() {
     const overlayCaller=composerView && caller===composerView.webContents;
     trustedSender(event,overlayCaller?composerView!.webContents:window.webContents,origin);
     switch (request.action) {
+      case "project-folder": {
+        if (previewHost?.locality !== "service-host")
+          throw new Error("Enter a folder path on the selected Tot host.");
+        const result = await dialog.showOpenDialog(window, { title: "Add a Tot project", properties: ["openDirectory"] });
+        return result.canceled ? null : result.filePaths[0] ?? null;
+      }
       case "browser-login":
         if (overlayCaller) throw new Error("Browser login settings require the main window.");
         return browserLogin(request.input);

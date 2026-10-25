@@ -65,7 +65,7 @@ export function ProjectSurfaceView({
   if (!project)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">
-        This project is no longer authorized in T3. Close this tab, or reconnect T3 in Settings.
+        This project is unavailable in Tot. Check its folder in Settings → Projects.
       </p>
     );
 

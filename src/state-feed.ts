@@ -425,7 +425,8 @@ export class StateProjector {
       if (topic === "hapstack") result.hapstack = this.hapstack.view();
       if (topic === "connection") {
         const c = this.t3.connection(),
-          coordinator = this.provider?.view(),
+          coordinator = this.t3.roles?.ownedProjects && !this.provider?.active()
+            ? this.provider?.chat.view() : this.provider?.view(),
           source = this.t3.roles?.current() ?? this.t3,
           saved = store.get(source.selectionKey);
         const {
@@ -442,6 +443,7 @@ export class StateProjector {
           ?.models.find((m) => m.id === saved?.modelId);
         Object.assign(result, {
           instanceId: this.pairing.instanceId,
+          projectExecution: this.t3.roles?.ownedProjects ? "tot" : undefined,
           service: { version: this.serviceVersion, ...this.serviceIdentity },
           coordinator: coordinator
             ? { ...coordinator, workerStream: this.workerStream.view() }
@@ -455,6 +457,7 @@ export class StateProjector {
           runtime: this.t3.roles?.view() ?? null,
           connection: c
             ? {
+                owner: c.owner,
                 endpoint: c.endpoint,
                 environmentId: c.environmentId,
                 label: c.label,
@@ -463,7 +466,7 @@ export class StateProjector {
                 scope: c.scope,
               }
             : null,
-          connectionError: store.get("connectionError"),
+          connectionError: this.t3.roles?.ownedProjects ? store.get("tot-project-error") ?? store.get("connectionError") : store.get("connectionError"),
           selection: saved
             ? {
                 ...selection,

@@ -1,4 +1,4 @@
-import { isConnected } from "@/lib/api";
+import { isConnected, post } from "@/lib/api";
 import { useMeta } from "@/state/selectors";
 import { setupStage } from "@/lib/setup-stage";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -36,7 +36,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       title: expired ? "Reconnect to T3 Code" : "Connect your T3 Code instance",
       description: expired
         ? "T3 authorization has expired. Reconnect to pick up where we left off; your conversation is still here."
-        : "Your Tot host needs access to T3 Code to work in your projects. Connect it once here.",
+        : "Set up Tot on this host, then add your project folders in Settings → Projects.",
     },
     discover: {
       title: "Authorization saved",
@@ -44,12 +44,12 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
     },
     model: {
       title: "Who should lead the work?",
-      description: `Choose the model that thinks for ${name}. I’ll work across ${projectCount === 1 ? "your T3 project" : `all ${projectCount} authorized T3 projects`}. You can change this any time.`,
+      description: `Choose the model that thinks for ${name}. Tot runs work in its own project threads${projectCount ? ` across your ${projectCount} projects` : ""}. You can change this any time.`,
     },
     ready: {
       title: "What are we working on?",
       description:
-        "Tell me the outcome you need, in any of your projects. I’ll plan it, run it in T3, and keep you posted.",
+        "Tell me the outcome you need, in any of your projects. I’ll coordinate the work in Tot and keep you posted.",
     },
   }[stage];
 
@@ -92,6 +92,9 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       )}
       {stage === "model" && (
         <div className="flex w-full flex-col gap-4 rounded-2xl border bg-card p-5 shadow-xs">
+          {!state.connection && state.projectExecution === "tot" && <Button onClick={() => {
+            void post("/api/chat/setup", {}).then(onChanged).catch(error => onError(error.message));
+          }}>Set up Tot</Button>}
           <Field>
             <FieldLabel htmlFor="welcome-model">Lead model</FieldLabel>
             <ModelPicker
@@ -101,7 +104,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
               size="default"
               className="w-full"
             />
-            <FieldDescription>Only models T3 reports as ready are listed.</FieldDescription>
+            <FieldDescription>Models come from Tot’s provider settings.</FieldDescription>
           </Field>
           <RefreshDiscoveryButton onError={onError} onDone={onChanged} variant="ghost" />
         </div>

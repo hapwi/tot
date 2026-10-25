@@ -376,7 +376,8 @@ export class TotChatRuntime {
         ) {
           if (
             (saved?.environmentId && saved.environmentId !== descriptor.environmentId) ||
-            descriptor.environmentId === this.store.get("connection")?.environmentId
+            (descriptor.environmentId === this.store.get("connection")?.environmentId &&
+              this.store.get("connection")?.owner !== "tot")
           )
             throw new Error(
               "The Tot Chat environment identity changed or matches the project backend.",
@@ -445,6 +446,15 @@ export class TotChatRuntime {
       );
       if (projection.thread.id !== session.threadId)
         throw new Error("The exact Tot Chat thread could not be verified for this update.");
+      if (this.store.get("connection")?.owner === "tot") {
+        const shell = await client.shellSnapshot();
+        const live = [...shell.threads, ...shell.archivedThreads].some(thread =>
+          thread.activeRunId || ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
+          (thread.pendingRuntimeRequest && thread.pendingRuntimeRequest.kind !== "user_input") ||
+          Boolean(thread.pendingBackgroundTasks?.length),
+        );
+        if (live) throw new HostUpdateBusyError("Waiting for Tot's project and background threads to finish.");
+      }
       if (
         projection.runs.some((run) => !terminal(run.status)) ||
         projection.subagents.some((child) => !terminal(child.status)) ||

@@ -88,6 +88,7 @@ export type PreviewBounds = {
   bounds: { x: number; y: number; width: number; height: number };
 };
 export type DesktopBridge = {
+  chooseProjectFolder?(): Promise<string | null>;
   browserLogin?: {
     (input: { type: "status" }): Promise<import("../../../desktop/browser-login-types.ts").BrowserLoginStatus>;
     (input: { type: "sources" }): Promise<import("../../../desktop/browser-login-types.ts").BrowserImportSource[]>;

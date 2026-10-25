@@ -139,9 +139,11 @@ export class Connections {
   managed;
   /** Additional worker environments for this one Tot conversation, by registry slot. */
   remotes = new Map<string, T3>();
+  readonly ownedProjects: boolean;
 
-  constructor(store: Store) {
+  constructor(store: Store, { ownedProjects = false } = {}) {
     this.store = store;
+    this.ownedProjects = ownedProjects;
     this.worker = new T3(store);
     this.managed = new T3(store, { role: "managed" });
     this.worker.roles = this;
@@ -294,6 +296,7 @@ export class Connections {
   }
   /** Refreshes each connected environment's project catalog; one unreachable computer does not hide the rest. */
   async discoverEnvironments() {
+    if (this.worker.connection()?.owner === "tot") return [];
     const failures: { slot: string; message: string }[] = [];
     for (const [slot, client] of this.remotes) {
       if (!client.connection()) continue;
@@ -331,6 +334,7 @@ export class Connections {
     });
   }
   current() {
+    if (this.ownedProjects) return this.worker;
     const role = this.store.get("runtime-coordinator-role", "worker");
     if (!["worker", "managed"].includes(role))
       throw new Error("The saved coordinator role is invalid.");
@@ -374,6 +378,7 @@ export class Connections {
    * live runs and stored catalog stay reachable through forEnvironment/forWork.
    */
   launchTargets(): LaunchTarget[] {
+    if (this.ownedProjects && this.worker.connection()?.owner !== "tot") return [];
     const targets: LaunchTarget[] = [];
     const add = (client: T3, key: string, kind: "local" | "remote", label: string) => {
       const connection = client.connection();
@@ -398,6 +403,7 @@ export class Connections {
         this.worker.connection()?.label ?? "T3 Code",
       );
     for (const entry of this.registry().remotes) {
+      if (this.worker.connection()?.owner === "tot") continue;
       const client = this.remotes.get(entry.slot);
       if (!entry.enabled || !client || (client.connection()?.expiresAt ?? 0) <= Date.now())
         continue;
@@ -408,6 +414,10 @@ export class Connections {
   /** Throws the plain reason when an environment may not start new work. */
   forNewWork(environmentId: unknown) {
     const client = this.forEnvironment(environmentId);
+    if (this.ownedProjects && this.worker.connection()?.owner !== "tot")
+      throw new Error("Tot project execution is not ready. Update its owned backend; regular T3 will not receive new work.");
+    if (this.worker.connection()?.owner === "tot" && client !== this.worker)
+      throw new Error("New project work belongs to Tot. External T3 references are retained for existing work only.");
     if (client === this.worker && this.localClient() && !this.localEnabled())
       throw new Error(
         "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Connections.",

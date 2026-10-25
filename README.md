@@ -7,11 +7,13 @@
 
 > **Early WIP.** Tot is in very early, active alpha development. Capabilities and setup may be incomplete and can change.
 
-Talk through the outcome you want. Let Tot coordinate a focused coding worker. Review the change, its progress and its result in the same ongoing conversation.
+The Tot-owned project workflow below is Unreleased and requires the matching backend update. Published builds may still use the previous external-T3 worker model.
 
-Tot is your project lead across connected projects. It keeps project knowledge, decisions and accepted work beyond a single model session, then uses that context to coordinate real development through your regular T3 Code.
+Talk through the outcome you want. Tot runs focused project threads in its own backend while keeping the main conversation available. Review changes, progress and results in the same app.
 
-**T3 Code is required for project work.** Tot is a separate companion with its own conversation and private state. Project workers run in your regular T3 Code under its supported Orchestrator V2 MCP connection, provider access and permission grants.
+Tot is your project lead across your repository folders. It keeps project knowledge, decisions and accepted work beyond a single model session, and owns project execution through its bundled Orchestrator V2 engine.
+
+**Tot owns project work.** Add an existing repository in Settings → Projects. Previously connected local T3 projects are imported by folder when the capable Tot backend activates; their code and existing T3 threads stay in place. Regular T3 Code is a separate app and is not required for new work. See [project ownership and import](docs/owned-projects.md).
 
 <p align="center"><a href="#how-it-works">How it works</a> · <a href="#why-tot">Why Tot</a> · <a href="#current-alpha-and-product-direction">Alpha and direction</a> · <a href="#get-started">Get started</a></p>
 
@@ -25,13 +27,13 @@ Tot is your project lead across connected projects. It keeps project knowledge, 
 
 > Make the empty notes screen clearer in Juniper Notes. Keep the change local for review.
 
-Discuss the problem, set the scope and say what needs your approval. Ordinary conversation stays conversation. Tot tracks accepted direct or deferred work as tasks, and records worker identities for delegated project work.
+Discuss the problem, set the scope and say what needs your approval. Ordinary conversation stays conversation. Tot tracks accepted work as tasks and records exact identities for its project workers.
 
-Your chat with Tot is the continuing conversation. **The coding worker is a separate thread in your regular T3 Code.** You can inspect it when useful without turning that worker into your main assistant.
+Your chat with Tot is the continuing conversation. **The coding worker is a separate Tot project thread.** Private task-update coordination also runs separately, so housekeeping does not occupy the conversation.
 
 ### 2. Follow the work without losing the conversation
 
-Tot records the accepted worker identity and dispatch receipt, keeps progress tied to the request, and brings back updates or blocking questions. Related corrections can continue with the accepted worker.
+Tot records the accepted worker identity and dispatch receipt, keeps progress tied to the request, and brings back useful results or blocking questions. Related corrections continue with the accepted owner.
 
 > Keep the new copy, but make the action keyboard-accessible. Continue this task. Do not ship it.
 
@@ -69,7 +71,7 @@ These views cover connected, recorded work. They are not a complete inventory of
 
 ### Delegate routine work while keeping consequential decisions
 
-You can authorize a bounded local change while retaining control over merging, shipping and external actions. Tot coordinates through the connected T3 grant and keeps permission requests separate from ordinary conversation. It can use existing context for routine clarifications; an explicit approval gate still needs the required authorization.
+You can authorize a bounded local change while retaining control over merging, shipping and external actions. Tot coordinates through Tot’s native permissions and keeps permission requests separate from ordinary conversation. It can use existing context for routine clarifications; an explicit approval gate still needs the required authorization.
 
 ## Current alpha and product direction
 
@@ -98,7 +100,7 @@ Tot is an alpha with versioned desktop downloads. On supported desktop platforms
 1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from an authorized [versioned release](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
 2. Choose **Host on this computer** or **Connect to existing Tot** during desktop onboarding. Linux and Apple Silicon Mac can host locally or connect to an existing Tot. Web and phone connect to the chosen host's conversation and private state; they do not need another backend or their own provider installation.
 3. Configure a usable provider on the Tot host and select Tot's model. Provider configuration and authentication are distinct. A remote regular-T3 connection does not supply remote provider execution or transferable logins.
-4. Connect regular **T3 Code** for project work through its supported Orchestrator V2 MCP authorization. Tot sees authorized projects without forcing one project choice during onboarding. Worker event pairing is a separate read-only grant.
+4. Open **Settings → Projects** to add repository folders on the Tot host. The desktop folder picker is available on the host computer; remote clients enter a host-folder path. Existing connected local T3 repositories import automatically on activation, with retry and per-folder errors in Projects settings.
 
 For a first request:
 
@@ -110,7 +112,7 @@ The [desktop](docs/desktop-install.md), [managed runtime](docs/managed-runtime.m
 
 ## For developers
 
-Read the [product brief](docs/product-brief.md) for direction and the [T3 chat baseline](docs/t3-chat-baseline.md) for integration boundaries. Tot owns durable knowledge, accepted-work ownership and result evidence. Tot's pinned backend runs its conversation provider. Regular T3 owns project-worker execution, worker threads, workspaces and native permissions.
+Read the [product brief](docs/product-brief.md), [project ownership](docs/owned-projects.md), and [T3 source baseline](docs/t3-chat-baseline.md). Tot owns conversation, background coordination and project execution in separate threads of its pinned backend. T3 remains the read-only source reference; legacy external workers retain their original identities and gates.
 
 <details>
 <summary>Development commands and setup details</summary>

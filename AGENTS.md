@@ -1,6 +1,6 @@
 # Working on Tot
 
-Read `README.md` and `docs/product-brief.md` for the agreed product direction. Tot is the user's persistent head developer and project lead, built as a separately installed companion to T3 Code. Its primary interface is a simple, polished chat with compact work activity.
+Read `README.md` and `docs/product-brief.md` for the agreed product direction. Tot is the user's persistent head developer and project lead, with its own projects, project-worker threads, conversation and background coordination. Regular T3 Code remains a separate application. Its primary interface is a simple, polished chat with compact work activity.
 
 ## Working preferences
 
@@ -25,4 +25,4 @@ Workspace access does not expand the user's requested scope. Preserve explicit a
 
 Use `/home/hapwi/github/t3-tot-checker` as the local synced T3 Code reference for relevant Tot engineering work. Compare the affected behavior and architecture before inventing another implementation. Reuse beneficial T3 code and practices with their license and attribution, adapting them to Tot's product boundaries and pinned backend contracts. Treat the reference checkout as read-only unless changes there are explicitly requested.
 
-Validate T3 integration against its current supported interfaces. Keep durable Tot state separate from T3-owned execution state. The product's future ability to delegate to workers does not authorize development subagents in the current session.
+Tot's bundled Orchestrator V2 owns new project execution. Use native project threads for implementation and a private coordination thread for task updates; keep the main conversation available. Preserve existing external T3 execution references by exact environment/thread/run without moving or relaunching them. Import repository registrations through supported APIs, never another app's private database. Validate retained external integration against supported interfaces. The product's future ability to delegate to workers does not authorize development subagents in the current session.

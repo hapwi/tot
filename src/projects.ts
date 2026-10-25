@@ -1,0 +1,276 @@
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { basename, isAbsolute } from "node:path";
+import { T3 } from "./t3.ts";
+import type { Store } from "./store.ts";
+import type { ConnectionRecord } from "./shared/settings.ts";
+import type { T3ChatClient } from "./chat/t3-client.ts";
+import { localWorkerConnection } from "./provider/host-source.ts";
+
+const execute = promisify(execFile);
+const hash = (value: string | NonSharedBuffer) => createHash("sha256").update(value).digest("hex");
+const scopes = [
+  "orchestration:read",
+  "orchestration:operate",
+  "settings:write",
+  "source-control:write",
+];
+
+export function assertExternalProjectIdle(store: Store, projectId: string, environmentId: string) {
+  for (const work of store.all("work"))
+    if (
+      store
+        .get(`workers:${work.id}`, [])
+        .some(
+          (worker) =>
+            worker.projectId === projectId &&
+            worker.environmentId !== environmentId &&
+            ["preparing", "queued", "starting", "running", "waiting"].includes(worker.status),
+        )
+    )
+      throw new Error(
+        "Previous T3 work is still active for this project. Finish or stop its existing owner before starting Tot-owned project work.",
+      );
+}
+
+/** Projects execute in Tot's installed backend. Regular T3 is only a legacy source. */
+export class TotProjects {
+  private initializing: Promise<void> | null = null;
+  readonly store: Store;
+  readonly client: T3;
+  readonly rpc: T3ChatClient;
+  constructor(store: Store, client: T3, rpc: T3ChatClient) {
+    this.store = store;
+    this.client = client;
+    this.rpc = rpc;
+  }
+
+  initialize() {
+    return (this.initializing ??= this.prepare().finally(() => {
+      this.initializing = null;
+    }));
+  }
+  recover() {
+    if (
+      this.client.connection()?.owner === "tot" &&
+      this.client.connection()!.expiresAt <= Date.now() + 60000
+    )
+      return this.initialize();
+    return Promise.resolve();
+  }
+
+  private async authorize(): Promise<ConnectionRecord> {
+    const runtime = this.rpc.runtime();
+    const descriptor = await this.rpc.descriptor();
+    if (descriptor.capabilities?.totProjectWorkers !== true)
+      throw new Error(
+        "Install the Tot backend with owned project-worker support before activating project execution. Existing T3 work is preserved.",
+      );
+    const saved = this.store.get("tot-project-connection");
+    if (
+      saved &&
+      saved.environmentId === runtime.environmentId &&
+      saved.endpoint === runtime.endpoint &&
+      saved.expiresAt > Date.now() + 60000
+    )
+      return saved;
+    if (hash(await readFile(runtime.executable)) !== runtime.executableSha256)
+      throw new Error("Tot's installed project runtime executable changed.");
+    // Use the backend's supported authorization flow, scoped to its verified loopback identity.
+    // This private adapter never authorizes, changes or reads another application's database.
+    const keys = {
+      connection: "tot-project-connection",
+      pendingAuth: "tot-project-pending-auth",
+    } as const;
+    const storage = {
+      get: ((key: string, fallback?: unknown) =>
+        this.store.get(keys[key as keyof typeof keys] ?? key, fallback)) as Store["get"],
+      set: ((key: string, value: unknown) =>
+        this.store.set(keys[key as keyof typeof keys] ?? key, value)) as Store["set"],
+    };
+    const local = new T3(storage);
+    const { url } = await local.beginAuth(
+      runtime.endpoint,
+      `${runtime.endpoint}/tot-project-auth/callback`,
+    );
+    const { stdout } = await execute(
+      runtime.executable,
+      [
+        "auth",
+        "pairing",
+        "create",
+        "--base-dir",
+        runtime.baseDir,
+        "--ttl",
+        "5m",
+        "--label",
+        "Tot project execution",
+        "--json",
+        ...scopes.flatMap((scope) => ["--scope", scope]),
+      ],
+      { timeout: 15000, maxBuffer: 65536 },
+    );
+    const grant = JSON.parse(stdout);
+    const decision = await local.http<{ redirectTo: string }>(
+      runtime.endpoint,
+      "/oauth/mcp/decision",
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          authorization: Object.fromEntries(new URL(url).searchParams),
+          decision: { _tag: "pairing-code", access: "full-access", code: grant.credential },
+        }),
+      },
+    );
+    const redirect = new URL(decision.redirectTo);
+    if (redirect.origin !== runtime.endpoint || redirect.pathname !== "/tot-project-auth/callback")
+      throw new Error("Tot project authorization returned a different callback.");
+    await local.finishAuth(redirect.searchParams);
+    const connection = local.connection();
+    if (!connection || connection.environmentId !== runtime.environmentId)
+      throw new Error("Tot project authorization did not retain the owned environment.");
+    return { ...connection, owner: "tot", label: "Tot projects" };
+  }
+
+  private async prepare() {
+    const previous = this.client.connection();
+    const previousCatalog = this.client.catalog();
+    await this.rpc.provisionAuthorization();
+    const connection = await this.authorize();
+    const runtime = this.rpc.runtime();
+    if (runtime.environmentId !== connection.environmentId)
+      throw new Error("Tot's project runtime changed.");
+    // Preserve exact external execution references and their grants. They are history, never new
+    // Tot launches. A repository registration is not a migration of threads, runs or permissions.
+    if (previous && previous.environmentId !== connection.environmentId) {
+      const slot = `env-${hash(previous.environmentId).slice(0, 16)}` as const;
+      const registry = this.store.get("environment-registry") ?? {
+        version: 1 as const,
+        remotes: [],
+      };
+      this.store.transaction(() => {
+        this.store.set(`connection:${slot}`, previous);
+        if (previousCatalog) this.store.set(`discovery:${slot}`, previousCatalog);
+        const auth = this.store.get("worker-stream-auth");
+        if (auth?.environmentId === previous.environmentId)
+          this.store.set(`worker-stream-auth:${slot}`, auth);
+        if (!registry.remotes.some((row) => row.slot === slot))
+          registry.remotes.push({
+            slot,
+            endpoint: previous.endpoint,
+            label: "Previous T3 work",
+            enabled: false,
+            addedAt: Date.now(),
+          });
+        this.store.set("environment-registry", registry);
+        this.store.set("tot-project-import-source", {
+          environmentId: previous.environmentId,
+          projects: localWorkerConnection(previous) ? (previousCatalog?.projects ?? []) : [],
+        });
+      });
+    }
+    this.store.transaction(() => {
+      this.store.set("connection", connection);
+      this.store.set("tot-project-connection", connection);
+      if (previous?.owner !== "tot")
+        this.store.set("environment-registry", {
+          ...(this.store.get("environment-registry") ?? { version: 1, remotes: [] }),
+          localEnabled: true,
+        });
+      if (this.store.get("discovery")?.environmentId !== connection.environmentId)
+        this.store.set("discovery", null);
+      const auth = this.store.get("chat-t3-auth");
+      if (auth?.environmentId === connection.environmentId)
+        this.store.set("worker-stream-auth", {
+          environmentId: auth.environmentId,
+          endpoint: auth.endpoint,
+          accessToken: auth.accessToken,
+          expiresAt: auth.expiresAt,
+          grantId: auth.grantId,
+        });
+    });
+    this.client.roles?.syncRemotes();
+    await this.client.discover();
+    const source = this.store.get("tot-project-import-source");
+    if (source && !this.store.get("tot-project-import-completed")) {
+      const result = await this.importProjects(source.projects);
+      this.store.set("tot-project-import-completed", result);
+    }
+  }
+
+  async add(input: { workspaceRoot: string; title?: string; projectId?: string }) {
+    if (this.client.connection()?.owner !== "tot")
+      throw new Error("Tot project execution is not ready yet.");
+    const project = await this.register(input, await this.rpc.projectSnapshot());
+    await this.client.discover();
+    return project;
+  }
+
+  private async register(
+    input: { workspaceRoot: string; title?: string; projectId?: string },
+    projects: Awaited<ReturnType<T3ChatClient["projectSnapshot"]>>,
+  ) {
+    if (!isAbsolute(input.workspaceRoot))
+      throw new Error("Choose an absolute folder on the Tot host.");
+    const workspaceRoot = await realpath(input.workspaceRoot);
+    if (!(await stat(workspaceRoot)).isDirectory()) throw new Error("Choose a project folder.");
+    if (workspaceRoot === (await realpath(this.rpc.runtime().workspace)))
+      throw new Error("Tot's private conversation workspace cannot be a project.");
+    const existing = projects.find(
+      (project) => project.workspaceRoot === workspaceRoot && !project.deletedAt,
+    );
+    if (existing) return existing;
+    const projectId = input.projectId ?? `tot-project:${hash(workspaceRoot).slice(0, 32)}`;
+    if (projects.some((project) => project.id === projectId))
+      throw new Error("This project identifier already belongs to another folder.");
+    const title = (input.title?.trim() || basename(workspaceRoot)).slice(0, 160);
+    const project = await this.rpc.request(
+      "projects.mutate",
+      {
+        type: "project.create",
+        commandId: `tot-project-create:${hash(projectId)}`,
+        projectId,
+        title,
+        workspaceRoot,
+        createWorkspaceRootIfMissing: false,
+      },
+      { mutation: true },
+    );
+    if (project.id !== projectId || project.workspaceRoot !== workspaceRoot)
+      throw new Error(
+        "Tot returned a different project registration. Reconcile the saved folder before retrying.",
+      );
+    projects.push(project);
+    return project;
+  }
+
+  async importProjects(projects = this.store.get("tot-project-import-source")?.projects ?? []) {
+    if (this.client.connection()?.owner !== "tot")
+      throw new Error("Tot project execution is not ready yet.");
+    const registered = await this.rpc.projectSnapshot();
+    const imported: string[] = [],
+      unavailable: { title: string; reason: string }[] = [];
+    for (const project of projects) {
+      if ("deletedAt" in project && project.deletedAt) continue;
+      try {
+        if (typeof project.workspaceRoot !== "string")
+          throw new Error("This project has no local folder on the Tot host.");
+        const saved = await this.register(
+          { projectId: project.id, title: project.title, workspaceRoot: project.workspaceRoot },
+          registered,
+        );
+        imported.push(saved.id);
+      } catch (error) {
+        unavailable.push({
+          title: project.title,
+          reason: error instanceof Error ? error.message : "Folder unavailable.",
+        });
+      }
+    }
+    if (imported.length) await this.client.discover();
+    return { imported, unavailable };
+  }
+}

@@ -103,6 +103,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     dataDir: string,
     origin: string,
     notify: (topics?: string[]) => void,
+    restoreSession = true,
   ) {
     this.store = store;
     this.worker = worker;
@@ -112,7 +113,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     this.workspace = join(dataDir, "provider", "workspace");
     mkdirSync(this.workspace, { recursive: true, mode: 0o700 });
     this.initializeStorage();
-    const saved = this.session();
+    const saved = restoreSession ? this.session() : null;
     if (saved && !["idle", "prepared", "retired"].includes(saved.state))
       this.saveSession({ ...saved, state: "unverified" });
   }
@@ -190,9 +191,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   }
   activity(workId: string, options: { beforePosition?: number; afterPosition?: number } = {}) {
     const work = this.work(workId),
-      binding = this.store.get(`work-source:${workId}`) ?? {
-        sessionId: this.store.get(`work-activity-provider-session:${workId}`),
-      };
+      binding = { sessionId: this.store.get(`work-activity-provider-session:${workId}`) ?? this.store.get(`work-source:${workId}`)?.sessionId };
     if (!work || !binding.sessionId)
       throw new Error("This activity has no saved Tot provider session.");
     const before = options.beforePosition ?? Number.MAX_SAFE_INTEGER,

@@ -20,6 +20,8 @@ const hook = registerHooks({
       return next("./api.ts", context);
     if (context.parentURL?.endsWith("/lib/api.ts") && specifier === "./machines")
       return next("./machines.ts", context);
+    if (context.parentURL?.endsWith("/lib/api.ts") && specifier.endsWith("/shared/companion.js"))
+      return next(specifier.replace(/\.js$/, ".ts"), context);
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -81,6 +83,7 @@ test("a configured Tot session opens chat without T3 authorization or discovery"
     "model",
   );
   assert.equal(setupStage({ ...state, coordinator: null }), "connect");
+  assert.equal(setupStage({ ...state, coordinator: null, projectExecution: "tot" }), "model");
 });
 
 test("local attachments upload, validate ownership and discard without T3", async (t) => {

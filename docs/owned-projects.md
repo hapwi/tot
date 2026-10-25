@@ -1,0 +1,36 @@
+# Tot-owned projects and execution
+
+Tot owns new project work in its bundled Orchestrator V2 backend. Regular T3 Code remains a separate application. This changes the previous companion model; T3's open-source code remains the implementation reference and retains its attribution.
+
+Repository folders stay outside Tot's private state. For example, `/home/hapwi/github/tot` remains the Tot code project, while the host stores conversation and execution records under its private `TOT_DATA_DIR` and uses `chat/workspace` there for internal coordination. A project worker's working directory is its registered repository or selected checkout, not the internal workspace. Working on Tot's own source follows the same boundary as any other project.
+
+## Thread boundaries
+
+- The main Tot conversation receives genuine user messages and reports results.
+- A private background coordination thread processes validated worker updates and unfinished-request checks. Delegated controls retain their original conversation epoch and exact task scope. They do not move user messages or canonical tasks, gain permissions, cancel work, or release holds. Final useful results enter the main conversation through the existing signed factual-message path without starting another foreground model turn.
+- Project implementation runs in ordinary Tot project threads bound to the registered repository and requested workspace. Native tools, provider selection and permissions belong to Tot's backend. These workers receive project-worker guidance and native credentials rather than the coordinator gateway and identity.
+- Temporary research and browser children remain separate from project implementation.
+
+Independent threads can run concurrently; sharing a provider can still mean sharing its capacity and rate limits. This change does not establish a measured live latency improvement or remove model reasoning time.
+
+## Existing projects
+
+When the capable backend activates, Tot saves the previous primary T3 connection, project catalog and worker-event grant as a disabled legacy environment. Existing task, worker, thread and run references retain their exact identities. They are not migrated, restarted or recreated.
+
+The cached local project catalog supplies repository names, IDs and folder paths for import into Tot's own project registry. Import canonicalizes each folder, preserves repository files, skips duplicates and reports unavailable folders individually. It does not copy T3 provider settings, scripts, credentials or thread history. Remote paths are not assumed to exist on the Tot host.
+
+Settings → Projects shows the import result and can retry it. If the previous T3 connection was remote, register the corresponding repository folders on the Tot host explicitly. A project with an accepted external worker still active cannot start a new Tot worker until its original owner finishes or is explicitly stopped.
+
+## Adding a project
+
+Open Settings → Projects, select an existing repository folder and optionally name it. The desktop folder picker works only when that desktop runs on the selected Tot host. Other clients enter an absolute folder path on that host. Tot validates the folder and registers it through its own public project API. Code stays in the existing folder; Tot's private coordinator workspace cannot become a project.
+
+New project discovery and execution do not require regular T3. Legacy external environments remain available for existing references, but are excluded from new-work routing. Project tools retain their current `worker_` names for compatibility; their target is Tot's own backend. Private loopback MCP remains an internal provider-tool transport, not a dependency on a separately running T3 app.
+
+## Activation and verification limits
+
+The backend advertises `totProjectWorkers` only with the per-workspace instruction and credential routing patch. The service refuses to activate owned execution against older backends and never sends new work to external T3 as a fallback. The backend and matching service/client changes must be installed together through the existing authorized update process. Source changes and merged PRs do not update an installed backend by themselves.
+
+The final update boundary checks all Tot project and background threads as well as the main conversation. It retains existing gates and defers replacement while execution or blocking decisions remain active.
+
+Focused fixtures cover twenty-folder import, restart deduplication, unavailable folders, retained external identities, cross-environment writer protection, independent foreground/background dispatch, delegated scope and stops, result deduplication, and patched backend role selection. They do not constitute an installed-provider execution or desktop folder-picker acceptance run. No live state is migrated by those tests.

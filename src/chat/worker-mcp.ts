@@ -1,4 +1,5 @@
 import { applySpecialist, withSpecialist } from "../specialists.ts";
+import { assertExternalProjectIdle } from "../projects.ts";
 import type { T3 } from "../t3.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import {
@@ -130,6 +131,8 @@ export class WorkerMcp {
    * blocks the catalog while an enabled remote is ready.
    */
   catalogClients() {
+    if (this.chat.worker.roles?.ownedProjects && this.chat.worker.connection()?.owner !== "tot") return [];
+    if (this.chat.worker.connection()?.owner === "tot") return [this.chat.worker];
     const roles = this.chat.worker.roles;
     if (!roles) return [this.chat.worker];
     const preferred = roles.launchTargets().map((target) => target.client);
@@ -504,6 +507,7 @@ export class WorkerMcp {
           "Prepare a task contract with tot_prepare_brief and send its complete message before project dispatch.",
         );
       const boundProject = launch ? projectId! : target!.projectId;
+      if (launch && worker.connection()?.owner === "tot") assertExternalProjectIdle(store, boundProject, environmentId);
       const project = await worker.call("t3_project_read", { projectId: boundProject });
       if (project.id !== boundProject || project.deletedAt)
         throw new Error("The registered project is no longer available.");
@@ -580,7 +584,7 @@ export class WorkerMcp {
       dispatchWorkflow = requestWorkflow(store, workflowWorkId, () =>
         chat.engine?.bundleFor(workflowWorkId),
       );
-      args.message = workerWorkflowContext(content, dispatchWorkflow, initialized);
+      args.message = workerWorkflowContext(content, dispatchWorkflow, initialized, worker.connection()?.owner === "tot");
     }
     applySpecialist(store, name, args);
     const key = requestKey;

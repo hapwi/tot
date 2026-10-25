@@ -44,6 +44,7 @@ import type {
 } from "./task-records.ts";
 
 export interface ConnectionRecord {
+  owner?: "tot";
   endpoint: string;
   token: string;
   expiresAt: number;
@@ -107,6 +108,7 @@ export interface WorkerRecord {
   };
 }
 export interface WorkSource {
+  lane?: "background";
   backend: "tot-provider" | "tot-t3" | "legacy-t3";
   sessionId?: string;
   epoch?: string;
@@ -649,6 +651,11 @@ export interface Settings {
   "chat-handoff": ChatHandoffRecord;
   "managed-runtime": ManagedRuntimeRecord;
   "chat-t3-runtime": ChatRuntimeRecord;
+  "chat-background-session": string;
+  "chat-background-parent": { sessionId: string; epoch: string };
+  [key: `chat-background-create:${string}`]: { command: ChatCommand; selection: Selection };
+  [key: `chat-background-control:${string}`]: { source: WorkSource; parentSessionId: string; parentEpoch: string; workIds: string[] };
+  [key: `chat-background-result:${string}`]: { text: string; messageId: string; parentSessionId: string; parentEpoch: string; delivered?: boolean };
   "chat-provider-source": {
     environmentId: string;
     checkedAt: string;
@@ -665,6 +672,10 @@ export interface Settings {
     grantId: string;
     scopes: string[];
   };
+  "tot-project-connection": ConnectionRecord;
+  "tot-project-pending-auth": PendingAuth;
+  "tot-project-import-source": { environmentId: string; projects: DiscoveryRecord["projects"] };
+  "tot-project-import-completed": { imported: string[]; unavailable: { title: string; reason: string }[] };
   "runtime-migration": RuntimeMigration;
   [key: `runtime-handoff:${string}`]: RuntimeHandoff;
   pendingAuth: PendingAuth;
