@@ -123,6 +123,17 @@ function fixture(t: test.TestContext) {
     coordinatorRunId: "coordinator-run",
     projectId: "project",
     workspaceRoot: "/projects/client",
+    contract: {
+      version: 1,
+      workId: "current",
+      projectId: "project",
+      workspaceRoot: "/projects/client",
+      goal: "Fix booking",
+      scope: ["*"],
+      constraints: ["Focused changes"],
+      doneWhen: ["Booking regression checked"],
+      requiredEvidence: { checks: "required" },
+    },
     routeId: "routing-fixture-0001",
     intent: "new",
     workspaceStrategy: { type: "root" },
@@ -213,7 +224,11 @@ test("settled completed CRM owner rejects reuse; new bug launches a correctly bo
   assert.deepEqual(launch.args.workspaceStrategy, { type: "root" });
   assert.equal(launch.args.runtimeMode, "approval-required");
   assert.doesNotMatch(String(launch.args.message), /CRM|PR 83/);
-  assert.equal(launch.args.message, f.input.message);
+  assert.ok(String(launch.args.message).startsWith(f.input.message));
+  assert.deepEqual(
+    f.store.get("project-route:current:routing-fixture-0001")?.contract,
+    f.input.contract,
+  );
   assert.equal(f.store.get("workers:current")![0].threadId, "fresh");
   assert.equal(f.threads.get("owner")!.settled, true);
 });
@@ -472,4 +487,29 @@ test("a stop arriving during manual retry verification prevents tracking changes
   await assert.rejects(f.router.dispatch(input), /stopped during routing/);
   assert.equal(f.store.get("workers:prior")![0].runId, "owner-run");
   assert.equal(mutations(f).length, 0);
+});
+
+test("routing rejects missing, foreign and malformed contracts before any T3 mutation", async (t) => {
+  const f = fixture(t);
+  for (const contract of [
+    undefined,
+    { ...f.input.contract, workId: "foreign" },
+    { ...f.input.contract, workspaceRoot: "/scratch" },
+    { ...f.input.contract, doneWhen: [] },
+    { ...f.input.contract, requiredEvidence: { checks: "not-applicable" } },
+    { ...f.input.contract, scope: ["../other"] },
+  ]) {
+    await assert.rejects(
+      f.router.dispatch({ ...f.input, contract } as RouteInput),
+      /task contract/,
+    );
+    assert.equal(mutations(f).length, 0);
+    assert.equal(f.store.get("project-route:current:routing-fixture-0001"), null);
+  }
+  await assert.rejects(
+    f.router.dispatch({ ...f.input, contract: { ...f.input.contract, scope: ["src/a.ts"] } }),
+    /reserved writer files/,
+  );
+  assert.equal(mutations(f).length, 0);
+  assert.equal((await f.router.dispatch(f.input)).threadId, "fresh");
 });

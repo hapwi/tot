@@ -1,5 +1,6 @@
 import type { T3ToolInput, T3ToolOutput } from "./t3-contracts.ts";
 import type { TotToolArguments } from "./tool-contracts.ts";
+import type { TaskContract } from "../task-contract.ts";
 export type RouteInput = TotToolArguments["tot_route"] & {
   workId: string;
   coordinatorRunId: string;
@@ -18,6 +19,7 @@ export type RouteAcceptance =
       delivery: "observed-user-continuation";
     };
 export interface RouteReceipt {
+  contract?: TaskContract;
   fingerprint: string;
   decision?: string;
   intent: RouteInput["intent"];

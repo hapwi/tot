@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
 import { focusedScope } from "../autonomous-coordination.ts";
 import type { Store } from "../store.ts";
+import { checkedTaskContract } from "../task-contract.ts";
 
 const bounded = (value: string, max: number) =>
   typeof value === "string" && value.trim() && value.length <= max;
@@ -123,6 +124,28 @@ export function prepareDeveloperBrief(
   const coordination = input.coordination
     ? focusedScope(input.coordination, assignmentWorkId)
     : null;
+  const project = store.get("discovery")?.projects.find((entry) => entry.id === projectId);
+  const contract =
+    project &&
+    checkedTaskContract(
+      {
+        version: 1,
+        workId: assignmentWorkId,
+        projectId,
+        workspaceRoot: project.workspaceRoot,
+        goal: input.intendedBehavior,
+        scope: coordination?.files ?? ["*"],
+        constraints: input.constraints ?? [
+          "Preserve accepted user scope, repository rules, stops and action-specific authority.",
+        ],
+        doneWhen: input.acceptanceCriteria,
+        requiredEvidence:
+          input.checksNotApplicable === undefined
+            ? { checks: "required" }
+            : { checks: "not-applicable", reason: input.checksNotApplicable },
+      },
+      { workId: assignmentWorkId, projectId: project.id, workspaceRoot: project.workspaceRoot },
+    );
   const target = projectId
     ? recordTaskTarget(
         store,
@@ -160,7 +183,7 @@ export function prepareDeveloperBrief(
           { mcp, url: reportUrl },
         )}`
       : "";
-  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}\n\n${workerHandoffInstructions}${reporting}`;
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}` : ""}\n\n${workerHandoffInstructions}${reporting}`;
   const change = taskChangeCurrent(store, assignmentWorkId);
   const scopedContent = change
     ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`
@@ -171,6 +194,7 @@ export function prepareDeveloperBrief(
   requestWorkflow(store, assignmentWorkId);
   const message = content;
   const record = {
+    ...(contract ? { contract } : {}),
     ...(peerHandoff ? { peerHandoff } : {}),
     sourceWorkId: source.id,
     source: store.get(`work-source:${source.id}`),

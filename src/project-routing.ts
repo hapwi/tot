@@ -21,6 +21,7 @@ import {
   reserveAvailableScope,
 } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
+import { checkedTaskContract, assertContractScope } from "./task-contract.ts";
 
 export function workspaceBinding(value: unknown): WorkspaceBinding {
   if (!isRecord(value)) throw new Error("Provide an explicit native workspaceStrategy.");
@@ -869,6 +870,9 @@ export class ProjectRouter {
       throw new Error(
         "The registered project/root binding changed. Resolve the actual root before dispatch.",
       );
+    const contract = checkedTaskContract(input.contract, { workId, projectId, workspaceRoot });
+    assertContractScope(contract, input.coordination?.files);
+    const workerMessage = `${message}\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}`;
     const target = recordTaskTarget(store, workId, projectId, input.targetVersion, [work]);
     const title = versionedTitle(input.title ?? "", target?.version);
     let launch: T3ToolInput<"t3_thread_launch"> | undefined;
@@ -939,7 +943,7 @@ export class ProjectRouter {
         projectId,
         workspaceStrategy: workspaceBinding(input.workspaceStrategy),
         title: `${title} [tot:${routeId}]`,
-        message,
+        message: workerMessage,
         ...(input.modelSelection
           ? {
               modelSelection: normalizeModelSelection(
@@ -982,7 +986,7 @@ export class ProjectRouter {
 
       send = {
         threadId,
-        message,
+        message: workerMessage,
         mode: "auto",
         clientRequestId: `tot-route-${hash([environmentId, workId, routeId]).slice(0, 40)}`,
       };
@@ -1096,6 +1100,7 @@ export class ProjectRouter {
         },
       });
     store.set(key, {
+      contract,
       fingerprint,
       decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }),
       intent,

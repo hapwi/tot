@@ -13,6 +13,7 @@ import type { McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
 import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { workspaceBinding } from "../project-routing.ts";
+import { checkedTaskContract, assertContractScope } from "../task-contract.ts";
 
 function acceptance(value: unknown): NativeMcpAcceptance {
   if (!isRecord(value) || typeof value.threadId !== "string" || !value.threadId)
@@ -250,6 +251,10 @@ export class WorkerMcp {
     };
   }
   async call(binding: CoordinatorBinding, name: string, input: unknown) {
+    if (["create_threads", "delegate_task"].includes(name))
+      throw new Error(
+        "Project workers require a prepared task contract and t3_thread_launch; native research uses Tot's own backend.",
+      );
     if (isT3RoutineTool(name))
       throw new Error(
         "Use tot_routine: Tot owns its routines, separately from T3 scheduled tasks.",
@@ -486,6 +491,23 @@ export class WorkerMcp {
       if (selectedBrief?.projectId && selectedBrief.projectId !== target.projectId)
         throw new Error("The worker project differs from the selected request.");
     }
+    let contract: ReturnType<typeof checkedTaskContract> | undefined;
+    if (launch || send) {
+      if (!selectedBrief?.contract)
+        throw new Error(
+          "Prepare a task contract with tot_prepare_brief and send its complete message before project dispatch.",
+        );
+      const boundProject = launch ? projectId! : target!.projectId;
+      const project = await worker.call("t3_project_read", { projectId: boundProject });
+      if (project.id !== boundProject || project.deletedAt)
+        throw new Error("The registered project is no longer available.");
+      contract = checkedTaskContract(selectedBrief.contract, {
+        workId: requestWorkId,
+        projectId: boundProject,
+        workspaceRoot: project.workspaceRoot,
+      });
+      assertContractScope(contract, selectedBrief.coordination?.files);
+    }
     if (send)
       args.clientRequestId ??= `tot-send-${hash([environmentId, requestWorkId, input]).slice(0, 40)}`;
     if (launch) {
@@ -581,6 +603,7 @@ export class WorkerMcp {
         });
       this.pending.add(slot);
       store.set(key, {
+        contract,
         phase: "uncertain",
         environmentId,
         source: verified.provenance,
@@ -629,7 +652,9 @@ export class WorkerMcp {
       if (name === CATALOG_TOOL)
         return this.catalogs.read(
           `worker:${environmentId}:${worker.connection()?.credentialId ?? ""}`,
-          binding.coordinatorRunId, args, freshCatalog,
+          binding.coordinatorRunId,
+          args,
+          freshCatalog,
           () => worker.rpc("tools/call", { name, arguments: args }),
         );
       const result = await worker.rpc("tools/call", { name, arguments: args });
