@@ -73,7 +73,7 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current alpha and product direction
 
-The current source candidate is **0.6.0-alpha.36**; publication is pending. The latest publication recorded in this checkout is [0.6.0-alpha.31](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access.
+The current source candidate is **0.6.0-alpha.37**; publication is pending. The latest publication recorded in this checkout is [0.6.0-alpha.31](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access.
 
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.
 - Tot owns recurring routines in its database and scheduler. Ask for an interval or a timezone-aware daily or weekday schedule. Routines have run history and pause/resume controls; occurrences run in Tot chat rather than creating T3 scheduled tasks.

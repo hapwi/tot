@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ChatSession, chatMessageCommand, chatWorking } from "../web/src/lib/chat/session.ts";
+import { ChatSession, chatMessageCommand, chatWorking, type MessageCommand } from "../web/src/lib/chat/session.ts";
 import { ChatAcceptanceUnknown, type ChatRpc } from "../web/src/lib/chat/rpc.ts";
 import {
   nativeMessage,
@@ -203,7 +203,7 @@ test("acknowledged optimism cannot be overwritten before its native message arri
   restored.close();
 });
 
-test("a message is visible and working synchronously, across acceptance, until the timeline row arrives", async () => {
+test("a message is visible synchronously; response activity starts at acceptance and ends with its run", async () => {
   const f = setup();
   const command = f.command();
   let acknowledge!: () => void;
@@ -217,10 +217,11 @@ test("a message is visible and working synchronously, across acceptance, until t
   );
   const sent = f.session.send(command);
   assert.equal(f.session.getState().optimistic[0].command.messageId, command.messageId);
-  assert.equal(chatWorking(f.session.getState()), true);
-  assert.equal(observed.at(-1), true, "session subscribers see working before network acceptance");
+  assert.equal(chatWorking(f.session.getState()), false);
+  assert.equal(observed.at(-1), false, "a pending send does not claim Tot is working");
   acknowledge();
   await sent;
+  assert.equal(chatWorking(f.session.getState()), true, "acknowledged input waits for its response");
   f.session.thread.receive({
     kind: "snapshot",
     snapshotSequence: 3,
@@ -275,5 +276,83 @@ test("rejected and uncertain sends do not show false ongoing work", async () => 
   await assert.rejects(f.session.send(f.command()));
   assert.equal(f.session.getState().optimistic.length, 1);
   assert.equal(chatWorking(f.session.getState()), false);
+  f.session.close();
+});
+
+const localImage = {
+  id: "local-photo",
+  type: "image" as const,
+  name: "fixture.png",
+  mimeType: "image/png",
+  sizeBytes: 68,
+  url: "data:image/png;base64,fixture",
+};
+
+test("uploading stages the long message and local image before upload or acceptance, without duplicate dispatch", async () => {
+  const f = setup();
+  const command = { ...f.command(), text: "Long fixture. ".repeat(2000) };
+  let finishUpload!: (value: { attachments: MessageCommand["attachments"] }) => void;
+  let acknowledge!: () => void;
+  f.request(() => new Promise((resolve) => {
+    acknowledge = () => resolve({ sequence: 2 });
+  }));
+  let staged = 0;
+  const sent = f.session.send(command, { text: command.text, photoIds: ["local-photo"] }, {
+    localAttachments: [localImage],
+    prepare: () => new Promise((resolve) => { finishUpload = resolve; }),
+    onStaged: () => { staged++; },
+  });
+  assert.equal(f.session.getState().pending?.phase, "uploading");
+  assert.equal(chatWorking(f.session.getState()), false, "upload progress belongs beside attachments");
+  assert.equal(f.session.getState().optimistic[0].command.text.length, 28000);
+  assert.deepEqual(f.session.getState().optimistic[0].localAttachments, [localImage]);
+  assert.equal(f.session.getState().accepted, null);
+  assert.equal(staged, 0, "the composer retains its draft until uploads finish");
+  assert.equal(f.values.size, 0, "a reload during upload recovers the composer, not an uncertain dispatch");
+  assert.equal(f.calls.length, 0);
+  await assert.rejects(f.session.send(f.command()), /previous message/);
+  const attachment = { type: "image", id: "native-image", name: "fixture.png", mimeType: "image/png", sizeBytes: 68 };
+  finishUpload({ attachments: [attachment] });
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  assert.equal(f.session.getState().pending?.phase, "sending");
+  assert.equal(chatWorking(f.session.getState()), false);
+  assert.equal(f.session.getState().accepted, null);
+  assert.equal(staged, 1);
+  assert.equal(f.values.size, 1);
+  assert.deepEqual(f.calls, [{ tag: "orchestration.dispatchCommand", input: { ...command, attachments: [attachment] } }]);
+  await assert.rejects(f.session.send(f.command()), /previous message/);
+  acknowledge();
+  await sent;
+  assert.equal(f.session.getState().pending?.phase, "accepted");
+  assert.equal(chatWorking(f.session.getState()), true);
+  assert.equal(f.session.getState().accepted?.messageId, command.messageId);
+  assert.equal(f.calls.length, 1);
+  f.session.close();
+});
+
+test("upload failure retains the draft and image for retry and never becomes uncertain message acceptance", async () => {
+  const f = setup();
+  const draft = { text: "Keep this draft", photoIds: ["local-photo"] };
+  let staged = 0;
+  const options = {
+    localAttachments: [localImage],
+    prepare: async () => { throw new ChatAcceptanceUnknown(); },
+    onStaged: () => { staged++; },
+  };
+  await assert.rejects(f.session.send(f.command(), draft, options), /attachment upload.*draft and attachments are retained/);
+  assert.equal(staged, 0);
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.session.getState().optimistic.length, 0);
+  assert.equal(f.session.getState().accepted, null);
+  assert.equal(f.calls.length, 0);
+  const retry = f.command();
+  await f.session.send(retry, draft, {
+    ...options,
+    prepare: async () => ({ attachments: [{ ...localImage, id: "native-image" }] }),
+  });
+  assert.equal(staged, 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.session.getState().accepted?.messageId, retry.messageId);
+  assert.deepEqual(f.session.getState().acceptedDraft, draft);
   f.session.close();
 });

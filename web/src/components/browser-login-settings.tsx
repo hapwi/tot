@@ -1,13 +1,41 @@
 import { useEffect, useState } from "react";
-import { GlobeIcon } from "lucide-react";
+import { ChevronDownIcon, GlobeIcon } from "lucide-react";
+import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
+import { AppIcon } from "@/components/app-icon";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { cn } from "@/lib/utils";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import {
   importFailureMessage,
   type BrowserImportSource,
   type BrowserLoginStatus,
 } from "../../../desktop/browser-login-types.ts";
+
+const browserMarks: Record<string, string> = {
+  chrome: "chrome",
+  brave: "brave",
+  vivaldi: "vivaldi",
+  opera: "opera",
+  arc: "arc",
+  firefox: "firefox",
+  "firefox-snap": "firefox",
+  "firefox-flatpak": "firefox",
+  safari: "safari",
+};
+
+const limits = [
+  "Quit the source browser first so its cookie store can be read.",
+  "Cookies are copied once and can replace matching Tot cookies.",
+  "Passwords and passkeys stay in their original store.",
+  "Some sites require a fresh sign-in.",
+  "Partitioned, container, expired and unsupported encrypted cookies are skipped.",
+  "Cookie values and keys stay on this device.",
+];
+
+const choiceClass =
+  "rounded-xl border text-left outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60 data-[state=checked]:border-primary data-[state=checked]:bg-primary/5 data-[state=unchecked]:border-border/60 data-[state=unchecked]:bg-card/40 data-[state=unchecked]:hover:bg-muted/50";
 
 export function BrowserLoginSettings({ active }: { active: boolean }) {
   const bridge = desktopBridge()?.browserLogin;
@@ -89,9 +117,11 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
     }
   }
 
-  const source = sources.find((s) => s.id === selection.split("/")[0]);
+  const [sourceId, profileId] = selection.split("/");
+  const source = sources.find((s) => s.id === sourceId);
   const progress = status?.import;
   const result = progress && "result" in progress ? progress.result : null;
+  const frozen = busy || loading;
   return (
     <SettingsSection title="Browser sessions" icon={<GlobeIcon />}>
       {!bridge ? (
@@ -103,42 +133,90 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
         <>
           <SettingsRow
             title="Tot on this device"
-            description="All Tot browser tabs on this device share one persistent login profile. Other computers keep separate logins."
+            description="Every Tot browser tab on this computer shares one sign-in profile. Other computers keep their own."
           />
           {status?.storage.status === "unavailable" && (
-            <p role="status" className="text-sm text-destructive">
+            <p role="status" className="px-4 py-3 text-sm text-destructive">
               {status.storage.message}
             </p>
           )}
-          <div className="flex flex-col gap-3">
-            <label className="text-sm font-medium" htmlFor="cookie-import-source">
-              Import cookies from
-            </label>
-            <select
-              id="cookie-import-source"
-              value={selection}
-              disabled={busy || loading}
-              onChange={(e) => setSelection(e.target.value)}
-              className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="">Choose a browser profile</option>
-              {sources.map((s) => (
-                <optgroup key={s.id} label={s.name}>
-                  {s.profiles.map((p) => (
-                    <option key={p.id} value={`${s.id}/${p.id}`}>
+          <div className="flex flex-col gap-4 px-4 py-4">
+            <div className="flex flex-col gap-0.5">
+              <p id="cookie-import-source" className="text-sm font-medium">
+                Import cookies from
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Bring signed-in sessions from a browser on this computer.
+              </p>
+            </div>
+            {sources.length > 0 && (
+              <RadioGroupPrimitive.Root
+                aria-labelledby="cookie-import-source"
+                value={sourceId ?? ""}
+                disabled={frozen}
+                onValueChange={(next) => {
+                  const chosen = sources.find((s) => s.id === next);
+                  setSelection(
+                    chosen?.profiles.length === 1 ? `${chosen.id}/${chosen.profiles[0]!.id}` : next,
+                  );
+                }}
+                className="grid grid-cols-1 gap-2 min-[30rem]:grid-cols-2"
+              >
+                {sources.map((s) => (
+                  <RadioGroupPrimitive.Item
+                    key={s.id}
+                    value={s.id}
+                    disabled={s.profiles.length === 0}
+                    className={cn(choiceClass, "flex items-center gap-3 p-2.5")}
+                  >
+                    <AppIcon icon={browserMarks[s.id] ?? null} name={s.name} />
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate text-sm font-medium">{s.name}</span>
+                      <span
+                        className={cn(
+                          "text-xs text-muted-foreground",
+                          s.unavailable && "text-foreground",
+                        )}
+                      >
+                        {s.unavailable
+                          ? "Action needed"
+                          : `${s.profiles.length} ${s.profiles.length === 1 ? "profile" : "profiles"}`}
+                      </span>
+                    </span>
+                  </RadioGroupPrimitive.Item>
+                ))}
+              </RadioGroupPrimitive.Root>
+            )}
+            {source && source.profiles.length > 1 && (
+              <div className="flex flex-col gap-2">
+                <p id="cookie-import-profile" className="text-xs text-muted-foreground">
+                  {source.name} profile
+                </p>
+                <RadioGroupPrimitive.Root
+                  aria-labelledby="cookie-import-profile"
+                  value={profileId ?? ""}
+                  disabled={frozen}
+                  onValueChange={(next) => setSelection(`${source.id}/${next}`)}
+                  className="flex flex-wrap gap-2"
+                >
+                  {source.profiles.map((p) => (
+                    <RadioGroupPrimitive.Item
+                      key={p.id}
+                      value={p.id}
+                      className={cn(choiceClass, "h-8 px-3 text-sm")}
+                    >
                       {p.name}
-                      {s.unavailable ? " (action needed)" : ""}
-                    </option>
+                    </RadioGroupPrimitive.Item>
                   ))}
-                </optgroup>
-              ))}
-            </select>
-            <p className="text-sm text-muted-foreground">
-              Quit the source browser first. This copies cookies once and can replace matching Tot
-              cookies. Passwords and passkeys stay in their original store. Some sites require a
-              fresh sign-in. Partitioned, container, expired and unsupported encrypted cookies are
-              skipped. Cookie values and keys stay on this device.
-            </p>
+                </RadioGroupPrimitive.Root>
+              </div>
+            )}
+            {!loading && !sources.length && (
+              <p className="text-sm text-muted-foreground">
+                No supported local browser profiles were found. Sign in directly in Tot or refresh
+                after opening your browser once.
+              </p>
+            )}
             {source?.unavailable && (
               <p role="status" className="text-sm">
                 {importFailureMessage[source.unavailable]}
@@ -146,25 +224,49 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
             )}
             {(source?.unavailable === "needsFullDiskAccess" ||
               (progress?.status === "failed" && progress.reason === "needsFullDiskAccess")) && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void bridge({ type: "safari-permission" }).catch(() =>
-                    setError(
-                      "Open System Settings → Privacy & Security → Full Disk Access and allow Tot.",
-                    ),
-                  );
-                }}
-              >
-                Open Full Disk Access settings
-              </Button>
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void bridge({ type: "safari-permission" }).catch(() =>
+                      setError(
+                        "Open System Settings → Privacy & Security → Full Disk Access and allow Tot.",
+                      ),
+                    );
+                  }}
+                >
+                  Open Full Disk Access settings
+                </Button>
+              </div>
             )}
-            <div className="flex gap-2">
+            <p className="text-sm text-muted-foreground">
+              Quit the source browser first. This copies cookies once and can replace matching Tot
+              cookies.
+            </p>
+            <Collapsible>
+              <CollapsibleTrigger asChild>
+                <Button size="sm" variant="ghost" className="group -ml-2">
+                  What import can and can’t do
+                  <ChevronDownIcon
+                    data-icon="inline-end"
+                    className="transition-transform group-data-[state=open]:rotate-180"
+                  />
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ul className="mt-1 flex list-disc flex-col gap-1 pl-5 text-xs text-muted-foreground">
+                  {limits.map((limit) => (
+                    <li key={limit}>{limit}</li>
+                  ))}
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+            <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
                 disabled={
-                  !selection ||
+                  !profileId ||
                   busy ||
                   loading ||
                   Boolean(source?.unavailable) ||
@@ -188,13 +290,7 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
                 </Button>
               )}
             </div>
-            {!loading && !sources.length && (
-              <p className="text-sm text-muted-foreground">
-                No supported local browser profiles were found. Sign in directly in Tot or refresh
-                after opening your browser once.
-              </p>
-            )}
-            <div role="status" aria-live="polite" className="text-sm">
+            <div role="status" aria-live="polite" className="text-sm empty:hidden">
               {progress?.status === "reading" &&
                 "Waiting for confirmation or reading the source cookie store…"}
               {progress?.status === "writing" &&

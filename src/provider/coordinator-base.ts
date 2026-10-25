@@ -222,6 +222,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       }),
     };
   }
+  scheduleCloseout(releaseId: string) {
+    const release = closeoutSubjects(this.store).find((release) => release.id === releaseId);
+    if (!release) throw new Error("Select an exact recorded closeout.");
+    const cleanup = this.shipmentCleanup?.enqueue(releaseId);
+    this.shipmentSettlement?.enqueue(release);
+    this.notify(["releases", "work"]);
+    return cleanup;
+  }
   async tool(sessionId: string, rawName: string, rawArgs: unknown) {
     if (!isRecord(rawArgs)) throw new Error("Tot tool arguments must be a JSON object.");
     const [name, args] = [rawName, rawArgs] as TotToolCall;
@@ -314,11 +322,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       const authority = this.source(binding);
       await authority.verify();
       authority.assertCurrent();
-      return this.taskLifecycle.command(args, {
+      const lifecycleAuthority = {
         workId: work.id,
         source: this.store.get(`work-source:${work.id}`),
         evidence: args.evidence,
-      });
+      };
+      if (lifecycleAuthority.source?.backend === "tot-t3" && args.action === "complete")
+        return this.taskLifecycle.enqueueCompletion(args, lifecycleAuthority);
+      return this.taskLifecycle.command(args, lifecycleAuthority);
     }
     if (name === "tot_tasks") {
       const offset = args.offset ?? 0;
@@ -470,19 +481,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         ? shipmentId(environmentId, args.projectId, args.repository, args.commit, args.version)
         : undefined;
       let release;
-      let checks: PromiseSettledResult<unknown>[] = [];
       try {
         release = await recordRelease(this.store, this.worker, args);
         this.source(binding).assertCurrent();
       } finally {
         // Recording failure must not prevent independent cleanup/settlement progress.
         if (id && closeoutAttempt(this.store, id))
-          checks = await Promise.allSettled([
-            this.shipmentSettlement?.reconcile(id),
-            this.shipmentCleanup?.reconcile(id),
-          ]);
+          this.scheduleCloseout(id);
       }
-      return { ...release, closeoutId: release.id, settlement: checks[0], cleanup: checks[1] };
+      return { ...release, closeoutId: release.id, reconciliation: "queued" };
     }
 
     if (name === "tot_cleanup") {
@@ -515,16 +522,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           throw new Error("Register only exact accepted owners of the release's own task.");
       }
       if (args.workers) this.shipmentCleanup.register(release.id, args.workers);
-      const [cleanup, settlement] = await Promise.all([
-        this.shipmentCleanup.reconcile(release.id),
-        this.shipmentSettlement?.reconcile(release.id),
-      ]);
+      const cleanup = this.scheduleCloseout(release.id);
       return {
         closeoutId: release.id,
         delivery: verifiedCloseoutDelivery(this.store, release.id) ? "verified" : "unverified",
         recordingError: closeoutAttempt(this.store, release.id)?.error,
         cleanup,
-        settlement,
+        reconciliation: "queued",
       };
     }
     if (name === "tot_route") {

@@ -313,6 +313,7 @@ const TimelineRow = memo(
             text={row.message.command.text}
             attachments={row.message.command.attachments}
             phase={row.message.phase}
+            localAttachments={row.message.localAttachments}
           />
         ) : row.kind === "message" ? (
           row.row.item.type === "user_message" ? (

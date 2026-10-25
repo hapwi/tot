@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
-import { ChevronDownIcon, DownloadIcon, RefreshCwIcon, ServerCogIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  DownloadIcon,
+  LayoutGridIcon,
+  RefreshCwIcon,
+  ServerCogIcon,
+} from "lucide-react";
 import { ProviderIcon } from "@/components/provider-icon";
-import { ProviderPlugins } from "@/components/provider-plugins";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -130,10 +135,12 @@ function ProviderItem({
   row,
   report,
   local,
+  onOpenApps,
 }: {
   row: ProviderRow;
   report: Report;
   local: boolean;
+  onOpenApps: (instanceId: string) => void;
 }) {
   const { requested, outcomes } = useProviders();
   const [busy, setBusy] = useState<"toggle" | "remove" | null>(null);
@@ -263,15 +270,26 @@ function ProviderItem({
       }
     >
       <Collapsible>
-        <CollapsibleTrigger asChild>
-          <Button size="sm" variant="ghost" className="group -ml-2 self-start">
-            Configure
-            <ChevronDownIcon
-              data-icon="inline-end"
-              className="transition-transform group-data-[state=open]:rotate-180"
-            />
+        <div className="flex flex-wrap items-center gap-1">
+          <CollapsibleTrigger asChild>
+            <Button size="sm" variant="ghost" className="group -ml-2">
+              Configure
+              <ChevronDownIcon
+                data-icon="inline-end"
+                className="transition-transform group-data-[state=open]:rotate-180"
+              />
+            </Button>
+          </CollapsibleTrigger>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!row.enabled || !row.installed}
+            onClick={() => onOpenApps(row.instanceId)}
+          >
+            <LayoutGridIcon data-icon="inline-start" />
+            Apps &amp; connections
           </Button>
-        </CollapsibleTrigger>
+        </div>
         <CollapsibleContent className="flex flex-col gap-3 pt-2">
           <Fields row={row} report={report} local={local} />
           {removable &&
@@ -303,7 +321,6 @@ function ProviderItem({
             ))}
         </CollapsibleContent>
       </Collapsible>
-      <ProviderPlugins instanceId={row.instanceId} local={local} />
     </SettingsRow>
   );
 }
@@ -395,7 +412,13 @@ function AddProvider({ drivers, report }: { drivers: string[]; report: Report })
  * written to that host's Tot Chat backend. Tot owns this configuration and runs the installed provider
  * CLIs; sign-in stays with each CLI.
  */
-export function ProviderSettings({ onError }: { onError: Report }) {
+export function ProviderSettings({
+  onError,
+  onOpenApps,
+}: {
+  onError: Report;
+  onOpenApps: (instanceId: string) => void;
+}) {
   const { snapshot, checking, requested, epoch } = useProviders();
   const [starting, setStarting] = useState(false);
   const local = currentMachine() === null;
@@ -510,7 +533,13 @@ export function ProviderSettings({ onError }: { onError: Report }) {
         }
       />
       {view.providers.map((row) => (
-        <ProviderItem key={row.instanceId} row={row} report={onError} local={local} />
+        <ProviderItem
+          key={row.instanceId}
+          row={row}
+          report={onError}
+          local={local}
+          onOpenApps={onOpenApps}
+        />
       ))}
       {local && view.drivers.length > 0 && <AddProvider drivers={view.drivers} report={onError} />}
     </SettingsSection>

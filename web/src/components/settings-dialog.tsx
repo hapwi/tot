@@ -9,6 +9,7 @@ import {
   FolderIcon,
   GlobeIcon,
   LaptopIcon,
+  LayoutGridIcon,
   MessageSquareTextIcon,
   MonitorIcon,
   MoonIcon,
@@ -42,6 +43,7 @@ import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-s
 import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { TotChatSettings } from "@/components/tot-chat-settings";
+import { AppsConnections } from "@/components/provider-plugins";
 import { ProviderSettings } from "@/components/provider-settings";
 import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
@@ -58,6 +60,7 @@ export type SettingsTab =
   | "instructions"
   | "tot"
   | "providers"
+  | "apps"
   | "connection"
   | "workers"
   | "hapstack"
@@ -68,6 +71,7 @@ const settingsPages = [
   { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
   { tab: "tot", label: "Appearance", icon: PaletteIcon },
   { tab: "providers", label: "Providers", icon: CpuIcon },
+  { tab: "apps", label: "Apps & connections", icon: LayoutGridIcon },
   { tab: "workers", label: "T3 Code", icon: PlugIcon },
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
   { tab: "connection", label: "Connections", icon: NetworkIcon },
@@ -145,6 +149,7 @@ export function SettingsDialog({
   const client = useClientVersion();
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
+  const [appsProvider, setAppsProvider] = useState<string | null>(null);
   // Every page stays mounted while the dialog is open, so switching tabs never refetches or re-lays out.
   const page = (value: SettingsTab, children: ReactNode) => (
     <TabsContent
@@ -217,7 +222,27 @@ export function SettingsDialog({
               choices={resolveCompanionChoices(state.companionChoices)}
             />,
           )}
-          {page("providers", <ProvidersPage state={state} onError={onError} refresh={refresh} />)}
+          {page(
+            "providers",
+            <ProvidersPage
+              state={state}
+              onError={onError}
+              refresh={refresh}
+              onOpenApps={(instanceId) => {
+                setAppsProvider(instanceId);
+                onTabChange("apps");
+              }}
+            />,
+          )}
+          {page(
+            "apps",
+            <AppsConnections
+              active={open && tab === "apps"}
+              instanceId={appsProvider}
+              onInstanceChange={setAppsProvider}
+              onOpenProviders={() => onTabChange("providers")}
+            />,
+          )}
           {page("connection", <HostConnections onError={onError} />)}
           {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
           {page("workers", <T3CodePage state={state} onError={onError} />)}
@@ -663,10 +688,12 @@ function ProvidersPage({
   state,
   onError,
   refresh,
+  onOpenApps,
 }: {
   state: Meta;
   onError: (message: string) => void;
   refresh: () => Promise<void>;
+  onOpenApps: (instanceId: string) => void;
 }) {
   const activeWork = useHasActiveWork();
   return (
@@ -689,7 +716,7 @@ function ProvidersPage({
       </SettingsSection>
       <ProviderCoordinatorSettings status={state.coordinator} onError={onError} refresh={refresh} />
       <TotChatSettings onError={onError} refresh={refresh} />
-      <ProviderSettings onError={onError} />
+      <ProviderSettings onError={onError} onOpenApps={onOpenApps} />
     </>
   );
 }

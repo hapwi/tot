@@ -803,3 +803,148 @@ test("a worker handoff the coordinator has not taken keeps an assessed task from
     "once the coordinator took it, its own retry path owns delivery",
   );
 });
+
+function completionAuthority(f: ReturnType<typeof fixture>) {
+  const source = { backend: "tot-t3", sessionId: "chat", epoch: "epoch", environmentId: "tot",
+    threadId: "main", runId: "genuine-run", messageId: "genuine-message" };
+  f.store.put("work", { ...f.store.all("work")[0], id: "genuine-message", request: "close this out" });
+  f.store.set("work-source:genuine-message", source);
+  f.store.set("provider-input:genuine-message", { id: "genuine-message", workId: "genuine-message",
+    sessionId: "chat", kind: "user", nativeClient: true, phase: "accepted",
+    runId: source.runId, messageId: source.messageId });
+  return { workId: "genuine-message", evidence: "close this out", source };
+}
+
+test("queued completion survives restart, keeps its exact owner and executes once", async (t) => {
+  const f = fixture(t);
+  f.accepted("original");
+  const authority = completionAuthority(f);
+  const input = f.command("original");
+  assert.equal(f.service.enqueueCompletion(input, authority).status, "queued");
+  assert.equal(f.service.enqueueCompletion(input, authority).status, "queued");
+  assert.equal(f.calls.length, 0);
+  const reopened = new Store(f.directory);
+  const recovered = new TaskLifecycle(reopened, f.t3);
+  try {
+    await recovered.reconcileCommands();
+    const receipt = reopened.get("task-lifecycle-command:original")!.receipt;
+    assert.equal(receipt.status, "done");
+    assert.equal(receipt.workId, "original");
+    assert.equal(receipt.authority!.workId, "genuine-message");
+    const calls = f.calls.length;
+    await recovered.reconcileCommands();
+    assert.equal(f.calls.length, calls);
+    assert.equal(recovered.enqueueCompletion(input, authority).status, "done");
+  } finally {
+    recovered.close();
+    reopened.close();
+  }
+});
+
+for (const gate of ["deferred", "stopped", "check"] as const) {
+  test(`background reconciliation preserves the ${gate} gate and never resumes its owner`, async (t) => {
+    const f = fixture(t);
+    f.accepted("original");
+    const authority = completionAuthority(f);
+    f.store.set("ordered-work", { version: 1, items: [{ id: "held-owner", workId: "original", gate }] });
+    f.service.enqueueCompletion(f.command("original"), authority);
+    const plan = f.store.get("ordered-work");
+    const workers = f.store.get("workers:original");
+    await f.service.reconcileCommands();
+    assert.equal(f.store.get("task-lifecycle-command:original")!.receipt.status, "blocked");
+    assert.equal(f.store.get("task-lifecycle:original"), null);
+    assert.deepEqual(f.store.get("ordered-work"), plan);
+    assert.deepEqual(f.store.get("workers:original"), workers);
+    assert.equal(f.calls.length, 0);
+    await f.service.reconcileCommands();
+    assert.equal(f.calls.length, 0);
+  });
+}
+
+for (const change of ["owner", "source-stop", "pending-permission"] as const) {
+  test(`background completion stays blocked after a ${change} change`, async (t) => {
+    const f = fixture(t);
+    f.accepted("original");
+    const authority = completionAuthority(f);
+    f.service.enqueueCompletion(f.command("original"), authority);
+    if (change === "owner") f.store.set("workers:original", [{ ...f.store.get("workers:original")![0], runId: "another-run" }]);
+    if (change === "source-stop") f.store.set("stop:genuine-message", { requestedAt: "2026-10-25" });
+    if (change === "pending-permission") {
+      const call = f.t3.call.bind(f.t3);
+      t.mock.method(f.t3, "call", async (name: string, args: any) =>
+        name === "t3_pending_request_list" ? { requestIds: ["permission-unchanged"] } : call(name, args));
+    }
+    await f.service.reconcileCommands();
+    assert.equal(f.store.get("task-lifecycle-command:original")!.receipt.status, "blocked");
+    assert.equal(f.store.get("task-lifecycle:original"), null);
+    assert.equal(f.calls.some((call) => /respond|send|resume|organize/.test(call.name)), false);
+  });
+}
+
+test("background completion has a bounded backlog and interrupted attempts do not auto-replay", async (t) => {
+  const f = fixture(t);
+  f.accepted("original");
+  const authority = completionAuthority(f);
+  for (let i = 0; i < 20; i++)
+    f.service.enqueueCompletion(f.command("original", { requestId: `bounded-${i}` }), authority);
+  assert.throws(() => f.service.enqueueCompletion(f.command("original", { requestId: "overflow" }), authority), /full/);
+  const first = f.store.get("task-lifecycle-command:bounded-0")!;
+  f.store.set("task-lifecycle-command:bounded-0", { ...first, receipt: { ...first.receipt, status: "running" } });
+  await f.service.reconcileCommands();
+  assert.equal(f.store.get("task-lifecycle-command:bounded-0")!.receipt.status, "blocked");
+  assert.equal(f.store.get("task-lifecycle-command:bounded-1")!.receipt.status, "queued");
+  assert.equal(f.calls.length, 0);
+});
+
+test("a stop arriving during background verification prevents completion and concurrent recovery does not duplicate reads", async (t) => {
+  const f = fixture(t);
+  f.accepted("original");
+  const authority = completionAuthority(f);
+  f.service.enqueueCompletion(f.command("original"), authority);
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const call = f.t3.call.bind(f.t3);
+  let reads = 0;
+  t.mock.method(f.t3, "call", async (name: string, args: any) => {
+    if (name === "t3_thread_read") {
+      reads++;
+      entered.resolve();
+      await gate.promise;
+    }
+    return call(name, args);
+  });
+  const background = f.service.reconcileCommands();
+  await entered.promise;
+  try {
+    await f.service.reconcileCommands();
+    assert.equal(reads, 1);
+    f.store.set("stop:genuine-message", { requestedAt: "2026-10-25" });
+  } finally {
+    gate.resolve();
+    await background;
+  }
+  assert.equal(f.store.get("task-lifecycle-command:original")!.receipt.status, "blocked");
+  assert.equal(f.store.get("task-lifecycle:original"), null);
+  assert.equal(f.store.get("stop:genuine-message")?.requestedAt, "2026-10-25");
+});
+
+test("a background result rearms one exact request report after an earlier check was consumed", async (t) => {
+  const f = fixture(t);
+  f.accepted("original");
+  const authority = completionAuthority(f);
+  f.store.set("chat-session:chat", { id: "chat", epoch: "epoch", environmentId: "tot", threadId: "main" });
+  f.store.set("chat-retained-request:genuine-message", { workId: "genuine-message", sessionId: "chat",
+    epoch: "epoch", threadId: "main", runId: "genuine-run", retained: false, status: "pending", revision: 0 });
+  f.service.enqueueCompletion(f.command("original"), authority);
+  assert.equal(f.store.get("chat-retained-request:genuine-message")!.retained, true);
+  f.store.set("chat-run:chat:genuine-run", { id: "genuine-run", status: "completed", userMessageId: "genuine-message" });
+  f.store.set("chat-request-review:chat:genuine-run", { sessionId: "chat", epoch: "epoch",
+    runId: "genuine-run", workIds: ["genuine-message", "other-request"], phase: "sent" });
+  await f.service.reconcileCommands();
+  const review = f.store.get("chat-request-review:chat:genuine-run")!;
+  assert.deepEqual(review.workIds, ["genuine-message"]);
+  assert.equal(review.phase, "pending");
+  assert.equal(review.revision, 1);
+  await f.service.reconcileCommands();
+  assert.deepEqual(f.store.get("chat-request-review:chat:genuine-run"), review);
+});

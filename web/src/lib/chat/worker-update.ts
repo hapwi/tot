@@ -2,6 +2,19 @@ import { plainSummary } from "../outcomes.ts";
 
 export type WorkerUpdate = { title: string; failed: boolean; summary: string | null; body: string };
 
+function outcomeSummary(text: string) {
+  const summary = plainSummary(text);
+  if (!summary) return null;
+  const details = /(?:[,;]?\s+(?:in|at|on)\s+)?(?<!\S)(?:\/[^\s,;]+|[A-Za-z]:\\[^\s,;]+)|(?:[,;]?\s+)?\b(?:checkout|worktree|branch)\s*[:=]\s*\S+|(?:[,;]?\s+)?\bbase(?: HEAD)?\s*[:=]?\s+[a-f0-9]{7,40}\b|\s+on\s+(?:feat|fix|chore|docs|refactor|test)\/\S+/i.exec(summary);
+  return (details ? summary.slice(0, details.index) : summary).replace(/[\s,;:]+$/, "").trim() || null;
+}
+
+/** Worker threads are titled "Project: task"; the card shows the two parts at different weights. */
+export function splitWorkerTitle(title: string): { project: string | null; task: string } {
+  const match = /^([^:\n]{1,32}): (\S[^\n]*)$/.exec(title.trim());
+  return match ? { project: match[1]!.trim(), task: match[2]!.trim() } : { project: null, task: title.trim() };
+}
+
 /** Collapse generated proof packaging without dropping files, captions or linked PRs. */
 export function workerFiles(messageId: string, text: string, files: readonly { name: string; sizeBytes: number }[]): string | null {
   if (!/^tot-proof:[a-f0-9]{40}$/.test(messageId) || !/^\*\*Proof\*\* · [^\n]+\n/.test(text) || !files.length) return null;
@@ -21,7 +34,7 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
     notes ? `_${notes}_` : "",
   ).trim();
   const handoffSummary = /\*\*Handoff\*\*\n> ([^\n]+)/.exec(body)?.[1];
-  return { title: subject || (failed ? "Worker problem" : "Worker result"), failed, summary: plainSummary(handoffSummary ?? body.replace(/^>[ \t]*$/gm, "")), body };
+  return { title: subject || (failed ? "Worker problem" : "Worker result"), failed, summary: outcomeSummary(handoffSummary ?? body.replace(/^>[ \t]*$/gm, "")), body };
 }
 
 export type TaskReport = {

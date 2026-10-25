@@ -191,8 +191,8 @@ export function DirectComposer({
     }
   }, [photos, records]);
 
-  // Sent text leaves the editor in the same frame the durable receipt is saved. The editor stays
-  // typeable; only a second send waits for acceptance of the first.
+  // Uploading keeps the durable draft intact. Once dispatch is saved, the editor can accept
+  // the next draft while the pending message waits for acceptance.
   locked.current = busy || Boolean(state.pending);
   const latest = useRef({ draft, task, records, photos });
   latest.current = { draft, task, records, photos };
@@ -302,53 +302,59 @@ export function DirectComposer({
     const sent = latest.current;
     let submitted = false;
     try {
-      // Only files need a visible wait; plain text reaches the receipt in this same event.
-      let uploaded: MessageCommand["attachments"] = [];
-      if (photos.length) {
-        setBusy(true);
-        uploaded = await Promise.all(photos.map((photo) => nativeAttachment(photo.photo!)));
-      }
       const command = chatMessageCommand({
         thread: state.projection.thread,
         text: attachTaskReference(withReplyLink(draft, records), task),
-        attachments: uploaded,
+        attachments: [],
         activeRunId: active?.id,
       });
-      if (records.length)
-        command.context = {
-          version: 1,
-          records: [
-            ...records.map(replyContextForProvider),
-            ...uploaded.map((attachment, index) => ({
-              version: 1,
-              contextId: contextId(attachment.type, photos[index].id),
-              kind: attachment.type,
-              label: attachment.name,
-              attachmentId: attachment.id,
-              name: attachment.name,
-              mimeType: attachment.mimeType,
-              sizeBytes: attachment.sizeBytes,
-            })),
-          ],
-        };
+      const context = (uploaded: MessageCommand["attachments"]) => records.length ? {
+        version: 1 as const,
+        records: [
+          ...records.map(replyContextForProvider),
+          ...uploaded.map((attachment, index) => ({
+            version: 1,
+            contextId: contextId(attachment.type, photos[index].id),
+            kind: attachment.type,
+            label: attachment.name,
+            attachmentId: attachment.id,
+            name: attachment.name,
+            mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
+          })),
+        ],
+      } : undefined;
+      command.context = context([]);
+      if (photos.length) {
+        flushDraft();
+        setBusy(true);
+      }
       const delivery = session.send(command, {
         text: draft,
         photoIds: photos.map((photo) => photo.id),
         taskId: task?.taskId,
         context: JSON.stringify(records),
+      }, {
+        ...(photos.length ? {
+          localAttachments: photos.map((photo) => photo.photo!),
+          prepare: async () => {
+            const uploaded = await Promise.all(photos.map((photo) => nativeAttachment(photo.photo!)));
+            return { attachments: uploaded, context: context(uploaded) };
+          },
+        } : {}),
+        onStaged: () => {
+          // Clear only once the complete dispatch receipt is durable, including native attachments.
+          submitted = true;
+          flushDraft();
+          update("");
+          setAttachments([]);
+          changeTask(null);
+          changeRecords([]);
+          sendStarted.current = false;
+          setBusy(false);
+        },
       });
-      // send() saves the durable receipt before it yields, so the composer may clear now.
-      submitted = session.getState().pending?.command.commandId === command.commandId;
-      if (submitted) {
-        flushDraft();
-        update("");
-        setAttachments([]);
-        changeTask(null);
-        changeRecords([]);
-        sendStarted.current = false;
-        setBusy(false);
-        onSubmitted();
-      }
+      onSubmitted();
       await delivery;
       void shell.refresh();
     } catch (error) {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.6.0-alpha.37 - Publication pending
+
+- Add an Apps & connections page to Settings: choose a provider, search its native plugin and MCP catalog by category, and see logos, short descriptions and Added, Disabled or Add states. Apps appear only when the selected provider reports them. Adding, enabling, disabling, updating and removing still show the exact native change for review first. Open it from a provider row in Providers.
+
+- Simplify Browser settings: pick the source browser and profile from logo cards, keep the one-time cookie import consent line visible, and move the longer import limits into an expandable list. Import progress, cancellation and errors are unchanged.
+
+- Show outgoing messages and local image previews while chat attachments upload. Keep upload progress beside attachments, begin Tot response activity after acceptance without a Sending label, retain failed drafts and attachments, and protect uncertain sends from duplicate submission.
+
+- Keep task completion and cleanup verification in bounded background reconciliation so Tot can answer new messages. Preserve exact genuine steering authority during worker notifications, retain unfinished requests and task gates, and keep checkout, branch and base evidence inside expanded worker reports.
+
+- Make worker result cards compact: a clear Finished or Failed state, the project and task identity, a two-line summary and expandable Details with the full report and a copy action. Show "Not shipped" beside a task's status instead of only in its tooltip.
+
 ## 0.6.0-alpha.36 - Publication pending
 
 - Reuse logins by explicitly importing cookies from supported browsers on the same desktop. Keep the existing local browser profile, report partial imports accurately, and require protected Linux keyring storage for persistent browsing. Passwords and passkeys are not imported.

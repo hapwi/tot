@@ -65,8 +65,8 @@ export function BackgroundActivity() {
   const incoming = local ? chat?.pending?.command.messageId ?? chat?.accepted?.messageId : undefined;
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  if (coordinator && local && (chat?.pending?.phase === "sending" || !run))
-    Object.assign(coordinator, { label: chat?.pending?.phase === "sending" ? "Sending…" : "Waiting for response" });
+  if (coordinator && local && !run)
+    Object.assign(coordinator, { label: "Waiting for response" });
   if (awaiting) {
     if (coordinator) Object.assign(coordinator, {
       label: "Needs you", spinning: false, attention: true,

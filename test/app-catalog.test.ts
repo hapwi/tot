@@ -1,0 +1,46 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { appSlug, describeApp, filterApps, groupApps } from "../web/src/lib/app-catalog.ts";
+
+const entry = (id: string, state: "available" | "installed" = "available") => ({
+  id,
+  kind: "plugin" as const,
+  scope: "user" as const,
+  state,
+  version: null,
+  actions: ["install" as const],
+});
+
+test("native ids resolve to one app slug", () => {
+  assert.equal(appSlug("github@claude-plugins-official"), "github");
+  assert.equal(appSlug("npm:@scope/notion-mcp@1.0.0"), "notion");
+  assert.equal(appSlug("Google-Drive"), "google-drive");
+});
+
+test("only entries the provider reports appear, so Gmail is never invented", () => {
+  const apps = [entry("github@m"), entry("custom-thing@m", "installed")].map(describeApp);
+  assert.deepEqual(
+    apps.map((a) => [a.name, a.category, a.recognized]),
+    [
+      ["GitHub", "Code", true],
+      ["Custom Thing", "Other", false],
+    ],
+  );
+  assert.equal(filterApps(apps, { query: "gmail", category: "all" }).length, 0);
+  assert.deepEqual(
+    filterApps(apps, { query: "", category: "added" }).map((a) => a.name),
+    ["Custom Thing"],
+  );
+  assert.deepEqual(
+    groupApps(apps).map((g) => g.category),
+    ["Code", "Other"],
+  );
+});
+
+test("a provider that lists Gmail shows it with its logo", () => {
+  const [gmail] = [entry("gmail@m")].map(describeApp);
+  assert.deepEqual(
+    [gmail!.name, gmail!.icon, gmail!.category],
+    ["Gmail", "gmail", "Communication"],
+  );
+});

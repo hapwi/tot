@@ -14,6 +14,7 @@ export interface RetainedRequest {
   revision: number;
 }
 export interface RequestReview {
+  revision?: number;
   sessionId: string;
   epoch: string;
   runId: string;
@@ -24,7 +25,7 @@ export interface RequestReview {
 export const requestTool = {
   name: "tot_requests",
   description:
-    "Retain unfinished genuine user requests independently of model turns. Current tools already bind their request; accepted child dispatch retains it automatically. Omit workId and revision to update that exact bound request. Read/focus only to switch owners or recover unfinished work, not before ordinary chat or current-request dispatch. Explicit revisions are checked; switching to another request requires its current revision. A verified task wake or completion may reconcile only its original requests. read includes retained child task IDs; reconcile before retrying. addressed needs a concrete delivered result and never completes worker tasks, assessment, shipments or approvals. blocked retains its next step. cancelled/resume need the current user's exact words and preserve all task gates. New messages never cancel older requests.",
+    "Retain unfinished genuine user requests independently of model turns. Current tools already bind their request; accepted child dispatch retains it automatically. Omit workId and revision to update that exact bound request. Read/focus only to switch owners or recover unfinished work, not before ordinary chat or current-request dispatch. Explicit revisions are checked; switching to another request requires its current revision. A verified task wake or completion may reconcile only its original requests. read includes retained child task IDs and background reconciliation results. Queued/running reconciliation keeps its request pending; never poll it or retry its action. addressed needs a concrete delivered result and never completes worker tasks, assessment, shipments or approvals. blocked retains its next step. cancelled/resume need the current user's exact words and preserve all task gates. New messages never cancel older requests.",
   inputSchema: {
     type: "object",
     properties: {
@@ -125,7 +126,22 @@ export function requestGate(store: Store, session: ChatProviderSession, row: Ret
   );
 }
 
+export function requestReconciliations(store: Store, workId: string) {
+  return store.db.prepare(
+    "SELECT key,value FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.authority.workId')=? ORDER BY rowid DESC LIMIT 21",
+  ).all(workId).map((row) => {
+    const { receipt } = JSON.parse(String(row.value));
+    return { requestId: String(row.key).slice("task-lifecycle-command:".length),
+      workId: receipt.workId, status: receipt.status, reason: receipt.reason };
+  });
+}
+export function pendingReconciliation(store: Store, workId: string) {
+  return !!store.db.prepare(
+    "SELECT 1 FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.authority.workId')=? AND json_extract(value,'$.receipt.status') IN ('queued','running') LIMIT 1",
+  ).get(workId);
+}
 function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
+  if (pendingReconciliation(store, workId)) return true;
   const receipts = store.db
     .prepare(
       "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.sourceWorkId')=? AND json_extract(value, '$.sessionId')=? AND json_extract(value, '$.environmentId')=? AND json_extract(value, '$.threadId')=?",
