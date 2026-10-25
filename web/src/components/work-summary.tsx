@@ -1,5 +1,5 @@
 // Compact task access shares the composer's utility row with background activity.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   ChevronDownIcon,
   CircleAlertIcon,
@@ -216,6 +216,17 @@ function Row({ item }: { item: WorkSummaryItem }) {
 
 /** A compact task card opens the existing list. Background cards share its row. */
 export function WorkSummary({ children }: { children?: ReactNode }) {
+  const drag = useRef<{ pointerId: number; x: number; scrollLeft: number; moved: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    if (event.type === "pointercancel") suppressClick.current = false;
+    drag.current = null;
+    setDragging(false);
+  };
   const allItems = useWorkSummary();
   const now = useNow(15_000);
   const items = allItems.filter((item) => taskVisible(item, now));
@@ -231,7 +242,40 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
     >
       <div
         data-slot="composer-activity-row"
-        className="flex h-7 min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        data-dragging={dragging || undefined}
+        onPointerDownCapture={(event) => {
+          suppressClick.current = false;
+          if (event.pointerType !== "mouse" || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
+          drag.current = { pointerId: event.pointerId, x: event.clientX, scrollLeft: event.currentTarget.scrollLeft, moved: false };
+        }}
+        onPointerMoveCapture={(event) => {
+          const current = drag.current;
+          if (!current || current.pointerId !== event.pointerId) return;
+          if (!(event.buttons & 1)) { finishDrag(event); return; }
+          const distance = event.clientX - current.x;
+          if (!current.moved) {
+            if (Math.abs(distance) < 5) return;
+            current.moved = true;
+            suppressClick.current = true;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setDragging(true);
+          }
+          event.preventDefault();
+          event.currentTarget.scrollLeft = current.scrollLeft - distance;
+        }}
+        onPointerUpCapture={finishDrag}
+        onPointerCancelCapture={finishDrag}
+        onLostPointerCapture={finishDrag}
+        onClickCapture={(event) => {
+          if (!suppressClick.current) return;
+          suppressClick.current = false;
+          if (event.detail === 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onDragStart={(event) => event.preventDefault()}
+        className="flex h-7 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {items.length > 0 && (
           <button

@@ -54,7 +54,7 @@ const TOOLS = [
   {
     name: "tot_proof",
     description:
-      "Show proof from your own checkout in the user's Tot chat as normal attachments: screenshots (PNG, JPEG, WebP, GIF), video (MP4, WebM, MOV), PDFs, text or log files. Give 1 to 4 absolute files inside your checkout. Add prUrl only for a pull request linked to your task. This only shows evidence; it never grants authority to merge, ship or act externally.",
+      "Share requested deliverables and useful visual evidence from your own checkout as native attachments. Keep routine handoff documents and bookkeeping internal; use tot_report for those details. Text and logs belong here only when requested or necessary to the user's outcome. Supported: PNG, JPEG, WebP, GIF, MP4, WebM, MOV, PDF, text and logs. Give 1 to 4 absolute files inside your checkout. Add prUrl only for a pull request linked to your task. This never grants authority to merge, ship or act externally.",
     inputSchema: {
       type: "object",
       properties: {
