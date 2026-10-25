@@ -1,4 +1,6 @@
 import { specialistCommand } from "../specialists.ts";
+import { assertTaskEvidence } from "../task-evidence.ts";
+import { taskChangeCurrent } from "../task-change.ts";
 import { taskVisible, taskMatches } from "../shared/task-presentation.ts";
 import { workSummary } from "../work-summary.ts";
 import {
@@ -641,6 +643,16 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       )
         throw new Error(
           "Name the actual unresolved check or decision, or omit review for routine completed delivery.",
+        );
+      if (args.status === "completed" && !verifiedResults)
+        assertTaskEvidence(
+          this.store,
+          assessed.id,
+          taskChangeCurrent(this.store, assessed.id)
+            ? this.store
+                .get(`workers:${assessed.id}`, [])
+                .map((worker) => ({ threadId: worker.threadId, runId: worker.runId! }))
+            : undefined,
         );
       this.store.set(`provider-outcome:${assessed.id}`, {
         status: args.status,

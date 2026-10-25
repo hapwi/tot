@@ -11,6 +11,8 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
+import { workerForCapability } from "../src/worker-capability.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
 import { showResultCards, rememberNativePullRequests } from "../src/chat/result-cards.ts";
@@ -285,6 +287,7 @@ test("lost native acceptance cannot be retried as a second launch", async (t) =>
 
 test("native follow-ups retain the original assignment and returned run without requiring a project in the send result", async (t) => {
   const { store, chat } = fixture(t);
+  store.set("worker-gateway-seen", { at: "2026-10-25" });
   chat.adoptNativeMessage(user);
   store.set("workers:user", [
     {
@@ -320,7 +323,8 @@ test("native follow-ups retain the original assignment and returned run without 
     }),
     assertCurrent() {},
   }));
-  let sends = 0;
+  let sends = 0,
+    sentMessage = "";
   t.mock.method(chat.worker, "call", async (name: string) =>
     name === "t3_project_read"
       ? { id: "project", workspaceRoot: "/project" }
@@ -333,18 +337,22 @@ test("native follow-ups retain the original assignment and returned run without 
           },
         },
   );
-  t.mock.method(chat.worker, "rpc", async (method: string) =>
-    method === "tools/list"
-      ? { tools: [{ name: "t3_thread_send" }] }
-      : (sends++,
-        {
-          structuredContent: {
-            threadId: "worker",
-            runId: "new-run",
-            delivery: "queued",
-            status: "queued",
-          },
-        }),
+  t.mock.method(
+    chat.worker,
+    "rpc",
+    async (method: string, input: { arguments: { message: string } }) =>
+      method === "tools/list"
+        ? { tools: [{ name: "t3_thread_send" }] }
+        : (sends++,
+          (sentMessage = input.arguments.message),
+          {
+            structuredContent: {
+              threadId: "worker",
+              runId: "new-run",
+              delivery: "queued",
+              status: "queued",
+            },
+          }),
   );
   const bridge = new WorkerMcp(chat),
     binding = { workId: "correction", sourceWorkId: "correction", coordinatorRunId: "run" };
@@ -357,6 +365,9 @@ test("native follow-ups retain the original assignment and returned run without 
   assert.equal(store.get("workers:correction", [])[0].runId, "old-run");
   assert.equal(store.get("goal:user")?.ownerWorkId, "user");
   assert.equal(store.get("work-goal:correction"), "user");
+  const token = sentMessage.match(/capability (totcap_[\w-]+)/)?.[1];
+  assert.ok(token);
+  assert.equal(workerForCapability(store, "regular", token, "worker").workId, "user");
 });
 
 test("notifications cannot launch new work or resume a stopped owner through native MCP", async (t) => {
@@ -819,6 +830,7 @@ test("an earlier accepted request can be assessed in the same live native turn w
       status: "completed",
     },
   ]);
+  seedTaskEvidence(store, "user", store.get("workers:user")![0]);
   t.mock.method(chat.worker, "call", async (name: string) =>
     name === "t3_project_read"
       ? { id: "project", workspaceRoot: "/project" }
@@ -1021,6 +1033,7 @@ for (const invalid of [
         status: "completed",
       },
     ]);
+    seedTaskEvidence(store, "user", store.get("workers:user")![0]);
     chat.receiveRun({ ...run, status: "completed" });
     const later = nativeMessage("later", {
       ...user,
@@ -1311,6 +1324,7 @@ for (const delivery of ["launch", "send"])
     });
     const lifecycle = new TaskLifecycle(store, chat.worker);
     t.after(() => lifecycle.close());
+    seedTaskEvidence(store, "user", store.get("workers:user")![0]);
     await lifecycle.verify("user", [], true);
     assert.deepEqual(reads, [changeThread]);
     await assert.rejects(lifecycle.verify("readme", [], true), /Retain task holds/);

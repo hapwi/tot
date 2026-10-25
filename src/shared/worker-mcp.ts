@@ -13,6 +13,7 @@ export interface DeveloperBrief {
   source?: WorkSource;
   assignmentWorkId: string;
   projectId?: string;
+  environmentId?: string;
   coordination: FocusedScope | null;
   targetVersion?: string;
   content: string;

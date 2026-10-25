@@ -1,4 +1,5 @@
 import { isRecord } from "../src/shared/json.ts";
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
 import type { DiscoveryRecord } from "../src/shared/settings.ts";
 import type { Model } from "../web/src/lib/api.ts";
@@ -293,6 +294,7 @@ test("parent completion waits for project workers and follows up once without re
   assert.equal(await engine.readWork(engine.work(id)), "waiting_for_workers");
   assert.equal(engine.work(id).result, null);
   workerRunning = false;
+  seedTaskEvidence(f.store, id, f.store.get(`workers:${id}`)![0]);
   await engine.readWork(engine.work(id));
   assert.equal(await engine.readWork(engine.work(id)), "completed");
   assert.equal(engine.work(id).result, "Worker result inspected.");

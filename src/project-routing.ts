@@ -22,6 +22,12 @@ import {
 } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
 import { checkedTaskContract, assertContractScope } from "./task-contract.ts";
+import {
+  mintWorkerCapability,
+  workerReportingInstructions,
+  workerReportUrl,
+} from "./worker-capability.ts";
+import { localWorkerConnection } from "./provider/host-source.ts";
 
 export function workspaceBinding(value: unknown): WorkspaceBinding {
   if (!isRecord(value)) throw new Error("Provide an explicit native workspaceStrategy.");
@@ -872,7 +878,18 @@ export class ProjectRouter {
       );
     const contract = checkedTaskContract(input.contract, { workId, projectId, workspaceRoot });
     assertContractScope(contract, input.coordination?.files);
-    const workerMessage = `${message}\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}`;
+    const mcp = Boolean(store.get("worker-gateway-seen"));
+    const reportUrl = localWorkerConnection(t3.connection()) ? workerReportUrl(store) : null;
+    const capability =
+      mcp || reportUrl
+        ? mintWorkerCapability(store, {
+            workId: intent === "new" ? workId : assignmentWorkId,
+            projectId,
+            environmentId,
+            scope: hash([workId, routeId, contract]),
+          })
+        : undefined;
+    const workerMessage = `${message}\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}${capability ? `\n\n${workerReportingInstructions(capability, { mcp, url: reportUrl })}` : ""}`;
     const target = recordTaskTarget(store, workId, projectId, input.targetVersion, [work]);
     const title = versionedTitle(input.title ?? "", target?.version);
     let launch: T3ToolInput<"t3_thread_launch"> | undefined;
@@ -1101,6 +1118,9 @@ export class ProjectRouter {
       });
     store.set(key, {
       contract,
+      ...(capability
+        ? { reportingCapabilityHash: createHash("sha256").update(capability).digest("hex") }
+        : {}),
       fingerprint,
       decision: hash({ ...input, modelSelection: undefined, coordinatorRunId: undefined }),
       intent,

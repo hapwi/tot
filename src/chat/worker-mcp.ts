@@ -14,6 +14,7 @@ import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { workspaceBinding } from "../project-routing.ts";
 import { checkedTaskContract, assertContractScope } from "../task-contract.ts";
+import { mintWorkerCapability } from "../worker-capability.ts";
 
 function acceptance(value: unknown): NativeMcpAcceptance {
   if (!isRecord(value) || typeof value.threadId !== "string" || !value.threadId)
@@ -372,6 +373,8 @@ export class WorkerMcp {
       );
     if (launch && selectedBrief?.projectId && selectedBrief.projectId !== args.projectId)
       throw new Error("The launch project differs from the selected request.");
+    if (selectedBrief?.environmentId && selectedBrief.environmentId !== environmentId)
+      throw new Error("The worker environment differs from the prepared task contract.");
     const ordered = store.get(`ordered-control:${sourceWorkId}`);
     if (ordered && (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name)))
       assertOrderedContinuation(store, sourceWorkId);
@@ -533,8 +536,28 @@ export class WorkerMcp {
         throw new Error("The requested runtime mode exceeds the current caller or worker grant.");
     }
     let dispatchWorkflow: WorkflowPin | undefined;
+    let dispatchBrief = selectedBrief;
     if ((launch || send) && typeof args.message === "string") {
-      const content = selectedBrief?.content ?? args.message;
+      let content = selectedBrief?.content ?? args.message;
+      // Preparing a first correction can precede its canonical goal association. Bind the report
+      // capability to the accepted owner, not that temporary source identity.
+      const reportToken = content.match(
+        /Report to Tot\. Send short typed reports while you work, with your own threadId and capability (totcap_[\w-]+)/,
+      )?.[1];
+      if (selectedBrief && reportToken) {
+        const token = mintWorkerCapability(store, {
+          workId: scopedSend ? requestWorkId : (owner?.id ?? requestWorkId),
+          projectId: contract!.projectId,
+          environmentId,
+          scope: hash([requestKey, contract]),
+        });
+        content = content.replaceAll(reportToken, token);
+        dispatchBrief = {
+          ...selectedBrief,
+          content,
+          message: selectedBrief.message.replaceAll(reportToken, token),
+        };
+      }
       const workflowWorkId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
       const priorWorker =
         send && owner
@@ -614,7 +637,7 @@ export class WorkerMcp {
         workspaceStrategy: args.workspaceStrategy ? workspaceBinding(args.workspaceStrategy) : null,
         coordination: selectedBrief?.coordination ?? null,
         workflow: dispatchWorkflow,
-        brief: selectedBrief,
+        brief: dispatchBrief,
         ...(peerHandoff ? { peerHandoff } : {}),
         createdAt: new Date().toISOString(),
       });

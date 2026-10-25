@@ -391,6 +391,7 @@ const tools = [
           description:
             "Only when checks do not apply: explain why. Otherwise executed passing checks are required before review or completion.",
         },
+        environmentId: string,
         projectId: string,
         targetVersion: string,
         feedbackIds: { type: "array", items: string },

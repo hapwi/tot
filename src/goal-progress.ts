@@ -1,4 +1,5 @@
 import { acceptedRun } from "./accepted-runs.ts";
+import { assertTaskEvidence } from "./task-evidence.ts";
 import { retainTaskIdentity } from "./task-identity.ts";
 import { firstBy } from "./shared/first-by.ts";
 import type { GoalRecord, WorkerRecord, SourceLink } from "./shared/settings.ts";
@@ -232,6 +233,7 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
   }
   if (input.stage === "local-review" && (!done.length || !terminalEvidence))
     throw new Error("Local review needs actual completed work evidence.");
+  if (input.stage === "local-review") assertTaskEvidence(store, rootId);
   const parts = [...(previous.parts ?? [])];
   const evidenceByItem = firstBy(done, (entry) => entry.evidence.itemId);
   if (input.parts != null && (!Array.isArray(input.parts) || input.parts.length > 12))
@@ -295,6 +297,7 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
       throw new Error(
         "A local-review part needs a successful terminal evidence reference from this update.",
       );
+    if (part.state === "local-review") assertTaskEvidence(store, ownerWorkId, [evidence!.evidence]);
     const value = {
       id: part.id,
       label: part.label.trim(),

@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { workerEnvironment } from "./connections.ts";
+import { workerEnvironment, projectAuthorized } from "./connections.ts";
 import type { Store } from "./store.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
 
@@ -63,7 +63,7 @@ export function revokeWorkerCapabilities(store: Store, workId: string) {
  */
 export function workerForCapability(
   store: Store,
-  environmentId: string | undefined,
+  environmentId: string | string[] | undefined,
   token: unknown,
   threadId: unknown,
 ): { capability: WorkerCapability; worker: WorkerRecord; workId: string; rowId: string } {
@@ -80,9 +80,9 @@ export function workerForCapability(
     capability.epoch !== (store.get<number>(`worker-capability-epoch:${capability.workId}`, 0) ?? 0)
   )
     throw refused("it was not issued or has been revoked.");
-  if (!environmentId || capability.environmentId !== environmentId)
+  if (!environmentId || ![environmentId].flat().includes(capability.environmentId))
     throw refused("it belongs to another T3 environment.");
-  if (!store.get("discovery")?.projects.some((project) => project.id === capability.projectId))
+  if (!projectAuthorized(store, capability.projectId, capability.environmentId))
     throw refused("its project is no longer authorized.");
   const goal = store.get(`goal:${capability.workId}`);
   if (goal?.projectId && goal.projectId !== capability.projectId)
@@ -100,13 +100,13 @@ export function workerForCapability(
   }
   for (const work of store.all("work")) {
     if (canonical(store, work.id) !== capability.workId) continue;
-    if (workerEnvironment(store, work.id) !== environmentId) continue;
+    if (workerEnvironment(store, work.id) !== capability.environmentId) continue;
     const worker = store
       .get(`workers:${work.id}`, [])
       .find(
         (saved) =>
           saved.threadId === threadId &&
-          saved.environmentId === environmentId &&
+          saved.environmentId === capability.environmentId &&
           saved.projectId === capability.projectId,
       );
     if (!worker) continue;
@@ -117,11 +117,18 @@ export function workerForCapability(
     // same thread, or a run T3 resumed natively is a different caller with no credential here.
     const receipt = worker.routingReceipt?.startsWith("native-mcp:")
       ? store.get(worker.routingReceipt as `native-mcp:${string}`)
-      : null;
+      : worker.routingReceipt?.startsWith("project-route:")
+        ? store.get(worker.routingReceipt as `project-route:${string}`)
+        : null;
     const acceptedRun = receipt?.accepted?.runId;
     if (
       receipt?.phase !== "accepted" ||
-      !receipt.brief?.message.includes(token) ||
+      !(
+        receipt &&
+        ("brief" in receipt
+          ? receipt.brief?.message.includes(token)
+          : receipt.reportingCapabilityHash === digest(token))
+      ) ||
       receipt.accepted?.threadId !== threadId ||
       (acceptedRun ? acceptedRun !== worker.runId : Boolean(worker.previousRunId))
     )

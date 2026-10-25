@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Store } from "./store.ts";
+import type { Store, ReadStore } from "./store.ts";
 
 export interface WorkerHandoff {
   summary: string;
@@ -100,7 +100,7 @@ export function saveHandoff(
 }
 /** The latest handoff saved for this exact run, if any. */
 export function handoffForRun(
-  store: Store,
+  store: ReadStore,
   ref: { workId: string; environmentId: string; threadId: string; runId: string },
 ): HandoffReceipt | null {
   const id = store.get<string>(runKey(ref));

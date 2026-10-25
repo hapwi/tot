@@ -385,3 +385,29 @@ test("native dispatch validates the contract against the live project root", asy
   assert.equal(f.calls.length, 0);
   assert.deepEqual(f.store.get("workers:A", []), []);
 });
+
+test("prepared contracts retain configured worker-computer roots and reject ambiguous project identities", (t) => {
+  const f = fixture(t);
+  const slot = "env-abcdefghij";
+  f.store.set("environment-registry", {
+    version: 1,
+    remotes: [
+      { slot, label: "Mac", endpoint: "https://mac.tail.ts.net", enabled: true, addedAt: 1 },
+    ],
+  });
+  f.store.set(`connection:${slot}`, { environmentId: "mac" } as never);
+  f.store.set(`discovery:${slot}`, {
+    projects: [{ id: "project", workspaceRoot: "/Users/me/project" }],
+  } as never);
+  assert.throws(() => f.prepare(), /more than one computer/);
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("A"), {
+    projectId: "project",
+    environmentId: "mac",
+    intendedBehavior: "Inspect the project",
+    context: "Use the configured Mac",
+    acceptanceCriteria: ["Return findings"],
+    checksNotApplicable: "Read-only source audit",
+  });
+  assert.equal(brief.environmentId, "mac");
+  assert.equal(brief.contract?.workspaceRoot, "/Users/me/project");
+});

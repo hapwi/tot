@@ -109,3 +109,19 @@ At plan write: source inspection and a count of 146 top-level test files only; n
 Implemented the shared version 1 contract in prepared briefs and both owned dispatch receipts; native unprepared launches/sends and alternate worker launch tools refuse before mutation. Live project root and reserved scope must match. Accepted legacy replay is preserved; a new dispatch requires a prepared contract. No new storage engine or execution runtime. The contract schema is returned by `/api/runtime/instructions`.
 
 Focused validation uses `/usr/bin/node` v26.12.0 (the configured `node` command is a Vite+ shim). The final six-file contract run and two ordered-dispatch cases are recorded in the PR. Broader dependent-file checks exposed three unrelated existing-source failures: unresolved native browser context and obsolete full-policy compatibility-file expectations in `test/chat-client-harness.test.ts`, and an error-wording expectation in `test/ordered-work.test.ts`. Those production paths were not changed or repaired here. The ordered dispatch cases are checked separately. No full suite, build, lint or typecheck ran. GitHub's branch-protection endpoint returned “Branch not protected”; a workflow file alone will not make its check mandatory.
+
+### Phase 2: evidence PR
+
+`src/task-evidence.ts` now checks each accepted scope's saved contract and exact-run handoff at outcome, goal/part review, report, lifecycle, queue and legacy-engine completion boundaries. Empty/all-not-run checks refuse readiness; any failed check refuses it even with an exemption. A reasoned not-applicable contract permits intentional unchecked work. Reports/blockers remain saveable. This enforces reported evidence eligibility, not independent truth of a worker's passed label or all semantic doneWhen criteria. Existing direct Tot follow-through remains outside the project-worker contract.
+
+Closing that gate also required reusing the reporting capability on HTTP route receipts and rebinding first-correction reports to the accepted canonical owner. Configured worker-computer catalogs retain their exact environment/root; ambiguous project IDs require environmentId. Reporting verifies the project's own environment. Cross-computer file proof explicitly refuses host-side path reads. A worker still needs a reachable configured reporting transport for required checks; a final narrative alone cannot bypass that limitation. No remote transport, connector or hosted computer was added.
+
+Checks: the 14-file focused command below passed 170 tests. After adding the legacy no-queue completion regression, `test/running-recovery.test.ts` passed 12/12; `npm run test:milestone` passed 22/22 with its accepted-worker evidence fixture updated. Generated public tool types were refreshed, and only affected files were formatted. The instruction byte bound passes. No general review, full suite, build, lint, typecheck, physical-device or live provider verification ran.
+
+```sh
+/usr/bin/node --test test/coordinator-policy.test.ts test/coordinator-dispatcher.test.ts test/project-routing.test.ts test/worker-handoff.test.ts test/request-lifecycle.test.ts test/running-recovery.test.ts test/task-resumption.test.ts test/instruction-bound.test.ts test/queue.test.ts test/task-evidence.test.ts test/task-lifecycle.test.ts test/prepared-brief-dispatch.test.ts test/native-t3-integration.test.ts test/environments.test.ts
+/usr/bin/node --test test/running-recovery.test.ts
+npm run test:milestone
+```
+
+Contract PR [#163](https://github.com/hapwi/tot/pull/163) merged into main at `8f9c5e50765c285f0b9371bad32b12da70d2b456`; GitHub returned no PR workflow runs for its exact head. PR linkage succeeded. This is source delivery only.

@@ -20,6 +20,7 @@ export type RouteAcceptance =
     };
 export interface RouteReceipt {
   contract?: TaskContract;
+  reportingCapabilityHash?: string;
   fingerprint: string;
   decision?: string;
   intent: RouteInput["intent"];
