@@ -2,13 +2,17 @@
 
 ## Unreleased
 
+## 0.6.0-alpha.33 - Publication pending
+
 - Show a quiet connection screen when the Tot host is unreachable, with automatic reconnection, Tailscale guidance and access to connection settings. Keep an existing conversation and draft in place during recovery.
 
 - Capture native browser screenshots without scaling the website's live surface, keeping agent inspection from flashing the page.
 
+- Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
+
 ## 0.6.0-alpha.32 - Publication pending
 
-The release candidate is tagged at `5e745b560bb12300c496f2195742819172bd8210`; publication is blocked by the GitHub Actions budget. Later Unreleased changes are not included in that tag.
+The release candidate is tagged at `5e745b560bb12300c496f2195742819172bd8210`; publication is blocked by the GitHub Actions budget. The browser and connection fixes in alpha.33 are not included in that tag.
 
 - Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
 
