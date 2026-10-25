@@ -122,6 +122,31 @@ export function usePreviewBounds(
       return;
     }
     if (overlay) {
+      // Native pages paint above DOM menus. Start the add menu's fade only once the frozen
+      // replacement is painted and the guest is hidden, rather than playing it behind the page.
+      const menuAnimations = Array.from(
+        document.querySelectorAll('[data-tot-workbench-menu][data-state="open"]'),
+      )
+        .flatMap((menu) => menu.getAnimations())
+        .filter(
+          (animation) =>
+            animation instanceof CSSAnimation &&
+            animation.animationName === "tot-workbench-menu-in" &&
+            animation.playState === "running",
+        );
+      for (const animation of menuAnimations) {
+        animation.pause();
+        animation.currentTime = 0;
+      }
+      const resumeMenu = () => {
+        for (const animation of menuAnimations)
+          if (animation.playState === "paused") animation.play();
+      };
+      const uncover = async () => {
+        if (disposed) return;
+        await hide();
+        if (!disposed) resumeMenu();
+      };
       void bridge
         .capturePreview({ tabId: id })
         .then(async ({ dataUrl }) => {
@@ -133,14 +158,15 @@ export function usePreviewBounds(
           // Paint the decoded replacement before removing the native surface above it.
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
-              if (!disposed) hide();
+              void uncover();
             });
           });
         })
-        .catch(() => {
-          if (!disposed) hide();
-        });
-      return release;
+        .catch(() => void uncover());
+      return () => {
+        resumeMenu();
+        release();
+      };
     }
     const el = host.current;
     if (!el) {

@@ -151,6 +151,7 @@ function SubItems({
   return (
     <DropdownMenuPortal>
       <DropdownMenuSubContent
+        data-tot-workbench-menu=""
         collisionPadding={8}
         className="w-80 min-w-0 max-w-[calc(100vw-1rem)] max-h-(--radix-dropdown-menu-content-available-height)"
       >
@@ -216,6 +217,7 @@ function MobileAddPicker({
   };
   return (
     <PopoverContent
+      data-tot-workbench-menu=""
       align="end"
       onCloseAutoFocus={onCloseAutoFocus}
       collisionPadding={8}
@@ -389,6 +391,7 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
         <TooltipContent>Add to work area</TooltipContent>
       </Tooltip>
       <DropdownMenuContent
+        data-tot-workbench-menu=""
         onCloseAutoFocus={onCloseAutoFocus}
         align="start"
         collisionPadding={8}
