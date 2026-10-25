@@ -12,6 +12,7 @@ export type DesktopCommand =
   | PreviewCommand
   | { type: "zoom"; tabId: string; factor: number; value?: "in" | "out" | "reset" };
 export type DesktopRequest =
+  | { action: "project-folder" }
   | { action: "browser-login"; input: import("./browser-login-types.ts").BrowserLoginRequest }
   | { action: "pick"; input: { tabId:string; theme?: import("./browser-annotation-types.ts").DesktopPreviewAnnotationTheme } }
   | { action: "cancel-pick"; input: { tabId:string } }

@@ -606,7 +606,7 @@ export class ShipmentCleanup {
       return save({
         status: "blocked",
         reason:
-          "Cleanup remains required. Native T3 lacks a scoped managed lifecycle to reserve paths and resolve independent idle owners. Delivery and settlement are recorded separately.",
+          "Cleanup remains required. The exact checkout bindings and remaining refs have not been safely released. Delivery and settlement are recorded separately.",
         nextAction,
         inventoryComplete: true,
       });

@@ -9,7 +9,7 @@ import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, owned = false) {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
   store.set("coordinator-backend", "tot-t3");
   store.set("chat-current-session", "session");
@@ -31,7 +31,7 @@ function fixture(t: test.TestContext) {
       runtimeMode: "approval-required",
     },
   } satisfies ChatProviderSession);
-  store.set("connection", { environmentId: "regular", credentialId: "grant" });
+  store.set("connection", { environmentId: owned ? "tot" : "regular", credentialId: "grant", ...(owned ? { owner: "tot" } : {}) });
   store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
   t.mock.method(chat, "recover", () => {});
   t.mock.method(chat, "refreshInstructions", async () => {});
@@ -119,6 +119,25 @@ function fixture(t: test.TestContext) {
     },
   };
 }
+
+test("Tot-owned project dispatch uses its native environment and preserves the original request", async t => {
+  const f = fixture(t, true);
+  f.store.set("environment-registry", { version: 1, remotes: [{ slot: "env-0123456789abcdef", endpoint: "https://legacy.example", label: "Legacy T3", enabled: false, addedAt: 1 }] });
+  f.store.set("connection:env-0123456789abcdef", { environmentId: "legacy" });
+  f.store.set("discovery:env-0123456789abcdef", { projects: [{ id: "project", workspaceRoot: "/project" }] });
+  assert.doesNotThrow(() => f.prepare());
+  const brief = f.brief;
+  const bridge = new WorkerMcp(f.chat);
+  await bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" }, "t3_thread_launch", { ...f.launch, message: brief.message });
+  assert.equal(f.calls.length, 1);
+  const worker = f.store.get("workers:A")?.[0];
+  assert.equal(worker?.environmentId, "tot");
+  assert.equal(worker?.sourceEnvironmentId, "tot");
+  assert.equal(f.store.get("work-source:A")?.threadId, "thread");
+  const message = (f.calls[0] as { arguments: { message: string } }).arguments.message;
+  assert.match(message, /Perform authorized project delivery in this bound thread/);
+  assert.match(message, /An implementation request grants no release/);
+});
 
 test("prepare A, new input B, async inputs C/D: accepted worker and track stay with A", async (t) => {
   const f = fixture(t);

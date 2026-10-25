@@ -3,6 +3,7 @@ import type { DesktopRequest } from "./types.ts";
 const { contextBridge, ipcRenderer }: typeof import("electron") = require("electron");
 const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", request);
 const bridge: DesktopBridge = {
+  chooseProjectFolder: () => invoke({ action: "project-folder" }),
   browserLogin: (input) => invoke({ action: "browser-login", input }),
   pickPreview: (input) => invoke({action:"pick",input}),
   cancelPreviewAnnotation: (input) => invoke({action:"cancel-pick",input}),

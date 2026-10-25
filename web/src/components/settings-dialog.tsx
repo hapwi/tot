@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BlocksIcon,
-  BotIcon,
   CalendarClockIcon,
   ChevronDownIcon,
   CpuIcon,
@@ -15,7 +14,6 @@ import {
   MoonIcon,
   NetworkIcon,
   PaletteIcon,
-  PlugIcon,
   ScrollTextIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -35,8 +33,8 @@ import { useHasActiveWork, useMeta } from "@/state/selectors";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
 import { HostConnections } from "@/components/host-connections";
+import { ProjectSettings } from "@/components/project-settings";
 import { HostUpdateSettings } from "@/components/host-update-settings";
-import { ConnectForm, IntegrationRows } from "@/components/integrations";
 import { ModelPicker } from "@/components/model-picker";
 import { usePreferences } from "@/components/preferences";
 import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
@@ -72,7 +70,7 @@ const settingsPages = [
   { tab: "tot", label: "Appearance", icon: PaletteIcon },
   { tab: "providers", label: "Providers", icon: CpuIcon },
   { tab: "apps", label: "Apps & connections", icon: LayoutGridIcon },
-  { tab: "workers", label: "T3 Code", icon: PlugIcon },
+  { tab: "workers", label: "Projects", icon: FolderIcon },
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
   { tab: "connection", label: "Connections", icon: NetworkIcon },
   { tab: "browser", label: "Browser", icon: GlobeIcon },
@@ -89,7 +87,6 @@ const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
 ];
 
 const INSTRUCTIONS_MAX = 6000;
-const DAY = 86_400_000;
 
 type SettingsDialogProps = {
   open: boolean;
@@ -245,7 +242,7 @@ export function SettingsDialog({
           )}
           {page("connection", <HostConnections onError={onError} />)}
           {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
-          {page("workers", <T3CodePage state={state} onError={onError} />)}
+          {page("workers", <ProjectSettings onError={onError} />)}
           {page(
             "hapstack",
             <HapstackPage hapstack={state.hapstack} save={save} onError={onError} />,
@@ -718,139 +715,6 @@ function ProvidersPage({
       <TotChatSettings onError={onError} refresh={refresh} />
       <ProviderSettings onError={onError} onOpenApps={onOpenApps} />
     </>
-  );
-}
-
-function T3CodePage({ state, onError }: { state: Meta; onError: (message: string) => void }) {
-  const projects = state.discovery?.projects ?? [];
-  return (
-    <>
-      <T3Connection state={state} onError={onError} />
-      <SettingsSection title="Coding agents" icon={<BotIcon />}>
-        <IntegrationRows state={state} />
-      </SettingsSection>
-      <SettingsSection title="Projects" icon={<FolderIcon />}>
-        {projects.length === 0 ? (
-          <SettingsRow title="No projects yet" description="Add projects in T3 Code." />
-        ) : (
-          <Collapsible>
-            <SettingsRow
-              title={`${projects.length} ${projects.length === 1 ? "project" : "projects"}`}
-              description="Managed in T3 Code."
-              control={
-                <CollapsibleTrigger asChild>
-                  <Button size="sm" variant="outline" className="group">
-                    Show
-                    <ChevronDownIcon
-                      data-icon="inline-end"
-                      className="transition-transform group-data-[state=open]:rotate-180"
-                    />
-                  </Button>
-                </CollapsibleTrigger>
-              }
-            >
-              <CollapsibleContent>
-                <ul className="flex flex-col gap-1.5 text-sm">
-                  {projects.map((project) => (
-                    <li
-                      key={project.id}
-                      className="flex min-w-0 items-baseline justify-between gap-3"
-                    >
-                      <span className="truncate">{project.title}</span>
-                      <span className="truncate font-mono text-xs text-muted-foreground">
-                        {project.workspaceRoot}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </CollapsibleContent>
-            </SettingsRow>
-          </Collapsible>
-        )}
-      </SettingsSection>
-    </>
-  );
-}
-
-/**
- * The host's one T3 connection. T3 issues MCP clients a fixed-lifetime token without refresh, so
- * the expiry is mentioned only when it is close, never as routine status.
- */
-function T3Connection({ state, onError }: { state: Meta; onError: (message: string) => void }) {
-  const c = state.connection;
-  const now = Date.now();
-  const expired = c ? c.expiresAt <= now : false;
-  const daysLeft = c ? Math.ceil((c.expiresAt - now) / DAY) : 0;
-  const expiringSoon = c && !expired && daysLeft <= 5;
-  const healthy = c && !expired && !state.connectionError;
-  const form = <ConnectForm state={state} onError={onError} />;
-  return (
-    <SettingsSection title="T3 Code" icon={<PlugIcon />}>
-      <SettingsRow
-        title={c ? (c.label ?? "T3 Code") : "Not connected"}
-        description={
-          c ? (
-            <>
-              {[c.endpoint, c.version && `v${c.version}`].filter(Boolean).join(" · ")}
-              {(expired || expiringSoon) && (
-                <span className="block text-destructive">
-                  {expired
-                    ? "Approval expired. Reconnect to keep working."
-                    : `Approval expires in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}.`}
-                </span>
-              )}
-              {state.connectionError && (
-                <span className="block text-destructive">{state.connectionError}</span>
-              )}
-            </>
-          ) : (
-            "Connect T3 Code so Tot can work in your projects."
-          )
-        }
-        control={
-          c && (
-            <span
-              className={cn(
-                "flex items-center gap-1.5 text-xs",
-                healthy ? "text-muted-foreground" : "text-destructive",
-              )}
-            >
-              <span
-                aria-hidden
-                className={cn(
-                  "size-1.5 rounded-full",
-                  healthy ? "bg-emerald-500" : "bg-destructive",
-                )}
-              />
-              {expired ? "Expired" : healthy ? "Connected" : "Error"}
-            </span>
-          )
-        }
-      >
-        {(!c || expired) && form}
-      </SettingsRow>
-      {c && !expired && (
-        <Collapsible defaultOpen={Boolean(expiringSoon)}>
-          <SettingsRow
-            title={expiringSoon ? "Reconnect" : "Change connection"}
-            description="Approve again in T3 Code or use another address."
-            control={
-              <CollapsibleTrigger asChild>
-                <Button size="sm" variant="outline" className="group">
-                  {expiringSoon ? "Reconnect" : "Change"}
-                  <ChevronDownIcon
-                    data-icon="inline-end"
-                    className="transition-transform group-data-[state=open]:rotate-180"
-                  />
-                </Button>
-              </CollapsibleTrigger>
-            }
-          >
-            <CollapsibleContent>{form}</CollapsibleContent>
-          </SettingsRow>
-        </Collapsible>
-      )}
-    </SettingsSection>
   );
 }
 

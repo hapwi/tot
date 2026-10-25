@@ -7,6 +7,7 @@ import { companionArt } from "@/lib/companion";
  * stay cached, so opening Settings or switching its pages renders final content, as in T3.
  */
 export const settingsSources = {
+  projects: "/api/projects",
   machines: "/api/machines",
   push: "/api/push",
   chat: "/api/chat/status",

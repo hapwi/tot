@@ -2,7 +2,7 @@ import { taskChangeCurrent } from "../task-change.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
-import { requestWorkflow, workerHandoffInstructions } from "../hapstack-context.ts";
+import { requestWorkflow, workerHandoffInstructions, ownedWorkerHandoffInstructions } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
 import {
   mintWorkerCapability,
@@ -119,7 +119,7 @@ export function prepareDeveloperBrief(
       connection: store.get(`connection:${entry.slot}` as `connection:env-${string}`),
     })),
   ];
-  const matches = catalogs.flatMap(
+  const matches = catalogs.filter(({ connection }) => input.environmentId || store.get("connection")?.owner !== "tot" || connection?.owner === "tot").flatMap(
     ({ catalog, connection }) =>
       catalog?.projects
         .filter(
@@ -185,6 +185,7 @@ export function prepareDeveloperBrief(
   // Offered where it can be used: over MCP once a worker host has reached Tot's tool server, and
   // over local HTTP when the worker runs on this machine. Its capability is for this brief alone.
   const environmentId = matches[0]?.connection?.environmentId;
+  const handoff = matches[0]?.connection?.owner === "tot" ? ownedWorkerHandoffInstructions : workerHandoffInstructions;
   const mcp = Boolean(store.get("worker-gateway-seen"));
   const reportUrl = localWorkerConnection(matches[0]?.connection) ? workerReportUrl(store) : null;
   const reportScope = createHash("sha256")
@@ -211,7 +212,7 @@ export function prepareDeveloperBrief(
           { mcp, url: reportUrl },
         )}`
       : "";
-  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}` : ""}\n\n${workerHandoffInstructions}${reporting}`;
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}` : ""}\n\n${handoff}${reporting}`;
   const change = taskChangeCurrent(store, assignmentWorkId);
   const scopedContent = change
     ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`

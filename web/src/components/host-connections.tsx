@@ -15,7 +15,6 @@ import { pairingLink } from "../../../desktop/pairing-link";
 import type { PairingInvitation } from "../../../src/shared/pairing";
 import type { PrivateNetworkStatus } from "../../../src/private-network";
 import { MachineControls } from "@/components/machines";
-import { WorkerEnvironments } from "@/components/worker-environments";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
@@ -410,7 +409,6 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         )}
       </SettingsSection>
 
-      <WorkerEnvironments manage={manage} onError={onError} />
 
       <SettingsSection title="Other Tot hosts" icon={<MonitorIcon />}>
         <Collapsible>

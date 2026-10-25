@@ -6,6 +6,8 @@ import { HostUpdateBusyError } from "../src/shared/host-update.ts";
 test("the final native update boundary defers busy work without hiding identity failures", async (t) => {
   let inputs: object[] = [];
   let stopping = false;
+  let ownedProjects = false;
+  const shell = { threads: [] as { activeRunId: string | null; status: string; pendingRuntimeRequest: null }[], archivedThreads: [] };
   const session = {
     id: "session",
     environmentId: "owned",
@@ -25,6 +27,7 @@ test("the final native update boundary defers busy work without hiding identity 
   };
   const store = {
     get(key: string) {
+      if (key === "connection" && ownedProjects) return { owner: "tot" };
       if (key === "coordinator-backend") return "tot-t3";
       if (key === "chat-current-session") return session.id;
       if (key.startsWith("chat-session:")) return session;
@@ -38,6 +41,7 @@ test("the final native update boundary defers busy work without hiding identity 
   };
   let renewed = 0;
   class Client {
+    async shellSnapshot() { return shell; }
     async provisionAuthorization() {
       renewed++;
     }
@@ -119,4 +123,9 @@ test("the final native update boundary defers busy work without hiding identity 
   assert.ok(renewed > 0);
   assert.equal(boundary.environmentId, "owned");
   assert.deepEqual(boundary.retainedMessageQuestions, ["question"]);
+  ownedProjects = true;
+  shell.threads.push({ activeRunId: "project-run", status: "running", pendingRuntimeRequest: null });
+  await assert.rejects(runtime.updateBoundary(saved), /project and background threads/);
+  shell.threads = [];
+  assert.equal((await runtime.updateBoundary(saved)).environmentId, "owned");
 });

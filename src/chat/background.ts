@@ -1,0 +1,148 @@
+import { createHash } from "node:crypto";
+import { T3ChatCoordinator } from "./coordinator.ts";
+import { automationPaused } from "./automation-pause.ts";
+import type { ChatCommand } from "./contracts.ts";
+
+/** One private coordination thread, independently scheduled from the user's conversation. */
+export class BackgroundWork {
+  readonly main: T3ChatCoordinator;
+  readonly coordinator: T3ChatCoordinator;
+  private starting: Promise<void> | null = null;
+  private flushing = false;
+
+  constructor(
+    main: T3ChatCoordinator,
+    directory: string,
+    origin: string,
+    notify: (topics?: string[]) => void,
+  ) {
+    this.main = main;
+    this.coordinator = new T3ChatCoordinator(
+      main.store,
+      main.worker,
+      directory,
+      origin,
+      notify,
+      true,
+    );
+    this.coordinator.onBackgroundResult = (workId, text, messageId) => {
+      const key = `chat-background-result:${workId}` as const;
+      const scope = main.store.get(`chat-background-control:${workId}`);
+      if (!scope) return;
+      if (!main.store.get(key)?.delivered)
+        main.store.set(key, {
+          text: text.slice(0, 4000),
+          messageId,
+          parentSessionId: scope.parentSessionId,
+          parentEpoch: scope.parentEpoch,
+        });
+    };
+  }
+
+  initialize() {
+    return (this.starting ??= this.prepare().finally(() => {
+      this.starting = null;
+    }));
+  }
+
+  private async prepare() {
+    const parent = this.main.session();
+    if (
+      !parent ||
+      !this.main.active() ||
+      automationPaused(this.main.store, parent) ||
+      this.main.worker.connection()?.owner !== "tot"
+    )
+      return;
+    const id = `tot-background:${createHash("sha256").update(`${parent.id}:${parent.epoch}`).digest("hex").slice(0, 32)}`;
+    if (this.coordinator.session()?.id !== id) {
+      const now = new Date().toISOString();
+      const mode = parent.selection.runtimeMode ?? "approval-required";
+      if (!["approval-required", "auto-accept-edits", "auto", "full-access"].includes(mode))
+        throw new Error("The background thread cannot inherit an unknown execution policy.");
+      const key = `chat-background-create:${id}` as const;
+      const creation = this.main.store.get(key) ?? {
+        selection: parent.selection,
+        command: {
+          type: "thread.create",
+          commandId: `create:${id}`,
+          threadId: id,
+          projectId: parent.projectId,
+          title: "Tot background coordination",
+          modelSelection: this.main.modelSelection(parent.selection),
+          runtimeMode: mode as Extract<ChatCommand, { type: "thread.create" }>["runtimeMode"],
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "system",
+          creationSource: "server",
+        } as const,
+      };
+      this.main.store.set(key, creation);
+      await this.main.command(creation.command);
+      this.main.store.transaction(() => {
+        this.main.store.set("chat-background-parent", {
+          sessionId: parent.id,
+          epoch: parent.epoch,
+        });
+        this.coordinator.saveSession({
+          id,
+          backend: "tot-t3",
+          projectId: parent.projectId,
+          environmentId: parent.environmentId,
+          selection: creation.selection,
+          threadId: id,
+          epoch: id,
+          state: "unverified",
+          activeInputId: null,
+          activeRunId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        this.main.store.set("chat-background-session", id);
+      });
+    }
+    const current = this.coordinator.session();
+    if (
+      current?.state === "idle" &&
+      JSON.stringify(current.selection) !== JSON.stringify(parent.selection)
+    )
+      await this.coordinator.select(parent.selection);
+    this.main.backgroundCoordinator = this.coordinator;
+    this.coordinator.recover();
+  }
+
+  async flush() {
+    if (
+      this.flushing ||
+      !this.main.active() ||
+      automationPaused(this.main.store, this.main.session())
+    )
+      return;
+    this.flushing = true;
+    try {
+      const rows = this.main.store.db
+        .prepare(
+          "SELECT key,value FROM settings WHERE key GLOB 'chat-background-result:*' AND coalesce(json_extract(value,'$.delivered'),0)=0 LIMIT 4",
+        )
+        .all();
+      for (const row of rows) {
+        const key = String(row.key) as `chat-background-result:${string}`;
+        const result = this.main.store.get(key)!;
+        if (
+          this.main.session()?.id !== result.parentSessionId ||
+          this.main.session()?.epoch !== result.parentEpoch
+        )
+          continue;
+        const scope = this.main.store.get(
+          `chat-background-control:${String(row.key).slice("chat-background-result:".length)}`,
+        );
+        if (!scope || scope.workIds.some((id) => this.main.store.get(`stop:${id}`))) continue;
+        const recorded = await this.main.recordFact({ ...result, attempt: 1 });
+        if (recorded) this.main.store.set(key, { ...result, delivered: true });
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+}

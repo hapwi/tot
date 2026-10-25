@@ -29,6 +29,8 @@ import { TotChatHandoff } from "./chat/handoff.ts";
 import { validBotName, botName } from "./bot-name.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
+import { TotProjects } from "./projects.ts";
+import { BackgroundWork } from "./chat/background.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases } from "./desktop-releases.ts";
@@ -120,7 +122,7 @@ const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
 if (savedNetwork?.enabled) pairing.requireRemoteDevices = true;
 await pairing.control(dataDir);
-const connections = new Connections(store);
+const connections = new Connections(store, { ownedProjects: true });
 const t3 = connections.worker;
 const projectRouter = new ProjectRouter(store, t3);
 const workArea = new WorkArea(store, t3, origin);
@@ -148,6 +150,8 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const projects = new TotProjects(store, t3, chatProvider.rpc);
+const backgroundWork = new BackgroundWork(chatProvider, dataDir, origin, notify);
 const providerMaintenance = new ProviderMaintenance({
   store,
   rpc: chatProvider.rpc,
@@ -223,6 +227,11 @@ nativeProvider.shipmentCleanup = shipmentCleanup;
 chatProvider.shipmentCleanup = shipmentCleanup;
 nativeProvider.taskLifecycle = taskLifecycle;
 chatProvider.taskLifecycle = taskLifecycle;
+Object.assign(backgroundWork.coordinator, {
+  engine, router: projectRouter, stream: workerStream, pendingInputs, checkVerifier: taskChecks,
+  shipmentSettlement, shipmentCleanup, taskLifecycle, routines,
+});
+backgroundWork.coordinator.nativeMcp.browsers = desktopBrowsers;
 const providerHandoff = new ProviderHandoff(
   store,
   connections,
@@ -739,17 +748,20 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
       if (url.pathname === "/api/connect")
-        return json(
-          res,
-          200,
-          await t3.beginAuth(
-            strings(input, ["endpoint"]).endpoint,
-            `${access.device ? publicOrigin : req.headers.origin}/auth/callback`,
-            hostControls
-              ? new URL(strings(input, ["endpoint"]).endpoint).origin
-              : (process.env.TOT_T3_PUBLIC_ENDPOINT ?? t3.connection()?.endpoint),
-          ),
-        );
+        throw new Error("Projects are owned by Tot. Add or import a project in Settings → Projects.");
+      if (url.pathname === "/api/projects/add") {
+        if (!deviceControls) return json(res, 403, { error: "Adding a project requires control access." });
+        const result = await projects.add(strings(input, ["workspaceRoot"], ["title"]));
+        notify(["discovery", "agents"]);
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/projects/import") {
+        if (!deviceControls) return json(res, 403, { error: "Importing projects requires control access." });
+        const result = await projects.importProjects();
+        store.set("tot-project-import-completed", result);
+        notify(["discovery", "agents"]);
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/discover") {
         await t3.discover();
         await connections.discoverEnvironments();
@@ -901,11 +913,25 @@ const server = createServer(async (req, res) => {
         );
       if (url.pathname === "/api/coordinator/answer")
         return json(res, 200, await provider.answer(answerInput(input)));
-      if (url.pathname === "/api/chat/setup") return json(res, 200, await chatHandoff.setup());
+      if (url.pathname === "/api/chat/setup") {
+        const result = await chatHandoff.setup();
+        await projects.initialize();
+        await backgroundWork.initialize();
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/chat/catalog")
         return json(res, 200, await chatProvider.discover());
-      if (url.pathname === "/api/chat/selection")
-        return json(res, 200, await chatProvider.select(selectionInput(input)));
+      if (url.pathname === "/api/chat/selection") {
+        const selected = await chatProvider.select(selectionInput({
+          ...input, runtimeMode: input.runtimeMode ?? chatProvider.session()?.selection.runtimeMode ?? store.get("chat-access-ceiling", "approval-required"),
+        }));
+        if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {
+          const prepared = await chatHandoff.prepare();
+          await chatHandoff.activate({ epoch: prepared.epoch, resume: false });
+          await backgroundWork.initialize();
+        }
+        return json(res, 200, selected);
+      }
       if (url.pathname === "/api/chat/prepare") return json(res, 202, await chatHandoff.prepare());
       if (url.pathname === "/api/chat/request-acknowledgement")
         return json(res, 200, chatHandoff.requestAcknowledgement(strings(input, ["epoch"])));
@@ -1260,6 +1286,12 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
+    if (url.pathname === "/api/projects") return json(res, 200, {
+      ready: t3.connection()?.owner === "tot",
+      error: store.get("tot-project-error"),
+      projects: t3.connection()?.owner === "tot" ? t3.catalog()?.projects ?? [] : [],
+      importResult: store.get("tot-project-import-completed"),
+    });
     if (url.pathname === "/api/runtime/workers") {
       const catalog = await t3.discover();
       return json(res, 200, { role: "worker", ...catalog });
@@ -1648,7 +1680,15 @@ try {
   await chatRuntime.start();
   if (store.get("chat-t3-runtime")?.phase === "ready")
     await chatProvider.rpc.provisionAuthorization();
+  if (store.get("chat-t3-runtime")?.phase === "ready")
+    try {
+      await projects.initialize();
+      store.set("tot-project-error", null);
+    } catch (error) {
+      store.set("tot-project-error", errorMessage(error));
+    }
   if (chatProvider.active()) await chatProvider.discover();
+  await backgroundWork.initialize();
 } catch (error) {
   store.set("chat-connection-error", errorMessage(error));
 }
@@ -1677,6 +1717,9 @@ const heartbeat = setInterval(() => {
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
 const recovery = setInterval(() => {
+  void projects.recover().catch(error => store.set("tot-project-error", errorMessage(error)));
+  void backgroundWork.initialize().catch(error => store.set("chat-background-error", errorMessage(error)));
+  void backgroundWork.flush().catch(error => store.set("chat-background-error", errorMessage(error)));
   void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
   engine.recover();
   chatHandoff.recover();

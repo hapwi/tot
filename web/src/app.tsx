@@ -601,7 +601,7 @@ function useShellAddContext(
 ) {
   const browsers = useSharedBrowsers();
   const filesReason =
-    useStoreSelector((state) => (!state.connected ? "Connect T3 to browse projects." : null)) ??
+    useStoreSelector((state) => (!state.connected ? "Connect to Tot to browse projects." : null)) ??
     (capabilities.status === "ready"
       ? null
       : capabilities.status === "loading"

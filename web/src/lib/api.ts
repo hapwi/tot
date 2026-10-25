@@ -299,6 +299,7 @@ export type Work = {
 };
 export type Knowledge = { project_id: string; text: string; updated_at: string };
 export type Connection = {
+  owner?: "tot";
   endpoint: string;
   environmentId?: string;
   label?: string;
@@ -336,6 +337,7 @@ export type TotState = {
   agents?: AgentsResponse;
   /** The running Tot service, from its own package manifest at startup. */
   service?: { version: string; sourceCommit?: string | null; sourceDigest?: string };
+  projectExecution?: "tot";
   coordinator?: CoordinatorStatus | null;
   runtime?: {
     environments?: import("../../../src/shared/environments.ts").EnvironmentsView;

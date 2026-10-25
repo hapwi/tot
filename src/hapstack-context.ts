@@ -7,6 +7,10 @@ import { join } from "node:path";
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 export const workerHandoffInstructions =
   "Worker handoff\nComplete the requested scope, then give Tot a concise result: what you found or changed, relevant checks, blockers and remaining work. A read-only request stays read-only; do not implement or run checks it does not require. For source changes, include the checkout, branch, base HEAD and changed files or diff. Save an exact-run handoff with check results. Report the exact executed command for each required check, with its native command item ID when available; Tot independently checks exit status. Missing native evidence stays a blocker. Save useful decisions and open risks in that handoff. Review or completion requires an executed passing check and no failed checks, unless the saved task contract exempts checks with a reason. A saved report alone does not establish review eligibility. Do not commit, push, create or merge PRs, update/restart apps, release, settle threads or clean up local/remote branches or worktrees. Tot owns those delivery actions under user authority. Preserve held work, active writers, pending input, permissions, stops and actual dependencies.";
+export const ownedWorkerHandoffInstructions = workerHandoffInstructions.replace(
+  "Do not commit, push, create or merge PRs, update/restart apps, release, settle threads or clean up local/remote branches or worktrees. Tot owns those delivery actions under user authority.",
+  "Perform authorized project delivery in this bound thread when the user's request or repository policy authorizes it. Explicit approvals, deployment targets and task constraints remain binding. An implementation request grants no release, external messaging or destructive cleanup authority. Include exact PR, commit and delivery evidence for Tot to verify.",
+);
 const bundled: HapstackBundle = {
   ...JSON.parse(readFileSync(join(root, "SOURCE.json"), "utf8")),
   root,
@@ -54,10 +58,12 @@ export function workerWorkflowContext(
   message: string,
   workflow: WorkflowPin,
   initialized?: WorkflowPin,
+  owned = false,
 ) {
-  const handoff = message.includes(workerHandoffInstructions)
+  const policy = owned ? ownedWorkerHandoffInstructions : workerHandoffInstructions;
+  const handoff = message.includes(policy)
     ? ""
-    : `\n\n${workerHandoffInstructions}`;
+    : `\n\n${policy}`;
   const same =
     initialized &&
     initialized.enabled === workflow.enabled &&

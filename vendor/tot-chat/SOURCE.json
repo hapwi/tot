@@ -24,7 +24,7 @@
     "t3.json",
     "third-party-licenses.config.json"
   ],
-  "purpose": "Tot Chat backend built from pinned T3 open-source server code with Tot’s persistent project-lead harness. Tot’s React application owns the client; normal T3 remains the separate project-worker environment reached through MCP.",
+  "purpose": "Tot-owned conversation, background coordination and project execution built from pinned T3 open-source server code. Regular T3 remains a separate application; previous external worker references are retained without reinterpretation.",
   "upstreamUserProfilesCopied": false,
   "normalT3Modified": false,
   "patchDirectory": "patches",
@@ -33,6 +33,7 @@
     "Tot Chat CLI/service identity",
     "Bounded Tot developer instructions separate from genuine user messages",
     "Per-thread signed Tot tool gateway with explicit T3 environment/thread/provider-session identity",
-    "Upstream provider base policy, model discovery, native sessions and streaming retained"
+    "Upstream provider base policy, model discovery, native sessions and streaming retained",
+    "Workspace-bound project-worker policy and native credential routing, separate from coordinator and research threads"
   ]
 }

@@ -575,6 +575,13 @@ export class T3 {
       !isRecord(structured)
     )
       throw new Error(`T3 returned no structured result for ${name}.`);
+    if (name === "t3_project_list" && this.connection()?.owner === "tot" && isRecord(structured) && Array.isArray(structured.projects)) {
+      const workspace = this.store.get("chat-t3-runtime")?.workspace;
+      return { ...structured, projects: structured.projects.filter(project =>
+        !isRecord(project) || (project.workspaceRoot !== workspace &&
+          project.id !== `tot-chat-project:${this.connection()?.environmentId}`),
+      ) };
+    }
     return structured;
   }
   async discover() {
