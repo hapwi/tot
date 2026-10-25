@@ -7,6 +7,34 @@ import { Store } from "../src/store.ts";
 import { agents } from "../src/agents.ts";
 import type { T3 } from "../src/t3.ts";
 
+test("one shared inventory refresh covers many projects with exact run metadata and scoped membership", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-shared-inventory-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const projects = Array.from({ length: 44 }, (_, i) => ({ id: `p${i}`, title: `Project ${i}` }));
+  store.set("discovery", { environmentId: "env", checkedAt: new Date().toISOString(), projects, providers: [] } as never);
+  let inventoryReads = 0;
+  let environmentId = "env";
+  const t3 = { connection: () => ({ environmentId }), call: async () => { throw Error("Per-project RPC must not run"); } } as unknown as T3;
+  const thread = { id: "worker", projectId: "p0", title: "Working", providerInstanceId: "codex", modelSelection: { model: "selected" }, status: "running", updatedAt: "2026-10-25", lineage: { parentThreadId: null }, latestRunId: "run", activeRunId: "run", latestRunStartedAt: "2026-10-25T10:00:01Z", latestRunRequestedAt: "2026-10-25T10:00:00Z", itemCount: 3, archivedAt: null, deletedAt: null };
+  const result = await agents(t3, store, [], async () => {
+    inventoryReads++;
+    return { threads: [thread, { ...thread, id: "other", projectId: "p43" }, { ...thread, id: "foreign", projectId: "unregistered" }, { ...thread, id: "archived", archivedAt: "2026-10-25" }], archivedThreads: [] } as never;
+  });
+  assert.equal(inventoryReads, 1);
+  assert.deepEqual(result.agents.map(row => row.threadId).sort(), ["other", "worker"]);
+  for (const row of result.agents) {
+    assert.equal(row.environmentId, "env");
+    assert.equal(row.runId, "run");
+    assert.equal(row.model, "selected");
+    assert.equal(row.startedAt, thread.latestRunStartedAt);
+  }
+  await assert.rejects(agents(t3, store, [], async () => {
+    environmentId = "changed";
+    return { threads: [], archivedThreads: [] } as never;
+  }), /inventory environment changed/);
+});
+
 test("agent refresh updates changed project icons without another discovery request", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-project-discovery-"));
   const store = new Store(directory);
@@ -33,6 +61,9 @@ test("agent refresh updates changed project icons without another discovery requ
   assert.deepEqual(store.get("discovery")?.projects, [current]);
   assert.deepEqual(calls, ["t3_project_list", "t3_thread_list"]);
   assert.equal(store.get("discovery")?.checkedAt, discovery.checkedAt, "project reads do not claim to refresh providers");
+  calls.length = 0;
+  await agents(t3, store, [], async () => { throw Error("Shell grant unavailable"); });
+  assert.deepEqual(calls, ["t3_project_list", "t3_thread_list"], "scoped MCP remains usable without a shell grant");
   store.set("discovery", discovery as never);
   switchDuringRead = true;
   await agents(t3, store);

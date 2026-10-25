@@ -325,7 +325,12 @@ stateFeed = new StateFeed(projector, (frame) => {
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
 async function refreshAgents() {
-  agentsRequest ??= allAgents(connections, store, pendingInputs.view())
+  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), client => {
+    if (client === t3) return workerStream.agentInventory();
+    const slot = [...connections.remotes].find(([, value]) => value === client)?.[0];
+    if (!slot) throw new Error("The worker inventory environment is unavailable.");
+    return environmentStreams.stream(slot).agentInventory();
+  })
     .then((data) => {
       agentsCache = data;
       notify(["agents"]);

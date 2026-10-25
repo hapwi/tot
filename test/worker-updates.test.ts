@@ -2749,6 +2749,40 @@ test("report recovery shares one native read per pass and refreshes evidence on 
   assert.equal(read.mock.callCount(), 2);
 });
 
+test("synchronized report checks reuse exact-run evidence until cursor, authorization, expiry or connection changes", async (t) => {
+  const f = fixture(t);
+  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
+  f.chat.synchronized = true;
+  let at = Date.now();
+  t.mock.method(Date, "now", () => at);
+  const read = t.mock.method(f.chat.rpc, "request", async () => ({
+    thread: { id: "main" }, runs: [{ id: "run", userMessageId: "message", status: "completed" }], messages: [],
+  }));
+  const input = { id: "retry", kind: "worker", phase: "terminal", createdAt: "2026-10-25", workId: "owner", sessionId: "chat", runId: "run", messageId: "message" };
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(read.mock.callCount(), 1);
+  f.store.set("chat-cursor:chat", 1);
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(read.mock.callCount(), 2);
+  at += 30001;
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(read.mock.callCount(), 3);
+  f.store.set("chat-t3-auth", { grantId: "renewed", expiresAt: at + 10000, endpoint: "http://127.0.0.1:4319" } as never);
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(read.mock.callCount(), 4);
+  f.chat.synchronized = false;
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(await f.chat.canRetryReport(input), true);
+  assert.equal(read.mock.callCount(), 6);
+  f.chat.synchronized = true;
+  f.store.set("chat-cursor:chat", 2);
+  read.mock.mockImplementation(async () => { throw Error("Offline"); });
+  await assert.rejects(f.chat.canRetryReport(input), /Offline/);
+  await assert.rejects(f.chat.canRetryReport(input), /Offline/);
+  assert.equal(read.mock.callCount(), 8, "failed reads never become cached evidence");
+});
+
 test("a screenshot follow-up report describes the symptom while preserving the original user words", async (t) => {
   const f = await completedControl(t);
   f.chat.update("owner", { request: "also seeing this." });
