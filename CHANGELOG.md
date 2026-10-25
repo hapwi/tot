@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make Tot's activity-card face clearer and retain its natural blinking and subtle movement, respecting motion preferences.
+
 - Use the chosen Tot character for Tot's own activity card, alongside project favicons for T3 project work.
 
 - Keep the floating composer while reserving reliable scroll space after the conversation, so its last messages and tool activity can scroll fully above the activity bar.
