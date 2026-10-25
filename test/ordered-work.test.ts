@@ -22,6 +22,7 @@ import {
   stopOrderedWork,
 } from "../src/ordered-work.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
@@ -72,7 +73,7 @@ function fixture(t: test.TestContext) {
     updated_at: "2026-10-19T00:00:00Z",
   };
   store.set("connection", { environmentId: "regular" });
-  store.set("discovery", { projects: [{ id: "tot" }] });
+  store.set("discovery", { projects: [{ id: "tot", workspaceRoot: "/tot" }] });
   store.put("work", source);
   store.set("work-source:user", {
     backend: "tot-t3",
@@ -151,6 +152,7 @@ function fixture(t: test.TestContext) {
   });
   t.mock.method(worker, "call", async (name: T3ToolName, input: Record<string, unknown>) => {
     calls.push({ name, input });
+    if (name === "t3_project_read") return { id: "tot", workspaceRoot: "/tot" };
     if (name === "t3_thread_read") {
       assert.ok(typeof input.threadId === "string");
       const page = pages.get(input.threadId);
@@ -574,7 +576,20 @@ test("readiness cannot launch a worker; authorized continuation keeps the accept
     name === "orchestrator_capabilities" ? { runtimeMode: "full-access" } : call(name, args),
   );
   const control = f.deliveries.at(-1)!.control;
-  await bridge.call(binding(control), "t3_thread_launch", { projectId: "tot", message: "Do next" });
+  const brief = prepareDeveloperBrief(
+    f.store,
+    { ...control, run_id: "control-run" },
+    {
+      projectId: "tot",
+      intendedBehavior: "Do next",
+      context: "Ordered task",
+      acceptanceCriteria: ["Finish next"],
+    },
+  );
+  await bridge.call(binding(control), "t3_thread_launch", {
+    projectId: "tot",
+    message: brief.message,
+  });
   assert.equal(routed, 1);
   assert.equal(orderedWork(f.store).items[0].workId, control.id);
   assert.equal(f.store.get(`goal:${control.id}`)!.ownerWorkId, control.id);
@@ -589,7 +604,11 @@ test("initial user routing binds the ordered task before a subsequent wake can l
   bridge.tools = async () => [{ name: "t3_thread_launch" }];
   f.chat.modelSelection = () => ({ instanceId: "codex", model: "model", options: [] });
   f.session.selection = { ...f.session.selection, runtimeMode: "full-access" };
-  t.mock.method(f.worker, "call", async () => ({ runtimeMode: "full-access" }));
+  t.mock.method(f.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "tot", workspaceRoot: "/tot" }
+      : { runtimeMode: "full-access" },
+  );
   f.worker.rpc = async () => ({
     structuredContent: {
       threadId: "initial-worker",
@@ -598,10 +617,17 @@ test("initial user routing binds the ordered task before a subsequent wake can l
       status: "running",
     },
   });
+  f.store.set("provider-input:user", { nativeClient: true });
+  const brief = prepareDeveloperBrief(f.store, f.store.all("work", "id=?", "user")[0], {
+    projectId: "tot",
+    intendedBehavior: "Complete first",
+    context: "Ordered task",
+    acceptanceCriteria: ["Finish first"],
+  });
   await bridge.call(
     { workId: "user", sourceWorkId: "user", coordinatorRunId: "user-run" },
     "t3_thread_launch",
-    { projectId: "tot", message: "Complete first" },
+    { projectId: "tot", message: brief.message },
   );
   assert.equal(orderedWork(f.store).items[0].workId, "user");
   await f.service().pump();

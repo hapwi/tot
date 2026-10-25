@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require a saved, versioned task contract before project-worker dispatch through either Tot route, binding the goal, root, file scope, constraints, acceptance criteria and check requirements to the accepted request. Reject unprepared dispatch and retain existing accepted receipts on replay.
+
 ## 0.6.0-alpha.35 - Publication pending
 
 - Open the work-area add menu with a subtle anchored fade, starting after the native browser page clears the menu so its opening stays visible. Respect reduced-motion preferences.

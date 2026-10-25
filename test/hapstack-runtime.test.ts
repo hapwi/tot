@@ -76,17 +76,19 @@ test("managed workflow is injected automatically, carried by native worker calls
   const worker = new T3(store);
   store.set("connection", { environmentId: "regular", credentialId: "grant" });
   t.mock.method(worker, "call", async (name: T3ToolName) =>
-    name === "orchestrator_capabilities"
-      ? { runtimeMode: "approval-required" }
-      : {
-          thread: {
-            threadId: "worker",
-            projectId: "project",
-            latestRunId: "worker-run",
-            status: "running",
-            parentThreadId: null,
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : name === "orchestrator_capabilities"
+        ? { runtimeMode: "approval-required" }
+        : {
+            thread: {
+              threadId: "worker",
+              projectId: "project",
+              latestRunId: "worker-run",
+              status: "running",
+              parentThreadId: null,
+            },
           },
-        },
   );
   t.mock.method(worker, "rpc", async (method: string, input: Record<string, unknown>) => {
     if (method === "tools/list")
@@ -160,13 +162,19 @@ test("managed workflow is injected automatically, carried by native worker calls
   const launch = {
     projectId: "project",
     title: "Fix",
-    message: "Intended behavior: fix the reported bug.",
+    message: prepareDeveloperBrief(store, chat.work("input")!, {
+      projectId: "project",
+      intendedBehavior: "Fix the reported bug.",
+      context: "Original request.",
+      acceptanceCriteria: ["Fix stays scoped."],
+    }).message,
   };
   await bridge.call(binding, "t3_thread_launch", launch);
   assert.ok(sent[0].arguments.message.includes(originalPin.commit));
   assert.ok(sent[0].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[0].arguments.message.includes(commit));
   const brief = prepareDeveloperBrief(store, chat.work("input")!, {
+    projectId: "project",
     intendedBehavior: "Keep the fix scoped.",
     context: "Continue the same accepted task.",
     acceptanceCriteria: ["Retain the recorded workflow pin."],
@@ -190,7 +198,12 @@ test("managed workflow is injected automatically, carried by native worker calls
   store.set("preferences", { hapstack: false });
   await bridge.call(binding, "t3_thread_send", {
     threadId: "worker",
-    message: "Keep the fix scoped.",
+    message: prepareDeveloperBrief(store, chat.work("input")!, {
+      projectId: "project",
+      intendedBehavior: "Keep the fix scoped.",
+      context: "Same scoped task.",
+      acceptanceCriteria: ["Preserve workflow pin."],
+    }).message,
   });
   assert.match(sent[2].arguments.message, /Hapstack is OFF/);
   assert.ok(!sent[2].arguments.message.includes(originalPin.entryPath));
@@ -200,7 +213,12 @@ test("managed workflow is injected automatically, carried by native worker calls
   assert.equal(sent.length, 3);
   await bridge.call(binding, "t3_thread_send", {
     threadId: "worker",
-    message: "Another scoped follow-up while disabled.",
+    message: prepareDeveloperBrief(store, chat.work("input")!, {
+      projectId: "project",
+      intendedBehavior: "Another scoped follow-up while disabled.",
+      context: "Same scoped task.",
+      acceptanceCriteria: ["Preserve workflow pin."],
+    }).message,
   });
   assert.match(sent[3].arguments.message, /Hapstack remains OFF/);
   for (const sentMessage of sent) {
@@ -208,14 +226,19 @@ test("managed workflow is injected automatically, carried by native worker calls
       sentMessage.arguments.message,
       /Do not commit, push, create or merge PRs, update\/restart apps/,
     );
-    assert.match(sentMessage.arguments.message, /Tot owns task tracking, local SCM/);
+    assert.match(sentMessage.arguments.message, /Tot owns those delivery actions under user authority/);
     assert.equal(sentMessage.arguments.message.split("Worker handoff\n").length - 1, 1);
   }
   assert.ok(!sent[3].arguments.message.includes("tot-workflow-context"));
   store.set("preferences", { hapstack: true });
   await bridge.call(binding, "t3_thread_send", {
     threadId: "worker",
-    message: "Resume the pinned workflow configuration.",
+    message: prepareDeveloperBrief(store, chat.work("input")!, {
+      projectId: "project",
+      intendedBehavior: "Resume the pinned workflow configuration.",
+      context: "Same scoped task.",
+      acceptanceCriteria: ["Preserve workflow pin."],
+    }).message,
   });
   assert.match(sent[4].arguments.message, /<tot-workflow-context>/);
   assert.ok(sent[4].arguments.message.includes(originalPin.commit));

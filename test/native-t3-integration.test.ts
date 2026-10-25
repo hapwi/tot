@@ -10,6 +10,7 @@ import { isRecord } from "../src/shared/json.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
 import { showResultCards, rememberNativePullRequests } from "../src/chat/result-cards.ts";
@@ -42,6 +43,14 @@ function fixture(t: test.TestContext) {
   store.set("connection", { environmentId: "regular", credentialId: "credential" });
   return { store, chat, session };
 }
+const prepared = (chat: T3ChatCoordinator, id: string, goal: string, projectId = "project") =>
+  prepareDeveloperBrief(chat.store, chat.work(id), {
+    projectId,
+    feedbackIds: [id],
+    intendedBehavior: goal,
+    context: "Continue only the selected accepted request.",
+    acceptanceCriteria: ["Return the scoped result."],
+  }).message;
 const user = nativeMessage("user", {
   id: "user",
   threadId: "thread",
@@ -162,14 +171,24 @@ test("regular MCP schemas and launch inputs are reused; caller model inheritance
       content: [],
     };
   });
-  t.mock.method(chat.worker, "call", async () => ({ runtimeMode: "approval-required" }));
+  t.mock.method(chat.worker, "call", async (name: string, args: { projectId?: string }) =>
+    name === "t3_project_read"
+      ? {
+          id: args.projectId,
+          workspaceRoot: args.projectId === "hapstack-project" ? "/hapstack" : "/project",
+        }
+      : { runtimeMode: "approval-required" },
+  );
   const bridge = new WorkerMcp(chat),
     binding = { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" };
-  assert.equal((await bridge.tools())[0], descriptor);
+  assert.deepEqual(
+    (await bridge.tools())[0].inputSchema?.properties?.workspaceStrategy,
+    descriptor.inputSchema.properties.workspaceStrategy,
+  );
   const input = {
     projectId: "project",
     title: "Investigate",
-    message: "Find the bug",
+    message: prepared(chat, "user", "Find the bug"),
     workspaceStrategy: {
       type: "worktree",
       branch: "fix/bug",
@@ -231,7 +250,14 @@ test("lost native acceptance cannot be retried as a second launch", async (t) =>
     }),
     assertCurrent() {},
   }));
-  t.mock.method(chat.worker, "call", async () => ({ runtimeMode: "approval-required" }));
+  t.mock.method(chat.worker, "call", async (name: string, args: { projectId?: string }) =>
+    name === "t3_project_read"
+      ? {
+          id: args.projectId,
+          workspaceRoot: args.projectId === "hapstack-project" ? "/hapstack" : "/project",
+        }
+      : { runtimeMode: "approval-required" },
+  );
   let launches = 0;
   t.mock.method(chat.worker, "rpc", async (method: string) => {
     if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
@@ -241,11 +267,17 @@ test("lost native acceptance cannot be retried as a second launch", async (t) =>
   const bridge = new WorkerMcp(chat),
     binding = { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" };
   await assert.rejects(
-    bridge.call(binding, "t3_thread_launch", { projectId: "project" }),
+    bridge.call(binding, "t3_thread_launch", {
+      projectId: "project",
+      message: prepared(chat, "user", "Find the bug"),
+    }),
     /connection lost/,
   );
   await assert.rejects(
-    bridge.call(binding, "t3_thread_launch", { projectId: "project", message: "retry" }),
+    bridge.call(binding, "t3_thread_launch", {
+      projectId: "project",
+      message: prepared(chat, "user", "Find the bug"),
+    }),
     /uncertain/,
   );
   assert.equal(launches, 1);
@@ -289,9 +321,18 @@ test("native follow-ups retain the original assignment and returned run without 
     assertCurrent() {},
   }));
   let sends = 0;
-  t.mock.method(chat.worker, "call", async () => ({
-    thread: { threadId: "worker", projectId: "project", latestRunId: "old-run", status: "running" },
-  }));
+  t.mock.method(chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "old-run",
+            status: "running",
+          },
+        },
+  );
   t.mock.method(chat.worker, "rpc", async (method: string) =>
     method === "tools/list"
       ? { tools: [{ name: "t3_thread_send" }] }
@@ -307,7 +348,7 @@ test("native follow-ups retain the original assignment and returned run without 
   );
   const bridge = new WorkerMcp(chat),
     binding = { workId: "correction", sourceWorkId: "correction", coordinatorRunId: "run" };
-  const args = { threadId: "worker", message: "Fix the same bug" };
+  const args = { threadId: "worker", message: prepared(chat, "correction", "Fix the same bug") };
   await bridge.call(binding, "t3_thread_send", args);
   await bridge.call(binding, "t3_thread_send", args);
   assert.equal(sends, 1);
@@ -345,14 +386,18 @@ test("notifications cannot launch new work or resume a stopped owner through nat
       status: "interrupted",
     },
   ]);
-  t.mock.method(chat.worker, "call", async () => ({
-    thread: {
-      threadId: "worker",
-      projectId: "project",
-      latestRunId: "old-run",
-      status: "interrupted",
-    },
-  }));
+  t.mock.method(chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "old-run",
+            status: "interrupted",
+          },
+        },
+  );
   await assert.rejects(
     bridge.call(binding, "t3_thread_send", { threadId: "worker", message: "continue" }),
     /stopped/,
@@ -459,7 +504,12 @@ test("interleaved projects route selected accepted feedback to independent owner
       createdAt: "2026-10-19T01:00:02Z",
     }),
   );
-  store.set("discovery", { projects: [{ id: "project" }, { id: "hapstack-project" }] });
+  store.set("discovery", {
+    projects: [
+      { id: "project", workspaceRoot: "/project" },
+      { id: "hapstack-project", workspaceRoot: "/hapstack" },
+    ],
+  });
   t.mock.method(chat, "source", () => ({
     verify: async () => ({
       thread: { runtimeMode: "approval-required" },
@@ -467,7 +517,14 @@ test("interleaved projects route selected accepted feedback to independent owner
     }),
     assertCurrent() {},
   }));
-  t.mock.method(chat.worker, "call", async () => ({ runtimeMode: "approval-required" }));
+  t.mock.method(chat.worker, "call", async (name: string, args: { projectId?: string }) =>
+    name === "t3_project_read"
+      ? {
+          id: args.projectId,
+          workspaceRoot: args.projectId === "hapstack-project" ? "/hapstack" : "/project",
+        }
+      : { runtimeMode: "approval-required" },
+  );
   t.mock.method(chat.worker, "rpc", async (method: string, input: Record<string, unknown>) => {
     if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
     assert.ok(isRecord(input.arguments) && typeof input.arguments.projectId === "string");
@@ -587,7 +644,14 @@ test("shared task release metadata supplies launch and agent labels without dupl
     }),
     assertCurrent() {},
   }));
-  t.mock.method(chat.worker, "call", async () => ({ runtimeMode: "approval-required" }));
+  t.mock.method(chat.worker, "call", async (name: string, args: { projectId?: string }) =>
+    name === "t3_project_read"
+      ? {
+          id: args.projectId,
+          workspaceRoot: args.projectId === "hapstack-project" ? "/hapstack" : "/project",
+        }
+      : { runtimeMode: "approval-required" },
+  );
   t.mock.method(chat.worker, "rpc", async (method: string, input: Record<string, unknown>) => {
     if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
     assert.ok(isRecord(input.arguments) && typeof input.arguments.projectId === "string");
@@ -612,7 +676,7 @@ test("shared task release metadata supplies launch and agent labels without dupl
     environmentId: "regular",
     checkedAt: new Date().toISOString(),
     projects: [
-      { id: "project", title: "Tot" },
+      { id: "project", title: "Tot", workspaceRoot: "/project" },
       { id: "other", title: "Other" },
     ],
   });
@@ -686,15 +750,19 @@ test("native follow-up uses its exact accepted owner even when a goal points at 
     verify: async () => ({ thread: { runtimeMode: "approval-required" }, provenance: {} }),
     assertCurrent() {},
   }));
-  t.mock.method(chat.worker, "call", async () => ({
-    thread: {
-      threadId: "worker",
-      projectId: "project",
-      latestRunId: "worker-run",
-      activeRunId: "worker-run",
-      status: "running",
-    },
-  }));
+  t.mock.method(chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "worker-run",
+            activeRunId: "worker-run",
+            status: "running",
+          },
+        },
+  );
   t.mock.method(chat.worker, "rpc", async (method: string) =>
     method === "tools/list"
       ? { tools: [{ name: "t3_thread_send" }] }
@@ -703,7 +771,7 @@ test("native follow-up uses its exact accepted owner even when a goal points at 
   const result = await new WorkerMcp(chat).call(
     { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" },
     "t3_thread_send",
-    { threadId: "worker", message: "Continue the exact task." },
+    { threadId: "worker", message: prepared(chat, "user", "Continue the exact task.") },
   );
   assert.ok(isRecord(result?.structuredContent));
   assert.equal(result.structuredContent.threadId, "worker");
@@ -751,16 +819,20 @@ test("an earlier accepted request can be assessed in the same live native turn w
       status: "completed",
     },
   ]);
-  t.mock.method(chat.worker, "call", async () => ({
-    thread: {
-      threadId: "worker",
-      projectId: "project",
-      latestRunId: "worker-run",
-      activeRunId: null,
-      pendingRequestCount: 0,
-    },
-    recentRuns: [{ runId: "worker-run", status: "completed" }],
-  }));
+  t.mock.method(chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "worker-run",
+            activeRunId: null,
+            pendingRequestCount: 0,
+          },
+          recentRuns: [{ runId: "worker-run", status: "completed" }],
+        },
+  );
   const binding = { workId: "user", sourceWorkId: "hapstack", coordinatorRunId: "run" };
   const source = store.get("work-source:user");
   for (const patch of [
@@ -818,14 +890,18 @@ test("returning to a prior worker never reassigns the current request from anoth
     verify: async () => ({ thread: { runtimeMode: "approval-required" }, provenance: {} }),
     assertCurrent() {},
   }));
-  t.mock.method(chat.worker, "call", async () => ({
-    thread: {
-      threadId: "worker",
-      projectId: "project",
-      latestRunId: "worker-run",
-      status: "running",
-    },
-  }));
+  t.mock.method(chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "worker-run",
+            status: "running",
+          },
+        },
+  );
   t.mock.method(chat.worker, "rpc", async (method: string) =>
     method === "tools/list"
       ? { tools: [{ name: "t3_thread_send" }] }
@@ -834,7 +910,7 @@ test("returning to a prior worker never reassigns the current request from anoth
   await new WorkerMcp(chat).call(
     { workId: "hapstack", sourceWorkId: "hapstack", coordinatorRunId: "run" },
     "t3_thread_send",
-    { threadId: "worker", message: "Continue the earlier Tot task." },
+    { threadId: "worker", message: prepared(chat, "user", "Continue the earlier Tot task.") },
   );
   assert.equal(store.get("work-goal:hapstack"), "hapstack");
   assert.equal(store.get("goal:hapstack")?.projectId, "hapstack-project");
@@ -868,9 +944,18 @@ test("native routing reuses a selected unfinished owner and rejects an independe
     assertCurrent() {},
   }));
   const calls: Record<string, unknown>[] = [];
-  t.mock.method(chat.worker, "call", async () => ({
-    thread: { threadId: "worker", projectId: "project", latestRunId: "old-run", status: "running" },
-  }));
+  t.mock.method(chat.worker, "call", async (name: string) =>
+    name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : {
+          thread: {
+            threadId: "worker",
+            projectId: "project",
+            latestRunId: "old-run",
+            status: "running",
+          },
+        },
+  );
   t.mock.method(chat.worker, "rpc", async (method: string, input: Record<string, unknown>) =>
     method === "tools/list"
       ? { tools: [{ name: "t3_thread_launch" }, { name: "t3_thread_send" }] }
@@ -885,7 +970,7 @@ test("native routing reuses a selected unfinished owner and rejects an independe
   );
   await bridge.call(binding, "t3_thread_send", {
     threadId: "worker",
-    message: "Keep the same fix scoped",
+    message: prepared(chat, "followup", "Keep the same fix scoped"),
   });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].name, "t3_thread_send");
@@ -1145,6 +1230,7 @@ for (const delivery of ["launch", "send"])
     );
     chat.worker.roles = undefined;
     t.mock.method(chat.worker, "call", async (name: string) => {
+      if (name === "t3_project_read") return { id: "project", workspaceRoot: "/project" };
       if (name === "t3_pending_request_list") return { requestIds: [] };
       if (name === "t3_queue_list") return { items: [], nextCursor: null };
       if (name === "t3_thread_read")
@@ -1209,6 +1295,7 @@ for (const delivery of ["launch", "send"])
     store.set("workers:user", [{ ...store.get("workers:user")![0], status: "completed" }]);
     const reads: string[] = [];
     t.mock.method(chat.worker, "call", async (name: string, input: { threadId: string }) => {
+      if (name === "t3_project_read") return { id: "project", workspaceRoot: "/project" };
       if (name === "t3_pending_request_list") return { requestIds: [] };
       if (name === "t3_queue_list") return { items: [], nextCursor: null };
       reads.push(input.threadId);

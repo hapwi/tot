@@ -99,6 +99,7 @@ async function fixture(t: test.TestContext) {
   let pending: string[] = [];
   let afterPending = () => {};
   t.mock.method(chat.worker, "call", async (name: string, args: Record<string, unknown>) => {
+    if (name === "t3_project_read") return { id: "project", workspaceRoot: "/project" };
     if (name === "orchestrator_capabilities") return { runtimeMode: "full-access" };
     if (name === "t3_pending_request_list") {
       afterPending();
@@ -142,7 +143,12 @@ async function fixture(t: test.TestContext) {
   await bridge.call({ workId: "original", coordinatorRunId: run.id }, "t3_thread_launch", {
     projectId: "project",
     title: "UI",
-    message: "Finish the authorized UI acceptance.",
+    message: prepareDeveloperBrief(store, chat.work("original"), {
+      projectId: "project",
+      intendedBehavior: "Finish the authorized UI acceptance.",
+      context: "Original task",
+      acceptanceCriteria: ["Return the accepted UI result."],
+    }).message,
   });
   const originalWorker = store.get("workers:original", [])[0]!;
   const originalReceipt = store.get(originalWorker.routingReceipt! as `native-mcp:${string}`);

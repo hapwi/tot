@@ -1,5 +1,6 @@
 import type { WorkRow } from "../shared/records.ts";
 import { CoordinatorBase } from "./coordinator-base.ts";
+import { taskContractSchema } from "../task-contract.ts";
 import type { CoordinatorBinding } from "./coordinator-base.ts";
 import type { CodexMethods } from "./protocol.ts";
 import { codexNotification, codexServerRequest } from "./protocol.ts";
@@ -384,6 +385,12 @@ const tools = [
         intendedBehavior: string,
         context: string,
         acceptanceCriteria: { type: "array", items: string },
+        constraints: { type: "array", items: string },
+        checksNotApplicable: {
+          type: "string",
+          description:
+            "Only when checks do not apply: explain why. Otherwise executed passing checks are required before review or completion.",
+        },
         projectId: string,
         targetVersion: string,
         feedbackIds: { type: "array", items: string },
@@ -440,12 +447,13 @@ const tools = [
         targetVersion: string,
         threadId: string,
         assignmentWorkId: string,
+        contract: taskContractSchema,
         purpose: { enum: ["shipment"] },
         workspaceStrategy: { type: "object" },
         coordination: focusSchema,
         modelSelection: { type: "object" },
       },
-      ["routeId", "projectId", "workspaceRoot", "intent", "message"],
+      ["routeId", "projectId", "workspaceRoot", "intent", "message", "contract"],
     ),
   },
   {
