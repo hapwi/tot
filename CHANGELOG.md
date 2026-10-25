@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align activity cards with Tasks without clipping their top borders in the composer row.
+
 - Keep worker file reports in a compact expandable Files card without a Proof heading or duplicate file list. Guide workers to keep routine handoff documents and bookkeeping internal while sharing useful requested outputs.
 
 - Drag the composer activity row horizontally with a mouse to reveal more cards, while preserving ordinary card clicks and native touch/trackpad scrolling.

@@ -131,7 +131,7 @@ function ActivityCard({
     };
   }, [label]);
   return (
-    <li className="shrink-0 list-none">
+    <li className="flex shrink-0 list-none">
       <Popover>
         <PopoverTrigger asChild>
     <button
