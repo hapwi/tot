@@ -338,8 +338,8 @@ export class WorkerStream {
   targets() {
     const environmentId = this.worker.connection()?.environmentId;
     if (
-      this.store.readRevision !== undefined &&
-      this.targetCache?.revision === this.store.readRevision &&
+      this.store.taskReadRevision !== undefined &&
+      this.targetCache?.revision === this.store.taskReadRevision &&
       this.targetCache.environmentId === environmentId
     )
       return this.targetCache.values;
@@ -384,8 +384,8 @@ export class WorkerStream {
           target.runs.push({ workId: work.id, runId: accepted.runId });
         targets.set(key, target);
       }
-    if (this.store.readRevision !== undefined)
-      this.targetCache = { revision: this.store.readRevision, environmentId, values: targets };
+    if (this.store.taskReadRevision !== undefined)
+      this.targetCache = { revision: this.store.taskReadRevision, environmentId, values: targets };
     return targets;
   }
   async recover() {

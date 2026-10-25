@@ -126,10 +126,11 @@ const reportsOf = (store: LifecycleRead, rows: WorkRow[]) =>
 
 const snapshots = new WeakMap<ReadStore, { revision: number; value: LifecycleRead }>();
 
-// Keep one read generation per live store. A write, including one inside an uncommitted
-// transaction, invalidates it; plain ReadStore adapters without a revision stay uncached.
+// Keep one task generation per live store. Task changes inside a transaction invalidate it;
+// transport cursors do not. Plain ReadStore adapters without a revision stay uncached.
 export function lifecycleSnapshot(store: ReadStore): LifecycleRead {
-  const revision = (store as ReadStore & { readRevision?: number }).readRevision;
+  const revisions = store as ReadStore & { taskReadRevision?: number; readRevision?: number };
+  const revision = revisions.taskReadRevision ?? revisions.readRevision;
   const previous = snapshots.get(store);
   if (revision !== undefined && previous?.revision === revision) return previous.value;
   const values = new Map<string, unknown>(),

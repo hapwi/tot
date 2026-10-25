@@ -62,6 +62,11 @@ test("idle lifecycle reads are reused and transaction writes and rollback invali
   const initial = lifecycleSnapshot(store);
   assert.equal(initial.get("ordered-work")?.version, 1);
   assert.equal(lifecycleSnapshot(store), initial);
+  const generalRevision = store.readRevision;
+  store.set("chat-cursor:session", 10);
+  store.set("worker-stream-cursor:worker", 20);
+  assert.ok(store.readRevision > generalRevision, "transport cursors remain visible to general readers");
+  assert.equal(lifecycleSnapshot(store), initial, "transport progress does not reload task history");
   let during: ReturnType<typeof lifecycleSnapshot> | undefined;
   assert.throws(
     () =>
@@ -161,6 +166,11 @@ test("unchanged report recovery skips historical reads and a persisted message i
   assert.ok(initial > 0);
   reconcileTaskReports(store);
   assert.equal(reads.mock.callCount(), initial);
+  store.set("chat-cursor:session", 10);
+  store.set("worker-stream-cursor:worker", 20);
+  const cursorReads = reads.mock.callCount();
+  reconcileTaskReports(store);
+  assert.equal(reads.mock.callCount(), cursorReads, "cursor traffic cannot rearm a report history scan");
   store.put("messages", {
     id: "new",
     project_id: "project",
