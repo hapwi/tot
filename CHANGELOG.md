@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.6.0-alpha.32
+
 - Verify Mac app signatures after extracting the release archive, using the same check as the updater before publication.
 
 ## 0.6.0-alpha.31 - 2026-10-25
