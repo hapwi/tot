@@ -146,8 +146,8 @@ function ActivityCard({
       data-motion={animate ? "on" : "off"}
       title={members.map((member) => [member.title, member.model, member.detail].filter(Boolean).join("\n")).join("\n\n")}
     >
-      <span data-activity-icon className={cn("inline-flex shrink-0 items-center justify-center", row.id.startsWith("coordinator:") ? "size-4" : "size-3.5")}>
-        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : row.id.startsWith("coordinator:") ? <Companion className="size-4" motion={false} label={name} /> : <ProviderIcon
+      <span data-activity-icon className={cn("inline-flex shrink-0 items-center justify-center", row.id.startsWith("coordinator:") ? "size-6" : "size-3.5")}>
+        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : row.id.startsWith("coordinator:") ? <Companion className="size-6" mood={row.spinning ? "working" : "idle"} label={name} /> : <ProviderIcon
           driverKind={row.driver}
           label={providerLabel(row.driver)}
           className="size-3.5"
