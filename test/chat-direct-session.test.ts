@@ -61,6 +61,27 @@ function setup() {
   };
 }
 
+test("bookkeeping events retain the conversation list inputs while advancing the transport cursor", async () => {
+  const f = setup();
+  const tick = (sequence: number) => f.session.thread.receive({
+    kind: "event", sequence,
+    event: { id: `event-${sequence}`, type: "checkpoint.captured", threadId: "thread", occurredAt: "2026-10-25", payload: { id: `checkpoint-${sequence}` } },
+  } as never);
+  const initial = f.session.getState();
+  tick(2);
+  assert.equal(f.session.getState().sequence, 2);
+  assert.equal(f.session.getState().projection?.visibleTurnItems, initial.projection?.visibleTurnItems);
+  assert.equal(f.session.getState().optimistic, initial.optimistic);
+  f.request(async () => { throw new ChatAcceptanceUnknown(); });
+  await assert.rejects(f.session.send(f.command()), ChatAcceptanceUnknown);
+  const pending = f.session.getState().optimistic;
+  for (let sequence = 3; sequence < 10; sequence++) tick(sequence);
+  assert.equal(f.session.getState().optimistic, pending, "a retained uncertain send does not rebuild rows on each checkpoint");
+  assert.equal(f.session.getState().pending?.phase, "unconfirmed");
+  assert.equal(f.calls.length, 1, "bookkeeping never resends a pending message");
+  f.session.close();
+});
+
 test("native dispatch always steers active work and preserves the exact custom model and options", () => {
   const thread = nativeThread("thread", {
     modelSelection: {

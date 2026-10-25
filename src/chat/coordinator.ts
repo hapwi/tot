@@ -2458,7 +2458,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ? previous : { key, expiresAt: Date.now() + 30000, values: new Map<string, boolean>() };
         this.reportRetryChecks = state;
         const checks = state.values;
-        if (checks.size >= 128) checks.delete(checks.keys().next().value!);
+        if (checks.size >= 1024) checks.delete(checks.keys().next().value!);
         checks.set(inputKey, value);
       }
       return value;
