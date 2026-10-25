@@ -13,6 +13,7 @@ import { machineStorageKey } from "@/lib/machines";
 import { importFramedDraft } from "@/lib/chat/draft";
 import { ChatSession, type ChatSessionState } from "@/lib/chat/session";
 import { SharedBrowserProvider } from "@/components/workbench/shared-browser-context";
+import { watchForeground } from "@/lib/chat/foreground";
 
 const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
@@ -39,7 +40,12 @@ function ConnectedChat({
   useEffect(() => {
     const generation = ++lifecycle.current;
     session.thread.start();
+    const stopForeground = watchForeground({ window, document }, session.thread.reconnect, session.thread.offline);
+    const nativeReady = () => { if (!document.hidden) session.thread.reconnect(); };
+    window.addEventListener("tot-native-ready", nativeReady);
     return () => {
+      stopForeground();
+      window.removeEventListener("tot-native-ready", nativeReady);
       session.thread.stop();
       queueMicrotask(() => {
         if (generation === lifecycle.current) session.close();

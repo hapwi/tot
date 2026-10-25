@@ -292,3 +292,13 @@ test("companion mood follows evidence with hysteresis and a one-time settle", ()
   assert.deepEqual(newlySettled(new Set(first), next), ["b|done|2026-10-25T10:00:00.000Z"]);
   assert.deepEqual(newlySettled(new Set(next), next), []);
 });
+
+test("catch-up uses one short honest state while retaining shipment and pending decision details", async () => {
+  const { catchUpStatus } = await import("../web/src/lib/outcomes.ts");
+  const done = taskOutcome(item({ title: "A long task title that needs to wrap on mobile", label: "Done", state: "done", pullRequests: [pr] }), [])!;
+  assert.equal(catchUpStatus(done), "Done");
+  assert.equal(done.shipment, "Not shipped");
+  assert.equal(catchUpStatus({ ...done, state: "blocked", status: "Closeout pending" }), "Needs attention");
+  assert.equal(catchUpStatus({ ...done, needsYou: true }), "Needs you");
+  assert.equal(catchUpStatus({ ...done, state: "ready-to-test" }), "Ready for review");
+});

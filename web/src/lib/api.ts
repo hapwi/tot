@@ -50,6 +50,7 @@ export type Project = {
   remoteWorkspaceRoot?: string;
   workspaceRoot?: string;
   faviconPath?: string | null;
+  faviconVersion?: string | null;
 };
 export type Discovery = {
   environmentId?: string;

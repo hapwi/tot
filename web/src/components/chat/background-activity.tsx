@@ -146,32 +146,6 @@ function ActivityCard({
   mood?: CompanionMood;
 }) {
   const label = members.length > 1 ? `${row.label} · ${members.length}` : row.label;
-  const card = useRef<HTMLButtonElement>(null);
-  const measure = useRef<HTMLSpanElement>(null);
-  const [cardWidth, setCardWidth] = useState<number>();
-  useLayoutEffect(() => {
-    let current = true;
-    const update = () => {
-      if (!current || !card.current || !measure.current) return;
-      const style = getComputedStyle(card.current);
-      const iconWidth = card.current.querySelector("[data-activity-icon]")?.getBoundingClientRect().width ?? 14;
-      const next = Math.ceil(
-        measure.current.getBoundingClientRect().width +
-          iconWidth +
-          parseFloat(style.columnGap) +
-          parseFloat(style.paddingLeft) +
-          parseFloat(style.paddingRight) +
-          parseFloat(style.borderLeftWidth) +
-          parseFloat(style.borderRightWidth),
-      );
-      setCardWidth((value) => (value === next ? value : next));
-    };
-    update();
-    void document.fonts.ready.then(update);
-    return () => {
-      current = false;
-    };
-  }, [label]);
   return (
     <li className="flex shrink-0 list-none">
       <Popover>
@@ -179,12 +153,7 @@ function ActivityCard({
     <button
       type="button"
       disabled={!row.project}
-      ref={card}
-      style={{
-        width: cardWidth,
-        transition: animate && !row.attention ? "width 200ms ease-in-out" : "none",
-      }}
-      className="tot-activity-card relative inline-flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
+      className="tot-activity-card relative inline-flex h-7 min-w-0 max-w-[min(22rem,calc(100vw-10rem))] shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
       data-motion={animate ? "on" : "off"}
       title={members.map((member) => [member.title, member.model, member.detail].filter(Boolean).join("\n")).join("\n\n")}
     >
@@ -198,11 +167,10 @@ function ActivityCard({
       <span
         role="status"
         aria-label={`${name}, ${row.project?.title ?? row.title}: ${row.label}${members.length > 1 ? `, ${members.length} threads` : ""}`}
-        className={cn("min-w-0", row.attention ? "text-(--tot-waiting)" : "text-foreground/80")}
+        className={cn("min-w-0 truncate", row.attention ? "text-(--tot-waiting)" : "text-foreground/80")}
       >
         <span
-          ref={measure}
-          className={cn("block w-max whitespace-nowrap", !row.attention && "tot-activity-text")}
+          className={cn("block truncate", !row.attention && "tot-activity-text")}
           data-motion={members.some((member) => member.spinning) && animate ? "on" : "off"}
         >
           {label}

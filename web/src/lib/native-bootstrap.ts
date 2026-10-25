@@ -2,7 +2,7 @@ import { machineRequest } from "./machines";
 import { ApiError, type TotState } from "./api";
 import { acceptWorkAreaClient } from "./work-area-client";
 
-export async function openNativeConversation(): Promise<
+export async function openNativeConversation(signal?: AbortSignal): Promise<
   (TotState & { harnessPending: true }) | null
 > {
   const request = machineRequest("/api/chat/bootstrap");
@@ -11,7 +11,7 @@ export async function openNativeConversation(): Promise<
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
-    signal: request.signal,
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
     headers: { ...request.headers, "content-type": "application/json", "x-tot-request": "1" },
     body: JSON.stringify({ visible: !document.hidden, nativePreview: Boolean(window.totDesktop) }),
   });

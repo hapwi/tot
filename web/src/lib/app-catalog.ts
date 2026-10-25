@@ -44,7 +44,7 @@ const knownApps: Record<string, Known> = {
   confluence: known("Confluence", "Productivity", "confluence", "Read and write team docs."),
   dropbox: known("Dropbox", "Productivity", "dropbox", "Browse and share stored files."),
   hubspot: known("HubSpot", "Productivity", "hubspot", "Look up contacts, deals and tickets."),
-  slack: known("Slack", "Communication", "", "Read channels and send messages."),
+  slack: known("Slack", "Communication", "slack", "Read channels and send messages."),
   discord: known("Discord", "Communication", "discord", "Read servers and post messages."),
   zoom: known("Zoom", "Communication", "zoom", "Find meetings and recordings."),
   github: known("GitHub", "Code", "github", "Work with repositories, issues and pull requests."),

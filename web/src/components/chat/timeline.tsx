@@ -26,10 +26,10 @@ import {
 } from "@/components/task-outcome";
 import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
 import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
-import { internalBackgroundItem } from "@/lib/chat/background-visibility";
+import { internalBackgroundItem, mainConversationNotice } from "@/lib/chat/background-visibility";
 import { outcomeHosts } from "@/lib/chat/outcome-hosts";
 export { outcomeHosts } from "@/lib/chat/outcome-hosts";
-import { Activity, isActivityItem } from "./activity";
+import { ConversationNotices } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -140,7 +140,7 @@ export function directTimelineRows(
           kind: "message",
           row,
         });
-    } else if (isActivityItem(item)) {
+    } else if (mainConversationNotice(item)) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
       else
@@ -322,7 +322,7 @@ const TimelineRow = memo(
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
         ) : (
-          row.kind === "activity" && <Activity rows={row.rows} />
+          row.kind === "activity" && <ConversationNotices rows={row.rows} />
         )}
       </div>
     );

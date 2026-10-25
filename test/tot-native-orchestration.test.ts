@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
+import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import {
   nativeMessage,
@@ -202,6 +203,29 @@ function fixture(t: test.TestContext) {
   };
   return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls, catalog };
 }
+
+test("shared connections use the exact main conversation gateway and preserve native tools", async (t) => {
+  const f = fixture(t);
+  let driver = "codex";
+  const calls: ConnectionIdentity[] = [];
+  f.parent.providerThreads[0]!.driver = driver;
+  t.mock.method(f.chat.rpc, "config", async () => ({ providers: [{ instanceId: "fixture-provider", driver, enabled: true, installed: true }] }) as never);
+  f.chat.appConnections = {
+    tools: (identity: ConnectionIdentity) => identity.threadId === "thread" ? [{ name: "app_fixture_lookup", inputSchema: { type: "object" } }] : [],
+    call: async (identity: ConnectionIdentity, _name: string, _args: unknown, guard: () => void) => { guard(); calls.push(identity); return { content: [{ type: "text", text: "shared result" }] }; },
+  } as unknown as AppConnections;
+  const tools = (await f.invoke()).result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(tools.includes("app_fixture_lookup"));
+  assert.ok(tools.includes("delegate_task"));
+  assert.ok(tools.includes("worker_t3_thread_launch"));
+  assert.equal((await f.invoke("app_fixture_lookup")).result.content[0].text, "shared result");
+  assert.deepEqual(calls, [{ environmentId: "native", threadId: "thread", providerInstanceId: "fixture-provider" }]);
+  driver = "pi"; f.parent.providerThreads[0]!.driver = driver;
+  assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"));
+  assert.equal((await f.invoke("app_fixture_lookup")).result.isError, true);
+  assert.equal((await f.invoke("app_fixture_lookup", {}, { runtimeProviderSessionId: "old-session" })).result.isError, true);
+  assert.equal(calls.length, 1);
+});
 
 test("Tot owns the full native catalog and delegates exact provider/model/options without a project connection", async (t) => {
   const f = fixture(t);

@@ -1,3 +1,8 @@
+/** Main chat keeps actionable notices; project chats own inline work history. */
+export function mainConversationNotice(item: { type: string; status?: string }) {
+  return ["approval_request", "user_input_request", "error"].includes(item.type);
+}
+
 /** Internal handoffs stay in backend state; Tot supplies the user-facing answer. */
 export function internalBackgroundItem(item: {
   type: string;

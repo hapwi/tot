@@ -65,7 +65,7 @@ test("worker activity uses the supported T3 read arguments and retains exact-run
       maxCharsPerItem: 1200,
     });
     return {
-      thread: { projectId: "project" },
+      thread: { threadId: "thread", projectId: "project" },
       items: [
         { type: "assistant_message", runId: "run", text: "Done" },
         { type: "assistant_message", runId: "other", text: "Unrelated" },
@@ -140,9 +140,10 @@ test("accepted thread read includes newer provider runs without changing the acc
     "call",
     async (_name: T3ToolName, args: { maxCharsPerItem: number; afterPosition?: number }) => {
       calls.push(args);
-      if (args.maxCharsPerItem === 1) return { thread: { itemCount: 42 } };
+      if (args.maxCharsPerItem === 1) return { thread: { threadId: "thread", projectId: "project", itemCount: 42 } };
       return {
         thread: {
+          threadId: "thread",
           projectId: "project",
           latestRunId: "new-provider",
           activeRunId: "new-provider",
@@ -236,7 +237,7 @@ test("an advanced task rejects its superseded run, names the current accepted ru
   t.mock.method(worker, "call", async (_name: T3ToolName, args: unknown) => {
     reads.push(args);
     return {
-      thread: { projectId: "project", latestRunId: "run2" },
+      thread: { threadId: "thread", projectId: "project", latestRunId: "run2" },
       items: [
         { itemId: "a", type: "assistant_message", runId: "run1", text: "First run" },
         { itemId: "b", type: "assistant_message", runId: "run2", text: "Follow-up run" },
@@ -321,7 +322,7 @@ function trackedWorker(t: test.TestContext) {
       : thread.filter((item) => item.position > after).slice(0, Number(args.limit));
     const rest = thread.filter((item) => item.position > (page.at(-1)?.position ?? after));
     return {
-      thread: { projectId: "project", latestRunId: "run2", itemCount: thread.length },
+      thread: { threadId: "thread", projectId: "project", latestRunId: "run2", itemCount: thread.length },
       items: page.map((item) => ({
         ...item,
         itemId: `item-${item.position}`,
@@ -355,8 +356,27 @@ function trackedWorker(t: test.TestContext) {
       text,
       ...extra,
     });
-  return { c, store, read, add, reads, thread };
+  return { c, store, worker, read, add, reads, thread };
 }
+
+test("accepted legacy results use their original connected environment and retain exact task/run scope", async (t) => {
+  const f = trackedWorker(t);
+  f.add("Legacy result");
+  const legacy = { connection: () => ({ environmentId: "env" }), call: f.worker.call.bind(f.worker) };
+  t.mock.method(f.worker, "connection", () => ({ environmentId: "native" }));
+  f.worker.roles = { workerEnvironmentClient: (id: string) => id === "env" ? legacy : null } as never;
+  t.mock.method(f.worker, "call", async () => { throw new Error("Read reached the native environment"); });
+  const result = await f.read();
+  assert.equal(result.items[0].text, "Legacy result");
+  assert.equal((await f.read({ itemId: "item-0", textOffset: 7 })).items[0].text, "result");
+  for (const args of [{ workId: "other" }, { runId: "other" }, { threadId: "other" }])
+    await assert.rejects(f.read(args), /accepted worker|accepted run/);
+  f.store.set("work-worker-environment:work", "other");
+  await assert.rejects(f.read(), /accepted worker/);
+  f.store.set("work-worker-environment:work", "env");
+  legacy.connection = () => ({ environmentId: "changed" });
+  await assert.rejects(f.read(), /environment/);
+});
 
 test("a default worker read returns only new content in its exact scope, while explicit reads and replay stay whole", async (t) => {
   const f = trackedWorker(t);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { T3ChatCoordinator } from "./coordinator.ts";
 import { automationPaused } from "./automation-pause.ts";
 import type { ChatCommand } from "./contracts.ts";
+import { taskSubject } from "../worker-facts.ts";
 
 /** One private coordination thread, independently scheduled from the user's conversation. */
 export class BackgroundWork {
@@ -138,7 +139,21 @@ export class BackgroundWork {
           `chat-background-control:${String(row.key).slice("chat-background-result:".length)}`,
         );
         if (!scope || scope.workIds.some((id) => this.main.store.get(`stop:${id}`))) continue;
-        const recorded = await this.main.recordFact({ ...result, attempt: 1 });
+        const controlId = String(row.key).slice("chat-background-result:".length);
+        const reportKey = this.main.store.get(`worker-control:${controlId}`)?.reportKey;
+        const report = reportKey?.startsWith("worker-report:")
+          ? this.main.store.get(reportKey as `worker-report:${string}`) : null;
+        // A dismissed no-change report has no user-facing outcome to announce.
+        if (report?.phase === "dismissed") {
+          this.main.store.set(key, { ...result, delivered: true });
+          continue;
+        }
+        const subjects = scope.workIds.map(id => {
+          const { project, title } = taskSubject(this.main.store, id);
+          return [project, title || id].filter(Boolean).join(": ");
+        });
+        const text = `**Background update** · ${subjects.join("; ")}\n\n${result.text}`;
+        const recorded = await this.main.recordFact({ ...result, text, attempt: 1 });
         if (recorded) this.main.store.set(key, { ...result, delivered: true });
       }
     } finally {

@@ -327,7 +327,9 @@ ${preferences?.hapstack === false ? "Hapstack is disabled." : `Workflow pin for 
       return false;
     // Serialize coordinator turns, not their project workers. A status question can
     // run while A waits for its worker without stealing A's run identity.
-    const ordered = this.store.all("work", "1 ORDER BY created_at,rowid");
+    const ordered = this.store.statement(
+      "SELECT id, coordinator_id, status, run_id FROM work WHERE coordinator_id=? ORDER BY created_at,rowid",
+    ).all(work.coordinator_id) as Pick<WorkRow, "id" | "coordinator_id" | "status" | "run_id">[];
     const index = ordered.findIndex((w) => w.id === work.id);
     return !ordered.some(
       (other, i: number) =>
@@ -345,7 +347,9 @@ ${preferences?.hapstack === false ? "Hapstack is disabled." : `Workflow pin for 
       entry?.dependsOn?.some((id) => queue.find((item) => item.id === id)?.status !== "completed")
     )
       return false;
-    const ordered = this.store.all("work", "1 ORDER BY created_at,rowid");
+    const ordered = this.store.statement(
+      "SELECT id, coordinator_id, status, run_id FROM work WHERE coordinator_id=? ORDER BY created_at,rowid",
+    ).all(work.coordinator_id) as Pick<WorkRow, "id" | "coordinator_id" | "status" | "run_id">[];
     return !ordered
       .slice(
         0,

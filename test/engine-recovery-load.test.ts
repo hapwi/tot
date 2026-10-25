@@ -10,6 +10,79 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { Engine } from "../src/engine.ts";
 
+test("background recovery stays with its owner and never enters legacy worker recovery", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-background-recovery-"));
+  const store = new Store(directory);
+  const worker = new T3(store);
+  const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  chat.backgroundCoordinator = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {}, true);
+  const provider = new Coordinators(store, native, chat);
+  t.after(() => {
+    provider.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("coordinator-backend", "tot-t3");
+  for (let i = 0; i < 44; i++) {
+    const id = `control-${i}`;
+    store.put("work", {
+      id, project_id: "p", coordinator_id: "tot-t3:background", request: "", prompt: "",
+      status: "recovering", thread_id: "background", run_id: null,
+      error: "A Tot-owned conversation source cannot route through the project-worker T3 client.",
+      created_at: "2026-10-25", updated_at: "2026-10-25",
+    });
+    store.set(`work-source:${id}`, { backend: "tot-t3", lane: "background", sessionId: "background", epoch: "epoch" });
+    assert.equal(provider.owns(store.all("work", "id=?", id)[0]), true);
+    assert.equal(provider.owner(id), chat.backgroundCoordinator);
+  }
+  const foreground = t.mock.method(chat, "recover", () => {});
+  const background = t.mock.method(chat.backgroundCoordinator, "recover", () => {});
+  const engine = new Engine(store, worker);
+  engine.provider = provider;
+  const legacy = t.mock.method(engine, "watch", () => {});
+  const revision = store.readRevision;
+  for (let i = 0; i < 3; i++) engine.recover();
+  assert.equal(foreground.mock.callCount(), 3);
+  assert.equal(background.mock.callCount(), 3);
+  assert.equal(legacy.mock.callCount(), 0);
+  assert.equal(store.readRevision, revision, "recovery does not overwrite background receipts or task states");
+});
+
+test("dispatch ordering avoids materializing historical prompts and preserves serialization", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-dispatch-order-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  for (const [id, coordinator, status, run] of [
+    ["unrelated", "other", "running", "other-run"],
+    ["first", "main", "queued", null],
+    ["second", "main", "queued", null],
+  ]) store.put("work", {
+    id: id!, coordinator_id: coordinator!, status: status!, run_id: run, project_id: "p",
+    request: "Work", prompt: "large historical context".repeat(1000),
+    created_at: "2026-10-25", updated_at: "2026-10-25",
+  });
+  const first = store.all("work", "id=?", "first")[0];
+  const second = store.all("work", "id=?", "second")[0];
+  const engine = new Engine(store, new T3(store));
+  t.mock.method(store, "all", () => { throw new Error("Dispatch must not load full history rows"); });
+  assert.equal(engine.canDispatch(first), true);
+  assert.equal(engine.canDispatch(second), false);
+  assert.equal(await engine.yieldForConversation(second), false);
+  store.put("work", { ...first, status: "waiting_for_workers", run_id: "accepted-run" });
+  assert.equal(engine.canDispatch(second), true);
+  assert.equal(await engine.yieldForConversation(second), true);
+  store.put("work", { ...first, status: "running", run_id: "accepted-run" });
+  assert.equal(engine.canDispatch(second), false);
+  assert.equal(await engine.yieldForConversation(second), true, "an accepted conversation turn can be steered");
+  store.set("queue", [{ workId: second.id, dependsOn: ["prerequisite"], status: "queued" }]);
+  assert.equal(engine.canDispatch(second), false);
+  assert.equal(await engine.yieldForConversation(second), false, "dependency gates remain binding");
+});
+
 test("a recovery tick recovers provider-owned work once, not once per unfinished row", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-engine-recovery-")),
     store = new Store(directory);

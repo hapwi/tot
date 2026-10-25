@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, type MessageCommand } from "@/lib/chat/session";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
+import { localAttachment } from "@/lib/chat/attachment-draft";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
 import { closeWorkSummary } from "@/state/ui-store";
@@ -143,6 +144,7 @@ export function DirectComposer({
     busy,
     onError,
     keys.photos,
+    true,
   );
   const { photos, setAttachments, readingFiles, fileInput, attach, removePhoto, retry } =
     attachments;
@@ -196,7 +198,7 @@ export function DirectComposer({
   locked.current = busy || Boolean(state.pending);
   const latest = useRef({ draft, task, records, photos });
   latest.current = { draft, task, records, photos };
-  useComposerSize(editorRef, draft);
+  useComposerSize(editorRef, busy ? "" : draft);
   useEffect(() => {
     attachRef.current = (files) => void attach(files);
     return () => {
@@ -227,7 +229,7 @@ export function DirectComposer({
     draft.trim().length + photos.length > 0 &&
     !readingFiles &&
     photos.every(
-      (photo) => photo.photo && !photo.error && !(photo.photo as NativeDraftPhoto).needsReattach,
+      (photo) => (photo.photo || photo.file) && !photo.error && !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
     ),
   );
   const report = (error: unknown) =>
@@ -249,6 +251,13 @@ export function DirectComposer({
       };
     const cached = uploads.current.get(photo.id);
     if (cached) return cached;
+    if (photo.url.startsWith("/api/photo?")) {
+      const attachment = await post<MessageCommand["attachments"][number]>("/api/photo/adopt", {
+        id: photo.id, environmentId: session.environmentId, threadId: session.thread.threadId,
+      });
+      uploads.current.set(photo.id, attachment);
+      return attachment;
+    }
     const upload = await session.thread.rpc.request(
       "attachments.createUploadUrl",
       {
@@ -336,9 +345,10 @@ export function DirectComposer({
         context: JSON.stringify(records),
       }, {
         ...(photos.length ? {
-          localAttachments: photos.map((photo) => photo.photo!),
+          localAttachments: photos.map(localAttachment),
           prepare: async () => {
-            const uploaded = await Promise.all(photos.map((photo) => nativeAttachment(photo.photo!)));
+            const prepared = await attachments.readyPhotos(photos.map(photo => photo.id));
+            const uploaded = await Promise.all(prepared.map(nativeAttachment));
             return { attachments: uploaded, context: context(uploaded) };
           },
         } : {}),
@@ -690,7 +700,7 @@ export function DirectComposer({
             id="composer"
             data-testid="composer-editor"
             ref={editorRef}
-            value={draft}
+            value={busy ? "" : draft}
             readOnly={busy}
             onChange={(event) => update(event.target.value)}
             onBlur={flushDraft}

@@ -1,6 +1,7 @@
 import type { Settings } from "../shared/settings.ts";
 import type { PairedDevice } from "../shared/pairing.ts";
 import { isRecord } from "../shared/json.ts";
+import { pendingPhotos } from "../photos.ts";
 type BrowserBinding = Settings[`chat-browser:${string}`];
 type BrowserAccess = { device: PairedDevice | null };
 import { type IncomingMessage, request, type ServerResponse } from "node:http";
@@ -27,6 +28,7 @@ export class NativeWebClient {
   pairing: Pairing;
   allowedOrigins: ReadonlySet<string>;
   sockets = new Map<Duplex, BrowserBinding>();
+  draftUploads = new Map<string, ReturnType<T3ChatCoordinator["rpc"]["upload"]>>();
   unsubscribe: () => void;
 
   constructor(
@@ -109,6 +111,41 @@ export class NativeWebClient {
     const binding = this.binding(req);
     if (!binding) throw new Error("Open Tot Code through its authorized application.");
     return binding;
+  }
+  /** Transfer the already uploaded private draft on the host, never back through the browser. */
+  async adoptAttachment(req: Pick<IncomingMessage, "headers">, input: unknown) {
+    const browser = this.check(req), session = this.chat.session();
+    if (!isRecord(input) || typeof input.id !== "string" || !input.id || input.id.length > 200 ||
+      !session || !this.chat.active() || browser.environmentId !== session.environmentId ||
+      input.environmentId !== session.environmentId || input.threadId !== session.threadId)
+      throw new Error("The draft attachment belongs to another conversation or environment.");
+    const runtime = this.chat.rpc.runtime();
+    if (runtime.environmentId !== session.environmentId)
+      throw new Error("The native attachment environment changed.");
+    const [photo] = pendingPhotos(this.store, [input.id], this.chat.worker, session.id);
+    if (photo.providerSessionId !== session.id)
+      throw new Error("Only this conversation's private draft attachment can be adopted.");
+    const current = () => {
+      const latest = this.chat.session(), connected = this.chat.rpc.runtime();
+      this.check(req);
+      if (!this.chat.active() || latest?.id !== session.id || latest.epoch !== session.epoch ||
+        latest.threadId !== session.threadId || latest.environmentId !== session.environmentId ||
+        connected.environmentId !== runtime.environmentId || connected.endpoint !== runtime.endpoint ||
+        JSON.stringify(pendingPhotos(this.store, [photo.id], this.chat.worker, session.id)[0]) !== JSON.stringify(photo))
+        throw new Error("The draft attachment source changed during preparation.");
+    };
+    // The existing native upload receipt retains retries. Its scope includes the exact environment.
+    const scope = JSON.stringify([session.environmentId, session.id]);
+    const key = `${scope}:${photo.id}`;
+    current();
+    let upload = this.draftUploads.get(key);
+    if (!upload) {
+      upload = this.chat.rpc.upload(photo, scope).finally(() => this.draftUploads.delete(key));
+      this.draftUploads.set(key, upload);
+    }
+    const attachment = await upload;
+    current();
+    return attachment;
   }
   associateInput(
     req: Pick<IncomingMessage, "headers">,

@@ -436,6 +436,20 @@ export type AddContext = {
 };
 
 export type AddKey = "project" | "browser" | "routines";
+export const mobileWorkbenchQuery = "(max-width: 767px), (pointer: coarse)";
+
+/** UI placement only; saved browser tabs and routine data keep their own lifecycle. */
+export function workAreaEntryVisible(kind: string, mobile: boolean) {
+  return kind !== "routines" && !(mobile && kind === "browser");
+}
+
+export function visibleWorkbench(state: WorkbenchState, mobile: boolean): WorkbenchState {
+  const list = state.surfaces.filter(surface => workAreaEntryVisible(surface.kind, mobile));
+  if (list.length === state.surfaces.length) return state;
+  const activeId = list.some(surface => surface.id === state.activeId) ? state.activeId : list.at(-1)?.id ?? null;
+  return { ...state, surfaces: list, activeId, open: state.open && activeId !== null,
+    recent: state.recent.filter(id => list.some(surface => surface.id === id)) };
+}
 
 /** Browser is independent of projects; project tools keep their own picker. */
 export const isDirectAdd = (key: AddKey) => key === "routines" || key === "browser";

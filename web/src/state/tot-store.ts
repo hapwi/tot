@@ -31,6 +31,7 @@ import {
   type OutgoingMessage,
 } from "@/hooks/use-outgoing-messages";
 import { openNativeConversation } from "@/lib/native-bootstrap";
+import { watchForeground } from "@/lib/chat/foreground";
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from "@/state/share";
 
 export type EntityTable<T extends { id: string }> = {
@@ -205,6 +206,8 @@ export class TotStore {
   private agentsAgain = false;
   private agentsEnabled = false;
   private startupGeneration = 0;
+  private startupAbort: AbortController | null = null;
+  private startupRetry: ReturnType<typeof setTimeout> | undefined;
   private stopChanges: (() => void) | null = null;
   private stopFocus: (() => void) | null = null;
   private durableById: ReadonlyMap<string, ChatMessage> = new Map();
@@ -267,18 +270,15 @@ export class TotStore {
   /** Starts the live connection and the first read. Safe to call again after `stop`. */
   start() {
     const generation = ++this.startupGeneration;
+    this.startupAbort?.abort();
+    const abort = new AbortController();
+    this.startupAbort = abort;
+    clearTimeout(this.startupRetry);
     this.stopFocus?.();
     const refreshOnReturn = () => {
-      if (document.hidden || !this.state.loaded) return;
-      this.needFull = true;
-      void this.refresh();
+      if (!document.hidden) this.start();
     };
-    window.addEventListener("focus", refreshOnReturn);
-    document.addEventListener("visibilitychange", refreshOnReturn);
-    this.stopFocus = () => {
-      window.removeEventListener("focus", refreshOnReturn);
-      document.removeEventListener("visibilitychange", refreshOnReturn);
-    };
+    this.stopFocus = watchForeground({ window, document }, refreshOnReturn);
     const hydrate = () => {
       if (generation !== this.startupGeneration) return;
       this.needFull = true;
@@ -297,11 +297,11 @@ export class TotStore {
         canUseNativeClient(),
       );
     };
-    if (this.state.loaded || !canUseNativeClient()) {
+    if (!canUseNativeClient()) {
       hydrate();
       return;
     }
-    void openNativeConversation()
+    void openNativeConversation(abort.signal)
       .then((shell) => {
         if (generation !== this.startupGeneration) return;
         if (!shell) {
@@ -312,6 +312,7 @@ export class TotStore {
         // The conversation stream and shell metadata have independent identities/cursors.
         // Fetch metadata alongside the stream, rather than waiting for its round trip first.
         hydrate();
+        window.dispatchEvent(new Event("tot-native-ready"));
       })
       .catch((error) => {
         if (generation !== this.startupGeneration) return;
@@ -320,11 +321,15 @@ export class TotStore {
           this.set({
             error: error instanceof Error ? error.message : "Tot could not open its conversation.",
           });
+        if (!(error instanceof ApiError && [401, 403].includes(error.status)))
+          this.startupRetry = setTimeout(() => this.start(), 2000);
       });
   }
 
   stop() {
     this.startupGeneration++;
+    this.startupAbort?.abort();
+    clearTimeout(this.startupRetry);
     this.stopFocus?.();
     this.stopFocus = null;
     this.stopChanges?.();
@@ -390,10 +395,12 @@ export class TotStore {
     this.inflight = (async () => {
       do {
         this.again = false;
+        const generation = this.startupGeneration;
         try {
           // eslint-disable-next-line react-doctor/async-await-in-loop -- one sync runs at a time and repeats while newer refresh requests arrived
           await this.sync();
         } catch (e) {
+          if (generation !== this.startupGeneration) continue;
           const message = e instanceof Error ? e.message : "Tot is not reachable.";
           if (this.state.error !== message) this.set({ error: message });
         }
@@ -406,12 +413,16 @@ export class TotStore {
 
   /** A delta when the service can give one for our revision, otherwise a full snapshot. */
   private async sync() {
+    const generation = this.startupGeneration;
+    const signal = AbortSignal.any([AbortSignal.timeout(15000), ...(this.startupAbort ? [this.startupAbort.signal] : [])]);
     const since = this.state.rev;
     if (!this.needFull && since !== null && !this.deltaUnsupported) {
       try {
         const delta = await getJson<Delta>(
           `/api/state/delta?since=${since}&patches=1${canUseNativeClient() ? "&native=1" : ""}`,
+          { signal },
         );
+        if (generation !== this.startupGeneration) return;
         // Patches describe a change from exactly `since`; anything moved in the meantime needs a full read.
         if (this.state.rev === since && this.applyDelta(delta)) return;
       } catch (e) {
@@ -425,9 +436,8 @@ export class TotStore {
       }
     }
     this.needFull = false;
-    this.applySnapshot(
-      await getJson<Snapshot>(canUseNativeClient() ? "/api/state?native=1" : "/api/state"),
-    );
+    const snapshot = await getJson<Snapshot>(canUseNativeClient() ? "/api/state?native=1" : "/api/state", { signal });
+    if (generation === this.startupGeneration) this.applySnapshot(snapshot);
   }
 
   // ---- reconcile ------------------------------------------------------------------------------

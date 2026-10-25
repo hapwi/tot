@@ -48,15 +48,17 @@ function writePersisted(key: string, url: string | null) {
   }
 }
 
-// Project ids are only unique within one T3 environment, and a changed favicon path means a new asset.
+// Project ids are environment-local; host/account, path and version all bound the cached bytes.
 function iconKey(project: Project) {
   const machine = currentMachine();
   return JSON.stringify([
     machine?.instanceId,
     machine?.endpoint,
+    machine?.deviceId,
     project.environmentId,
     project.id,
     project.faviconPath,
+    project.faviconVersion,
   ]);
 }
 
@@ -107,12 +109,18 @@ async function displayable(blob: Blob) {
 async function load(key: string, project: Project) {
   try {
     if (key !== iconKey(project)) return;
-    const path = `/api/project-icon?projectId=${encodeURIComponent(project.id)}`;
+    const query = new URLSearchParams({ projectId: project.id });
+    if (project.environmentId) query.set("environmentId", project.environmentId);
+    if (project.faviconVersion) query.set("version", project.faviconVersion);
+    const machine = currentMachine();
+    if (machine) query.set("cacheAccount", machine.deviceId);
+    const path = `/api/project-icon?${query}`;
     const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const cache = project.faviconVersion ? "force-cache" : "no-cache";
     // Local icons skip apiFetch's credential-less pool: the app's long-lived streams hold its sockets and would queue every icon behind them.
     const response = currentMachine()
-      ? await apiFetch(path, { signal })
-      : await fetch(path, { signal });
+      ? await apiFetch(path, { signal, cache })
+      : await fetch(path, { signal, cache });
     settled.add(key);
     if (!response.ok) {
       writePersisted(key, null);
@@ -175,9 +183,10 @@ export function peekProjectIcon(project: Project | undefined): ProjectIconEntry 
 }
 
 export function useProjectIcon(project: Project | undefined): ProjectIconEntry {
+  const key = project ? iconKey(project) : null;
   useEffect(() => {
     requestProjectIcon(project);
-  }, [project?.id, project?.faviconPath, project?.environmentId, project?.location]);
+  }, [key, project?.location]);
   return useSyncExternalStore(subscribe, () => peekProjectIcon(project));
 }
 

@@ -128,8 +128,8 @@ function AgentThreadHeader({
 function AgentThreadContext({ agent }: { agent: Agent }) {
   const live = useStoreSelector(
     (state) =>
-      state.agents?.agents.find((item) => item.threadId === agent.threadId) ??
-      state.agents?.paused.find((item) => item.threadId === agent.threadId),
+      state.agents?.agents.find((item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId) ??
+      state.agents?.paused.find((item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId),
   );
   const { driverKind, providerInstanceId, model, projectTitle } = live ?? agent;
   const provider = driverKind ? providerLabel(driverKind) : providerInstanceId;

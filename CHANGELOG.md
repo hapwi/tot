@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Keep private background controls with their Tot coordinator during recovery instead of retrying them through the legacy worker connection. Check dispatch ordering without repeatedly loading historical prompts, so recovery leaves CPU time available for client connections and active work.
+
+- Add shared app connections alongside provider-native plugins, with recognizable local icons, categorized search, progressive HTTPS/OAuth setup and validated connection states. Keep credentials on the Tot host, bind sign-in callbacks to the initiating device and origin, and grant tools only to selected compatible Tot or project conversations. Reconnect clears grants; disconnect cancels pending sign-in and blocks further calls. Existing provider sessions may need a fresh session to refresh tools.
+
+- Label background chat updates with their project and task, suppress dismissed no-change housekeeping, and keep inline work history in project chats while preserving the activity chips above Tot's composer. Read accepted historical worker results and continuation evidence through their original authorized environment. Reuse the validated native invocation when dispatching project work to avoid a redundant conversation read.
+
+- Simplify catch-up rows with wrapping task names, one short status and expandable decisions, shipment details and actions. Size project activity pills intrinsically so hidden-to-visible transitions cannot leave their text outside the border.
+- Stage image messages while their initial upload is still progressing, retain explicit recovery records for unfinished attachments, and register saved draft bytes with native chat on the host without downloading and re-uploading them through the browser.
+- Keep the PWA shell in one positioning coordinate system during keyboard focus. Refresh conversation authorization and replace suspended transports on foreground/network return while preserving history, drafts and uncertain-send protection.
+- Hide Browser navigation on mobile while retaining desktop browsing and stored tabs. Keep Routines management in Settings and remove work-area entries.
+- Snapshot future chat browser wrappers and launchers into private content-addressed paths. Keep installation and activation behind the user's explicit instruction, independently of source edits, merges and publication. Existing services using a build-output wrapper require a separately authorized migration.
+- Open selected agents in the work area before fetching their details, using the exact selected environment and run. Reuse project-logo requests and browser-cached bytes with versioned, environment/account-scoped URLs; refresh changed icons even when their file path stays the same.
+
 - Fix conversation loading on packaged Node versions with stricter SQLite bindings, and keep background connection failures separate from the main chat status.
 
 - Local updates recognize the recorded move from external workers into Tot-owned projects while preserving the same Tot instance and conversation.

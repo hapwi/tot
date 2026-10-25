@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { projectIcon } from "../src/project-icons.ts";
+import { projectIcon, projectIconVersion } from "../src/project-icons.ts";
+import { Connections } from "../src/connections.ts";
 
 test("project favicons use exact discovered metadata with a bounded root and fallback", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "tot-icon-"));
@@ -25,7 +26,22 @@ test("project favicons use exact discovered metadata with a bounded root and fal
   const discover = () => store.set("discovery", { environmentId: "local", projects: [project] });
   connect("http://127.0.0.1:3773");
   discover();
+  const connections = new Connections(store);
+  const visibleVersion = () => connections.discovery()?.projects.find(item => item.id === "p")?.faviconVersion;
   assert.equal(projectIcon(store, "p")!.type, "image/x-icon");
+  const version = projectIconVersion(store, "p", "local")!;
+  assert.ok(version);
+  assert.equal(visibleVersion(), version);
+  assert.equal(projectIconVersion(store, "p", "local"), version);
+  assert.equal(projectIcon(store, "p", "local", version)?.bytes.toString(), "icon");
+  assert.equal(projectIcon(store, "p", "other", version), null);
+  assert.equal(projectIconVersion(store, "p", "other"), null);
+  writeFileSync(favicon, "updated icon");
+  const changed = projectIconVersion(store, "p", "local")!;
+  assert.notEqual(changed, version, "overwriting the same path invalidates its URL");
+  assert.equal(visibleVersion(), changed, "fresh metadata publishes the new version without a path change");
+  assert.equal(projectIcon(store, "p", "local", version), null, "an old URL cannot cache new bytes");
+  assert.equal(projectIcon(store, "p", "local", changed)?.bytes.toString(), "updated icon");
   assert.equal(projectIcon(store, "other"), null);
   connect("https://remote.example.test");
   assert.equal(projectIcon(store, "p"), null);

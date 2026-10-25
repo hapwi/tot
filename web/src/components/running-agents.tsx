@@ -36,7 +36,7 @@ import {
 import { requestQuestionFocus, toggleAgentBar, useUiState } from "@/state/ui-store";
 
 const MAX_ICONS = 3;
-const runKey = (agent: Agent) => `${agent.threadId}:${agent.runId ?? ""}`;
+const runKey = (agent: Agent) => JSON.stringify([agent.environmentId ?? "primary", agent.threadId, agent.runId]);
 
 /** The start T3 reported for each exact run is kept when a later partial read omits it. */
 function useStableStarts(agents: Agent[]) {
@@ -446,8 +446,8 @@ export function AgentsPopover() {
           layout="menu"
           projects={projects}
           onOpen={(agent) => {
-            navigation?.thread(agent.threadId, agent.environmentId ?? undefined);
             setOpen(false);
+            navigation?.thread(agent.threadId, agent.environmentId ?? undefined, agent);
           }}
           onChanged={async () => {
             await Promise.all([store.loadAgents(), store.refresh()]);

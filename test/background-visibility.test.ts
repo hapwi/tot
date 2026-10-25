@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { internalBackgroundItem } from "../web/src/lib/chat/background-visibility.ts";
+import { internalBackgroundItem, mainConversationNotice } from "../web/src/lib/chat/background-visibility.ts";
+
+test("main conversation shows gates and errors without inline work history", () => {
+  for (const type of ["command_execution", "dynamic_tool", "file_change", "reasoning", "file_search", "web_search"])
+    assert.equal(mainConversationNotice({ type, status: "completed" }), false);
+  for (const type of ["approval_request", "user_input_request", "error"])
+    assert.equal(mainConversationNotice({ type, status: "waiting" }), true);
+});
 
 test("child reports and orchestration payloads stay internal while Tot answers and real gates remain visible", () => {
   for (const item of [

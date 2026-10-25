@@ -32,6 +32,8 @@ export class ChatRpc {
   private counter = 0;
   private closed = false;
   private abort = new AbortController();
+  private connectionAbort = new AbortController();
+  private generation = 0;
 
   private readonly options: RpcOptions;
   constructor(options: RpcOptions) {
@@ -39,6 +41,7 @@ export class ChatRpc {
   }
 
   private async open(): Promise<WebSocket> {
+    const generation = this.generation;
     const response = await (this.options.fetch ?? fetch)(
       new URL("/api/auth/websocket-ticket", this.options.origin),
       {
@@ -49,6 +52,7 @@ export class ChatRpc {
         headers: { "x-tot-request": "1" },
         signal: AbortSignal.any([
           this.abort.signal,
+          this.connectionAbort.signal,
           AbortSignal.timeout(this.options.timeoutMs ?? 15000),
         ]),
       },
@@ -57,7 +61,7 @@ export class ChatRpc {
     const ticket = await response.json();
     if (typeof ticket.ticket !== "string" || !ticket.ticket)
       throw new Error("Tot returned an invalid connection ticket.");
-    if (this.closed) throw new Error("The conversation connection is closed.");
+    if (this.closed || generation !== this.generation) throw new Error("The conversation connection changed.");
     const url = new URL("/ws", this.options.origin);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("wsTicket", ticket.ticket);
@@ -92,16 +96,20 @@ export class ChatRpc {
       socket.addEventListener("error", failed, { once: true });
       socket.addEventListener("close", failed, { once: true });
     });
+    if (generation !== this.generation || this.socket !== socket)
+      throw new Error("The conversation connection changed.");
     return socket;
   }
 
   private connect() {
     if (this.closed) return Promise.reject(new Error("The conversation connection is closed."));
     if (this.socket?.readyState === 1) return Promise.resolve(this.socket);
-    if (!this.connecting)
-      this.connecting = this.open().finally(() => {
-        this.connecting = null;
+    if (!this.connecting) {
+      const attempt = this.open().finally(() => {
+        if (this.connecting === attempt) this.connecting = null;
       });
+      this.connecting = attempt;
+    }
     return this.connecting;
   }
 
@@ -209,15 +217,26 @@ export class ChatRpc {
     return this.start(tag, payload, { item });
   }
 
-  close() {
-    this.closed = true;
-    this.abort.abort();
+  /** A suspended OPEN socket may never close. Retire it without replaying sent mutations. */
+  reset() {
+    this.generation++;
+    this.connectionAbort.abort();
+    this.connectionAbort = new AbortController();
+    this.connecting = null;
+    const socket = this.socket;
+    this.socket = null;
     for (const pending of [...this.pending.values()])
       pending.finish(
         pending.mutation
           ? new ChatAcceptanceUnknown()
           : new Error("Conversation connection closed."),
       );
-    this.socket?.close();
+    socket?.close();
+  }
+
+  close() {
+    this.closed = true;
+    this.abort.abort();
+    this.reset();
   }
 }

@@ -29,7 +29,9 @@ import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
 import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { useHasActiveWork, useMeta } from "@/state/selectors";
+import { useHasActiveWork, useMeta, useDiscoveryProjects } from "@/state/selectors";
+import { Routines } from "@/components/routines";
+import { mobileWorkbenchQuery } from "@/lib/workbench";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
 import { HostConnections } from "@/components/host-connections";
@@ -41,7 +43,7 @@ import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-s
 import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { TotChatSettings } from "@/components/tot-chat-settings";
-import { AppsConnections } from "@/components/provider-plugins";
+import { AppsConnections } from "@/components/apps-connections";
 import { ProviderSettings } from "@/components/provider-settings";
 import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
@@ -63,6 +65,7 @@ export type SettingsTab =
   | "workers"
   | "hapstack"
   | "browser"
+  | "routines"
   | "updates";
 
 const settingsPages = [
@@ -73,6 +76,7 @@ const settingsPages = [
   { tab: "workers", label: "Projects", icon: FolderIcon },
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
   { tab: "connection", label: "Connections", icon: NetworkIcon },
+  { tab: "routines", label: "Routines", icon: CalendarClockIcon },
   { tab: "browser", label: "Browser", icon: GlobeIcon },
   { tab: "updates", label: "Updates", icon: DownloadIcon },
 ] as const;
@@ -136,13 +140,16 @@ function usePreferenceSaver(onError: (message: string) => void, refresh: () => P
 export function SettingsDialog({
   open,
   onOpenChange,
-  tab,
+  tab: requestedTab,
   onTabChange,
   onError,
   refresh,
   onRoutines,
 }: SettingsDialogProps) {
   const state = useMeta();
+  const projects = useDiscoveryProjects();
+  const mobile = useMediaQuery(mobileWorkbenchQuery);
+  const tab = mobile && requestedTab === "browser" ? "instructions" : requestedTab;
   const client = useClientVersion();
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
@@ -175,7 +182,7 @@ export function SettingsDialog({
             </DialogTitle>
             <TabsList className={settingsNavigationClass} aria-label="Settings pages">
               {settingsPages
-                .filter((page) => !wide || page.tab !== "updates")
+                .filter((page) => (!wide || page.tab !== "updates") && (!mobile || page.tab !== "browser"))
                 .map(({ tab: value, label, icon: Icon }) => (
                   <TabsTrigger key={value} value={value}>
                     <Icon className="hidden sm:block" />
@@ -183,18 +190,6 @@ export function SettingsDialog({
                   </TabsTrigger>
                 ))}
             </TabsList>
-            {/* Routines opens its own view, so it sits with the pages but outside the tab list. */}
-            <div className="hidden px-3 pt-0.5 sm:block">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 w-full justify-start gap-2.5 px-2.5 font-medium text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground"
-                onClick={onRoutines}
-              >
-                <CalendarClockIcon />
-                Routines
-              </Button>
-            </div>
             {wide && (
               <TabsList className={settingsNavigationClass} aria-label="Updates">
                 <TabsTrigger value="updates">
@@ -241,6 +236,7 @@ export function SettingsDialog({
             />,
           )}
           {page("connection", <HostConnections onError={onError} />)}
+          {page("routines", open && tab === "routines" ? <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} /> : null)}
           {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
           {page("workers", <ProjectSettings onError={onError} />)}
           {page(
