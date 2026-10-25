@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use the chosen Tot character for Tot's own activity card, alongside project favicons for T3 project work.
+
+- Keep the floating composer while reserving reliable scroll space after the conversation, so its last messages and tool activity can scroll fully above the activity bar.
+
 - Open ordinary chat web links in Tot's browser; preserve modified clicks for the external browser. Wait for a newly attached desktop page's backend connection before reporting browser availability, without reopening the page or replaying actions.
 
 - Group active T3 threads from the same project into one compact card with a count and expandable thread list. Keep composer activity in one horizontally scrollable row.

@@ -469,11 +469,9 @@ export function DirectTimeline({
             </div>
           }
           renderItem={renderItem}
-          ListFooterComponent={
-            <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
-              <div style={{ height: composerInset + 12 }} />
-            </div>
-          }
+          // Native list padding participates in its scroll extent immediately;
+          // a measured footer can lag behind the floating dock's size.
+          contentContainerStyle={{ paddingBottom: composerInset + 12 }}
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
