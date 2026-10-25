@@ -310,6 +310,16 @@ export function workSummary(
       });
   }
   const groups = new Map<string, { id: string; rows: TaskRow[] }>();
+  const factMessages = new Map<string, { id: string; at: string }[]>();
+  for (const row of store.db.prepare(
+    "SELECT json_extract(value,'$.event.workId') AS workId,json_extract(value,'$.fact.messageId') AS messageId,json_extract(value,'$.fact.visibleAt') AS at FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='visible' ORDER BY json_extract(value,'$.fact.visibleAt') DESC LIMIT 256",
+  ).all()) {
+    if (typeof row.workId !== "string" || typeof row.messageId !== "string" || !/^tot-fact:[a-f0-9]{40}$/.test(row.messageId)) continue;
+    const messages = factMessages.get(row.workId) ?? [];
+    if (messages.length < 8 && !messages.some((message) => message.id === row.messageId))
+      messages.push({ id: row.messageId, at: String(row.at ?? "") });
+    factMessages.set(row.workId, messages);
+  }
   for (const row of store.all("work", "1=1 ORDER BY created_at ASC")) {
     if (store.get(`work-kind:${row.id}`) === "provider-control") continue;
     // Steering and follow-ups join the goal they were routed to, so one request stays one task.
@@ -355,6 +365,8 @@ export function workSummary(
         for (const runId of [worker.sourceRunId, worker.originRunId])
           if (runId) chatRuns.add(runId);
     }
+    const chatMessages = group.rows.flatMap((row) => factMessages.get(row.id) ?? [])
+      .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 16).map((message) => message.id);
     const threads = [
       ...new Map(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
@@ -613,6 +625,7 @@ export function workSummary(
       threadId: threads.at(-1)?.threadId ?? null,
       workIds: [...workIds],
       chatRuns: [...chatRuns],
+      ...(chatMessages.length ? { chatMessages } : {}),
       followUps: group.rows.filter((row) => row.id !== owner.id && row.request).length,
       projects: [...new Set(associatedWorkers.map((worker) => worker.projectId))].flatMap((id) => {
         const project = id ? projects.get(id) : null;

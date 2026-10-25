@@ -1,0 +1,835 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import type { T3ChatClient } from "./chat/t3-client.ts";
+import { automaticLauncher } from "./provider/executable-policy.ts";
+import type {
+  ExtensionAction,
+  ExtensionCapability,
+  ExtensionKind,
+  ExtensionRequest,
+  ExtensionResult,
+  ExtensionScope,
+  PluginManagerView,
+  ProviderExtension,
+} from "./shared/provider-plugins.ts";
+
+const exec = promisify(execFile);
+type Config = Awaited<ReturnType<T3ChatClient["config"]>>;
+type NativeProvider = Config["providers"][number];
+export type NativeCommand = { binary: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv };
+export type CommandRunner = (command: NativeCommand) => Promise<string>;
+export type PluginHost = {
+  config: () => Promise<Config>;
+  busy: () => boolean;
+  run?: CommandRunner;
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+};
+type Profile = {
+  provider: NativeProvider;
+  binary: string;
+  cwd: string;
+  home: string;
+  env: NodeJS.ProcessEnv;
+  launchBlocked: boolean;
+};
+const SELECTOR = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}@[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
+const NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
+const NPM =
+  /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)?$/;
+const ACTIONS: ExtensionAction[] = ["install", "remove", "enable", "disable", "update"];
+const kinds: ExtensionKind[] = ["plugin", "mcp", "skill"];
+const obj = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
+const array = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+function fail(status: number, message: string): never {
+  throw Object.assign(new Error(message), { status });
+}
+function parse(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    fail(
+      502,
+      "The native provider returned an unsupported listing. Refresh or manage it with its CLI.",
+    );
+  }
+}
+const expand = (value: string, home: string) =>
+  value === "~" ? home : value.startsWith("~/") ? join(home, value.slice(2)) : value;
+function scope(value: unknown): ExtensionScope {
+  return ["user", "project", "local", "managed", "session"].includes(str(value))
+    ? (value as ExtensionScope)
+    : "unknown";
+}
+const DOCS: Record<string, string> = {
+  codex: "https://learn.chatgpt.com/docs/cli/reference",
+  claudeAgent: "https://code.claude.com/docs/en/plugins/cli-reference",
+  cursor: "https://cursor.com/docs/cli/mcp",
+  grok: "https://docs.x.ai/build/features/skills-plugins-marketplaces",
+  opencode: "https://opencode.ai/docs/plugins/",
+  antigravity: "https://www.antigravity.google/docs/plugins?tab=cli",
+  pi: "https://pi.dev/docs/latest/packages",
+  muse: "https://meta-models.github.io/muse-code-sdk/next/guides/plugins/reference/cli/",
+  acpRegistry: "https://agentclientprotocol.com/protocol/session-setup",
+};
+const BINARIES: Record<string, string> = {
+  codex: "codex",
+  claudeAgent: "claude",
+  grok: "grok",
+  pi: "pi",
+  muse: "muse",
+  antigravity: "agy",
+  cursor: "cursor-agent",
+  opencode: "opencode",
+};
+const PLUGIN_ACTIONS: Record<string, ExtensionAction[]> = {
+  codex: ["install", "remove"],
+  claudeAgent: ACTIONS,
+  muse: ACTIONS,
+  antigravity: ["install", "enable", "disable", "remove"],
+  pi: ["install", "remove"],
+  opencode: ["install", "remove"],
+};
+const NOTICE =
+  "Changes apply to this host's provider profile and can affect other apps using it. Existing sessions may need a new session or provider reconnect. Tot does not restart them. MCP registration is not an authenticated connection. Complete sign-in and tool approval manually in the native provider.";
+
+/** Native output is deliberately kept off HTTP responses and logs, including errors and MCP headers. */
+export const runNative: CommandRunner = async ({ binary, args, cwd, env }) => {
+  try {
+    const result = await exec(binary, args, {
+      cwd,
+      env,
+      timeout: 90_000,
+      maxBuffer: 16 * 1024 * 1024,
+      killSignal: "SIGTERM",
+    });
+    return result.stdout;
+  } catch (error) {
+    const cause = obj(error);
+    const code = cause.killed
+      ? "timeout"
+      : cause.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+        ? "output exceeded the 16 MB limit"
+        : typeof cause.code === "number"
+          ? `exit ${cause.code}`
+          : ["ENOENT", "EACCES"].includes(str(cause.code))
+            ? str(cause.code)
+            : "launch failure";
+    fail(
+      502,
+      `Native provider ${code}. Its change may be incomplete. Refresh the list before retrying. Use the provider CLI on the host for diagnostics or interactive approval. Native output is withheld because it may contain credentials.`,
+    );
+  }
+};
+
+/** A single owner for native profile access. No regular T3 worker settings or credential store is read. */
+export class ProviderPlugins {
+  host: PluginHost;
+  locks = new Set<string>();
+  constructor(host: PluginHost) {
+    this.host = host;
+  }
+  async profile(instanceId: string): Promise<Profile> {
+    const config = await this.host.config();
+    const provider = config.providers.find((p) => p.instanceId === instanceId);
+    if (!provider) fail(404, "This provider instance is not configured on the Tot host.");
+    const instance = config.settings?.providerInstances?.[instanceId];
+    const settings = obj(instance?.config);
+    const baseHome = this.host.home ?? homedir();
+    const env = { ...(this.host.env ?? process.env) };
+    for (const variable of instance?.environment ?? []) {
+      if (variable.valueRedacted || variable.value == null)
+        fail(
+          409,
+          "This provider has private environment overrides. Its native management must run in the provider backend, which does not yet expose that API. Use the native CLI with the same profile.",
+        );
+      env[variable.name] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR"].includes(variable.name)
+        ? expand(variable.value, baseHome)
+        : variable.value;
+    }
+    const explicit = str(settings.homePath);
+    if (env.HOME && !isAbsolute(env.HOME))
+      fail(409, "The native HOME override must be absolute. Manage this profile natively.");
+    const cliHome = env.HOME || baseHome;
+    const configuredPaths = [explicit, str(settings.shadowHomePath)];
+    const binaryPath = str(settings.binaryPath);
+    const envHome =
+      provider.driver === "codex"
+        ? env.CODEX_HOME
+        : provider.driver === "claudeAgent"
+          ? env.CLAUDE_CONFIG_DIR
+          : provider.driver === "pi"
+            ? env.PI_CODING_AGENT_DIR
+            : provider.driver === "opencode"
+              ? env.OPENCODE_CONFIG_DIR
+              : undefined;
+    if (
+      configuredPaths.some((value) => value && !isAbsolute(expand(value, baseHome))) ||
+      (envHome && !isAbsolute(envHome)) ||
+      (binaryPath.includes("/") && !isAbsolute(expand(binaryPath, baseHome)))
+    )
+      fail(
+        409,
+        "Relative provider paths depend on the backend working directory. Use native management or an absolute configured path.",
+      );
+    let home = explicit ? resolve(expand(explicit, baseHome)) : baseHome;
+    switch (provider.driver) {
+      case "codex":
+        home = explicit ? home : resolve(env.CODEX_HOME || join(cliHome, ".codex"));
+        env.CODEX_HOME = home;
+        break;
+      case "claudeAgent":
+        home = explicit ? home : resolve(env.CLAUDE_CONFIG_DIR || join(cliHome, ".claude"));
+        env.CLAUDE_CONFIG_DIR = home;
+        break;
+      case "pi":
+        home = resolve(env.PI_CODING_AGENT_DIR || join(cliHome, ".pi/agent"));
+        break;
+      case "opencode":
+        home = resolve(
+          env.OPENCODE_CONFIG_DIR ||
+            join(env.XDG_CONFIG_HOME || join(cliHome, ".config"), "opencode"),
+        );
+        break;
+      case "cursor":
+        home = resolve(join(env.HOME || baseHome, ".cursor"));
+        break;
+      case "muse":
+        home = resolve(
+          join(env.XDG_DATA_HOME || join(env.HOME || baseHome, ".local/share"), "muse"),
+        );
+        break;
+      case "antigravity":
+        home = resolve(join(env.HOME || baseHome, ".gemini/antigravity-cli"));
+        break;
+      case "grok":
+        home = resolve(join(env.HOME || baseHome, ".grok"));
+        break;
+    }
+    env.DISABLE_AUTOUPDATER = "1";
+    env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+    env.MUSE_NO_AUTO_UPDATE = "1";
+    env.PI_OFFLINE = "1";
+    return {
+      provider,
+      env,
+      home,
+      cwd: baseHome,
+      binary: expand(
+        str(settings.binaryPath) ||
+          automaticLauncher(BINARIES[provider.driver] || provider.driver, baseHome, env.PATH),
+        baseHome,
+      ),
+      launchBlocked: Boolean(
+        str(settings.launchArgs).trim() ||
+        str(settings.shadowHomePath).trim() ||
+        str(settings.serverUrl) ||
+        (provider.driver === "opencode" &&
+          (env.OPENCODE_CONFIG_CONTENT ||
+            (env.OPENCODE_CONFIG && !isAbsolute(env.OPENCODE_CONFIG)))),
+      ),
+    };
+  }
+  command(p: Profile, args: string[]) {
+    return (this.host.run ?? runNative)({ binary: p.binary, args, cwd: p.cwd, env: p.env });
+  }
+  profileKey(p: Profile) {
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          p.provider.instanceId,
+          p.provider.driver,
+          p.provider.version,
+          p.binary,
+          p.home,
+          p.env,
+        ]),
+      )
+      .digest("hex");
+  }
+  nativeId(p: Profile, id: string) {
+    return ["muse", "antigravity"].includes(p.provider.driver) ? id.split("@")[0]! : id;
+  }
+  profilePath(p: Profile) {
+    return p.provider.driver === "opencode" && p.env.OPENCODE_CONFIG
+      ? p.env.OPENCODE_CONFIG
+      : p.home;
+  }
+  async help(p: Profile, args: string[], flags: string[]) {
+    const output = await this.command(p, [...args, "--help"]);
+    if (flags.some((flag) => !output.includes(flag)))
+      fail(
+        409,
+        "This provider version does not expose the required native command flags. Use its CLI or choose a compatible version in Providers.",
+      );
+  }
+  capabilities(p: Profile): ExtensionCapability[] {
+    const driver = p.provider.driver;
+    const actions = PLUGIN_ACTIONS[driver] ?? [];
+    const details: Record<string, string> = {
+      codex:
+        "Native marketplace packages. Install and remove with the Codex CLI; enable/disable remains in native config. Browse may contact configured marketplaces.",
+      claudeAgent:
+        "Native marketplace packages. User-scope install, enable, disable, update and remove. Native dependencies and policy checks still apply. Removal preserves saved data.",
+      grok: "Lists native and inherited Claude plugins. A reliable source/scope-specific mutation contract was not verified, so management stays read-only. Use Grok's native extensions and trust controls.",
+      muse: "Native marketplace packages. Hooks and MCP capabilities require separate native review even after installation. Built-ins cannot be changed here.",
+      antigravity:
+        "Installed plugin list and official marketplace installs through agy. No machine-readable discovery API was verified; enter an official plugin ID.",
+      pi: "Pi npm package declarations. Only npm sources can be installed here. Existing local/git declarations are read-only. Packages can execute extension code.",
+      opencode:
+        "npm package configuration. Adding a reference queues native installation at the next OpenCode start. It does not prove a package downloaded or loaded. JSONC configs require manual editing.",
+      cursor:
+        "Manage plugin packages in Cursor's Customize page. This CLI exposes marketplace commands but no verified plugin install/list API.",
+      acpRegistry:
+        "ACP Registry agents have provider-specific formats. ACP session MCP injection is not a persistent plugin installation API. Manage extensions in the selected agent.",
+    };
+    return [
+      {
+        kind: "plugin",
+        support: actions.length ? "manage" : driver === "grok" ? "read-only" : "manual",
+        actions,
+        detail: details[driver] ?? "No verified native plugin adapter for this provider.",
+        docs: DOCS[driver] ?? DOCS.acpRegistry!,
+      },
+      {
+        kind: "mcp",
+        support: ["codex", "pi", "cursor", "opencode"].includes(driver) ? "manage" : "manual",
+        actions: ["codex", "pi", "cursor", "opencode"].includes(driver)
+          ? ["install", "remove"]
+          : [],
+        detail:
+          "Register an HTTPS MCP endpoint without credentials. Registration never signs in or checks connectivity. Other transports, credentials and OAuth remain in the provider's own controls.",
+        docs:
+          driver === "pi"
+            ? "https://pi.dev/docs/latest/mcp"
+            : driver === "opencode"
+              ? "https://opencode.ai/docs/mcp-servers/"
+              : driver === "claudeAgent"
+                ? "https://code.claude.com/docs/en/mcp"
+                : (DOCS[driver] ?? DOCS.acpRegistry!),
+      },
+      {
+        kind: "skill",
+        support: "read-only",
+        actions: [],
+        detail:
+          "Skills reported by Tot's native provider catalog. Skills are instructions and resources, not service connections. Install standalone skills with the provider's own documented workflow.",
+        docs: DOCS[driver] ?? DOCS.acpRegistry!,
+      },
+    ];
+  }
+  async list(instanceId: string, discover = false): Promise<PluginManagerView> {
+    return this.view(await this.profile(instanceId), discover);
+  }
+  async view(p: Profile, discover = false): Promise<PluginManagerView> {
+    const entries: ProviderExtension[] = [];
+    const capabilities = this.capabilities(p);
+    let notice = NOTICE;
+    if (
+      !p.provider.installed ||
+      !p.provider.enabled ||
+      p.launchBlocked ||
+      ["broken", "unsupported"].includes(p.provider.compatibilityAdvisory?.status ?? "")
+    ) {
+      capabilities.forEach((c) => {
+        if (c.support === "manage") {
+          c.support = "manual";
+          c.actions = [];
+        }
+      });
+      notice = `${!p.provider.installed || !p.provider.enabled ? "Install and enable this provider first." : p.launchBlocked ? "Custom launch arguments, auth-overlay homes or remote/inline config cannot be reproduced safely here. Use native management." : "This version is outside Tot's supported runtime contract. Use native management."} ${NOTICE}`;
+    } else {
+      const driver = p.provider.driver;
+      if (["codex", "claudeAgent", "grok", "muse", "antigravity"].includes(driver)) {
+        try {
+          entries.push(...(await this.plugins(p, discover)));
+        } catch (error) {
+          capabilities[0] = {
+            ...capabilities[0]!,
+            support: "manual",
+            actions: [],
+            detail: error instanceof Error ? error.message : "Native listing failed. Use the CLI.",
+          };
+        }
+      }
+      if (driver === "pi") {
+        const data = await this.readConfig(join(p.home, "settings.json"));
+        for (const item of array(data.value.packages)) {
+          const id = typeof item === "string" ? item : str(obj(item).source);
+          if (id)
+            entries.push({
+              id,
+              kind: "plugin",
+              scope: "user",
+              state: "configured",
+              version: null,
+              actions: id.startsWith("npm:") && NPM.test(id.slice(4)) ? ["remove"] : [],
+            });
+        }
+      }
+      if (driver === "opencode") {
+        const data = await this.readConfig(await this.configFile(p));
+        for (const id of array(data.value.plugin))
+          if (typeof id === "string")
+            entries.push({
+              id,
+              kind: "plugin",
+              scope: "user",
+              state: "configured",
+              version: null,
+              actions: NPM.test(id) ? ["remove"] : [],
+            });
+      }
+      if (["pi", "cursor", "opencode"].includes(driver)) {
+        const data = await this.readConfig(
+          driver === "opencode" ? await this.configFile(p) : join(p.home, "mcp.json"),
+        );
+        const key = driver === "opencode" ? "mcp" : "mcpServers";
+        for (const [id, value] of Object.entries(obj(data.value[key])))
+          entries.push({
+            id,
+            kind: "mcp",
+            scope: "user",
+            state: obj(value).enabled === false ? "disabled" : "configured",
+            version: null,
+            actions: NAME.test(id) ? ["remove"] : [],
+          });
+      }
+      if (driver === "codex") {
+        try {
+          await this.help(p, ["mcp", "list"], ["--json"]);
+          const output = parse(await this.command(p, ["mcp", "list", "--json"]));
+          if (!Array.isArray(output)) fail(502, "Unsupported Codex MCP listing.");
+          for (const row of output) {
+            const id = str(obj(row).name);
+            if (NAME.test(id))
+              entries.push({
+                id,
+                kind: "mcp",
+                scope: "user",
+                state: obj(row).enabled === false ? "disabled" : "configured",
+                version: null,
+                actions: ["remove"],
+              });
+          }
+        } catch (error) {
+          capabilities[1] = {
+            ...capabilities[1]!,
+            support: "manual",
+            actions: [],
+            detail: error instanceof Error ? error.message : "MCP listing failed.",
+          };
+        }
+      }
+    }
+    for (const skill of p.provider.skills ?? []) {
+      const row = obj(skill);
+      const id = str(row.name);
+      if (id)
+        entries.push({
+          id: id.slice(0, 200),
+          kind: "skill",
+          scope: "unknown",
+          state: "installed",
+          version: null,
+          actions: [],
+        });
+    }
+    return {
+      instanceId: p.provider.instanceId,
+      driver: p.provider.driver,
+      version: p.provider.version,
+      profile: this.profilePath(p),
+      profileKey: this.profileKey(p),
+      scope: "user",
+      capabilities,
+      entries,
+      notice,
+      discovery: ["codex", "claudeAgent", "grok", "muse"].includes(p.provider.driver),
+    };
+  }
+  async plugins(p: Profile, discover: boolean): Promise<ProviderExtension[]> {
+    const driver = p.provider.driver;
+    const root = driver === "muse" ? "plugins" : "plugin";
+    await this.help(
+      p,
+      [root, "list"],
+      ["--json", ...(discover && driver !== "antigravity" ? ["--available"] : [])],
+    );
+    const args = [
+      root,
+      "list",
+      "--json",
+      ...(discover && driver !== "antigravity" ? ["--available"] : []),
+    ];
+    const raw = parse(await this.command(p, args));
+    const data = obj(raw);
+    const installed = Array.isArray(raw) ? raw : array(data.installed ?? data.plugins);
+    if (
+      !Array.isArray(raw) &&
+      !Array.isArray(data.installed) &&
+      !Array.isArray(data.plugins) &&
+      !(driver === "muse" && Array.isArray(data.available))
+    )
+      fail(502, "The native plugin listing format is not supported. Use the CLI for this version.");
+    const result: ProviderExtension[] = [];
+    for (const item of installed) {
+      const wrapper = obj(item);
+      const row = driver === "muse" ? obj(wrapper.record) : wrapper;
+      const id = str(row.pluginId ?? row.id ?? row.name);
+      if (!id || id.length > 201)
+        fail(
+          502,
+          "The native plugin listing contains an unsupported identifier. Manage this version natively.",
+        );
+      const nativeScope =
+        driver === "codex" || driver === "muse" || driver === "antigravity"
+          ? "user"
+          : scope(row.scope);
+      const packageOwned =
+        driver !== "claudeAgent" || !["skills-dir", "synced", "inline"].includes(id.split("@")[1]!);
+      const builtInMuse =
+        driver === "muse" &&
+        (["muse-core", "loop"].includes(id) || wrapper.active_scope === "built-in");
+      const owned = nativeScope === "user" && packageOwned && !builtInMuse;
+      const enabled = typeof row.enabled === "boolean" ? row.enabled : undefined;
+      const error = array(row.errors).length > 0 || wrapper.valid === false;
+      const validId =
+        driver === "codex" || driver === "claudeAgent" ? SELECTOR.test(id) : NAME.test(id);
+      const availableActions =
+        owned && validId && !["built-in", "builtin", "managed"].includes(str(row.source))
+          ? (PLUGIN_ACTIONS[driver] ?? []).filter(
+              (a) =>
+                a !== "install" &&
+                (a !== "enable" || enabled === false) &&
+                (a !== "disable" || enabled === true),
+            )
+          : [];
+      result.push({
+        id,
+        kind: "plugin",
+        scope: nativeScope,
+        state: error ? "error" : enabled === false ? "disabled" : "installed",
+        version: str(row.version) || null,
+        actions: availableActions,
+      });
+    }
+    for (const item of array(data.available)) {
+      const row = obj(item);
+      const id =
+        str(row.pluginId) || `${str(row.name)}@${str(row.marketplaceName ?? row.marketplace)}`;
+      if (
+        !SELECTOR.test(id) ||
+        result.some((e) => e.id === id) ||
+        (row.status && row.status !== "available")
+      )
+        continue;
+      result.push({
+        id,
+        kind: "plugin",
+        scope: "user",
+        state: "available",
+        version: str(row.version) || null,
+        actions: driver === "grok" || row.installPolicy === "NOT_AVAILABLE" ? [] : ["install"],
+      });
+    }
+    return result;
+  }
+  async configFile(p: Profile) {
+    if (p.env.OPENCODE_CONFIG) return p.env.OPENCODE_CONFIG;
+    const file = join(p.home, "opencode.json");
+    try {
+      await lstat(join(p.home, "opencode.jsonc"));
+      fail(
+        409,
+        "This OpenCode profile has a JSONC config. Manage it natively to preserve its comments and precedence.",
+      );
+    } catch (error) {
+      if (obj(error).code !== "ENOENT") throw error;
+    }
+    return file;
+  }
+  async readConfig(file: string) {
+    try {
+      const stat = await lstat(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024)
+        fail(
+          409,
+          "Native config must be a regular JSON file under 2 MB. Manage this profile natively.",
+        );
+      const bytes = await readFile(file, "utf8");
+      const value = parse(bytes);
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        fail(409, "Native config is not a JSON object. Manage it natively.");
+      return { bytes, value: obj(value), mode: stat.mode & 0o777 };
+    } catch (error) {
+      if (obj(error).code === "ENOENT") return { bytes: null, value: {}, mode: 0o600 };
+      throw error;
+    }
+  }
+  async editConfig(file: string, edit: (value: Record<string, unknown>) => void) {
+    const before = await this.readConfig(file);
+    edit(before.value);
+    await mkdir(resolve(file, ".."), { recursive: true });
+    const temp = `${file}.tot-${randomUUID()}`;
+    try {
+      await writeFile(temp, JSON.stringify(before.value, null, 2) + "\n", {
+        flag: "wx",
+        mode: before.mode,
+      });
+      const current = await this.readConfig(file);
+      if (current.bytes !== before.bytes)
+        fail(409, "The provider config changed during this action. Refresh before trying again.");
+      await rename(temp, file);
+    } finally {
+      await unlink(temp).catch(() => {});
+    }
+  }
+  async change(input: ExtensionRequest, local: boolean): Promise<ExtensionResult> {
+    if (!local)
+      fail(
+        403,
+        "Manage plugins and services from Tot on its host computer. Remote clients can view them.",
+      );
+    if (
+      input.reviewed !== true ||
+      input.scope !== "user" ||
+      !kinds.includes(input.kind) ||
+      !ACTIONS.includes(input.action) ||
+      typeof input.id !== "string" ||
+      input.id.length > 210
+    )
+      fail(400, "Review a supported user-scope action before applying it.");
+    const p = await this.profile(input.instanceId);
+    if (input.profileKey !== this.profileKey(p))
+      fail(409, "This provider profile changed. Refresh and review its scope again.");
+    const lock = `${p.provider.driver}:${this.profilePath(p)}`;
+    if (this.locks.has(lock))
+      fail(409, "Another action is using this provider profile. Wait and refresh.");
+    if (this.host.busy())
+      fail(
+        409,
+        "Wait for Tot's current work and provider decisions to finish before changing extensions.",
+      );
+    this.locks.add(lock);
+    try {
+      const before = await this.view(
+        p,
+        input.kind === "plugin" &&
+          input.action === "install" &&
+          ["codex", "claudeAgent", "muse"].includes(p.provider.driver),
+      );
+      const capability = before.capabilities.find((c) => c.kind === input.kind);
+      if (!capability?.actions.includes(input.action))
+        fail(409, capability?.detail ?? "This action is not supported.");
+      const existing = before.entries.find(
+        (e) =>
+          e.kind === input.kind &&
+          e.id === this.nativeId(p, input.id) &&
+          e.scope === "user" &&
+          e.state !== "available",
+      );
+      if (input.action !== "install" && !existing?.actions.includes(input.action))
+        fail(
+          409,
+          "This entry is not manageable in this scope. Refresh or use the native provider.",
+        );
+      if (input.action === "install" && existing)
+        fail(409, "This entry is already configured. Refresh its native state.");
+      if (this.host.busy())
+        fail(409, "Tot started work while reading the profile. Wait for it to finish.");
+      await this.apply(p, input, before);
+      try {
+        const after = await this.view(p);
+        const entry = after.entries.find(
+          (e) =>
+            e.kind === input.kind &&
+            e.id === this.nativeId(p, input.id) &&
+            e.scope === "user" &&
+            e.state !== "available",
+        );
+        const observed =
+          input.action === "remove"
+            ? !entry && after.capabilities.find((c) => c.kind === input.kind)?.support === "manage"
+            : input.action === "disable"
+              ? entry?.state === "disabled"
+              : input.action === "enable"
+                ? entry?.state === "installed"
+                : input.action === "update"
+                  ? Boolean(
+                      entry?.version &&
+                      entry.version !== existing?.version &&
+                      entry.state !== "error",
+                    )
+                  : Boolean(entry && entry.state !== "error");
+        return {
+          outcome: observed ? "confirmed" : "unconfirmed",
+          message: observed
+            ? `${input.kind === "mcp" ? "MCP registration changed. Sign-in and tool approval are still required in the provider." : p.provider.driver === "opencode" ? "Configuration changed. OpenCode installs and loads packages at its next start; installation is pending." : "Native state confirmed."} ${NOTICE}`
+            : `The native command finished, but the requested final state could not be confirmed. Refresh or inspect it in the provider before retrying. ${NOTICE}`,
+          view: after,
+        };
+      } catch {
+        return {
+          outcome: "unconfirmed",
+          message:
+            "The native command finished but its final state could not be read. Refresh before retrying. No connection or activation is confirmed.",
+          view: null,
+        };
+      }
+    } finally {
+      this.locks.delete(lock);
+    }
+  }
+  async apply(p: Profile, input: ExtensionRequest, before: PluginManagerView) {
+    const { id, action, kind } = input;
+    const driver = p.provider.driver;
+    if (kind === "mcp") {
+      if (!NAME.test(id))
+        fail(400, "Use an MCP name containing letters, numbers, dots, dashes or underscores.");
+      let url = "";
+      if (action === "install") {
+        let parsed: URL;
+        try {
+          parsed = new URL(input.url ?? "");
+        } catch {
+          fail(400, "Enter the service's official HTTPS MCP endpoint.");
+        }
+        if (
+          parsed.protocol !== "https:" ||
+          parsed.username ||
+          parsed.password ||
+          parsed.search ||
+          parsed.hash ||
+          parsed.href.length > 2000
+        )
+          fail(
+            400,
+            "Use an HTTPS MCP endpoint without credentials, query parameters or fragments. Set up credentials manually in the provider.",
+          );
+        url = parsed.href;
+      }
+      if (driver === "codex") {
+        await this.help(
+          p,
+          ["mcp", action === "install" ? "add" : "remove"],
+          action === "install" ? ["--url"] : [],
+        );
+        await this.command(p, [
+          "mcp",
+          action === "install" ? "add" : "remove",
+          id,
+          ...(action === "install" ? ["--url", url] : []),
+        ]);
+      } else if (driver === "pi") {
+        await this.help(p, ["mcp"], ["--url"]);
+        await this.command(p, [
+          "mcp",
+          action === "install" ? "add" : "remove",
+          id,
+          ...(action === "install" ? ["--url", url] : []),
+        ]);
+      } else {
+        const file = driver === "opencode" ? await this.configFile(p) : join(p.home, "mcp.json");
+        const key = driver === "opencode" ? "mcp" : "mcpServers";
+        await this.editConfig(file, (data) => {
+          const map = { ...obj(data[key]) };
+          if (action === "install") {
+            if (Object.hasOwn(map, id)) fail(409, "This MCP name already exists. Refresh first.");
+            map[id] = driver === "opencode" ? { type: "remote", url, enabled: true } : { url };
+          } else delete map[id];
+          data[key] = map;
+        });
+      }
+      return;
+    }
+    if (driver === "pi" || driver === "opencode") {
+      const source = driver === "pi" ? id.replace(/^npm:/, "") : id;
+      if (!NPM.test(source) || (driver === "pi" && !id.startsWith("npm:")))
+        fail(
+          400,
+          "Enter an npm package name, optionally pinned to an exact version. Pi sources must start with npm:.",
+        );
+      if (driver === "pi") {
+        await this.help(p, [action === "install" ? "install" : "remove"], ["--no-approve"]);
+        await this.command(p, [action === "install" ? "install" : "remove", id, "--no-approve"]);
+      } else
+        await this.editConfig(await this.configFile(p), (data) => {
+          if (
+            data.plugin !== undefined &&
+            (!Array.isArray(data.plugin) || data.plugin.some((i) => typeof i !== "string"))
+          )
+            fail(409, "This OpenCode plugin configuration needs native editing.");
+          const plugins = array(data.plugin);
+          data.plugin = action === "install" ? [...plugins, id] : plugins.filter((i) => i !== id);
+        });
+      return;
+    }
+    if (driver === "codex" || driver === "claudeAgent" || driver === "muse") {
+      const qualified = action === "install" || driver !== "muse";
+      if (!(qualified ? SELECTOR.test(id) : NAME.test(id)))
+        fail(400, "Use the exact native plugin identifier shown in the list.");
+      if (
+        action === "install" &&
+        !before.entries.some(
+          (e) =>
+            e.kind === "plugin" &&
+            e.id === id &&
+            e.state === "available" &&
+            e.actions.includes("install"),
+        )
+      )
+        fail(
+          409,
+          "This plugin is not available from the current native marketplaces. Browse and review its exact identifier first.",
+        );
+    } else if (!NAME.test(id) && !(driver === "antigravity" && SELECTOR.test(id)))
+      fail(400, "Use the exact native plugin name.");
+    if (
+      driver === "antigravity" &&
+      action === "install" &&
+      !id.endsWith("@antigravity-plugins-official")
+    )
+      fail(
+        400,
+        "Use plugin-name@antigravity-plugins-official for an official Antigravity marketplace plugin.",
+      );
+    const root = driver === "muse" ? "plugins" : "plugin";
+    const command =
+      action === "remove"
+        ? ["codex", "muse"].includes(driver)
+          ? "remove"
+          : "uninstall"
+        : driver === "codex" && action === "install"
+          ? "add"
+          : action;
+    const flags =
+      driver === "claudeAgent"
+        ? ["--scope", "user", "--json", ...(action === "remove" ? ["--keep-data"] : [])]
+        : ["codex", "muse"].includes(driver)
+          ? ["--json"]
+          : [];
+    await this.help(
+      p,
+      [root, command],
+      flags.filter((flag) => flag.startsWith("--")),
+    );
+    const output = await this.command(p, [root, command, id, ...flags]);
+    if (["claudeAgent", "codex", "muse"].includes(driver)) {
+      const result = obj(parse(output));
+      if (result.success === false || result.error || result.failureCode)
+        fail(
+          409,
+          "The provider did not complete this change. Use its native CLI for required permissions, dependency setup, policy or authentication. Refresh before retrying.",
+        );
+    }
+  }
+}

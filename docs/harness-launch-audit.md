@@ -1,5 +1,7 @@
 # Tot launch harness audit and bounded implementation plan
 
+The original audit and three PRs are recorded below. Subsequent local work and remaining limits are recorded in [Harness completion](harness-completion.md).
+
 Audit baseline: main, 2026-10-25. Phase 1 used source inspection only. This is a source audit, not live runtime, package or device acceptance. The model reasons and proposes; Tot owns context, tools, durable state, authority checks, evidence, traces and recovery.
 
 ## A. Seven harness jobs

@@ -1,6 +1,7 @@
 import type { Coordinators } from "./chat/coordinators.ts";
 import { taskContractSchema } from "./task-contract.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
+import type { TaskCheckVerifier } from "./task-checks.ts";
 import type { WorkArea } from "./work-area.ts";
 import type { HapstackUpdates } from "./hapstack-updates.ts";
 import type { WorkRow, CoordinatorRow } from "./shared/records.ts";
@@ -100,6 +101,7 @@ const workAreaInstructions = (origin: string | undefined) =>
   `Tot UI at ${origin}. POST /api/workbench/action using the lifecycle JSON/Origin/x-tot-request headers with {workId,coordinatorRunId,requestId,target}. requestId is stable 16-80 alphanumeric/hyphen. Targets: {kind:'conversation'}, {kind:'worker',threadId}, {kind:'assignment',workId}, {kind:'coordinator',workId}, {kind:'project',projectId,view:'files'|'changes',workspace:{kind:'checkout'}|{kind:'thread',threadId},scope:'working-tree'|'branch'}, {kind:'file',projectId,path,workspace}, {kind:'changelog',projectId,workspace}, {kind:'preview',projectId,url}. Opening never sends or launches work. GET /api/workbench/action?requestId=... for the exact receipt. Only status accepted with observedAt establishes that the associated Tot client opened the view. Pending is not opened. Hidden, disconnected, unassociated, or unsupported clients report unavailable; never substitute another client/app. Preview acknowledgement establishes native tab plus Tot view opening, not website correctness or browser automation. For goal progress POST /api/work/progress with {workId,coordinatorRunId,requestId,goalWorkId,projectId,version,title,summary,stage,done,next,parts?}. Read goalWorkId/version from live context or /api/work/ID. stage is planned|preparing|running|blocked|local-review. done is at most 5 {text,evidence:{threadId,runId,itemId}} from exact accepted successful worker activity, next is at most 5 short strings. title <=240, summary <=500, each item <=300. These are evidence-linked summaries, not inferred checklists. Completion and shipped labels require existing assessed outcome/release receipts; progress never completes work. Related follow-ups retain original goal identity and revision message provenance. Never merge independent outcomes by project. Optional parts are incremental stable-id updates, at most 12 per update and 32 retained, with {id,label,state,ownerWorkId?,next?,evidenceItemId?}. Omitted parts remain stored. State is planned|accepted|preparing|running|blocked|local-review|done and is checked against accepted owners, recorded blockers, successful local-review item evidence or assessed delivery. Do not drop unfinished requested parts. A source revision is retained with every part update. Refine-goal requests are corrections to the existing unfinished owner, not permission to stop/restart or duplicate it.`;
 
 export class Engine {
+  checkVerifier?: TaskCheckVerifier;
   provider?: Coordinators;
   workArea;
   store;
@@ -206,6 +208,9 @@ export class Engine {
       ...this.policy(),
       instructions: coordinatorInstructions,
       taskContractSchema,
+      guides: {
+        operations: readFileSync(new URL("./coordinator-details.md", import.meta.url), "utf8"),
+      },
       workArea: workAreaInstructions(this.memoryOrigin),
       lifecycle: this.memoryOrigin ? receiptInstructions(this.memoryOrigin) : null,
     };
@@ -1381,6 +1386,15 @@ ${request}`;
         )
           throw new Error("A retained assignment still has active or unverifiable work.");
       }
+      if (assessment.status === "completed") await this.checkVerifier?.verifyTask(original.id);
+      if (
+        this.store.get(`stop:${work.id}`) ||
+        this.store.get(`stop:${original.id}`) ||
+        this.work(work.id)?.run_id !== work.run_id ||
+        JSON.stringify(this.work(original.id)) !== JSON.stringify(original) ||
+        !retainedSource(this.store, this.work(original.id), work)
+      )
+        continue;
       this.store.transaction(() => {
         finishQueuedWork(this.store, original.id, "completed", text);
         const outcome = this.store.get("queue", []).find((entry) => entry.workId === original.id);
@@ -1862,6 +1876,10 @@ ${request}`;
       .replace(/<tot-project-memory project-id="[^"]+">[\s\S]*?<\/tot-project-memory>/g, "")
       .trim();
     rememberMedia(this.store, `${work.id}:result`, text);
+    if (status === "completed" && this.store.get(`workers:${work.id}`, []).length)
+      await this.checkVerifier?.verifyTask(work.id);
+    if (this.store.get(`stop:${work.id}`)) return this.finishStop(work);
+    if (this.work(work.id)?.run_id !== work.run_id) return this.work(work.id)?.status;
     this.store.transaction(() => {
       this.store.set(
         `thread-position:${this.source(work).connection()?.environmentId}:${work.thread_id}`,

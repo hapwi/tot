@@ -44,20 +44,24 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
     rmSync(directory, { recursive: true, force: true });
   });
   for (const [key, value] of Object.entries(settings)) store.set(key, value);
-  const { text } = providerInstructions(store);
+  const policy = providerInstructions(store);
+  const { text } = policy;
+  const guidance = [text, ...Object.values(policy.guides)].join("\n");
+  assert.match(text, /Acknowledge a simple preference or scope correction briefly before necessary bookkeeping/);
+  assert.match(text, /Do not inventory workers or page the global plan just to reply/);
   assert.match(text, /Ordered work v9/);
-  assert.match(text, /Routine completed delivery is done/);
-  assert.match(text, /Tot directly owns authorized shipping/);
+  assert.match(guidance, /Routine completed delivery is done/);
+  assert.match(guidance, /Tot directly owns authorized shipping/);
   assert.match(text, /Workers implement and run focused checks/);
   assert.match(text, /They never commit, push, create\/merge PRs, install\/restart apps/);
   assert.match(text, /Tot owns those delivery actions under user authority/);
-  assert.match(text, /Preserve permissions, stops and dependencies/);
+  assert.match(guidance, /Preserve permissions, stops and dependencies/);
   assert.match(
     text,
     /Missing coordinator write access is a bootstrap blocker, not permission to delegate delivery/,
   );
   assert.doesNotMatch(text, /commits and shipping happen in those regular T3 workers/);
-  assert.match(text, /Keep unknown targets Unreleased/);
+  assert.match(guidance, /Keep unknown targets Unreleased/);
   assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
   assert.ok(Buffer.byteLength(text) <= 12000, `${Buffer.byteLength(text)} bytes`);
 });
@@ -71,8 +75,9 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 35);
+  assert.equal(policy.version, 36);
   const { text } = policy;
+  const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
     /Tools bind the current request; accepted children retain it/,
     /omit internal bookkeeping and unrelated finished work/,
@@ -109,7 +114,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /cannot prove absence/,
     /A failed read never replays a successful action/,
   ])
-    assert.match(text, expected);
+    assert.match(guidance, expected);
   // Each default is stated once.
   for (const once of [
     /tot_task_pr links/g,
@@ -118,6 +123,6 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /proactive/g,
     /needs-input/g,
   ])
-    assert.equal(text.match(once)?.length, 1, String(once));
-  assert.ok(Buffer.byteLength(text) <= 11800, `${Buffer.byteLength(text)} bytes`);
+    assert.equal(guidance.match(once)?.length, 1, String(once));
+  assert.ok(Buffer.byteLength(text) <= 8500, `${Buffer.byteLength(text)} bytes`);
 });

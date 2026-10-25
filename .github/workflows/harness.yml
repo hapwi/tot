@@ -40,3 +40,15 @@ jobs:
           test/queue.test.ts
           test/prepared-brief-dispatch.test.ts
           test/task-evidence.test.ts
+          test/task-checks.test.ts
+          test/task-recovery-context.test.ts
+          test/task-run-receipt.test.ts
+          test/autonomous-coordination.test.ts
+          test/worker-updates.test.ts
+          test/tot-native-orchestration.test.ts
+          test/chat-context-policy.test.ts
+          test/chat-request-state.test.ts
+          test/outcome-hosts.test.ts
+          test/worker-update-presentation.test.ts
+          test/work-summary.test.ts
+          test/background-visibility.test.ts

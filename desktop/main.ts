@@ -19,6 +19,7 @@ import {
   shell,
   dialog,
   Menu,
+  safeStorage,
 } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,6 +60,71 @@ import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
+import { linuxPasswordStore, storageCapability } from "./linux-secret-storage.ts";
+import { discoverSources, publicSources, sourceRunning } from "./browser-import-sources.ts";
+import { readSourceCookies } from "./browser-cookie-readers.ts";
+import { BrowserCookieImport } from "./browser-import.ts";
+import type {
+  BrowserLoginStatus,
+  BrowserLoginRequest,
+  StorageCapability,
+} from "./browser-login-types.ts";
+
+let earlyStorageError = "";
+if (process.platform === "linux") {
+  try {
+    const store = linuxPasswordStore(process.env, app.commandLine.getSwitchValue("password-store"));
+    if (store) app.commandLine.appendSwitch("password-store", store);
+  } catch {
+    earlyStorageError = "Invalid Linux password-store override. Choose gnome-libsecret, kwallet, kwallet5 or kwallet6 with TOT_LINUX_PASSWORD_STORE, then reopen Tot. Plaintext storage is disabled.";
+    app.commandLine.appendSwitch("password-store", "gnome-libsecret");
+  }
+}
+let browserStorage: StorageCapability = {
+  status: "unavailable",
+  backend: "unknown",
+  message: "Protected browser storage has not initialized.",
+};
+const cookieImport = new BrowserCookieImport({
+  discover: () => discoverSources(homedir(), process.platform, process.env),
+  read: (source, profile, signal) => readSourceCookies(source, profile, process.platform, signal),
+  running: sourceRunning,
+  storage: () => browserStorage,
+  target: () => session.fromPartition(BROWSER_SESSION_PREFERENCES.partition).cookies,
+  confirm: async (source, profile) => {
+    if (!window || window.isDestroyed()) return false;
+    const result = await dialog.showMessageBox(window, {
+      type: "question",
+      message: "Import browser sessions into Tot on this device?",
+      detail: `Copy cookies from ${source} (${profile}) into Tot's shared local browser profile. Existing cookies with the same site, name and path will be replaced. Later browser changes stay separate. The operating system may ask you to unlock or allow cookie-key access. Passwords and passkeys are not copied.`,
+      buttons: ["Cancel", "Import cookies"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    return result.response === 1;
+  },
+});
+const browserLoginStatus = (): BrowserLoginStatus => ({
+  profile: "Tot on this device",
+  partition: BROWSER_SESSION_PREFERENCES.partition,
+  storage: browserStorage,
+  import: cookieImport.state,
+});
+
+async function browserLogin(input: BrowserLoginRequest) {
+  if (!input || typeof input !== "object") throw new Error("Invalid browser login request.");
+  switch (input.type) {
+    case "status": return browserLoginStatus();
+    case "sources": return publicSources(await discoverSources(homedir(), process.platform, process.env));
+    case "import": return cookieImport.start(input.sourceId, input.profileId, input.operationId);
+    case "cancel": return cookieImport.cancel(input.operationId);
+    case "safari-permission":
+      if (process.platform === "darwin") await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
+      return;
+    default: throw new Error("Invalid browser login request.");
+  }
+}
 
 const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
@@ -306,6 +372,7 @@ async function createTab(
     throw new Error("This project is not authorized by the current Tot connection.");
   if (tabs.size >= 8) throw new Error("Close a preview tab before opening another (8 maximum).");
   const id = `preview-${randomUUID()}`;
+  if (browserStorage.status !== "protected") throw new Error(browserStorage.message);
   const view = new WebContentsView({
     webPreferences: {
       ...BROWSER_SESSION_PREFERENCES,
@@ -899,14 +966,16 @@ async function start() {
     { role: "windowMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu));
-  const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
-  browserSession.setPermissionRequestHandler((wc, permission, callback) =>
-    callback(browserPermission(permission, wc.isFocused())),
-  );
-  browserSession.setPermissionCheckHandler((wc, permission) =>
-    browserPermission(permission, wc?.isFocused() ?? false),
-  );
-  browserSession.on("will-download", (event) => event.preventDefault());
+  if (browserStorage.status === "protected") {
+    const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
+    browserSession.setPermissionRequestHandler((wc, permission, callback) =>
+      callback(browserPermission(permission, wc.isFocused())),
+    );
+    browserSession.setPermissionCheckHandler((wc, permission) =>
+      browserPermission(permission, wc?.isFocused() ?? false),
+    );
+    browserSession.on("will-download", (event) => event.preventDefault());
+  }
   window = new BrowserWindow({
     width: 1440,
     height: 960,
@@ -954,6 +1023,9 @@ async function start() {
     const overlayCaller=composerView && caller===composerView.webContents;
     trustedSender(event,overlayCaller?composerView!.webContents:window.webContents,origin);
     switch (request.action) {
+      case "browser-login":
+        if (overlayCaller) throw new Error("Browser login settings require the main window.");
+        return browserLogin(request.input);
       case "close-window":
         if (overlayCaller) throw new Error("Only the main window closes the app window.");
         setImmediate(() => { if (window && !window.isDestroyed()) window.close(); });
@@ -1277,6 +1349,13 @@ else {
   app
     .whenReady()
     .then(async () => {
+      try {
+        browserStorage = earlyStorageError
+        ? { status: "unavailable", backend: "invalid-override", message: earlyStorageError }
+        : storageCapability(process.platform, process.platform === "linux" ? safeStorage.getSelectedStorageBackend() : process.platform === "darwin" ? "keychain" : "dpapi", safeStorage.isEncryptionAvailable());
+      } catch {
+        browserStorage = storageCapability(process.platform, "unavailable", false);
+      }
       if (app.isPackaged && process.platform === "linux" && process.env.APPIMAGE) {
         try {
           repairAppImageLauncher(

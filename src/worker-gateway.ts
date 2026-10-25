@@ -4,6 +4,7 @@ import { attachProof, type ProofPost } from "./proof-attachments.ts";
 import { reportWorker } from "./worker-reporting.ts";
 import { workerForCapability } from "./worker-capability.ts";
 import { workerEnvironmentIds } from "./connections.ts";
+import type { TaskCheckVerifier } from "./task-checks.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
@@ -35,12 +36,19 @@ const TOOLS = [
               command: { type: "string" },
               result: { enum: ["passed", "failed", "not-run"] },
               note: { type: "string" },
+              evidenceItemId: {
+                type: "string",
+                description:
+                  "Optional exact native command item; command must be the exact executed input. Tot verifies the exit code independently.",
+              },
             },
             required: ["command", "result"],
             additionalProperties: false,
           },
         },
         unfinished: { type: "array", items: { type: "string" }, maxItems: 20 },
+        decisions: { type: "array", items: { type: "string" }, maxItems: 8 },
+        risks: { type: "array", items: { type: "string" }, maxItems: 8 },
         proof: {
           type: "array",
           items: { type: "string" },
@@ -80,6 +88,7 @@ const TOOLS = [
  * carries no authority.
  */
 export class WorkerGateway {
+  checkVerifier?: TaskCheckVerifier;
   store: Store;
   t3: T3;
   directory: string;
@@ -106,8 +115,8 @@ export class WorkerGateway {
       args.capability,
       args.threadId,
     );
-    if (name === "tot_report")
-      return reportWorker(
+    if (name === "tot_report") {
+      const reported = reportWorker(
         this.store,
         {
           workId,
@@ -118,6 +127,27 @@ export class WorkerGateway {
         },
         args,
       );
+      if ((args.kind ?? "handoff-ready") === "handoff-ready" && this.checkVerifier) {
+        const receipt = this.store.get<import("./worker-handoff.ts").HandoffReceipt>(
+          `worker-handoff:${reported.receiptId}`,
+        );
+        if (receipt && receipt.handoff.checks.some((check) => check.result !== "not-run")) {
+          const checked = await this.checkVerifier.verifyHandoff(
+            receipt,
+            worker.projectId!,
+            worker.status,
+          );
+          workerForCapability(
+            this.store,
+            workerEnvironmentIds(this.store),
+            args.capability,
+            args.threadId,
+          );
+          return { ...reported, verification: checked.phase };
+        }
+      }
+      return reported;
+    }
     if (name === "tot_proof") {
       if (worker.environmentId !== this.t3.connection()?.environmentId)
         throw new Error(

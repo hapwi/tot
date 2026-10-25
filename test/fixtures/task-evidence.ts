@@ -2,12 +2,13 @@ import type { Store } from "../../src/store.ts";
 import type { WorkerRecord } from "../../src/shared/settings.ts";
 import type { TaskContract } from "../../src/task-contract.ts";
 import { saveHandoff, type WorkerHandoff } from "../../src/worker-handoff.ts";
+import { recordCheckedHandoff } from "../../src/task-checks.ts";
 
 export function seedTaskEvidence(
   store: Store,
   workId: string,
   worker: WorkerRecord,
-  checks: WorkerHandoff["checks"] = [{ command: "focused check", result: "passed" }],
+  checks: WorkerHandoff["checks"] | null = [{ command: "focused check", result: "passed" }],
   requiredEvidence: TaskContract["requiredEvidence"] = { checks: "required" },
 ) {
   const key = `project-route:${workId}:${worker.runId}` as const;
@@ -43,21 +44,39 @@ export function seedTaskEvidence(
           : saved,
       ),
   );
-  saveHandoff(
-    store,
-    {
-      workId,
-      environmentId: worker.environmentId!,
-      threadId: worker.threadId,
-      runId: worker.runId!,
-    },
-    {
-      summary: "The scoped result",
-      changedFiles: ["src/example.ts"],
-      checks,
-      unfinished: [],
-      proof: [],
-    },
-  );
+  if (checks) {
+    const handoff = saveHandoff(
+      store,
+      {
+        workId,
+        environmentId: worker.environmentId!,
+        threadId: worker.threadId,
+        runId: worker.runId!,
+      },
+      {
+        summary: "The scoped result",
+        changedFiles: ["src/example.ts"],
+        checks,
+        unfinished: [],
+        proof: [],
+      },
+    );
+    recordCheckedHandoff(store, handoff, worker.projectId!, {
+      thread: { id: worker.threadId, projectId: worker.projectId! },
+      runs: [{ id: worker.runId!, status: "completed" }],
+      turnItems: checks
+        .filter((check) => check.result !== "not-run")
+        .map((check, ordinal) => ({
+          id: check.evidenceItemId ?? `check-${ordinal}`,
+          type: "command_execution",
+          threadId: worker.threadId,
+          runId: worker.runId,
+          input: check.command,
+          ordinal,
+          status: "completed",
+          exitCode: check.result === "passed" ? 0 : 1,
+        })),
+    });
+  }
   return { key, contract };
 }

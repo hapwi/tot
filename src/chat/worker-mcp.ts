@@ -15,6 +15,7 @@ import { isRecord } from "../shared/json.ts";
 import { workspaceBinding } from "../project-routing.ts";
 import { checkedTaskContract, assertContractScope } from "../task-contract.ts";
 import { mintWorkerCapability } from "../worker-capability.ts";
+import { projectToolAllowed, toolBoundaryMessage } from "../tool-boundaries.ts";
 
 function acceptance(value: unknown): NativeMcpAcceptance {
   if (!isRecord(value) || typeof value.threadId !== "string" || !value.threadId)
@@ -141,6 +142,7 @@ export class WorkerMcp {
   }
   async tools() {
     const tools = (await this.rawTools())
+      .filter((tool) => projectToolAllowed(tool.name))
       .map(topLevelThreadList)
       .map(withFreshCatalog)
       .map(withSpecialist);
@@ -260,6 +262,7 @@ export class WorkerMcp {
       throw new Error(
         "Use tot_routine: Tot owns its routines, separately from T3 scheduled tasks.",
       );
+    if (!projectToolAllowed(name)) throw new Error(toolBoundaryMessage);
     if (!isRecord(input)) throw new Error("T3 tool arguments must be an object.");
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const { chat } = this,

@@ -207,6 +207,8 @@ test("a message is visible and working synchronously, across acceptance, until t
   const f = setup();
   const command = f.command();
   let acknowledge!: () => void;
+  const observed: boolean[] = [];
+  f.session.subscribe(() => observed.push(chatWorking(f.session.getState())));
   f.request(
     () =>
       new Promise((resolve) => {
@@ -216,6 +218,7 @@ test("a message is visible and working synchronously, across acceptance, until t
   const sent = f.session.send(command);
   assert.equal(f.session.getState().optimistic[0].command.messageId, command.messageId);
   assert.equal(chatWorking(f.session.getState()), true);
+  assert.equal(observed.at(-1), true, "session subscribers see working before network acceptance");
   acknowledge();
   await sent;
   f.session.thread.receive({
@@ -253,6 +256,8 @@ test("a message is visible and working synchronously, across acceptance, until t
   });
   assert.equal(f.session.getState().optimistic.length, 0);
   assert.equal(chatWorking(f.session.getState()), false);
+  f.session.thread.receive({ kind: "snapshot", snapshotSequence: 5, projection: nativeProjection() });
+  assert.equal(chatWorking(f.session.getState()), false, "bounded history cannot revive work from an old accepted receipt");
   f.session.close();
 });
 

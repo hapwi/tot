@@ -107,6 +107,20 @@ test("a stale delivery retry cannot keep assessed finished work in the task list
   assert.equal(taskVisible(finished, Date.parse(finishedAt) + 120_001), false);
 });
 
+test("direct worker facts keep exact outcome hosts after delivery without marking unchecked work done", (t) => {
+  const { store } = fixture(t);
+  const first = `tot-fact:${"a".repeat(40)}`, second = `tot-fact:${"b".repeat(40)}`;
+  for (const [key, workId, messageId, phase, factPhase] of [
+    ["first", "login", first, "dismissed", "visible"],
+    ["second", "login", second, "delivered", "visible"],
+    ["duplicate", "login", second, "pending", "visible"],
+    ["unsent", "login", `tot-fact:${"c".repeat(40)}`, "pending", "pending"],
+    ["foreign", "fix", `tot-fact:${"d".repeat(40)}`, "dismissed", "visible"],
+  ]) store.set(`worker-report:${key}`, { event: { workId }, phase, fact: { phase: factPhase, messageId, visibleAt: "2026-10-20T04:59:00Z" } } as never);
+  assert.deepEqual(new Set(task(store, "login").chatMessages), new Set([first, second]));
+  assert.equal(task(store, "login").state, "checking", "visible worker evidence does not assess completion");
+});
+
 test("the summary lists requested T3 work once per request with readable states", (t) => {
   const { store } = fixture(t);
   assert.deepEqual(lines(workSummary(store, [], now)), [

@@ -34,6 +34,8 @@ function selectedItem(plan: OrderedPlan, taskId: string) {
   const matches = plan.items.filter(
     (item) => item.id === taskId || `ordered:${item.id}` === taskId || item.workId === taskId,
   );
+  if (!matches.length)
+    throw new Error("This task is not in the ordered plan. Use tot_task_activity for its existing task or a bounded paused-task amendment. Do not page or replace the global plan for this task.");
   if (matches.length !== 1)
     throw new Error("Select one exact ordered item id from the task index.");
   return matches[0];

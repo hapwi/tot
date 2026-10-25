@@ -1,4 +1,6 @@
 import { specialistCommand } from "../specialists.ts";
+import { taskRunReceipt } from "../task-run-receipt.ts";
+import type { TaskCheckVerifier } from "../task-checks.ts";
 import { assertTaskEvidence } from "../task-evidence.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import { taskVisible, taskMatches } from "../shared/task-presentation.ts";
@@ -76,6 +78,7 @@ export type CoordinatorBinding = {
 };
 export type SourceAuthority = { assertCurrent: () => void; verify: () => Promise<unknown> };
 export abstract class CoordinatorBase<S extends ProviderSession> {
+  checkVerifier?: TaskCheckVerifier;
   routines?: RoutineScheduler;
   store: Store;
   worker: T3;
@@ -279,7 +282,24 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       }
       return this.routines.command(rawArgs, work.id);
     }
-    if (name === "tot_task_update") return prepareTaskReport(this.store, work, args);
+    if (name === "tot_task_update") {
+      const proof = this.store.get(`worker-control:${work.id}`);
+      const report = proof?.reportKey?.startsWith("worker-report:")
+        ? this.store.get(proof.reportKey as `worker-report:${string}`)
+        : null;
+      if (
+        proof && report && args.kind !== "no-change" && report.phase !== "delivered" &&
+        ["completed", "local-review"].includes(report.text ? report.status! : args.status)
+      ) {
+        await this.checkVerifier?.verifyTask(proof.workId, [
+          { threadId: proof.threadId, runId: proof.runId },
+        ]);
+        this.source(binding).assertCurrent();
+        if (JSON.stringify(this.store.get(`worker-control:${work.id}`)) !== JSON.stringify(proof))
+          throw new Error("The pending worker report changed during check verification.");
+      }
+      return prepareTaskReport(this.store, work, args);
+    }
     if (name === "tot_lifecycle") {
       if (
         !this.taskLifecycle ||
@@ -549,7 +569,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     if (name === "tot_open") return this.engine.workArea!.open({ ...args, ...binding });
     if (name === "tot_open_receipt") return this.engine.workArea!.read(args.requestId);
     if (name === "tot_progress")
-      return updateGoal(this.store, this.worker, { ...args, ...binding });
+      return updateGoal(this.store, this.worker, { ...args, ...binding }, this.checkVerifier);
     if (name === "tot_outcome") {
       const assessed = this.work(args.workId ?? binding.workId);
       const assessmentBinding = {
@@ -583,6 +603,17 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           false,
           false,
           true,
+        );
+        authority.assertCurrent();
+      }
+      if (args.status === "completed") {
+        await this.checkVerifier?.verifyTask(
+          assessed.id,
+          taskChangeCurrent(this.store, assessed.id)
+            ? this.store
+                .get(`workers:${assessed.id}`, [])
+                .map((worker) => ({ threadId: worker.threadId, runId: worker.runId! }))
+            : undefined,
         );
         authority.assertCurrent();
       }
@@ -892,6 +923,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         ...this.store.get("preferences"),
         identity: { name: providerInstructions(this.store).name, kind: "Tot Bot" },
       };
+    if (args.kind === "guide") {
+      const guides = providerInstructions(this.store).guides;
+      if (!args.query || !Object.hasOwn(guides, args.query))
+        return {
+          sections: Object.keys(guides),
+          note: "Retrieve only the relevant missing section.",
+        };
+      return { section: args.query, guidance: guides[args.query] };
+    }
     if (args.kind === "workflow") {
       const workflow = requestWorkflow(this.store, work.id, () => this.engine.bundleFor(work.id));
       return workflow.enabled
@@ -948,6 +988,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return (
         selected && {
           id: selected.id,
+          receipt: taskRunReceipt(this.store, selected.id),
           request: selected.request.slice(0, 1500),
           status: selected.status,
           source: this.store.get(`work-source:${selected.id}`),

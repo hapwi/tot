@@ -155,8 +155,7 @@ export class ChatThreadStore {
         ...(this.state.projection ? { afterSequence: this.state.sequence } : {}),
         requestCompletionMarker: true,
         acceptBoundedSnapshot: true,
-        // The first port keeps full turn items; compact decoding can be added without changing the wire contract.
-        acceptCompactTurnItems: false,
+        acceptCompactTurnItems: true,
       },
       (item) => {
         if (this.active && generation === this.generation) this.receive(item);

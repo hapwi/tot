@@ -7,6 +7,7 @@ import {
   CpuIcon,
   DownloadIcon,
   FolderIcon,
+  GlobeIcon,
   LaptopIcon,
   MessageSquareTextIcon,
   MonitorIcon,
@@ -42,6 +43,7 @@ import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { TotChatSettings } from "@/components/tot-chat-settings";
 import { ProviderSettings } from "@/components/provider-settings";
+import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -59,6 +61,7 @@ export type SettingsTab =
   | "connection"
   | "workers"
   | "hapstack"
+  | "browser"
   | "updates";
 
 const settingsPages = [
@@ -68,6 +71,7 @@ const settingsPages = [
   { tab: "workers", label: "T3 Code", icon: PlugIcon },
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
   { tab: "connection", label: "Connections", icon: NetworkIcon },
+  { tab: "browser", label: "Browser", icon: GlobeIcon },
   { tab: "updates", label: "Updates", icon: DownloadIcon },
 ] as const;
 
@@ -215,6 +219,7 @@ export function SettingsDialog({
           )}
           {page("providers", <ProvidersPage state={state} onError={onError} refresh={refresh} />)}
           {page("connection", <HostConnections onError={onError} />)}
+          {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
           {page("workers", <T3CodePage state={state} onError={onError} />)}
           {page(
             "hapstack",

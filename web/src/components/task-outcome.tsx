@@ -304,7 +304,7 @@ export function useInlineOutcomeTasks() {
   const pending = usePendingInputs() ?? NO_PENDING;
   return useMemo(
     () =>
-      items.filter((item) => item.chatRuns?.length && inlineOutcome(taskOutcome(item, pending))),
+      items.filter((item) => (item.chatRuns?.length || item.chatMessages?.length) && inlineOutcome(taskOutcome(item, pending))),
     [items, pending],
   );
 }

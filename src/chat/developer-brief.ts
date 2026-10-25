@@ -161,8 +161,15 @@ export function prepareDeveloperBrief(
         doneWhen: input.acceptanceCriteria,
         requiredEvidence:
           input.checksNotApplicable === undefined
-            ? { checks: "required" }
-            : { checks: "not-applicable", reason: input.checksNotApplicable },
+            ? {
+                checks: "required",
+                ...(input.checkCommands ? { commands: input.checkCommands } : {}),
+              }
+            : {
+                checks: "not-applicable",
+                reason: input.checksNotApplicable,
+                ...(input.checkCommands ? { commands: input.checkCommands } : {}),
+              },
       },
       { workId: assignmentWorkId, projectId: project.id, workspaceRoot: project.workspaceRoot },
     );

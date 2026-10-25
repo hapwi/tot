@@ -25,15 +25,18 @@ export function WorkerUpdateCard({ update }: { update: WorkerUpdate }) {
     <details className="group min-w-0 py-3" data-slot="worker-update">
       <summary
         className={cn(
-          "inline-flex min-h-7 max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1 text-[11px] text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden",
+          "flex min-h-7 max-w-full cursor-pointer list-none flex-col items-start gap-1 rounded-lg border border-border bg-card px-3 py-2 text-[11px] text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden",
           update.failed && "text-(--tot-waiting)",
         )}
         title={update.title}
       >
-        <GitPullRequestArrowIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{update.title}</span>
-        {update.failed && <span className="shrink-0">Needs attention</span>}
-        <ChevronDownIcon aria-hidden className="size-3 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+        <span className="flex min-w-0 max-w-full items-center gap-1.5">
+          <GitPullRequestArrowIcon aria-hidden className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate">{update.title}</span>
+          <span className="shrink-0">{update.failed ? "Worker failed" : "Worker finished"}</span>
+          <ChevronDownIcon aria-hidden className="size-3 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+        </span>
+        {update.summary && <span className="max-w-prose text-xs leading-relaxed text-foreground">{update.summary}</span>}
       </summary>
       <div className="mt-2 min-w-0 rounded-lg border border-border bg-card p-3">
         <p className="mb-2 text-[11px] text-muted-foreground">Worker-reported result</p>

@@ -1,4 +1,6 @@
-export type WorkerUpdate = { title: string; failed: boolean; body: string };
+import { plainSummary } from "../outcomes.ts";
+
+export type WorkerUpdate = { title: string; failed: boolean; summary: string | null; body: string };
 
 /** Collapse generated proof packaging without dropping files, captions or linked PRs. */
 export function workerFiles(messageId: string, text: string, files: readonly { name: string; sizeBytes: number }[]): string | null {
@@ -18,7 +20,8 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
   const body = match[3]!.replace(/_Reported by the worker\.\s*([^\n]*?)_\s*$/, (_, notes: string) =>
     notes ? `_${notes}_` : "",
   ).trim();
-  return { title: subject || (failed ? "Worker problem" : "Worker result"), failed, body };
+  const handoffSummary = /\*\*Handoff\*\*\n> ([^\n]+)/.exec(body)?.[1];
+  return { title: subject || (failed ? "Worker problem" : "Worker result"), failed, summary: plainSummary(handoffSummary ?? body.replace(/^>[ \t]*$/gm, "")), body };
 }
 
 export type TaskReport = {

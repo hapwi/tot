@@ -1,9 +1,12 @@
 import { acceptedRun } from "./accepted-runs.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
+import type { TaskCheckVerifier } from "./task-checks.ts";
 import { retainTaskIdentity } from "./task-identity.ts";
 import { firstBy } from "./shared/first-by.ts";
 import type { GoalRecord, WorkerRecord, SourceLink } from "./shared/settings.ts";
 export interface GoalUpdate {
+  decisions?: string[];
+  risks?: string[];
   workId: string;
   coordinatorRunId: string;
   sourceWorkId?: string;
@@ -142,7 +145,12 @@ export function goalCorrection(
     );
   store.set(`work-goal-correction:${workId}`, goalWorkId);
 }
-export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
+export async function updateGoal(
+  store: Store,
+  t3: T3,
+  input: GoalUpdate,
+  checkVerifier?: TaskCheckVerifier,
+) {
   const authority = coordinatorSource(store, t3, input);
   if (
     input.sourceWorkId &&
@@ -184,6 +192,14 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
   }
   if (input.version !== previous.version)
     throw new Error("Goal revision changed. Read current progress before updating.");
+  for (const field of ["decisions", "risks"] as const)
+    if (
+      input[field] !== undefined &&
+      (!Array.isArray(input[field]) ||
+        input[field]!.length > 8 ||
+        input[field]!.some((entry) => !text(entry, 300)))
+    )
+      throw new Error("Save at most eight bounded decisions or open risks with normal progress.");
   const done = [];
   let terminalEvidence = false;
   for (const entry of input.done) {
@@ -233,7 +249,10 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
   }
   if (input.stage === "local-review" && (!done.length || !terminalEvidence))
     throw new Error("Local review needs actual completed work evidence.");
-  if (input.stage === "local-review") assertTaskEvidence(store, rootId);
+  if (input.stage === "local-review") {
+    await checkVerifier?.verifyTask(rootId);
+    assertTaskEvidence(store, rootId);
+  }
   const parts = [...(previous.parts ?? [])];
   const evidenceByItem = firstBy(done, (entry) => entry.evidence.itemId);
   if (input.parts != null && (!Array.isArray(input.parts) || input.parts.length > 12))
@@ -297,7 +316,10 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
       throw new Error(
         "A local-review part needs a successful terminal evidence reference from this update.",
       );
-    if (part.state === "local-review") assertTaskEvidence(store, ownerWorkId, [evidence!.evidence]);
+    if (part.state === "local-review") {
+      await checkVerifier?.verifyTask(ownerWorkId, [evidence!.evidence]);
+      assertTaskEvidence(store, ownerWorkId, [evidence!.evidence]);
+    }
     const value = {
       id: part.id,
       label: part.label.trim(),
@@ -328,6 +350,10 @@ export async function updateGoal(store: Store, t3: T3, input: GoalUpdate) {
   const updatedAt = new Date().toISOString();
   const goal = {
     ...previous,
+    ...(input.decisions === undefined
+      ? {}
+      : { decisions: input.decisions.map((entry) => entry.trim()) }),
+    ...(input.risks === undefined ? {} : { risks: input.risks.map((entry) => entry.trim()) }),
     title: input.title.trim(),
     summary: input.summary.trim(),
     stage: input.stage,

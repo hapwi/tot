@@ -5,6 +5,7 @@ import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { assertTaskEvidence } from "../src/task-evidence.ts";
 import { saveHandoff } from "../src/worker-handoff.ts";
+import { recordCheckedHandoff, TaskCheckVerifier } from "../src/task-checks.ts";
 import { finishQueuedWork } from "../src/queue.ts";
 import { prepareTaskReport } from "../src/task-reports.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
@@ -84,12 +85,28 @@ function fixture(t: test.TestContext, checks: WorkerHandoff["checks"] = []) {
     verify: async () => ({ thread: {}, provenance: {} }),
   }));
   const ref = { workId: "task", environmentId: "regular", threadId: "worker", runId: "worker-run" };
-  const handoff = (checks: WorkerHandoff["checks"], override = {}) =>
-    saveHandoff(
+  const handoff = (checks: WorkerHandoff["checks"], override = {}) => {
+    const receipt = saveHandoff(
       store,
       { ...ref, ...override },
       { summary: "Result", changedFiles: [], checks, unfinished: [], proof: [] },
     );
+    recordCheckedHandoff(store, receipt, "project", {
+      thread: { id: "worker", projectId: "project" },
+      runs: [{ id: "worker-run", status: "completed" }],
+      turnItems: checks.map((check, ordinal) => ({
+        id: `check-${ordinal}`,
+        type: "command_execution",
+        threadId: "worker",
+        runId: "worker-run",
+        input: check.command,
+        ordinal,
+        status: "completed",
+        exitCode: check.result === "passed" ? 0 : 1,
+      })),
+    });
+    return receipt;
+  };
   return { store, chat, t3, work, worker, ...seeded, ref, handoff };
 }
 const passed = [{ command: "focused check", result: "passed" }] satisfies WorkerHandoff["checks"];
@@ -238,3 +255,32 @@ test("every worker must satisfy its own evidence policy; a reviewed part uses on
     assertTaskEvidence(f.store, "task", [{ threadId: "worker", runId: "worker-run" }]),
   );
 });
+
+for (const stoppedDuringRead of [false, true]) {
+  test(`report readiness verifies in the same tool call and preserves a concurrent stop: ${stoppedDuringRead}`, async (t) => {
+    const f = fixture(t);
+    saveHandoff(f.store, f.ref, { summary: "Result", changedFiles: [], checks: passed, unfinished: [], proof: [] });
+    f.store.put("work", { ...f.work, id: "control", run_id: "control-run" });
+    f.store.set("provider-input:control", { workId: "control" });
+    f.store.set("work-source:control", { sessionId: "session" });
+    f.store.set("worker-report:result", { event: { ...f.ref, update: { kind: "completed" } }, phase: "pending" } as never);
+    f.store.set("worker-control:control", { workId: "task", threadId: "worker", runId: "worker-run", reportKey: "worker-report:result" } as never);
+    t.mock.method(f.chat, "session", () => ({ activeInputId: "control" }));
+    let reads = 0;
+    f.chat.checkVerifier = new TaskCheckVerifier(f.store, async () => {
+      reads++;
+      if (stoppedDuringRead) f.store.set("stop:task", true);
+      return { thread: { id: "worker", projectId: "project" }, runs: [{ id: "worker-run", status: "completed" }], turnItems: [{ id: "check", type: "command_execution", threadId: "worker", runId: "worker-run", input: "focused check", status: "completed", exitCode: 0 }] };
+    });
+    const call = () => f.chat.tool("session", "tot_task_update", { kind: "review", status: "local-review", summary: "Ready to review" });
+    if (stoppedDuringRead) {
+      await assert.rejects(call(), /exact accepted worker/);
+      assert.equal(f.store.get("worker-report:result")?.phase, "pending");
+    } else {
+      assert.ok(await call());
+      assert.ok(await call());
+      assert.equal(reads, 1, "the readiness call needs no separate model tool call or repeated read");
+      assert.equal(f.store.get("worker-report:result")?.phase, "prepared");
+    }
+  });
+}

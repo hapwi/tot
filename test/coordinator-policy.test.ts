@@ -141,7 +141,8 @@ test("bootstrap and continuation carry the same routing boundaries, without full
   assert.match(next.prompt, /Current assignment ID: next\n/);
   assert.ok(next.prompt.includes(reminder));
   assert.ok(next.prompt.startsWith("<tot-live-context>"));
-  assert.ok(reminder.length < role.length / 2);
+  assert.ok(Buffer.byteLength(role) < 9000);
+  assert.doesNotMatch(next.prompt, /### Close the loop within authority/);
   assert.doesNotMatch(
     next.prompt,
     /## Operating details|Response preferences:|"recentConversation":/,

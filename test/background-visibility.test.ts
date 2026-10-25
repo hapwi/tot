@@ -24,3 +24,17 @@ test("child reports and orchestration payloads stay internal while Tot answers a
   assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName: "tot_requests", status: "failed", input: { action: "read" } }), false);
   assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName: "tot_requests", status: "completed", input: { action: "blocked" } }), false);
 });
+
+test("routine progress does not add Worked rows; results, failures and approvals remain visible", () => {
+  for (const [toolName, input] of [
+    ["t3-code.tot_task_update", { kind: "no-change" }],
+    ["tot_task_update", { kind: "progress" }],
+    ["tot_task_activity", { action: "working" }],
+    ["tot_task_activity", { action: "idle" }],
+  ] as const) {
+    assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName, input, status: "completed" }), true);
+    assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName, input, status: "failed" }), false);
+  }
+  assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName: "tot_task_update", input: { kind: "result" }, status: "completed" }), false);
+  assert.equal(internalBackgroundItem({ type: "approval_request", status: "waiting" }), false);
+});

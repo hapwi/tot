@@ -172,7 +172,7 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
     return { silent: true };
   }
   if (["completed", "local-review"].includes(report.text ? report.status! : input.status))
-    assertTaskEvidence(store, proof.workId);
+    assertTaskEvidence(store, proof.workId, [{ threadId: proof.threadId, runId: proof.runId }]);
   if (!report.text) {
     if (
       !["review", "input", "result", "progress"].includes(input.kind) ||

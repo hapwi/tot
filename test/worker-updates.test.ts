@@ -7,6 +7,8 @@ import type { WorkRow } from "../src/shared/records.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { WorkerEvent, WorkerUpdate } from "../src/shared/worker-events.ts";
 import test from "node:test";
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
+import { RETRY_ATTEMPT_LIMIT } from "../src/retry-policy.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -118,7 +120,9 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-worker-updates-")),
     store = new Store(directory);
+  let closeChat = () => {};
   t.after(() => {
+    closeChat();
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
@@ -191,6 +195,10 @@ function fixture(t: test.TestContext) {
   ];
   store.set("connection", { environmentId: "regular", endpoint: "http://127.0.0.1:3773" });
   store.set("discovery", { projects: [{ id: "project", title: "Tot" }] });
+  seedTaskEvidence(store, "owner", store.get("workers:owner")![0], null, {
+    checks: "not-applicable",
+    reason: "Transport-only reporting fixture; execution checks are tested separately.",
+  });
   const worker = new T3(store);
   t.mock.method(worker, "call", async (name: string, input: Record<string, unknown>) => {
     calls.push({ name, input });
@@ -233,7 +241,7 @@ function fixture(t: test.TestContext) {
     throw Error(name);
   });
   const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
-  t.after(() => chat.close());
+  closeChat = () => chat.close();
   t.mock.method(chat, "session", () => session);
   t.mock.method(chat, "active", () => true);
   t.mock.method(chat, "pending", () => []);
@@ -2870,4 +2878,89 @@ test("an older run's result is not delivered again once a later run of the same 
       }
     });
   }
+});
+
+test("failed budget reads stop at a durable limit and explicit reconciliation preserves stops", async (t) => {
+  const f = fixture(t);
+  const read = t.mock.method(f.stream, "threadControls", async () => {
+    throw new Error("unavailable");
+  });
+  const event = { workId: "owner", environmentId: "regular", threadId: "worker", runId: "run1" };
+  for (let attempt = 0; attempt < RETRY_ATTEMPT_LIMIT; attempt++) {
+    await f.stream.inspectBudget(event);
+    dueNow(f);
+  }
+  assert.equal(f.store.get(inspectionKey)?.phase, "exhausted");
+  const reads = read.mock.callCount();
+  await f.stream.inspectBudget(event);
+  assert.equal(read.mock.callCount(), reads);
+  f.store.set("stop:owner", true);
+  assert.equal(f.stream.retryExhausted().reset, 0);
+  f.store.set("stop:owner", false);
+  assert.ok(f.stream.retryExhausted().reset > 0);
+  assert.equal(f.store.get(inspectionKey)?.phase, "pending");
+});
+
+test("native-resume read failures exhaust rather than polling a broken source forever", async (t) => {
+  const f = fixture(t);
+  f.store.set(inspectionKey, {
+    workId: "owner",
+    environmentId: "regular",
+    threadId: "worker",
+    runId: "run1",
+    phase: "armed",
+    attempts: 0,
+    observedAt: "2026-10-25",
+  });
+  const read = t.mock.method(f.worker, "call", async () => {
+    throw Error("unavailable");
+  });
+  for (let attempt = 0; attempt < RETRY_ATTEMPT_LIMIT; attempt++) {
+    const saved = f.store.get(inspectionKey)!;
+    f.store.set(inspectionKey, { ...saved, resumeCheckAt: undefined });
+    await f.stream.observeNativeResumes();
+  }
+  assert.equal(f.store.get(inspectionKey)?.phase, "exhausted");
+  const count = read.mock.callCount();
+  await f.stream.observeNativeResumes();
+  assert.equal(read.mock.callCount(), count);
+  assert.ok(f.stream.retryExhausted().reset > 0);
+  assert.equal(f.store.get(inspectionKey)?.resumeFailures, undefined);
+});
+
+test("visible-result failures park without dropping evidence or waking the model repeatedly", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Saved result")]);
+  f.setFactOutage("transport unavailable");
+  await f.receive("completed", 1);
+  for (let attempt = 0; attempt < RETRY_ATTEMPT_LIMIT; attempt++) {
+    for (const row of f.store.db
+      .prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-report:*'")
+      .all()) {
+      const report = JSON.parse(String(row.value));
+      if (report.fact)
+        f.store.set(String(row.key), {
+          ...report,
+          fact: { ...report.fact, nextAttemptAt: undefined },
+        });
+    }
+    await f.stream.deliverFacts(f.chat);
+  }
+  const row = f.store.db
+    .prepare(
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='exhausted'",
+    )
+    .get();
+  assert.ok(row);
+  const saved = JSON.parse(String(row.value));
+  assert.equal(saved.terminal.text, "Saved result");
+  const attempts = saved.fact.attempts;
+  await f.stream.deliverFacts(f.chat);
+  const after = JSON.parse(
+    String(
+      f.store.db.prepare("SELECT value FROM settings WHERE key=?").get(String(row.key))?.value ??
+        row.value,
+    ),
+  );
+  assert.equal(after.fact.attempts, attempts);
 });

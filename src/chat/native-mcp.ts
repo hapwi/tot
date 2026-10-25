@@ -1,4 +1,5 @@
 import { retainDelegatedRequest } from "./requests.ts";
+import { nativeToolAllowed, toolBoundaryMessage } from "../tool-boundaries.ts";
 import type { DesktopBrowsers } from "../desktop-browser.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
@@ -131,7 +132,9 @@ export class NativeMcp {
   }
   /** Backend tools as the provider sees them: browser operations use Tot browser names. */
   async catalog(claims: unknown) {
-    return totBrowserTools(await this.tools(claims));
+    return totBrowserTools(
+      (await this.tools(claims)).filter((tool) => nativeToolAllowed(tool.name)),
+    );
   }
   /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the plain catalog. */
   async advertised(claims: unknown) {
@@ -187,6 +190,7 @@ export class NativeMcp {
   }
   /** Live sessions may still call legacy preview_* names; both resolve to one advertised backend operation. */
   private async operation(claims: unknown, name: string) {
+    if (!nativeToolAllowed(name)) return null;
     if (name === BROWSER_ACT)
       return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
     const operation = browserOperation(name) ?? name;
@@ -320,6 +324,7 @@ export class NativeMcp {
     args: Record<string, unknown>,
     invocation?: Invocation,
   ) {
+    if (!nativeToolAllowed(name)) throw new Error(toolBoundaryMessage);
     const guard = invocation?.assertCurrent ?? this.invocationGuard(claims);
     if (invocation && invocation.claims !== claims)
       throw new Error("Mismatched native invocation.");
@@ -345,6 +350,11 @@ export class NativeMcp {
         throw new Error("The child provider session is no longer active.");
     };
     assertCurrent();
+    if (
+      name === "t3_thread_send" &&
+      !projection.subagents.some((child) => child.childThreadId === args.threadId)
+    )
+      throw new Error("A native child can continue only its own accepted research children.");
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     const route = this.childBrowserRoute(projection);
@@ -503,6 +513,24 @@ export class NativeMcp {
     args: Record<string, unknown>,
     invocation?: Invocation,
   ) {
+    if (!nativeToolAllowed(name)) throw new Error(toolBoundaryMessage);
+    if (name === "t3_thread_send") {
+      const session = this.chat.requireSession();
+      const accepted = this.chat.store.db
+        .prepare(
+          "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.childThreadId')=? AND json_extract(value,'$.sourceWorkId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? LIMIT 1",
+        )
+        .get(
+          typeof args.threadId === "string" ? args.threadId : "",
+          binding.workId,
+          session.id,
+          session.environmentId,
+        );
+      if (!accepted)
+        throw new Error(
+          "Native sends require this request's accepted research child; project work uses worker_t3_thread_send.",
+        );
+    }
     if (name === "task_status") return this.retainedResult(claims, args);
     if (this.chat.store?.get(`report-only:${binding.sourceWorkId}`))
       throw new Error("This pending report permits visible delivery only.");

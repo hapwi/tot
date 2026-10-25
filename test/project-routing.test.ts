@@ -498,6 +498,12 @@ test("routing rejects missing, foreign and malformed contracts before any T3 mut
     { ...f.input.contract, workspaceRoot: "/scratch" },
     { ...f.input.contract, doneWhen: [] },
     { ...f.input.contract, requiredEvidence: { checks: "not-applicable" } },
+    { ...f.input.contract, requiredEvidence: { checks: "required", commands: ["test\nreplay"] } },
+    { ...f.input.contract, requiredEvidence: { checks: "required", commands: [] } },
+    {
+      ...f.input.contract,
+      requiredEvidence: { checks: "not-applicable", reason: "Read-only", commands: ["test"] },
+    },
     { ...f.input.contract, scope: ["../other"] },
   ]) {
     await assert.rejects(

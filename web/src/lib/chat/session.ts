@@ -24,7 +24,8 @@ export function chatWorking(state: ChatSessionState) {
   const run = state.projection?.runs.findLast(
     (item) => item.id === message?.runId || item.userMessageId === state.accepted!.messageId,
   );
-  return !run || ["queued", "preparing", "starting", "running", "waiting"].includes(run.status);
+  if (run) return ["queued", "preparing", "starting", "running", "waiting"].includes(run.status);
+  return Boolean(message || state.optimistic.some((item) => item.command.messageId === state.accepted!.messageId));
 }
 
 export function activeChatRun(projection: ChatThreadState["projection"]) {

@@ -1,11 +1,11 @@
 import type { ReadStore } from "./store.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
-import { handoffForRun } from "./worker-handoff.ts";
+import { handoffForRun, handoffVerification } from "./worker-handoff.ts";
 import { checkedTaskContract } from "./task-contract.ts";
 import { acceptedRun } from "./accepted-runs.ts";
 
 /** Eligibility from saved exact-run reports, never independent execution or approval. */
-export function assertTaskEvidence(
+export function taskEvidenceSubjects(
   store: ReadStore,
   workId: string,
   runs?: { threadId: string; runId: string }[],
@@ -43,7 +43,18 @@ export function assertTaskEvidence(
     )
   )
     throw new Error("Task evidence must belong to exact accepted worker runs.");
+  return { root, workers };
+}
+
+export function assertTaskEvidence(
+  store: ReadStore,
+  workId: string,
+  runs?: { threadId: string; runId: string }[],
+) {
+  const { root, workers } = taskEvidenceSubjects(store, workId, runs);
   for (const { workId: ownerId, worker } of workers.values()) {
+    if (store.get(`stop:${ownerId}`) || (worker.runId && store.get(`stopped-run:${worker.runId}`)))
+      throw new Error("Task evidence cannot lift an accepted owner's stop.");
     const receipt = worker.routingReceipt?.startsWith("native-mcp:")
       ? store.get(worker.routingReceipt as `native-mcp:${string}`)
       : worker.routingReceipt?.startsWith("project-route:")
@@ -89,5 +100,15 @@ export function assertTaskEvidence(
       throw new Error(
         "Task evidence needs an executed passing check; empty or all-not-run checks cannot become ready for review or complete without a reasoned contract exemption.",
       );
+    if (contract.requiredEvidence.checks === "required") {
+      const verified = handoffVerification(store, handoff.receiptId);
+      if (verified?.phase !== "verified" || verified.runStatus !== "completed")
+        throw new Error(
+          "Task evidence needs independently verified native command results for this handoff. Worker check labels alone are insufficient; missing read pairing or evidence remains a blocker.",
+        );
+      for (const command of contract.requiredEvidence.commands ?? [])
+        if (!checks.some((check) => check.command === command && check.result === "passed"))
+          throw new Error("A required contract check has no successful evidence.");
+    }
   }
 }

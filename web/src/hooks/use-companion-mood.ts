@@ -16,19 +16,21 @@ import {
 import { settledSignatures } from "@/lib/outcomes";
 import { usePendingInputs, useStoreSelector } from "@/state/selectors";
 import { isTotWorking } from "../../../src/work-execution";
+import { chatNeedsInput } from "../../../src/chat/request-state";
+import { chatWorking } from "@/lib/chat/session";
 
 const subscribeNothing = () => () => {};
 
 /** Tot's own run waits on the user's approval or answer, from its live conversation. */
-function useChatAwaitingUser() {
+function useChatActivity() {
   const session = useDirectChat();
-  const read = () =>
-    Boolean(
-      session?.thread
-        .getState()
-        .projection?.runtimeRequests.some((request) => request.status === "pending"),
-    );
-  return useSyncExternalStore(session?.thread.subscribe ?? subscribeNothing, read, read);
+  const read = () => {
+    const state = session?.getState();
+    const local = Boolean(state && chatWorking(state));
+    const incoming = local ? state?.pending?.command.messageId ?? state?.accepted?.messageId : undefined;
+    return (chatNeedsInput(state?.projection, incoming) ? 1 : 0) | (local ? 2 : 0);
+  };
+  return useSyncExternalStore(session?.subscribe ?? subscribeNothing, read, read);
 }
 
 /**
@@ -52,11 +54,13 @@ export function useCompanionMood(working: boolean): CompanionMood {
         session: state.meta.coordinator.session,
       }),
   );
-  const awaiting = useChatAwaitingUser();
+  const activity = useChatActivity();
+  const awaiting = Boolean(activity & 1);
+  const local = Boolean(activity & 2);
   const raw = ready
     ? rawMood({
         // A run held on the user's approval or answer is waiting, not working.
-        foreground: foreground && !awaiting,
+        foreground: (foreground || local) && !awaiting,
         waiting: awaiting || needsUser(items, pending),
         background: (working && !foreground) || backgroundWorking(items),
       })

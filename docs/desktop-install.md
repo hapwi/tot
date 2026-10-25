@@ -16,13 +16,13 @@ run=SUCCESSFUL_WORKFLOW_RUN_ID
 gh api -H 'Accept: application/vnd.github.raw+json' \
   "repos/hapwi/tot/contents/scripts/install.sh?ref=$commit" \
   > "$HOME/Downloads/tot-development-install.sh" &&
-sh "$HOME/Downloads/tot-development-install.sh" --version 0.6.0-alpha.35 \
+sh "$HOME/Downloads/tot-development-install.sh" --version 0.6.0-alpha.36 \
   --development-run "$run" --commit "$commit"
 ```
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json`, currently `0.6.0-alpha.35`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json`, currently `0.6.0-alpha.36`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code but runs no app tests, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 

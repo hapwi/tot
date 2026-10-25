@@ -1,4 +1,5 @@
 import { taskChangeCurrent } from "./task-change.ts";
+import { retryFailure, retryExhaustedMessage } from "./retry-policy.ts";
 import { isExplicitLink } from "./task-pull-requests.ts";
 import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
@@ -778,9 +779,9 @@ export class AutonomousCoordination {
   }
 }
 
-export type WakeFailure = "transient" | "historical" | "needs-user";
+export type WakeFailure = "transient" | "historical" | "needs-user" | "exhausted";
 export const WAKE_RETRY_CEILING_MS = 300000;
-// Anything not positively identified keeps retrying: an unreported result must never be dropped.
+// Unknown failures retry within a saved window, then park without dropping the result.
 const HISTORICAL_WAKE =
   /no longer matches its accepted source|remains historical|no live acknowledged Tot Chat ownership transfer|No exact accepted writer|retain an exact accepted owner/i;
 const NEEDS_USER_WAKE =
@@ -802,15 +803,26 @@ export function retryWake(
   fingerprint?: string,
 ): void {
   const saved = store.get<Record<string, unknown>>(key) ?? {};
-  const attempts = typeof saved.attempts === "number" ? saved.attempts + 1 : 1;
+  if (saved.failure === "exhausted") return;
+  const retry = retryFailure(saved, now);
+  const { exhausted, ...window } = retry;
+  const attempts = retry.attempts;
   const failure = classifyWakeFailure(error);
   const next = {
     ...saved,
-    attempts,
+    ...window,
     failure,
     error: error instanceof Error ? error.message : String(error),
   };
   if (failure === "historical") store.set(key, { ...next, phase: "historical" });
+  else if (exhausted)
+    store.set(key, {
+      ...next,
+      phase: "retry-blocked",
+      failure: "exhausted",
+      error: retryExhaustedMessage,
+      nextAttemptAt: undefined,
+    });
   else if (failure === "needs-user")
     store.set(key, { ...next, phase: "retry-blocked", blockedBy: fingerprint ?? null });
   else
