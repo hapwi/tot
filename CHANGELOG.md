@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the work-area add menu with a subtle anchored fade, starting after the native browser page clears the menu so its opening stays visible. Respect reduced-motion preferences.
+
 ## 0.6.0-alpha.34 - Publication pending
 
 - Keep composer text the same size when activity details open, and reserve room for Mac window controls in the expanded work-area tab bar.
