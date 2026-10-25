@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, backgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import { activityCaption, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
@@ -52,6 +52,23 @@ const input = {
   chatLive: true,
   agentsLive: true,
 };
+
+test("workers on one project share a card, keep every thread, and surface any pending question", () => {
+  const project = { id: "nicolette", title: "Nicolette", environmentId: "worker-env" };
+  const rows = backgroundActivity({ ...input, projects: [project], agents: [
+    agent({ projectId: project.id }),
+    agent({ threadId: "second-thread", projectId: project.id, attention: "question" }),
+    agent({ threadId: "other-computer", environmentId: "another-env", projectId: project.id, projectTitle: project.title }),
+  ] });
+  const groups = groupBackgroundActivity(rows);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0]!.members.length, 1);
+  assert.equal(groups[1]!.members.length, 2);
+  assert.deepEqual(groups[1]!.members.map((row) => row.id), ["agent:worker-env:worker-thread", "agent:worker-env:second-thread"]);
+  assert.equal(groups[1]!.row.attention, true);
+  assert.equal(groups[2]!.members.length, 1);
+  assert.equal(groupBackgroundActivity([rows[1]!])[0]!.id, groups[1]!.id);
+});
 
 test("native research and owned T3 work remain visible after the parent finishes; settled children disappear", () => {
   const rows = backgroundActivity(input);

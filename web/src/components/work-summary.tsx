@@ -231,7 +231,7 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
     >
       <div
         data-slot="composer-activity-row"
-        className="flex min-h-7 max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto overscroll-contain"
+        className="flex h-7 min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {items.length > 0 && (
           <button

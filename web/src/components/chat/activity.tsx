@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ChevronRightIcon, CircleDotIcon } from "lucide-react";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { useDirectChat } from "./chat-context";
+import { useDirectChat, useDirectChatSelector } from "./chat-context";
 import { useAgentList, useDiscoveryProjects, useWorkList } from "@/state/selectors";
 import { useWorkSummary } from "@/components/work-summary";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -212,7 +212,17 @@ export function Activity({ rows }: { rows: Row[] }) {
   const agents = useAgentList();
   const tasks = useWorkSummary();
   const works = useWorkList();
-  const groups = projectActivityGroups(rows, { projects, agents, tasks, works });
+  // Only public request text for these runs participates. The string snapshot stays
+  // identical through assistant token updates, so settled activity does not re-render.
+  const requests = useDirectChatSelector(useCallback((state) => {
+    const projection = state.projection;
+    const runIds = new Set(rows.map(({ item }) => item.runId));
+    return JSON.stringify(projection?.runs.filter((run) => runIds.has(run.id)).map((run) => ({
+      runId: run.id,
+      text: projection.messages.find((message) => message.id === run.userMessageId && message.role === "user" && message.createdBy === "user")?.text ?? "",
+    })) ?? []);
+  }, [rows]));
+  const groups = projectActivityGroups(rows, { projects, agents, tasks, works, requests: JSON.parse(requests) });
   return <div className="flex flex-col gap-0.5">{groups.map(group => <ActivityGroup key={group.id} rows={group.rows} project={group.project} />)}</div>;
 }
 

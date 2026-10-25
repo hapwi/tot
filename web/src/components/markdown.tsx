@@ -6,7 +6,7 @@ import ReactMarkdown, {
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { LocalThreadLink } from "@/components/workbench/local-navigation";
+import { LocalBrowserLink, LocalThreadLink } from "@/components/workbench/local-navigation";
 import { safeHref } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
@@ -78,14 +78,12 @@ const components: Components = {
         </LocalThreadLink>
       );
     return safe ? (
-      <a
+      <LocalBrowserLink
         href={safe}
-        target="_blank"
-        rel="noopener noreferrer"
         className="font-medium text-primary underline decoration-primary/30 underline-offset-3 hover:decoration-primary"
       >
         {children}
-      </a>
+      </LocalBrowserLink>
     ) : (
       <span>{children}</span>
     );

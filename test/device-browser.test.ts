@@ -144,6 +144,39 @@ test("a compound browser target preserves a completed action but rejects observa
   );
 });
 
+test("open waits for the attached page's backend status without creating another page or replaying navigation", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const mac = connect("mac");
+  const pending = browsers.call(mac.clientId, "parent", "preview_open", { url: "https://example.com" }, async (name, input) => {
+    calls.push({ name, input });
+    return { structuredContent: { available: calls.length > 1, tabId: input.tabId, tabs: [] }, content: [] };
+  });
+  const calls: { name: string; input: Record<string, unknown> }[] = [];
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const frame = mac.frames.find((frame) => frame.type === "open")!;
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", threadId: "parent", tabId: frame.tabId, localTabId: "local-page" });
+  const result = await pending;
+  assert.equal(result.structuredContent?.available, true);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every((call) => call.name === "preview_status" && call.input.tabId === frame.tabId));
+});
+
+test("disconnect during backend readiness never retries an open or changes computers", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const mac = connect("mac");
+  const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-page" });
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
+  let reads = 0;
+  await assert.rejects(browsers.call(mac.clientId, "parent", "preview_status", {}, async () => {
+    reads++;
+    mac.res.destroy();
+    return { content: [{ type: "text", text: JSON.stringify({ available: false }) }] };
+  }), /disconnected/);
+  assert.equal(reads, 1);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
+});
+
 test("pin reattaches one known detached tab without a blank page or a second open", async (t) => {
   const { browsers, requests, connect } = fixture(t);
   const mac = connect("mac");
