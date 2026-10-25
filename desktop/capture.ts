@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 export async function capturePage(
   wc: Pick<WebContents, "isDestroyed" | "capturePage">,
   current = () => true,
+  options?: Parameters<WebContents["capturePage"]>[1],
 ) {
   let error;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -12,7 +13,7 @@ export async function capturePage(
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const image = await Promise.race([
-        wc.capturePage(),
+        wc.capturePage(undefined, options),
         new Promise<NativeImage>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("Preview capture timed out. Try again.")),
@@ -32,4 +33,14 @@ export async function capturePage(
     if (attempt < 2) await delay(120);
   }
   throw error;
+}
+
+/** Resize a captured image, never the live page's compositor surface. */
+export async function captureBrowserSnapshot(
+  wc: Pick<WebContents, "isDestroyed" | "capturePage">,
+  current = () => true,
+) {
+  const image = await capturePage(wc, current, { stayHidden: true });
+  const scaled = image.getSize().width > 1280 ? image.resize({ width: 1280 }) : image;
+  return scaled.toPNG({ scaleFactor: 1 });
 }
