@@ -1,6 +1,6 @@
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { InputQuestion } from "../web/src/lib/api.ts";
-import type { CoordinatorRow } from "./shared/records.ts";
+import type { CoordinatorRow, WorkRow } from "./shared/records.ts";
 import type { PendingInputRecord, PendingAnswerInput } from "./shared/pending-input.ts";
 type QuestionTarget = { threadId: string; projectId?: string; title: string; workId: string };
 import type { T3 } from "./t3.ts";
@@ -130,7 +130,7 @@ export class PendingInputs {
   targets() {
     const connection = this.t3.connection();
     if (!connection) return [];
-    const revision = this.store.readRevision;
+    const revision = this.store.taskReadRevision;
     if (
       revision !== undefined &&
       this.targetCache?.revision === revision &&
@@ -157,7 +157,9 @@ export class PendingInputs {
       if (!coordinators.has(coordinator.id)) coordinators.set(coordinator.id, coordinator);
     const targets = new Map<string, QuestionTarget>();
     const activeThreads = new Set<string>();
-    for (const work of this.store.all("work")) {
+    for (const work of this.store.statement(
+      "SELECT id, status, credential_id, coordinator_id FROM work",
+    ).all() as Pick<WorkRow, "id" | "status" | "credential_id" | "coordinator_id">[]) {
       const active = !inactiveWorkStatuses.has(work.status);
       const addTarget = (target: QuestionTarget) => {
         // Historical owners must not slow polling for a thread with current work.

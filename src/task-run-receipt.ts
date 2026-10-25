@@ -261,7 +261,8 @@ function projectReceipt(store: ReadStore, taskId: string) {
 }
 
 export function taskRunReceipt(store: ReadStore, taskId: string) {
-  const revision = (store as ReadStore & { readRevision?: number }).readRevision;
+  const revisions = store as ReadStore & { taskReadRevision?: number; readRevision?: number };
+  const revision = revisions.taskReadRevision ?? revisions.readRevision;
   if (revision === undefined) return projectReceipt(store, taskId);
   let current = cache.get(store);
   if (current?.revision !== revision) {

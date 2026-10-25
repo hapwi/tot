@@ -87,7 +87,7 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   }
   const owned = new Set(coordinators),
     targets = new Map<string, NonNullable<ReturnType<typeof taskTarget>>>();
-  for (const work of store.all("work"))
+  for (const work of store.statement("SELECT id FROM work").all() as { id: string }[])
     for (const worker of store.get(`workers:${work.id}`, [])) {
       owned.add(worker.threadId);
       if (worker.environmentId === environmentId) {

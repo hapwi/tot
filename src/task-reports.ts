@@ -434,7 +434,7 @@ export function acknowledgeSeenProgress(store: Store, key: `worker-report:${stri
 const reconciled = new WeakMap<Store, number>();
 
 export function reconcileTaskReports(store: Store) {
-  if (store.readRevision !== undefined && reconciled.get(store) === store.readRevision) return;
+  if (store.taskReadRevision !== undefined && reconciled.get(store) === store.taskReadRevision) return;
   for (const row of store.db
     .prepare(
       "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase') NOT IN ('delivered','dismissed') AND json_extract(value,'$.fact.phase')='visible'",
@@ -447,7 +447,7 @@ export function reconcileTaskReports(store: Store) {
     )
     .all();
   if (!prepared.length) {
-    if (store.readRevision !== undefined) reconciled.set(store, store.readRevision);
+    if (store.taskReadRevision !== undefined) reconciled.set(store, store.taskReadRevision);
     return;
   }
   // Reconcile only runs that actually owe a report. A correlated EXISTS over every historical
@@ -458,7 +458,7 @@ export function reconcileTaskReports(store: Store) {
   for (const source of prepared)
     for (const row of messages.all(source.runId, source.sessionId))
       if (typeof row.id === "string") acknowledgeTaskReports(store, row.id);
-  if (store.readRevision !== undefined) reconciled.set(store, store.readRevision);
+  if (store.taskReadRevision !== undefined) reconciled.set(store, store.taskReadRevision);
 }
 
 export function acknowledgeTaskReports(store: Store, messageId: string) {

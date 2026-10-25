@@ -16,6 +16,7 @@ type WritableRows = {
 export type ReadStore = Pick<Store, "db" | "get" | "all">;
 export class Store {
   readRevision = 0;
+  taskReadRevision = 0;
   readonly db: DatabaseSync;
   private statements: Map<string, StatementSync>;
   private listeners: Set<ChangeListener>;
@@ -70,6 +71,9 @@ export class Store {
     // Advance before deferred transaction notifications so reads within a transaction
     // cannot reuse state from before its writes. Rollbacks safely invalidate it too.
     this.readRevision++;
+    // Transport cursors do not change task membership, decisions, or report evidence.
+    if (table !== "settings" || !/^(chat-cursor:|worker-stream-cursor:)/.test(key ?? ""))
+      this.taskReadRevision++;
     if (this.pendingChanges) {
       this.pendingChanges.push([table, key]);
       return;
@@ -136,6 +140,7 @@ export class Store {
         this.db.exec(`RELEASE SAVEPOINT ${name}`);
         this.pendingChanges.length = offset;
         this.readRevision++;
+        this.taskReadRevision++;
         throw error;
       }
     }
@@ -152,6 +157,7 @@ export class Store {
       this.pendingChanges = null;
       this.db.exec("ROLLBACK");
       this.readRevision++;
+      this.taskReadRevision++;
       throw error;
     }
   }
