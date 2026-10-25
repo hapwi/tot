@@ -1,4 +1,5 @@
 import { isRecord, errorMessage } from "./shared/json.ts";
+import { assertTaskEvidence } from "./task-evidence.ts";
 import type { Engine } from "./engine.ts";
 import type { QueueItem } from "./shared/settings.ts";
 import type { Store } from "./store.ts";
@@ -60,18 +61,29 @@ export function finishQueuedWork(
     store.get(`release-required:${workId}`) &&
     !store.get("release-events", []).some((release) => release.workId === workId);
   if (missingRelease) status = "blocked";
+  let evidenceBlock: string | undefined;
+  if (status === "completed" && store.get(`workers:${workId}`, []).length) {
+    try {
+      assertTaskEvidence(store, workId!);
+    } catch (error) {
+      status = "blocked";
+      evidenceBlock = errorMessage(error);
+    }
+  }
   item.status = status;
   item.completion = assessment
     ? "assessed_outcome"
     : responseOnly
       ? "coordinator_response"
       : "unassessed_outcome";
-  item.evidence = missingRelease
-    ? "The shipment remains unfinished until its release receipt is verified and delivered."
-    : assessment?.evidence?.trim().slice(0, 6000) ||
-      (runStatus === "completed"
-        ? "The run ended without a completion assessment. The outcome remains unfinished."
-        : `The T3 run ${runStatus}.`);
+  item.evidence =
+    evidenceBlock ??
+    (missingRelease
+      ? "The shipment remains unfinished until its release receipt is verified and delivered."
+      : assessment?.evidence?.trim().slice(0, 6000) ||
+        (runStatus === "completed"
+          ? "The run ended without a completion assessment. The outcome remains unfinished."
+          : `The T3 run ${runStatus}.`));
   item.blockKind = status === "blocked" ? "outcome" : null;
   item.updatedAt = stamp();
   store.set("queue", queue);

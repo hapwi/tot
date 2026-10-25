@@ -1,3 +1,4 @@
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { T3 } from "../src/t3.ts";
 import type { TotToolArguments } from "../src/shared/tool-contracts.ts";
 import type { T3ToolOutput } from "../src/shared/t3-contracts.ts";
@@ -97,6 +98,7 @@ function fixture(t: test.TestContext) {
         title: id,
       },
     ]);
+    seedTaskEvidence(store, id, store.get(`workers:${id}`)![0]);
     store.set(`provider-outcome:${id}`, { status, evidence: `Assessed ${id}`, assessedAt: at });
     pages.set(id, {
       thread: {

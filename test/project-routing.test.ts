@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { ProjectRouter } from "../src/project-routing.ts";
 import { Engine } from "../src/engine.ts";
+import { workerForCapability } from "../src/worker-capability.ts";
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-routing-")),
@@ -512,4 +513,18 @@ test("routing rejects missing, foreign and malformed contracts before any T3 mut
   );
   assert.equal(mutations(f).length, 0);
   assert.equal((await f.router.dispatch(f.input)).threadId, "fresh");
+});
+
+test("HTTP-routed workers can report through their exact accepted capability", async (t) => {
+  const f = fixture(t);
+  f.store.set("worker-gateway-seen", { at: "2026-10-25" });
+  await f.router.dispatch(f.input);
+  const launch = mutations(f)[0];
+  const token = String(launch.args.message).match(/capability (totcap_[\w-]+)/)?.[1];
+  assert.ok(token);
+  assert.equal(workerForCapability(f.store, "fixture", token, "fresh").workId, "current");
+  assert.throws(
+    () => workerForCapability(f.store, "fixture", token, "owner"),
+    /not this assignment/,
+  );
 });

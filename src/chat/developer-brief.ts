@@ -112,8 +112,28 @@ export function prepareDeveloperBrief(
   const projectId =
     input.projectId ??
     store.get(`goal:${store.get(`work-goal:${assignmentWorkId}`) ?? assignmentWorkId}`)?.projectId;
-  if (projectId && !store.get("discovery")?.projects.some((project) => project.id === projectId))
-    throw new Error("Choose an authorized project for this brief.");
+  const catalogs = [
+    { catalog: store.get("discovery"), connection: store.get("connection") },
+    ...(store.get("environment-registry")?.remotes ?? []).map((entry) => ({
+      catalog: store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
+      connection: store.get(`connection:${entry.slot}` as `connection:env-${string}`),
+    })),
+  ];
+  const matches = catalogs.flatMap(
+    ({ catalog, connection }) =>
+      catalog?.projects
+        .filter(
+          (project) =>
+            project.id === projectId &&
+            (!input.environmentId || connection?.environmentId === input.environmentId),
+        )
+        .map((project) => ({ project, connection })) ?? [],
+  );
+  if (matches.length > 1)
+    throw new Error(
+      "This brief's project exists on more than one computer. Name its environmentId.",
+    );
+  if (projectId && !matches.length) throw new Error("Choose an authorized project for this brief.");
   for (const id of ids) {
     const goal = store.get(`goal:${store.get(`work-goal:${id}`) ?? id}`);
     if (goal && projectId && goal.projectId !== projectId && !input.coordination)
@@ -124,7 +144,7 @@ export function prepareDeveloperBrief(
   const coordination = input.coordination
     ? focusedScope(input.coordination, assignmentWorkId)
     : null;
-  const project = store.get("discovery")?.projects.find((entry) => entry.id === projectId);
+  const project = matches[0]?.project;
   const contract =
     project &&
     checkedTaskContract(
@@ -157,9 +177,9 @@ export function prepareDeveloperBrief(
     : null;
   // Offered where it can be used: over MCP once a worker host has reached Tot's tool server, and
   // over local HTTP when the worker runs on this machine. Its capability is for this brief alone.
-  const environmentId = store.get("connection")?.environmentId;
+  const environmentId = matches[0]?.connection?.environmentId;
   const mcp = Boolean(store.get("worker-gateway-seen"));
-  const reportUrl = localWorkerConnection(store.get("connection")) ? workerReportUrl(store) : null;
+  const reportUrl = localWorkerConnection(matches[0]?.connection) ? workerReportUrl(store) : null;
   const reportScope = createHash("sha256")
     .update(
       JSON.stringify([
@@ -168,6 +188,7 @@ export function prepareDeveloperBrief(
         input.context,
         input.acceptanceCriteria,
         peerHandoff ?? null,
+        contract ?? null,
       ]),
     )
     .digest("hex");
@@ -200,6 +221,7 @@ export function prepareDeveloperBrief(
     source: store.get(`work-source:${source.id}`),
     assignmentWorkId,
     projectId,
+    environmentId,
     coordination,
     targetVersion: target?.version,
     content,

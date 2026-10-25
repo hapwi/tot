@@ -137,6 +137,7 @@ type ChatRecord13 = {
   acceptanceCriteria: Array<string>;
   constraints?: Array<string>;
   checksNotApplicable?: string;
+  environmentId?: string;
   projectId?: string;
   targetVersion?: string;
   feedbackIds?: Array<string>;

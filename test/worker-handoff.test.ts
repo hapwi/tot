@@ -58,18 +58,24 @@ function fixture(t: test.TestContext) {
     writeFileSync(join(checkouts[id], "shot.png"), PNG);
   }
   // Tot's own record that worker X accepted the brief carrying this capability, on this run.
-  const accept = (id: string, scope: string, threadId = `thread-${id}`, runId = `run-${id}`) => {
+  const accept = (
+    id: string,
+    scope: string,
+    threadId = `thread-${id}`,
+    runId = `run-${id}`,
+    environmentId = "regular",
+  ) => {
     const token = mintWorkerCapability(store, {
       workId: id,
       projectId: "project",
-      environmentId: "regular",
+      environmentId,
       scope,
     });
     store.set(
       `native-mcp:${scope}` as never,
       {
         phase: "accepted",
-        environmentId: "regular",
+        environmentId,
         source: null,
         tool: "t3_thread_launch",
         assignmentWorkId: id,
@@ -82,8 +88,9 @@ function fixture(t: test.TestContext) {
     );
     const [worker] = store.get(`workers:${id}`, []);
     store.set(`workers:${id}`, [
-      { ...worker, threadId, runId, routingReceipt: `native-mcp:${scope}` },
+      { ...worker, threadId, runId, environmentId, routingReceipt: `native-mcp:${scope}` },
     ]);
+    store.set(`work-worker-environment:${id}`, environmentId);
     return token;
   };
   const capability = { A: accept("A", "brief-A"), B: accept("B", "brief-B") } as Record<
@@ -435,4 +442,31 @@ test("the local HTTP route runs the same operation, and refuses non-local caller
   assert.equal((await post({ ...report, threadId: "thread-B" })).status, 422);
   assert.equal((await post(report, { origin: "https://evil.example" })).status, 403);
   assert.equal((await post(report, { host: "tot.example.com" })).status, 403);
+});
+
+test("configured worker computers can report, while project scope and host-only file proof remain enforced", async (t) => {
+  const f = fixture(t);
+  const slot = "env-abcdefghij";
+  f.store.set("environment-registry", {
+    version: 1,
+    remotes: [
+      { slot, label: "Mac", endpoint: "https://mac.tail.ts.net", enabled: true, addedAt: 1 },
+    ],
+  });
+  f.store.set(`connection:${slot}`, { environmentId: "mac" } as never);
+  f.store.set(`discovery:${slot}`, {
+    projects: [{ id: "project", workspaceRoot: "/Users/me/project" }],
+  } as never);
+  f.capability.B = f.accept("B", "remote-brief", "thread-B", "run-B", "mac");
+  assert.ok((await report(f, "B")).ok);
+  const proof = await f.call("tot_proof", {
+    capability: f.capability.B,
+    threadId: "thread-B",
+    paths: [join(f.checkouts.B, "shot.png")],
+  });
+  assert.match(proof.error!, /another computer is unavailable/);
+  assert.equal(f.posts.length, 0);
+  // An identically named project on the primary computer cannot authorize this removed project.
+  f.store.set(`discovery:${slot}`, { projects: [] } as never);
+  assert.match((await report(f, "B")).error!, /project is no longer authorized/);
 });

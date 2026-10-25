@@ -1,5 +1,6 @@
 import type { Coordinators } from "./chat/coordinators.ts";
 import { taskContractSchema } from "./task-contract.ts";
+import { assertTaskEvidence } from "./task-evidence.ts";
 import type { WorkArea } from "./work-area.ts";
 import type { HapstackUpdates } from "./hapstack-updates.ts";
 import type { WorkRow, CoordinatorRow } from "./shared/records.ts";
@@ -1383,7 +1384,16 @@ ${request}`;
       this.store.transaction(() => {
         finishQueuedWork(this.store, original.id, "completed", text);
         const outcome = this.store.get("queue", []).find((entry) => entry.workId === original.id);
-        const status = outcome?.status ?? assessment.status;
+        let status = outcome?.status ?? assessment.status;
+        let evidenceError: string | null = null;
+        if (status === "completed") {
+          try {
+            assertTaskEvidence(this.store, original.id);
+          } catch (error) {
+            status = "blocked";
+            evidenceError = errorMessage(error);
+          }
+        }
         this.store.set(`assessment-source:${original.id}`, {
           workId: work.id,
           environmentId: this.source(work).connection()?.environmentId,
@@ -1398,7 +1408,7 @@ ${request}`;
           ...original,
           status,
           result: assessment.evidence,
-          error: null,
+          error: evidenceError,
           updated_at: stamp(),
         });
       });
@@ -1899,6 +1909,14 @@ ${request}`;
           this.store.get(`assessment-scope:${work.id}`, []).length > 1)
       )
         status = outcome.status;
+      if (status === "completed" && this.store.get(`workers:${work.id}`, []).length) {
+        try {
+          assertTaskEvidence(this.store, work.id);
+        } catch (error) {
+          status = "blocked";
+          text = `${text}\n\n${errorMessage(error)}`;
+        }
+      }
       if (!visualOnly) this.saveResponse(work, { ...final, status: run?.status ?? status }, text);
       const messageId = visualOnly ? `visual:${visualResult.id}` : this.responseId(work, final);
       const finished = this.store.get(`message-final:${messageId}`);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep project work unfinished when its accepted-run handoff has missing, unrun or failed checks. Review and completion require passing checks or a reasoned check exemption in the saved task contract; saving progress or a handoff remains available.
+
 - Require a saved, versioned task contract before project-worker dispatch through either Tot route, binding the goal, root, file scope, constraints, acceptance criteria and check requirements to the accepted request. Reject unprepared dispatch and retain existing accepted receipts on replay.
 
 ## 0.6.0-alpha.35 - Publication pending

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { attachProof, type ProofPost } from "./proof-attachments.ts";
 import { reportWorker } from "./worker-reporting.ts";
 import { workerForCapability } from "./worker-capability.ts";
+import { workerEnvironmentIds } from "./connections.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
@@ -101,7 +102,7 @@ export class WorkerGateway {
     if (!isRecord(args)) throw new Error("Tool arguments must be an object.");
     const { worker, workId, rowId } = workerForCapability(
       this.store,
-      this.t3.connection()?.environmentId,
+      workerEnvironmentIds(this.store),
       args.capability,
       args.threadId,
     );
@@ -118,6 +119,10 @@ export class WorkerGateway {
         args,
       );
     if (name === "tot_proof") {
+      if (worker.environmentId !== this.t3.connection()?.environmentId)
+        throw new Error(
+          "File proof from another computer is unavailable here; its paths cannot be read on this host.",
+        );
       const post = this.post();
       if (!post) throw new Error("Tot Chat is not available to show proof right now.");
       return attachProof(

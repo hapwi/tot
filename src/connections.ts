@@ -89,13 +89,23 @@ export function workerEnvironmentIds(store: Pick<Store, "get">) {
   ].filter((id): id is string => Boolean(id));
 }
 /** Whether any connected worker environment lists the project (disabled ones included). */
-export function projectAuthorized(store: Pick<Store, "get">, projectId: string) {
+export function projectAuthorized(
+  store: Pick<Store, "get">,
+  projectId: string,
+  environmentId?: string,
+) {
   return [
-    store.get("discovery"),
-    ...(store.get("environment-registry")?.remotes ?? []).map((entry) =>
-      store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
-    ),
-  ].some((discovery) => discovery?.projects?.some((project) => project.id === projectId));
+    { discovery: store.get("discovery"), environmentId: store.get("connection")?.environmentId },
+    ...(store.get("environment-registry")?.remotes ?? []).map((entry) => ({
+      discovery: store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
+      environmentId: store.get(`connection:${entry.slot}` as `connection:env-${string}`)
+        ?.environmentId,
+    })),
+  ].some(
+    (entry) =>
+      (!environmentId || entry.environmentId === environmentId) &&
+      entry.discovery?.projects?.some((project) => project.id === projectId),
+  );
 }
 
 /**

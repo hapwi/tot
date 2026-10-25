@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertTaskEvidence } from "./task-evidence.ts";
 import { taskTitle } from "./goal-progress.ts";
 import { workById } from "./coordinator-source.ts";
 import { plain, brief, withoutProject } from "./work-labels.ts";
@@ -170,6 +171,8 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
     store.set(reportKey, { ...report, phase: "dismissed" });
     return { silent: true };
   }
+  if (["completed", "local-review"].includes(report.text ? report.status! : input.status))
+    assertTaskEvidence(store, proof.workId);
   if (!report.text) {
     if (
       !["review", "input", "result", "progress"].includes(input.kind) ||

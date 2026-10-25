@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { T3 } from "../src/t3.ts";
 import type { T3ToolName, T3ToolOutput } from "../src/shared/t3-contracts.ts";
 import { isRecord } from "../src/shared/json.ts";
@@ -68,6 +69,7 @@ function fixture(t: test.TestContext) {
       completedAt: "2026-01-01T01:00:00Z",
     },
   ]);
+  seedTaskEvidence(store, work.id, store.get(`workers:${work.id}`)![0]);
   store.set("queue", [{ workId: work.id, kind: "request", status: "running" }]);
   store.set("waiting-workers:" + work.id + ":report", true);
   let assessment = true;
@@ -518,4 +520,14 @@ test("a send recovered after restart remains visibly unconfirmed during upstream
     true,
     "a previous uncertain RPC attempt is verification, not fresh local intake",
   );
+});
+
+test("legacy completion without a queue still requires exact-run check evidence", async (t) => {
+  const f = fixture(t);
+  f.store.set("queue", []);
+  seedTaskEvidence(f.store, f.work.id, f.store.get(`workers:${f.work.id}`)![0], [{ command: "focused check", result: "not-run" }]);
+  const engine = new Engine(f.store, f.t3);
+  engine.stopped = true;
+  assert.equal(await engine.readWork(engine.work(f.work.id)), "blocked");
+  assert.match(engine.work(f.work.id).result!, /executed passing check/);
 });
