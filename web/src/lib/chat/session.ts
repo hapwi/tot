@@ -115,15 +115,19 @@ export class ChatSession {
           item.type === "user_message" ? [item.messageId] : [],
         ),
       );
+      const previousOptimistic = this.state.optimistic;
+      const optimistic = previousOptimistic
+        .filter((item) => !visible.has(item.command.messageId))
+        .map((item) =>
+          item.phase !== "accepted" && projection?.messages.some((message) => message.id === item.command.messageId)
+            ? { ...item, phase: "accepted" as const }
+            : item,
+        );
       this.set({
         ...this.thread.getState(),
-        optimistic: this.state.optimistic
-          .filter((item) => !visible.has(item.command.messageId))
-          .map((item) =>
-            projection?.messages.some((message) => message.id === item.command.messageId)
-              ? { ...item, phase: "accepted" as const }
-              : item,
-          ),
+        optimistic: optimistic.length === previousOptimistic.length &&
+          optimistic.every((item, index) => item === previousOptimistic[index])
+          ? previousOptimistic : optimistic,
         pending: found ? null : this.state.pending,
         accepted: found ? command : this.state.accepted,
         acceptedDraft: found ? this.state.pending?.draft : this.state.acceptedDraft,

@@ -2783,6 +2783,22 @@ test("synchronized report checks reuse exact-run evidence until cursor, authoriz
   assert.equal(read.mock.callCount(), 8, "failed reads never become cached evidence");
 });
 
+test("large retained report batches keep their exact-run checks across recovery passes", async (t) => {
+  const f = fixture(t);
+  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
+  f.chat.synchronized = true;
+  const runs = Array.from({ length: 200 }, (_, i) => ({ id: `run-${i}`, userMessageId: `message-${i}`, status: "completed" }));
+  const read = t.mock.method(f.chat.rpc, "request", async () => ({ thread: { id: "main" }, runs, messages: [] }));
+  for (let pass = 0; pass < 2; pass++) {
+    const reads = new Map();
+    for (const run of runs) assert.equal(await f.chat.canRetryReport({
+      id: `input-${run.id}`, kind: "worker", phase: "terminal", createdAt: "2026-10-25",
+      workId: "owner", sessionId: "chat", runId: run.id, messageId: run.userMessageId,
+    }, reads), true);
+  }
+  assert.equal(read.mock.callCount(), 1, "a working set larger than 128 must not evict itself every tick");
+});
+
 test("a screenshot follow-up report describes the symptom while preserving the original user words", async (t) => {
   const f = await completedControl(t);
   f.chat.update("owner", { request: "also seeing this." });

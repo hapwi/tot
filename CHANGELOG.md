@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep virtualized chat rows stable during bookkeeping-only stream updates, and retain report checks across large recovery batches so they do not evict one another on every tick.
+
 - Keep private background controls with their Tot coordinator during recovery instead of retrying them through the legacy worker connection. Check dispatch ordering without repeatedly loading historical prompts, so recovery leaves CPU time available for client connections and active work.
 - Use indexed reads for pending decisions and worker recovery receipts, and reuse task membership snapshots during wake checks instead of repeatedly scanning unrelated saved history.
 - Retain task and report caches across transport-cursor updates, share task snapshots with the state feed, and omit historical prompts from agent and pending-input metadata reads.
