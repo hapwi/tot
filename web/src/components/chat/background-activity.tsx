@@ -2,8 +2,9 @@
 // Tot keeps each independent task visible without exposing private child transcripts.
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useDirectChat } from "./chat-context";
-import { useAgentList, useAgentsError } from "@/state/selectors";
+import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { ProviderIcon } from "@/components/provider-icon";
+import { ProjectFavicon } from "@/components/agent-task";
 import { usePreferences } from "@/components/preferences";
 import { providerLabel } from "@/lib/provider-label";
 import { backgroundActivity, type BackgroundActivityItem } from "@/lib/chat/background-activity";
@@ -22,6 +23,7 @@ export function BackgroundActivity() {
     session?.thread.getState ?? noChat,
   );
   const agents = useAgentList();
+  const projects = useDiscoveryProjects();
   const agentsError = useAgentsError();
   const { animate, prefs } = usePreferences();
   const projection = chat?.projection;
@@ -33,6 +35,7 @@ export function BackgroundActivity() {
   const rows = backgroundActivity({
     children: projection?.subagents ?? [],
     agents,
+    projects,
     chatEnvironmentId: session?.environmentId,
     latestRunId: projection?.runs.at(-1)?.id,
     chatLive: chat?.status === "live",
@@ -105,7 +108,7 @@ function ActivityCard({
     const update = () => {
       if (!current || !card.current || !measure.current) return;
       const style = getComputedStyle(card.current);
-      const iconWidth = card.current.querySelector("svg")?.getBoundingClientRect().width ?? 14;
+      const iconWidth = card.current.querySelector("[data-activity-icon]")?.getBoundingClientRect().width ?? 14;
       const next = Math.ceil(
         measure.current.getBoundingClientRect().width +
           iconWidth +
@@ -134,11 +137,13 @@ function ActivityCard({
       data-motion={animate ? "on" : "off"}
       title={[row.title, row.model, row.detail].filter(Boolean).join("\n")}
     >
-      <ProviderIcon
-        driverKind={row.driver}
-        label={providerLabel(row.driver)}
-        className="size-3.5"
-      />
+      <span data-activity-icon className="inline-flex size-3.5 shrink-0 items-center justify-center">
+        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : <ProviderIcon
+          driverKind={row.driver}
+          label={providerLabel(row.driver)}
+          className="size-3.5"
+        />}
+      </span>
       <span
         role="status"
         aria-label={`${name}, ${row.title}: ${label}`}

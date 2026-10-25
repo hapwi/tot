@@ -41,11 +41,11 @@ export function projectActivityGroups(rows: Row[], context: Context) {
 }
 
 export function projectActivityLabel(rows: Row[], project?: Project) {
-  const failed = rows.some(({ item }) => item.type === "error" || item.status === "failed" ||
-    (item.type === "command_execution" && (item.outputIndicatesFailure || (item.exitCode ?? 0) !== 0)));
   const active = rows.some(({ item }) => ["pending", "queued", "preparing", "starting", "running", "waiting"].includes(item.status));
   const stopped = rows.some(({ item }) => ["interrupted", "cancelled"].includes(item.status));
-  const done = rows.every(({ item }) => item.status === "completed");
-  const verb = failed ? "Problem" : active ? "Working" : stopped ? "Stopped" : done ? "Worked" : "Activity";
-  return project ? `${verb} in ${project.title}` : failed ? "Hit a problem" : verb;
+  // This summarizes tool activity, not the project's outcome. A failed lookup or
+  // command can be recovered within the same job; its exact status stays in Entry.
+  const settled = rows.length > 0 && rows.every(({ item }) => ["completed", "failed"].includes(item.status));
+  const verb = active ? "Working" : stopped ? "Stopped" : settled ? "Worked" : "Activity";
+  return project ? `${verb} in ${project.title}` : verb;
 }

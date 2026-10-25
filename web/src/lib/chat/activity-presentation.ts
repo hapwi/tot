@@ -2,7 +2,10 @@ import type { BackgroundActivityItem } from "./background-activity.ts";
 
 const same = (a: BackgroundActivityItem, b: BackgroundActivityItem) =>
   a.id === b.id && a.title === b.title && a.driver === b.driver && a.model === b.model &&
-  a.label === b.label && a.spinning === b.spinning && a.attention === b.attention && a.detail === b.detail;
+  a.label === b.label && a.spinning === b.spinning && a.attention === b.attention && a.detail === b.detail &&
+  a.project?.id === b.project?.id && a.project?.title === b.project?.title &&
+  a.project?.environmentId === b.project?.environmentId && a.project?.faviconPath === b.project?.faviconPath &&
+  a.project?.location === b.project?.location;
 
 /** Presentation only: bridge brief empty updates without changing execution or request state. */
 export class ActivityPresentation {

@@ -23,3 +23,13 @@ test("real attention updates are immediate and independent jobs retain separate 
   assert.equal(view.update([{ ...row, id: "child" }], 100).length, 2);
   assert.deepEqual(view.update([{ ...row, id: "child" }], 1700).map((item) => item.id), ["child"]);
 });
+
+test("a discovered project favicon updates the retained card without changing its identity", () => {
+  const view = new ActivityPresentation();
+  const project = { id: "tot", title: "Tot", environmentId: "worker" };
+  const initial = { ...row, label: "Working in Tot", project };
+  view.update([initial], 0);
+  const discovered = { ...initial, project: { ...project, faviconPath: "favicon.svg" } };
+  assert.equal(view.update([discovered], 100)[0], discovered);
+  assert.equal(view.update([{ ...discovered, project: { ...discovered.project } }], 200)[0], discovered);
+});

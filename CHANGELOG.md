@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Identify active T3 project threads by project name and favicon in the compact activity cards. Keep provider icons for Tot and its internal background tasks.
+- Describe project tool activity without treating an intermediate tool error as failure of the whole project; individual errors remain available in the expandable details.
+
 ## 0.6.0-alpha.30 - 2026-10-24
 
 Published [v0.6.0-alpha.30](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.30) from `013a25cf5a5a5581c023c8315c6d8869b8d15353` through [PR #143](https://github.com/hapwi/tot/pull/143). Publication at `2026-10-24T21:50:00Z` is verified by [release workflow 40135658735](https://github.com/hapwi/tot/actions/runs/40135658735), with the release marked Latest.

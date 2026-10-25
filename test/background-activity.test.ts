@@ -66,6 +66,27 @@ test("native research and owned T3 work remain visible after the parent finishes
   );
 });
 
+test("T3 workers show their exact project while Tot's own children keep provider identity", () => {
+  const project = { id: "nicolette", title: "Nicolette", environmentId: "worker-env", faviconPath: "favicon.svg" };
+  const rows = backgroundActivity({ ...input, projects: [project], agents: [agent({ projectId: project.id, projectTitle: project.title })] });
+  assert.equal(rows[0]!.project, undefined);
+  assert.equal(rows[0]!.driver, "grok");
+  assert.equal(rows[1]!.project, project);
+  assert.equal(rows[1]!.label, "Working in Nicolette");
+  const waiting = backgroundActivity({ ...input, children: [], projects: [project], agents: [agent({ projectId: project.id, attention: "question" })] });
+  assert.equal(waiting[0]!.label, "Nicolette · Needs your answer");
+});
+
+test("project cards use reported project names before discovery and never borrow another environment's favicon", () => {
+  const worker = agent({ projectId: "shared-id", projectTitle: "Worker project" });
+  const rows = backgroundActivity({ ...input, children: [], projects: [{ id: "shared-id", title: "Other project", environmentId: "other-env", faviconPath: "wrong.svg" }], agents: [worker] });
+  assert.equal(rows[0]!.label, "Working in Worker project");
+  assert.equal(rows[0]!.project?.faviconPath, undefined);
+  const missing = backgroundActivity({ ...input, children: [], agents: [worker] });
+  assert.equal(missing[0]!.label, "Working in Worker project");
+  assert.equal(missing[0]!.project?.id, "shared-id");
+});
+
 test("each independent subagent keeps its own card even with the same provider and title", () => {
   const children = [child(), child({ id: "second-child", childThreadId: "second-private-thread" })];
   const rows = backgroundActivity({ ...input, children, agents: [] });
