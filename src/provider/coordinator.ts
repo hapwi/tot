@@ -1862,7 +1862,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
   }
   pending() {
     return this.store.db
-      .prepare("SELECT value FROM settings WHERE key LIKE 'provider-request:%'")
+      .prepare("SELECT value FROM settings WHERE key GLOB 'provider-request:*'")
       .all()
       .map((r) => JSON.parse(String(r.value)) as ProviderRequestRecord)
       .filter((r: { status: string }) => ["pending", "responding"].includes(r.status))

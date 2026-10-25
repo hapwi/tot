@@ -828,7 +828,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (automationPaused(this.store, session)) return false;
     const saved = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key LIKE 'chat-request-review:%' AND json_extract(value,'$.phase')='pending' ORDER BY rowid",
+        "SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*' AND json_extract(value,'$.phase')='pending' ORDER BY rowid",
       )
       .all()
       .map((row) => ({
@@ -1941,7 +1941,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   pending() {
     return this.store.db
-      .prepare("SELECT value FROM settings WHERE key LIKE 'chat-request:%'")
+      .prepare("SELECT value FROM settings WHERE key GLOB 'chat-request:*'")
       .all()
       .map((row) => JSON.parse(String(row.value)) as SavedChatRequest)
       .filter((request) => request.sessionId === this.session()?.id && request.status === "pending")
@@ -2058,7 +2058,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   queueRejectedNotifications() {
     const rows = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='rejected'",
+        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='rejected'",
       )
       .all();
     for (const row of rows) {
@@ -2077,7 +2077,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const messages = firstBy(projection.messages, (message) => message.id);
     const rows = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='accepted'",
+        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='accepted'",
       )
       .all();
     for (const row of rows) {
@@ -2144,7 +2144,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     const row = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.inputId')=?",
+        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.inputId')=?",
       )
       .get(input.id);
     if (!row) return;

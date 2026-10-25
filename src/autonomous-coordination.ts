@@ -4,7 +4,7 @@ import { isExplicitLink } from "./task-pull-requests.ts";
 import { isRecord, objectJson } from "./shared/json.ts";
 import { createHash } from "node:crypto";
 import type { Store, ReadStore } from "./store.ts";
-import { lifecycleSnapshot, taskLifecycle } from "./task-lifecycle.ts";
+import { lifecycleSnapshot, taskLifecycle, taskRows } from "./task-lifecycle.ts";
 import type { T3 } from "./t3.ts";
 
 const lifecycleStatus = (store: ReadStore, id: string): string | null => {
@@ -17,7 +17,7 @@ const lifecycleStatus = (store: ReadStore, id: string): string | null => {
     : null;
 };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export const canonicalTaskId = (store: Store, id: string): string =>
+export const canonicalTaskId = (store: Pick<ReadStore, "get">, id: string): string =>
   store.get<string>(`work-goal:${id}`) ?? id;
 export interface AcceptedOwner {
   threadId: string;
@@ -32,9 +32,9 @@ export interface AcceptedOwner {
 interface Plan {
   items: { workId?: string; gate: string; title?: string }[];
 }
-export function continuationGate(store: Store, workId: string): string | null {
+export function continuationGate(store: ReadStore, workId: string): string | null {
   const id = canonicalTaskId(store, workId);
-  const rows = store.all("work").filter((work) => canonicalTaskId(store, work.id) === id);
+  const rows = taskRows(store, id);
   if (
     rows.some(
       (work) =>
@@ -696,7 +696,7 @@ export class AutonomousCoordination {
         this.store.set(wake.key, { ...wake, phase: "obsolete" });
         continue;
       }
-      const gate = continuationGate(this.store, wake.workId);
+      const gate = continuationGate(snapshot, wake.workId);
       if (gate) {
         if (wake.phase !== "held" || wake.blockedReason !== gate)
           this.store.set(wake.key, { ...wake, phase: "held", blockedReason: gate });

@@ -1166,7 +1166,7 @@ export class WorkerStream {
   // the chat without a model turn; assessment and any actions stay queued for the coordinator.
   async settleResults(coordinator: WorkerCoordinator) {
     const rows = this.wakeRows(
-      `SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%'
+      `SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
        AND json_extract(value,'$.environmentId')=?
        AND COALESCE(julianday(json_extract(value,'$.nextAttemptAt')),0)<=julianday(?)
        AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || json_extract(settings.value,'$.workId') AND stop.value!='null')
@@ -1205,7 +1205,7 @@ export class WorkerStream {
   // A result parked as history becomes deliverable the moment a new adoption gives it a live owner.
   reviveAdoptedResults(coordinator: WorkerCoordinator) {
     for (const { key, value } of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='historical' AND json_extract(value,'$.event.reportKey') IS NOT NULL LIMIT 32",
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='historical' AND json_extract(value,'$.event.reportKey') IS NOT NULL LIMIT 32",
     )) {
       const event = value.event!;
       const report = this.store.get(event.reportKey!);
@@ -1392,7 +1392,7 @@ export class WorkerStream {
   // re-arms those. Classify them once so they stop reading as a live delivery block.
   classifyLegacyBlockedWakes() {
     for (const { key, value } of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure') IS NULL",
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure') IS NULL",
     )) {
       const failure = classifyWakeFailure(value.error ?? "");
       if (failure === "historical") this.store.set(key, { ...value, failure, phase: "historical" });
@@ -1407,7 +1407,7 @@ export class WorkerStream {
     const grant = this.grantFingerprint(),
       coordinator = this.coordinatorFingerprint();
     for (const { key, value } of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
     ))
       if (value.blockedBy !== (value.blockedOn === "coordinator" ? coordinator : grant)) {
         const { nextAttemptAt: _due, blockedBy: _by, blockedOn: _on, ...wake } = value;
@@ -1490,7 +1490,7 @@ export class WorkerStream {
     // Recover a crash after dispatch using its durable receipt, never by issuing
     // a fresh command for an uncertain notification.
     for (const row of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.phase') IN ('dispatching','uncertain')",
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase') IN ('dispatching','uncertain')",
     )) {
       const wake = row.value,
         input = this.store.get(`provider-input:${wake.inputId}`);
@@ -1501,7 +1501,7 @@ export class WorkerStream {
     }
     const reportReads = new Map<string, Promise<ChatProjection>>();
     for (const row of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key LIKE 'worker-wake:%' AND key NOT LIKE 'worker-wake:ordered-%' AND json_extract(value,'$.phase')='accepted'",
+      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*' AND json_extract(value,'$.phase')='accepted'",
     )) {
       const wake = row.value,
         input = this.store.get(`provider-input:${wake.inputId}`),
@@ -1593,7 +1593,7 @@ export class WorkerStream {
     }
     const rows = this.wakeRows(
       `SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId')
-       WHERE settings.key LIKE 'worker-wake:%' AND settings.key NOT LIKE 'worker-wake:ordered-%'
+       WHERE settings.key GLOB 'worker-wake:*' AND settings.key NOT GLOB 'worker-wake:ordered-*'
        AND (json_extract(settings.value,'$.environmentId')=? OR (?=1 AND json_extract(settings.value,'$.event.taskOwned')=1))
        AND COALESCE(julianday(json_extract(settings.value,'$.nextAttemptAt')),0)<=julianday(?)
        AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || work.id AND stop.value!='null')
