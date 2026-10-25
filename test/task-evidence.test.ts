@@ -110,6 +110,19 @@ function fixture(t: test.TestContext, checks: WorkerHandoff["checks"] = []) {
   return { store, chat, t3, work, worker, ...seeded, ref, handoff };
 }
 const passed = [{ command: "focused check", result: "passed" }] satisfies WorkerHandoff["checks"];
+
+test("completion reads the accepted legacy environment while preserving check evidence and stops", async (t) => {
+  const f = fixture(t, passed);
+  const legacy = { connection: () => ({ environmentId: "regular" }), call: f.t3.call.bind(f.t3) };
+  t.mock.method(f.t3, "connection", () => ({ environmentId: "native" }));
+  f.t3.roles = { workerEnvironmentClient: () => legacy } as never;
+  t.mock.method(f.t3, "call", async () => { throw new Error("Wrong environment"); });
+  const assess = () => f.chat.tool("session", "tot_outcome", { status: "completed", evidence: "Exact checked result" });
+  await assess();
+  assert.equal(f.store.get("provider-outcome:task")?.status, "completed");
+  f.store.set("stopped-run:worker-run", true);
+  await assert.rejects(assess(), /stop/);
+});
 const notRun = [{ command: "focused check", result: "not-run" }] satisfies WorkerHandoff["checks"];
 
 for (const checks of [

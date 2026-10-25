@@ -36,6 +36,16 @@ export type OutcomeOutput =
   | { kind: "preview"; id: string; title: string }
   | { kind: "changes"; projectId: string; threadId: string; title: string };
 
+/** One short state in catch-up rows; shipment and decision details stay in the disclosure. */
+export function catchUpStatus(outcome: Pick<TaskOutcome, "needsYou" | "state" | "status">) {
+  if (outcome.needsYou) return "Needs you";
+  if (outcome.state === "done") return "Done";
+  if (outcome.state === "shipped") return "Shipped";
+  if (["failed", "blocked"].includes(outcome.state)) return "Needs attention";
+  if (outcome.state === "ready-to-test") return "Ready for review";
+  return outcome.status;
+}
+
 export type RegisteredPreview = {
   id: string;
   displayWorkId: string;

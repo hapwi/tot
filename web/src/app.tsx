@@ -38,6 +38,8 @@ import {
   saveWorkbench,
   surfaces,
   workbenchReducer,
+  visibleWorkbench,
+  mobileWorkbenchQuery,
   type Surface,
   type WorkbenchState,
   type WorkbenchAction,
@@ -88,7 +90,7 @@ import { desktopBridge } from "@/lib/workbench-bridge";
 import { Launcher } from "@/components/workbench/launcher";
 import { CoordinatorActivity } from "@/components/workbench/coordinator-activity";
 import { LocalNavigationContext } from "@/lib/local-navigation";
-import { resolveLocalThread } from "@/lib/work-area-client";
+import { createThreadNavigation } from "@/lib/work-area-client";
 import { useWorkAreaActions, surfaceForTarget } from "@/components/workbench/use-work-area-actions";
 import { useOpenedPreviews } from "@/components/workbench/use-opened-previews";
 import type { AddContext } from "@/lib/workbench";
@@ -522,6 +524,10 @@ function useShellNavigation(
   chooseReply: (next: ReplyTarget | null) => void,
 ) {
   const browsers = useSharedBrowsers();
+  const navigateThread = useMemo(() => createThreadNavigation(target => {
+    if (target.kind === "conversation") returnConversation();
+    else if (target.kind !== "preview") open(surfaceForTarget(target));
+  }, error => showNotice(error.message)), [open, returnConversation, showNotice]);
   const navigation = useMemo(
     () => ({
       browser: async (url: string) => {
@@ -548,14 +554,7 @@ function useShellNavigation(
         }>(`/api/workbench/result-preview?id=${encodeURIComponent(id)}`);
         open(surfaces.file(target.projectId, target.path, target.workspace));
       },
-      thread: (threadId: string, environmentId?: string) => {
-        void resolveLocalThread(threadId, environmentId)
-          .then((target) => {
-            if (target.kind === "conversation") returnConversation();
-            else if (target.kind !== "preview") open(surfaceForTarget(target));
-          })
-          .catch((error) => showNotice(error.message));
-      },
+      thread: navigateThread,
       activity: (workId: string) => open(surfaces.coordinator(workId)),
       work: openWork,
       changes: (projectId: string, threadId: string) =>
@@ -566,7 +565,7 @@ function useShellNavigation(
         returnConversation();
       },
     }),
-    [open, openWork, returnConversation, showNotice, chooseReply, browsers],
+    [open, openWork, returnConversation, showNotice, chooseReply, browsers, navigateThread],
   );
   const pushReady = useStoreSelector((state) => state.loaded && state.connected);
   const pushEnvironment = useStoreSelector((state) => state.meta?.connection?.environmentId);
@@ -667,11 +666,13 @@ function useWorkbenchTabActions(
 
 function useWorkbenchFrame(narrow: boolean) {
   const WORKBENCH_KEY = machineStorageKey("tot:workbench:v1");
-  const [bench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench);
-  useEffect(() => saveWorkbench(WORKBENCH_KEY, bench), [WORKBENCH_KEY, bench]);
+  const [savedBench, dispatch] = useReducer(workbenchReducer, WORKBENCH_KEY, loadWorkbench);
+  const mobile = useMediaQuery(mobileWorkbenchQuery);
+  const bench = useMemo(() => visibleWorkbench(savedBench, mobile), [savedBench, mobile]);
+  useEffect(() => saveWorkbench(WORKBENCH_KEY, savedBench), [WORKBENCH_KEY, savedBench]);
   const overlay = bench.open && (narrow || bench.maximized);
   const current = bench.open ? activeSurface(bench) : null;
-  return { bench, dispatch, overlay, current };
+  return { bench, savedBench, dispatch, overlay, current };
 }
 
 function Shell() {
@@ -699,7 +700,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   useVisualViewport();
   const { prefs, animate } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
-  const { bench, dispatch, overlay, current } = useWorkbenchFrame(narrow);
+  const { bench, savedBench, dispatch, overlay, current } = useWorkbenchFrame(narrow);
   const browsers = useSharedBrowsers();
   const sharedBrowserState = useSharedBrowserState();
   const revealedBrowsers = useRef(new Set<string>());
@@ -814,7 +815,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     (id: string) => void store.retryMessage(id).catch((error) => showNotice(error.message)),
     [store, showNotice],
   );
-  const { closeSurface, newBrowser } = useWorkbenchTabActions(bench, open, dispatch);
+  const { closeSurface, newBrowser } = useWorkbenchTabActions(savedBench, open, dispatch);
   useCloseTabShortcut(benchRef, closeSurface);
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(animate), [animate]);
 
@@ -980,8 +981,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
           onError={showNotice}
           refresh={store.refresh}
           onRoutines={() => {
-            setSettingsOpen(false);
-            open(surfaces.routines());
+            setSettingsTab("routines");
           }}
         />
       </div>

@@ -1,0 +1,382 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHmac, randomBytes } from "node:crypto";
+import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stripTypeScriptTypes } from "node:module";
+import { pathToFileURL } from "node:url";
+import { prepareConnectBackend } from "../scripts/prepare-connect-benchmark.ts";
+import {
+  appConnectionGateway,
+  appSessions,
+  oauthCallbackPage,
+  supportsAppConnections,
+} from "../src/chat/app-connection-gateway.ts";
+import { connectionRows, connectionStatus } from "../web/src/lib/app-connections.ts";
+import { appPresets, type AppConnectionsView } from "../src/shared/app-connections.ts";
+import { brandIcons } from "../web/src/lib/brand-icons.ts";
+import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import type { AppConnections } from "../src/app-connections.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Pairing, PAIRING_SCOPES } from "../src/pairing.ts";
+import type { Store } from "../src/store.ts";
+
+test("project gateway preserves native tools and enforces signed environment, provider session, active run and compatibility", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-app-gateway-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const secret = randomBytes(32).toString("base64url"),
+    secretFile = join(directory, "secret");
+  await writeFile(secretFile, secret);
+  const original = {
+    environmentId: "host",
+    threadId: "project",
+    providerInstanceId: "codex-one",
+    runtimeProviderSessionId: "provider-session",
+    kind: "project-apps",
+  };
+  let driver = "codex",
+    runStatus = "running",
+    runtimeSession = "provider-session",
+    nativeValid = true,
+    externalCalls = 0;
+  const nativeCalls: string[] = [];
+  const native = {
+    rpc: async (method: string) => {
+      nativeCalls.push(method);
+      if (!nativeValid) throw new Error("revoked");
+      return method === "tools/list"
+        ? { tools: [{ name: "native_tool" }] }
+        : { content: [{ type: "text", text: "native result" }] };
+    },
+  };
+  const chat = {
+    rpc: {
+      runtime: () => ({ environmentId: "host", secretFile }),
+      config: async () => ({
+        providers: [{ instanceId: "codex-one", driver, enabled: true, installed: true }],
+      }),
+      request: async () => ({
+        thread: { id: "project", activeProviderThreadId: "provider-thread" },
+        providerThreads: [
+          {
+            id: "provider-thread",
+            providerSessionId: runtimeSession,
+            providerInstanceId: "codex-one",
+            driver,
+          },
+        ],
+        runs: [{ id: "run", providerThreadId: "provider-thread", status: runStatus }],
+      }),
+    },
+    nativeMcp: { client: () => native },
+  } as unknown as T3ChatCoordinator;
+  const apps = {
+    tools: () => [{ name: "app_fixture_lookup" }],
+    call: async (_identity: unknown, _name: string, _args: unknown, guard: () => Promise<void>) => {
+      await guard();
+      externalCalls++;
+      return { content: [{ type: "text", text: "app result" }] };
+    },
+  } as unknown as AppConnections;
+  async function request(method: string, name?: string, changes = {}) {
+    const claims = Buffer.from(JSON.stringify({ ...original, ...changes })).toString("base64url");
+    const req = {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${claims}.${createHmac("sha256", secret).update(claims).digest("base64url")}`,
+      },
+    } as IncomingMessage;
+    let status = 0,
+      result: any;
+    const res = {
+      writeHead: (code: number) => {
+        status = code;
+      },
+      end: (bytes: string) => {
+        result = bytes ? JSON.parse(bytes) : null;
+      },
+    } as unknown as ServerResponse;
+    await appConnectionGateway(chat, apps, req, res, {
+      id: 1,
+      method,
+      ...(name ? { params: { name, arguments: {} } } : {}),
+    });
+    return { status, ...result };
+  }
+  assert.deepEqual(
+    (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
+    ["native_tool", "app_fixture_lookup"],
+  );
+  assert.equal(
+    (await request("tools/call", "native_tool")).result.content[0].text,
+    "native result",
+  );
+  assert.equal(
+    (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
+    "app result",
+  );
+  assert.equal(externalCalls, 1);
+  assert.equal(
+    (await request("tools/list", undefined, { environmentId: "elsewhere" })).status,
+    403,
+  );
+  runtimeSession = "replacement";
+  assert.equal((await request("tools/call", "app_fixture_lookup")).status, 403);
+  runtimeSession = "provider-session";
+  runStatus = "completed";
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  runStatus = "running";
+  driver = "pi";
+  assert.deepEqual(
+    (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
+    ["native_tool"],
+  );
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  driver = "codex";
+  nativeValid = false;
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  assert.equal(externalCalls, 1);
+  assert.ok(nativeCalls.includes("ping"));
+});
+
+test("session choices exclude private coordination and children and label unsupported providers", async () => {
+  const rows = [
+    { id: "tot", providerInstanceId: "codex-one", title: "Main", archivedAt: null, lineage: {} },
+    { id: "project", providerInstanceId: "pi", title: "Project", archivedAt: null, lineage: {} },
+    {
+      id: "child",
+      providerInstanceId: "codex-one",
+      archivedAt: null,
+      lineage: { relationshipToParent: "subagent" },
+    },
+    { id: "tot-background:private", archivedAt: null, lineage: {} },
+  ];
+  const chat = {
+    active: () => true,
+    session: () => ({ threadId: "tot" }),
+    rpc: {
+      runtime: () => ({ environmentId: "host" }),
+      shellSnapshot: async () => ({ threads: rows }),
+      config: async () => ({
+        providers: [
+          { instanceId: "codex-one", driver: "codex", enabled: true, installed: true },
+          { instanceId: "pi", driver: "pi", enabled: true, installed: true },
+        ],
+      }),
+    },
+  } as unknown as T3ChatCoordinator;
+  const sessions = await appSessions(chat);
+  assert.deepEqual(
+    sessions.map((row) => [row.title, row.supported]),
+    [
+      ["Tot conversation", true],
+      ["Project", false],
+    ],
+  );
+  assert.match(sessions[1]!.reason, /does not have a verified/);
+  assert.equal(supportsAppConnections("unknown"), false);
+  assert.equal(supportsAppConnections("cursor"), false);
+});
+
+test("paired remote lifecycle routes retain exact device identity, settings scope and revocation checks", async () => {
+  const token = randomBytes(32).toString("base64url");
+  const { createHash } = await import("node:crypto");
+  const device = {
+    deviceId: "phone-one",
+    instanceId: "host-one",
+    endpoint: "https://tot.test",
+    origin: "https://tot.test",
+    label: "Phone",
+    deviceLabel: "Phone",
+    scopes: PAIRING_SCOPES,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 60_000,
+    revokedAt: null as number | null,
+    tokenHash: createHash("sha256").update(token).digest("hex"),
+  };
+  const values = new Map<string, unknown>([
+    ["pairing:instanceId", "host-one"],
+    ["pairing:devices", [device]],
+  ]);
+  const store = {
+    get: (key: string, fallback = null) => values.get(key) ?? fallback,
+    set: (key: string, value: unknown) => values.set(key, value),
+  } as unknown as Store;
+  const pairing = new Pairing(store, {
+    endpoint: "https://tot.test",
+    localOrigins: new Set(["http://127.0.0.1:4317"]),
+  });
+  pairing.requireRemoteDevices = true;
+  const res = { setHeader() {} } as unknown as ServerResponse<IncomingMessage> & {
+    req: IncomingMessage;
+  };
+  for (const path of ["create", "connect", "disconnect", "grant", "callback"]) {
+    const req = {
+      method: "POST",
+      headers: {
+        host: "tot.test",
+        origin: "https://tot.test",
+        "sec-fetch-site": "same-origin",
+        cookie: `tot-device=${token}`,
+      },
+    } as IncomingMessage;
+    const url = new URL(`/api/app-connections/${path}`, "https://tot.test");
+    assert.equal((await pairing.guard(req, res, url))!.device!.deviceId, "phone-one");
+    device.revokedAt = Date.now();
+    await assert.rejects(pairing.guard(req, res, url), /Approve this device/);
+    device.revokedAt = null;
+    const original = device.scopes;
+    device.scopes = ["read"];
+    await assert.rejects(pairing.guard(req, res, url), /not been approved/);
+    device.scopes = original;
+  }
+});
+
+test("pinned backend patch applies with zero fuzz and routes exact project identities without changing the native credential", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-app-pin-check-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = prepareConnectBackend(join(directory, "source"), true);
+  const secret = randomBytes(32).toString("base64url"),
+    secretFile = join(directory, "secret");
+  await writeFile(secretFile, secret);
+  const prior = { ...process.env };
+  process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4317/chat/mcp";
+  process.env.TOT_CHAT_GATEWAY_SECRET_FILE = secretFile;
+  process.env.TOT_CHAT_INSTRUCTIONS_FILE = join(directory, "instructions");
+  t.after(() => {
+    for (const key of [
+      "TOT_CHAT_GATEWAY_URL",
+      "TOT_CHAT_GATEWAY_SECRET_FILE",
+      "TOT_CHAT_INSTRUCTIONS_FILE",
+    ]) {
+      if (prior[key] === undefined) delete process.env[key];
+      else process.env[key] = prior[key];
+    }
+  });
+  const policy = await import(
+    pathToFileURL(join(root, "packages/provider-core/src/server/runtimeInstructions.ts")).href
+  );
+  let source = await readFile(
+    join(root, "packages/provider-core/src/server/McpProviderSessions.ts"),
+    "utf8",
+  );
+  source = source.replace(/^import.*;\n/gm, "").replace(/^export /gm, "");
+  const Effect = {
+    gen: (fn: () => Generator) => {
+      const gen = fn();
+      let step = gen.next();
+      while (!step.done) step = gen.next(step.value);
+      return step.value;
+    },
+  };
+  const Ref = {
+    make: function* (value: unknown) {
+      return { value };
+    },
+    update: (ref: { value: unknown }, fn: (value: unknown) => unknown) => {
+      ref.value = fn(ref.value);
+    },
+  };
+  const Context = {
+    Service: () => () =>
+      class {
+        static of(value: unknown) {
+          return value;
+        }
+      },
+  };
+  const Layer = { effect: (_tag: unknown, value: unknown) => value };
+  const layer = new Function(
+    "createHmac",
+    "readFileSync",
+    "isTotConversationThread",
+    "Effect",
+    "Ref",
+    "Context",
+    "Layer",
+    stripTypeScriptTypes(source) + "\nreturn layer;",
+  )(
+    createHmac,
+    (await import("node:fs")).readFileSync,
+    policy.isTotConversationThread,
+    Effect,
+    Ref,
+    Context,
+    Layer,
+  );
+  const config = {
+    environmentId: "host",
+    threadId: "project",
+    providerSessionId: "credential",
+    providerInstanceId: "codex-one",
+    endpoint: "http://127.0.0.1:1234/mcp",
+    authorizationHeader: "Bearer original-native-private",
+    browserToolsAvailable: true,
+  };
+  // Read the map passed through the actual patched Ref.update rather than matching patch text.
+  let saved: any;
+  Ref.update = (ref, fn) => {
+    ref.value = fn(ref.value);
+    saved = (ref.value as Map<string, unknown>).get(config.threadId);
+  };
+  layer.set(config, "runtime-session", "/project");
+  assert.equal(saved.endpoint, "http://127.0.0.1:4317/chat/apps-mcp");
+  const [payload, signature] = saved.authorizationHeader.slice(7).split(".");
+  assert.equal(signature, createHmac("sha256", secret).update(payload).digest("base64url"));
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+  assert.deepEqual(claims, {
+    kind: "project-apps",
+    environmentId: "host",
+    threadId: "project",
+    mcpCredentialId: "credential",
+    nativeAuthorizationHeader: config.authorizationHeader,
+    runtimeProviderSessionId: "runtime-session",
+    providerInstanceId: "codex-one",
+  });
+  assert.equal(saved.browserToolsAvailable, true);
+  layer.set(config, "runtime-session", join(directory, "workspace"));
+  assert.equal(saved.endpoint, "http://127.0.0.1:4317/chat/mcp");
+  delete process.env.TOT_CHAT_GATEWAY_URL;
+  layer.set(config, "runtime-session", "/project");
+  assert.deepEqual(saved, config);
+});
+
+test("categorized search separates connected and available rows and every preset has a local recognizable mark", () => {
+  const view: AppConnectionsView = {
+    presets: appPresets,
+    connections: [],
+    sessions: [],
+    sessionError: null,
+    callbackUrl: "https://tot.test/oauth/apps/callback",
+  };
+  assert.deepEqual(
+    connectionRows(view, "linear", "All").map((group) => group.title),
+    ["Available"],
+  );
+  assert.equal(connectionRows(view, "linear", "Developer tools").length, 0);
+  const linear = appPresets.find((row) => row.id === "linear")!;
+  view.connections.push({
+    id: "saved",
+    presetId: "linear",
+    name: "Linear",
+    url: linear.url,
+    status: "connected",
+    detail: "Validated",
+    toolCount: 1,
+    checkedAt: 1,
+    grants: [],
+  });
+  assert.deepEqual(
+    connectionRows(view, "linear", "All").map((group) => [group.title, group.rows.length]),
+    [["Connected", 1]],
+  );
+  view.connections[0]!.status = "needs-sign-in";
+  assert.equal(connectionStatus(view.connections[0]!), "Needs sign-in");
+  assert.equal(connectionRows(view, "linear", "All")[0]!.title, "Needs attention");
+  for (const preset of appPresets) assert.ok(preset.icon && brandIcons[preset.icon], preset.name);
+  const callback = oauthCallbackPage();
+  assert.ok(callback.html.includes("credentials:'same-origin'"));
+  assert.ok(callback.html.includes("'x-tot-request':'1'"));
+  assert.ok(callback.html.includes("history.replaceState"));
+});

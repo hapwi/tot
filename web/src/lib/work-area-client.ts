@@ -85,8 +85,31 @@ export async function pendingWorkAreaActions(clientToken: string): Promise<WorkA
   if (!response.ok) throw new Error(result.error ?? "Tot actions are unavailable.");
   return result.requests;
 }
-export async function resolveLocalThread(threadId: string, environmentId?: string) {
+function selectedThread(threadId: string, environmentId?: string, selectedAgent?: Agent): WorkAreaTarget | null {
+  // The agent menu already has the authorized row. Detail reads belong inside its opened panel.
+  if (selectedAgent?.threadId === threadId && (selectedAgent.environmentId ?? undefined) === environmentId)
+    return { kind: "worker", threadId, environmentId, agent: selectedAgent };
+  return null;
+}
+export async function resolveLocalThread(threadId: string, environmentId?: string, selectedAgent?: Agent): Promise<WorkAreaTarget> {
+  const selected = selectedThread(threadId, environmentId, selectedAgent);
+  if (selected) return selected;
   const query = new URLSearchParams({ threadId });
   if (environmentId) query.set("environmentId", environmentId);
   return getJson<WorkAreaTarget>(`/api/workbench/thread?${query}`);
+}
+
+export function createThreadNavigation(open: (target: WorkAreaTarget) => void, onError: (error: Error) => void) {
+  let selection = 0;
+  return (threadId: string, environmentId?: string, agent?: Agent) => {
+    const current = ++selection;
+    const epoch = machineEpoch();
+    const selected = selectedThread(threadId, environmentId, agent);
+    if (selected) { open(selected); return; }
+    void resolveLocalThread(threadId, environmentId).then(target => {
+      if (current === selection && epoch === machineEpoch()) open(target);
+    }).catch(error => {
+      if (current === selection && epoch === machineEpoch()) onError(error);
+    });
+  };
 }

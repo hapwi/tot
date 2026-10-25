@@ -15,6 +15,8 @@ import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
 import { focusedScope } from "../autonomous-coordination.ts";
 import type { Store } from "../store.ts";
 import { checkedTaskContract } from "../task-contract.ts";
+import { workerEnvironment } from "../connections.ts";
+import { acceptedRun } from "../accepted-runs.ts";
 
 const bounded = (value: string, max: number) =>
   typeof value === "string" && value.trim() && value.length <= max;
@@ -38,7 +40,17 @@ export function prepareDeveloperBrief(
   if (!source.run_id) throw new Error("Prepare a brief only from the exact accepted source turn.");
   const ordered = store.get(`ordered-control:${source.id}`);
   if (ordered) assertOrderedContinuation(store, source.id);
-  const feedback = ordered
+  const notification = store.get(`work-kind:${source.id}`) === "provider-control"
+    ? store.get(`worker-control:${source.id}`) : null;
+  const continuation = notification && acceptedRun(store, notification.workId, notification);
+  if (notification && (!continuation || store.get(`stop:${notification.workId}`) ||
+    store.get(`stopped-run:${notification.runId}`) ||
+    store.get(`work-source:${source.id}`)?.assignmentWorkId !== notification.workId ||
+    workerEnvironment(store, notification.workId) !== notification.environmentId ||
+    (input.projectId && input.projectId !== continuation.projectId) ||
+    (input.environmentId && input.environmentId !== continuation.environmentId)))
+    throw new Error("Prepare only the exact accepted, unstopped worker continuation.");
+  const feedback = ordered || continuation
     ? [source]
     : store
         .all("work", "thread_id=? AND run_id=?", source.thread_id, source.run_id)
@@ -65,7 +77,7 @@ export function prepareDeveloperBrief(
       if (
         worker.threadId !== peerHandoff.threadId ||
         worker.runId !== peerHandoff.anchorRunId ||
-        worker.environmentId !== store.get("connection")?.environmentId
+        worker.environmentId !== workerEnvironment(store, peerHandoff.workId)
       )
         return false;
       const receipt = worker.routingReceipt?.startsWith("native-mcp:")

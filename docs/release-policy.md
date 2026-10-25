@@ -1,5 +1,7 @@
 # Tot release policy
 
+Development and the running installation are separate. Source edits, merges, builds, release tags, publication and downloads never authorize installing or activating a new host or client. Install and activate only when the user explicitly requests it. Preserve the running artifact, conversation and data until that approved update. Development builds must not overwrite paths used by running services or clients.
+
 All future Tot releases are alpha releases until the user changes this policy. Use valid SemVer `BASE-alpha.N`, where `BASE` is `MAJOR.MINOR.PATCH` and `N` is a positive integer without leading zeros. Do not default to a stable, beta, RC or nightly version.
 
 ## Version ownership

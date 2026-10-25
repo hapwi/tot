@@ -8,7 +8,7 @@ import type { WorkRow } from "./shared/records.ts";
 import type { WorkerRecord, GoalRecord } from "./shared/settings.ts";
 import type { WorkerReport } from "./shared/task-records.ts";
 import type { TerminalReport } from "./shared/worker-events.ts";
-import { FACT_VISIBLE_CHARS, terminalNotes } from "./worker-facts.ts";
+import { FACT_VISIBLE_CHARS, terminalNotes, taskSubject } from "./worker-facts.ts";
 import { acceptedRun } from "./accepted-runs.ts";
 import { handoffState } from "./worker-handoff.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
@@ -29,9 +29,7 @@ function reportContext(
   goal: GoalRecord | null,
 ): ReportContext {
   const source = store.get(`work-source:${work.id}`);
-  const project = store
-    .get("discovery")
-    ?.projects.find((project) => project.id === worker.projectId);
+  const subject = taskSubject(store, work.id, worker.projectId, worker.environmentId);
   const ordered = store.get("ordered-work")?.items ?? [];
   const position = ordered.findIndex((item) => item.workId === work.id);
   const shipment = store
@@ -40,7 +38,7 @@ function reportContext(
   return {
     workId: work.id,
     projectId: worker.projectId,
-    project: clean(project?.title ?? worker.projectId),
+    project: subject.project,
     title: clean(
       store.get(`task-title:${goal?.workId ?? work.id}`)?.title ??
         store.get(`task-identity:${goal?.workId ?? work.id}`)?.title ??

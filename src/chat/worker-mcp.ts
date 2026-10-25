@@ -9,6 +9,7 @@ import {
 } from "../task-resumption.ts";
 import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
+import type { ChatProjection } from "./contracts.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
 import type { T3ToolOutput } from "../shared/t3-contracts.ts";
@@ -256,7 +257,7 @@ export class WorkerMcp {
       content: [{ type: "text", text: JSON.stringify(structuredContent) }],
     };
   }
-  async call(binding: CoordinatorBinding, name: string, input: unknown) {
+  async call(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
     if (["create_threads", "delegate_task"].includes(name))
       throw new Error(
         "Project workers require a prepared task contract and t3_thread_launch; native research uses Tot's own backend.",
@@ -271,7 +272,7 @@ export class WorkerMcp {
     const { chat } = this,
       { store } = chat;
     const authority = chat.source(binding),
-      verified = await authority.verify();
+      verified = await authority.verify(invocationProjection);
     if (store.get(`report-only:${sourceWorkId}`))
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",

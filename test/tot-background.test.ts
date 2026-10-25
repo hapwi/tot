@@ -4,6 +4,22 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { BackgroundWork } from "../src/chat/background.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
+import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
+
+test("an accepted worker notification can prepare only its bounded continuation feedback", async (t) => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  f.background.coordinator.update("control", { run_id: "background-run" });
+  f.store.set("workers:task", [{ environmentId: "tot", projectId: "project", threadId: "project-thread", runId: "project-run" }]);
+  f.store.set("work-worker-environment:task", "tot");
+  f.store.set("discovery", { projects: [{ id: "project", title: "Tot", workspaceRoot: "/project" }] } as never);
+  const input = { intendedBehavior: "Continue the authorized work", context: "Use the accepted worker", acceptanceCriteria: ["Preserve original scope"], projectId: "project" };
+  const source = f.background.coordinator.work("control")!;
+  assert.equal(prepareDeveloperBrief(f.store, source, input).assignmentWorkId, "control");
+  assert.throws(() => prepareDeveloperBrief(f.store, source, { ...input, feedbackIds: ["task"] }), /feedback/);
+  f.store.set("stop:task", true);
+  assert.throws(() => prepareDeveloperBrief(f.store, source, input), /continuation/);
+});
 
 test("background stream failure and recovery leave the main chat connection status alone", async (t) => {
   const { background, main, store } = await fixture(t);
@@ -163,8 +179,41 @@ test("background results are delivered once without starting a foreground turn",
   );
   await f.background.flush();
   await f.background.flush();
-  assert.deepEqual(facts, ["The task status is now current."]);
+  assert.match(facts[0]!, /^\*\*Background update\*\* · project: Do authorized work\n\nThe task status is now current\./);
+  assert.equal(facts.length, 1);
   assert.equal(f.main.session()?.activeRunId, undefined);
+});
+
+test("background results label every task using its own project environment", async (t) => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  f.store.put("work", { ...f.original, id: "other", project_id: "tot-project", request: "Fix Tot chat" });
+  const scope = f.store.get("chat-background-control:control")!;
+  f.store.set("chat-background-control:control", { ...scope, workIds: ["task", "other"] });
+  f.store.set("workers:task", [{ environmentId: "legacy", projectId: "project", threadId: "old", runId: "old-run" }]);
+  f.store.set("discovery", { projects: [{ id: "project", title: "Wrong current project" }, { id: "tot-project", title: "Tot" }] } as never);
+  const slot = "env-abcdefghij";
+  f.store.set("environment-registry", { version: 1, remotes: [
+    { slot, label: "Legacy", endpoint: "https://legacy.example", enabled: false, addedAt: 1 },
+  ] });
+  f.store.set(`connection:${slot}`, { environmentId: "legacy" } as never);
+  f.store.set(`discovery:${slot}`, { projects: [{ id: "project", title: "Nicolette" }] } as never);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  f.background.coordinator.onBackgroundResult!("control", "Both changes are ready.", "background-result:run");
+  await f.background.flush();
+  assert.deepEqual(facts, ["**Background update** · Nicolette: Do authorized work; Tot: Fix Tot chat\n\nBoth changes are ready."]);
+});
+
+test("dismissed no-change housekeeping stays out of the main conversation", async (t) => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey: "worker-report:unchanged" });
+  f.store.set("worker-report:unchanged", { phase: "dismissed" } as never);
+  t.mock.method(f.main, "recordFact", async () => { assert.fail("Housekeeping was published"); });
+  f.background.coordinator.onBackgroundResult!("control", "No change to task bookkeeping.", "background-result:run");
+  await f.background.flush();
+  assert.equal(f.store.get("chat-background-result:control")?.delivered, true);
 });
 
 test("creating a background coordinator does not reset an active foreground session", async (t) => {

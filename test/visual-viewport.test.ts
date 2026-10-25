@@ -14,3 +14,10 @@ test("mobile browser chrome and desktop retain their actual visual bounds", () =
   assert.deepEqual(visualViewportBounds(844, 500, 0), { top: 0, height: 500, keyboard: true });
   assert.deepEqual(visualViewportBounds(900, 900, 0), { top: 0, height: 900, keyboard: false });
 });
+
+test("standalone focus keeps the absolute shell at the visual page origin through document pan", () => {
+  assert.deepEqual(visualViewportBounds(844, 500, 34, 200), { top: 234, height: 500, keyboard: true });
+  assert.deepEqual(visualViewportBounds(844, 500, 0, 344), { top: 344, height: 500, keyboard: true });
+  assert.deepEqual(visualViewportBounds(844, 500, 344, 0), { top: 344, height: 500, keyboard: true });
+  assert.deepEqual(visualViewportBounds(844, 844, 0, 0), { top: 0, height: 844, keyboard: false });
+});

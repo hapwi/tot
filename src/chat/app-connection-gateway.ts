@@ -1,0 +1,196 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { T3ChatCoordinator } from "./coordinator.ts";
+import type { AppSession } from "../shared/app-connections.ts";
+import type { AppConnections } from "../app-connections.ts";
+import { isRecord } from "../shared/json.ts";
+
+export const supportsAppConnections = (driver: string) =>
+  ["codex", "claudeAgent", "opencode"].includes(driver);
+
+export async function appSessions(chat: T3ChatCoordinator): Promise<AppSession[]> {
+  if (!chat.active()) return [];
+  const [shell, config] = await Promise.all([chat.rpc.shellSnapshot(), chat.rpc.config()]);
+  const environmentId = chat.rpc.runtime().environmentId;
+  if (!environmentId) throw new Error("The Tot environment is unavailable.");
+  return shell.threads
+    .filter(
+      (thread) =>
+        !thread.archivedAt &&
+        thread.lineage.relationshipToParent !== "subagent" &&
+        !thread.id.startsWith("tot-background:"),
+    )
+    .map((thread) => {
+      const instance = config.providers.find(
+        (provider) => provider.instanceId === thread.providerInstanceId,
+      );
+      const supported = Boolean(
+        instance?.enabled &&
+        instance.installed &&
+        instance.availability !== "unavailable" &&
+        supportsAppConnections(instance.driver),
+      );
+      return {
+        environmentId,
+        threadId: thread.id,
+        providerInstanceId: thread.providerInstanceId,
+        title: thread.id === chat.session()?.threadId ? "Tot conversation" : thread.title,
+        supported,
+        reason: supported
+          ? "Access applies only to this conversation and provider. A new provider session may be needed to refresh tools."
+          : "This provider does not have a verified shared connection transport. Its native plugins remain separate.",
+      };
+    });
+}
+
+/** Project threads retain their native bearer and tools; only app_* calls use the shared broker. */
+export async function appConnectionGateway(
+  chat: T3ChatCoordinator,
+  apps: AppConnections,
+  req: IncomingMessage,
+  res: ServerResponse,
+  body: Record<string, unknown>,
+) {
+  const reply = (status: number, value?: unknown) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(value === undefined ? "" : JSON.stringify(value));
+  };
+  try {
+    const match = req.headers.authorization?.match(
+      /^Bearer ([A-Za-z0-9_-]{1,16000})\.([A-Za-z0-9_-]{43})$/,
+    );
+    if (!match || req.headers.origin || req.method !== "POST")
+      return reply(403, { error: "No scoped agent connection." });
+    const runtime = chat.rpc.runtime();
+    if (!runtime.environmentId) throw new Error("The Tot environment is unavailable.");
+    const secret = (await readFile(runtime.secretFile, "utf8")).trim();
+    if (
+      !timingSafeEqual(
+        createHmac("sha256", secret).update(match[1]!).digest(),
+        Buffer.from(match[2]!, "base64url"),
+      )
+    )
+      return reply(403, { error: "Invalid agent connection." });
+    const claims: unknown = JSON.parse(Buffer.from(match[1]!, "base64url").toString());
+    if (
+      !isRecord(claims) ||
+      claims.environmentId !== runtime.environmentId ||
+      claims.kind !== "project-apps" ||
+      typeof claims.threadId !== "string" ||
+      typeof claims.providerInstanceId !== "string" ||
+      typeof claims.runtimeProviderSessionId !== "string"
+    )
+      return reply(403, { error: "Invalid agent session." });
+    const identity = {
+      environmentId: runtime.environmentId,
+      threadId: claims.threadId,
+      providerInstanceId: claims.providerInstanceId,
+    };
+    const native = chat.nativeMcp.client(claims);
+    // The original scoped bearer remains the authority, including after credential revocation.
+    await native.rpc("ping", {});
+    if (body.id == null) return reply(202);
+    let result;
+    if (body.method === "initialize")
+      result = {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "tot-project", version: "1.0.0" },
+      };
+    else if (body.method === "ping") result = {};
+    else if (body.method === "tools/list") {
+      const listing = await native.rpc("tools/list", {});
+      const instance = (await chat.rpc.config()).providers.find(
+        (provider) => provider.instanceId === identity.providerInstanceId,
+      );
+      const compatible = Boolean(
+        instance?.enabled && instance.installed && supportsAppConnections(instance.driver),
+      );
+      result = {
+        ...listing,
+        tools: [...(listing.tools ?? []), ...(compatible ? apps.tools(identity) : [])],
+      };
+    } else if (
+      body.method === "tools/call" &&
+      isRecord(body.params) &&
+      typeof body.params.name === "string"
+    ) {
+      const name = body.params.name;
+      const args = body.params.arguments ?? {};
+      if (!isRecord(args)) throw new Error("Invalid tool arguments.");
+      if (name.startsWith("app_")) {
+        const projection = await chat.rpc.request("orchestration.getThreadProjection", {
+          threadId: claims.threadId,
+        });
+        const source = projection.providerThreads.find(
+          (thread) =>
+            thread.providerSessionId === claims.runtimeProviderSessionId &&
+            thread.providerInstanceId === claims.providerInstanceId,
+        );
+        if (
+          projection.thread.id !== claims.threadId ||
+          !source ||
+          projection.thread.activeProviderThreadId !== source.id
+        )
+          return reply(403, { error: "This provider session was replaced." });
+        if (!supportsAppConnections(source.driver))
+          throw new Error("This provider does not support shared connections.");
+        // Native scoped credentials are checked again immediately before the external call.
+        const run = projection.runs.find(
+          (run) =>
+            run.providerThreadId === source.id &&
+            ["preparing", "starting", "running", "waiting"].includes(run.status),
+        );
+        if (!run) throw new Error("This agent session has no active run.");
+        const live = async () => {
+          if (chat.rpc.runtime().environmentId !== identity.environmentId)
+            throw new Error("The agent environment changed.");
+          await native.rpc("ping", {});
+          const current = await chat.rpc.request("orchestration.getThreadProjection", {
+            threadId: identity.threadId,
+          });
+          if (
+            current.thread.activeProviderThreadId !== source.id ||
+            !current.runs.some(
+              (value) =>
+                value.id === run.id &&
+                value.providerThreadId === source.id &&
+                ["preparing", "starting", "running", "waiting"].includes(value.status),
+            )
+          )
+            throw new Error("This agent run ended or was replaced.");
+        };
+        result = await apps.call(identity, name, args, live);
+      } else result = await native.rpc("tools/call", { name, arguments: args });
+    } else
+      return reply(200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        error: { code: -32601, message: "Unsupported tool method." },
+      });
+    return reply(200, { jsonrpc: "2.0", id: body.id, result });
+  } catch {
+    return reply(200, {
+      jsonrpc: "2.0",
+      id: body.id,
+      result: {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "This agent connection is unavailable or its service call failed. Check Apps & connections before retrying.",
+          },
+        ],
+      },
+    });
+  }
+}
+
+export function oauthCallbackPage() {
+  const nonce = randomBytes(24).toString("base64url");
+  return {
+    nonce,
+    html: `<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tot connection</title><body><p id="status">Finishing your connection…</p><script nonce="${nonce}">const input=Object.fromEntries(new URLSearchParams(location.search));history.replaceState(null,'',location.pathname);fetch('/api/app-connections/callback',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','x-tot-request':'1'},body:JSON.stringify(input)}).then(async r=>{const v=await r.json();document.getElementById('status').textContent=r.ok?(v.status==='connected'?'Connected. Return to Tot to choose agent access.':'Sign-in did not complete. Return to Apps & connections to reconnect.'):'Sign-in could not be completed on this device. Return to Tot and reconnect.'}).catch(()=>{document.getElementById('status').textContent='Connection unavailable. Return to Tot and reconnect.'});</script></body></html>`,
+  };
+}

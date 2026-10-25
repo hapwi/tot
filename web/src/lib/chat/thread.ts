@@ -140,6 +140,24 @@ export class ChatThreadStore {
     this.connect();
   }
 
+  reconnect = () => {
+    if (!this.active) return;
+    this.generation++;
+    clearTimeout(this.timer);
+    this.stream?.cancel();
+    this.rpc.reset();
+    this.connect();
+  };
+
+  offline = () => {
+    if (!this.active) return;
+    this.generation++;
+    clearTimeout(this.timer);
+    this.stream?.cancel();
+    this.rpc.reset();
+    this.set({ ...this.state, status: "disconnected", error: "You are offline. Waiting for the network to return." });
+  };
+
   private connect() {
     if (!this.active) return;
     const generation = ++this.generation;

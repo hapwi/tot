@@ -56,7 +56,8 @@ export class Coordinators {
     );
   }
   owns(work: WorkRow | null | undefined) {
-    return this.native.owns(work) || this.chat.owns(work);
+    return this.native.owns(work) || this.chat.owns(work) ||
+      Boolean(this.chat.backgroundCoordinator?.owns(work));
   }
   work(id: string | null | undefined) {
     return this.native.work(id);

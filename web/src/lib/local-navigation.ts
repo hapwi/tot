@@ -1,7 +1,8 @@
 import { createContext } from "react";
+import type { Agent } from "./api";
 
 export const LocalNavigationContext = createContext<{
-  thread: (id: string, environmentId?: string) => void;
+  thread: (id: string, environmentId?: string, selectedAgent?: Agent) => void;
   browser?: (url: string) => Promise<void>;
   preview: (id: string) => Promise<void>;
   activity: (workId: string) => void;

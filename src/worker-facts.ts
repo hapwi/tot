@@ -67,11 +67,25 @@ export function terminalNotes(terminal: TerminalReport, shown: number): string[]
 }
 
 /** The project and outcome title a task reads as in chat. */
-export function taskSubject(store: Store, workId: string, projectId?: string) {
+export function taskSubject(store: Store, workId: string, projectId?: string, environmentId?: string) {
   const work = workById(store, workId);
+  const workers = store.get(`workers:${workId}`, []);
+  const worker = workers.find(worker => (!projectId || worker.projectId === projectId) &&
+    (!environmentId || worker.environmentId === environmentId));
+  projectId ??= worker?.projectId ?? work?.project_id;
+  environmentId ??= worker?.environmentId;
   const goalId = store.get(`work-goal:${workId}`) ?? workId;
+  const catalogs = [
+    { connection: store.get("connection"), catalog: store.get("discovery") },
+    ...(store.get("environment-registry")?.remotes ?? []).map(entry => ({
+      connection: store.get(`connection:${entry.slot}` as `connection:env-${string}`),
+      catalog: store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
+    })),
+  ];
+  const projects = catalogs.filter(entry => !environmentId || entry.connection?.environmentId === environmentId)
+    .flatMap(entry => entry.catalog?.projects.filter(project => project.id === projectId) ?? []);
   const project = plain(
-    store.get("discovery")?.projects.find((p) => p.id === projectId)?.title ?? projectId ?? "",
+    (projects.length === 1 ? projects[0]?.title : undefined) ?? projectId ?? "",
   );
   const title = plain(
     store.get(`task-title:${goalId}`)?.title ??
@@ -85,7 +99,7 @@ function subject(store: Store, report: WorkerReport) {
   const worker = store
     .get(`workers:${workId}`, [])
     .find((w) => w.environmentId === environmentId && w.threadId === threadId && w.runId === runId);
-  return taskSubject(store, workId, worker?.projectId);
+  return taskSubject(store, workId, worker?.projectId, environmentId);
 }
 
 /**

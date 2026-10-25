@@ -1,7 +1,9 @@
 import { memo } from "react";
-import { CalendarClockIcon, GlobeIcon, MessageSquareTextIcon, Settings2Icon } from "lucide-react";
+import { GlobeIcon, MessageSquareTextIcon, Settings2Icon } from "lucide-react";
 import { probe } from "@/lib/profile-probe";
 import { useClientVersion } from "@/hooks/use-client-version";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { mobileWorkbenchQuery } from "@/lib/workbench";
 
 import {
   useStoreSelector,
@@ -50,6 +52,7 @@ export const AppSidebar = memo(function AppSidebar({
 }: AppSidebarProps) {
   probe("AppSidebar", "sidebar");
   const { isMobile, setOpenMobile } = useSidebar();
+  const mobileWorkbench = useMediaQuery(mobileWorkbenchQuery);
   const connected = useConnected();
   const projects = useDiscoveryProjects();
   const work = useAssignments();
@@ -93,19 +96,7 @@ export const AppSidebar = memo(function AppSidebar({
                   <span>Conversation</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={current?.kind === "routines"}
-                  aria-pressed={current?.kind === "routines"}
-                  onClick={choose(() => onToggle(surfaces.routines()))}
-                  disabled={!connected}
-                  className="max-md:h-10"
-                >
-                  <CalendarClockIcon />
-                  <span>Routines</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
+              {!mobileWorkbench && <SidebarMenuItem className="hidden md:block">
                 <SidebarMenuButton
                   isActive={current?.kind === "browser"}
                   aria-pressed={current?.kind === "browser"}
@@ -115,7 +106,7 @@ export const AppSidebar = memo(function AppSidebar({
                   <GlobeIcon />
                   <span>Browser</span>
                 </SidebarMenuButton>
-              </SidebarMenuItem>
+              </SidebarMenuItem>}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>

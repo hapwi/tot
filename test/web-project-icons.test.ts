@@ -147,3 +147,74 @@ test("a remote project's icon never reads a host icon with the same project id",
   prefetchProjectIcons([remote]);
   assert.equal(peekProjectIcon(remote).status, "missing");
 });
+
+test("versioned logos coalesce across consumers and partition browser reuse by host, account and environment", async () => {
+  const { selectMachine } = await import("../web/src/lib/machines.ts");
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  } });
+  const icons = await import(new URL("../web/src/lib/project-icons.ts?versioned", import.meta.url).href);
+  const realFetch = globalThis.fetch;
+  const calls: { url: URL; cache?: RequestCache }[] = [];
+  const pending: (() => void)[] = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(String(input));
+    calls.push({ url, cache: init?.cache });
+    return new Promise<Response>(resolve => pending.push(() => resolve(new Response(
+      url.searchParams.get("version") === "v2" ? new Uint8Array([1, 2, 3]) : png,
+      { headers: { "content-type": "image/png", "x-tot-instance": url.hostname } },
+    ))));
+  }) as typeof fetch;
+  const machine = (host: string, deviceId: string) => ({
+    instanceId: host, endpoint: `https://${host}`, origin: "https://client.test", label: host,
+    deviceLabel: "Fixture", deviceId, accessToken: "fixture-only", scopes: [], expiresAt: Date.now() + 60000,
+  });
+  const a = { id: "versioned", title: "A", environmentId: "env-a", faviconPath: "/icon.png", faviconVersion: "v1" };
+  const finish = async () => { for (const done of pending.splice(0)) done(); await settle(); };
+  try {
+    selectMachine(machine("host-a.test", "account-a"));
+    icons.prefetchProjectIcons([a, { ...a }, a]);
+    assert.equal(calls.length, 1, "simultaneous consumers share one pending transfer");
+    assert.equal(calls[0].cache, "force-cache");
+    assert.equal(calls[0].url.searchParams.get("version"), "v1");
+    assert.equal(calls[0].url.searchParams.get("environmentId"), "env-a");
+    await finish();
+    const first = urlOf(icons.peekProjectIcon(a));
+    icons.prefetchProjectIcons([{ ...a }]);
+    assert.equal(calls.length, 1, "ready bytes are reused throughout the app");
+
+    const changed = { ...a, faviconVersion: "v2" };
+    assert.equal(icons.peekProjectIcon(changed).status, "loading");
+    icons.prefetchProjectIcons([changed]);
+    await finish();
+    assert.notEqual(urlOf(icons.peekProjectIcon(changed)), first);
+
+    const refreshed = await import(new URL("../web/src/lib/project-icons.ts?versioned-reload", import.meta.url).href);
+    refreshed.prefetchProjectIcons([a]);
+    assert.equal(calls.at(-1)?.url.href, calls[0].url.href, "reloads use the same browser-cache URL");
+    await finish();
+    icons.prefetchProjectIcons([{ ...a, environmentId: "env-b" }]);
+    assert.equal(calls.at(-1)?.url.searchParams.get("environmentId"), "env-b");
+    await finish();
+    selectMachine(machine("host-a.test", "account-b"));
+    assert.equal(icons.peekProjectIcon(a).status, "loading");
+    icons.prefetchProjectIcons([a]);
+    assert.equal(calls.at(-1)?.url.searchParams.get("cacheAccount"), "account-b");
+    await finish();
+    selectMachine(machine("host-b.test", "account-a"));
+    assert.equal(icons.peekProjectIcon(a).status, "loading");
+    icons.prefetchProjectIcons([a]);
+    assert.equal(calls.at(-1)?.url.hostname, "host-b.test");
+    await finish();
+    assert.equal(calls.length, 6);
+  } finally {
+    selectMachine(null);
+    globalThis.fetch = realFetch;
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});

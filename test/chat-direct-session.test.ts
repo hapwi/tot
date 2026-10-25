@@ -1,4 +1,5 @@
 import test from "node:test";
+import { awaitAttachments, localAttachment, attachmentRecovery } from "../web/src/lib/chat/attachment-draft.ts";
 import assert from "node:assert/strict";
 import { ChatSession, chatMessageCommand, chatWorking, type MessageCommand } from "../web/src/lib/chat/session.ts";
 import { ChatAcceptanceUnknown, type ChatRpc } from "../web/src/lib/chat/rpc.ts";
@@ -355,4 +356,55 @@ test("upload failure retains the draft and image for retry and never becomes unc
   assert.equal(f.session.getState().accepted?.messageId, retry.messageId);
   assert.deepEqual(f.session.getState().acceptedDraft, draft);
   f.session.close();
+});
+
+test("a send stages before the first attachment upload and joins that queue without a duplicate", async () => {
+  const f = setup();
+  let photos = [{ id: "local", name: "photo.png", url: "blob:local", file: { type: "image/png", size: 68 } }];
+  const listeners = new Set<() => void>();
+  const local = localAttachment(photos[0]);
+  const recovery = attachmentRecovery(photos[0]);
+  assert.equal(recovery.needsReattach, true);
+  assert.equal(recovery.name, "photo.png");
+  assert.equal(recovery.url, "", "expired blob handles must never look like saved uploads");
+  const command = f.command();
+  let acknowledged!: () => void;
+  f.request(() => new Promise(resolve => { acknowledged = () => resolve({ sequence: 2 }); }));
+  const sent = f.session.send(command, { text: command.text, photoIds: ["local"] }, {
+    localAttachments: [local],
+    prepare: async () => ({ attachments: await awaitAttachments(["local"], {
+      current: () => photos,
+      subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    }) }),
+  });
+  assert.equal(f.session.getState().pending?.phase, "uploading");
+  assert.deepEqual(f.session.getState().optimistic[0].localAttachments, [local]);
+  assert.equal(f.calls.length, 0);
+  assert.equal(chatWorking(f.session.getState()), false);
+  await assert.rejects(f.session.send(command), /previous message/);
+  const photo = { ...local, id: "native", url: "/saved.png" };
+  photos = [{ ...photos[0], photo }] as typeof photos;
+  for (const listener of listeners) listener();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(listeners.size, 0);
+  assert.equal(f.calls.length, 1);
+  acknowledged();
+  await sent;
+  assert.equal(f.session.getState().accepted?.messageId, command.messageId);
+  f.session.close();
+});
+
+test("first-upload failure or removal rejects preparation and preserves the draft for retry", async () => {
+  let items = [{ id: "local", name: "photo.png", url: "blob:local", error: undefined as string | undefined }];
+  const listeners = new Set<() => void>();
+  const wait = () => awaitAttachments(["local"], { current: () => items,
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } });
+  const failed = wait();
+  items = [{ ...items[0], error: "Upload failed. Retry." }];
+  for (const listener of listeners) listener();
+  await assert.rejects(failed, /Upload failed/);
+  assert.equal(listeners.size, 0);
+  items = [];
+  await assert.rejects(wait(), /removed.*draft is retained/);
+  assert.equal(listeners.size, 0);
 });

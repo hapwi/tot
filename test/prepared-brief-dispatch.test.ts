@@ -110,6 +110,8 @@ function fixture(t: test.TestContext, owned = false) {
     brief,
     launch,
     calls,
+    bridge,
+    projection,
     dispatch,
     catalog: (callback: () => void) => {
       duringCatalog = callback;
@@ -137,6 +139,55 @@ test("Tot-owned project dispatch uses its native environment and preserves the o
   const message = (f.calls[0] as { arguments: { message: string } }).arguments.message;
   assert.match(message, /Perform authorized project delivery in this bound thread/);
   assert.match(message, /An implementation request grants no release/);
+});
+
+test("worker dispatch reuses its exact native invocation projection without a second conversation read", async (t) => {
+  const f = fixture(t, true);
+  t.mock.method(f.chat.rpc, "request", async () => { throw new Error("Redundant conversation read"); });
+  await f.bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_launch", f.launch, f.projection);
+  assert.equal(f.calls.length, 1);
+});
+
+test("reused invocation evidence still rejects another thread and a stopped request", async (t) => {
+  const f = fixture(t, true);
+  const binding = { workId: "B", sourceWorkId: "B", coordinatorRunId: "run" };
+  await assert.rejects(f.bridge.call(binding, "t3_thread_launch", f.launch, {
+    ...f.projection, thread: { ...f.projection.thread, id: "other" },
+  }), /source run/);
+  f.store.set("stop:B", true);
+  await assert.rejects(f.bridge.call(binding, "t3_thread_launch", f.launch, f.projection), /source/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("brief continuation evidence retains the accepted legacy environment instead of the current native connection", (t) => {
+  const f = fixture(t, true);
+  const slot = "env-abcdefghij";
+  f.store.set("environment-registry", { version: 1, remotes: [
+    { slot, label: "Legacy", endpoint: "https://legacy.example", enabled: false, addedAt: 1 },
+  ] });
+  f.store.set(`connection:${slot}`, { environmentId: "legacy" } as never);
+  f.store.set(`discovery:${slot}`, { projects: [{ id: "legacy-project", workspaceRoot: "/legacy" }] } as never);
+  f.store.put("work", { ...f.chat.work("A"), id: "original", request: "Continue the original bounded fix" });
+  f.store.set("work-worker-environment:original", "legacy");
+  f.store.set("workers:original", [{ environmentId: "legacy", projectId: "legacy-project",
+    threadId: "old-thread", runId: "old-run", routingReceipt: "native-mcp:original" }]);
+  f.store.set("native-mcp:original", { phase: "accepted", assignmentWorkId: "original", environmentId: "legacy",
+    accepted: { threadId: "old-thread", runId: "old-run" } } as never);
+  const input = {
+    projectId: "legacy-project", environmentId: "legacy", intendedBehavior: "Continue the bounded fix",
+    context: "Inspect the original accepted handoff", acceptanceCriteria: ["Preserve exact ownership"],
+    peerHandoff: { workId: "original", threadId: "old-thread", anchorRunId: "old-run", latestRunId: "peer-run",
+      originalTerminalItemId: "terminal", scopeEvidence: "original bounded fix",
+      links: [{ runId: "peer-run", itemId: "peer-message", senderThreadId: "sender" }] },
+  };
+  assert.equal(prepareDeveloperBrief(f.store, f.chat.work("A"), input).environmentId, "legacy");
+  f.store.set("work-worker-environment:original", "wrong");
+  assert.throws(() => prepareDeveloperBrief(f.store, f.chat.work("A"), input), /scope/);
+  f.store.set("work-worker-environment:original", "legacy");
+  assert.throws(() => prepareDeveloperBrief(f.store, f.chat.work("A"), {
+    ...input, peerHandoff: { ...input.peerHandoff, anchorRunId: "unaccepted" },
+  }), /scope/);
 });
 
 test("prepare A, new input B, async inputs C/D: accepted worker and track stay with A", async (t) => {

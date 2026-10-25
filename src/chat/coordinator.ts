@@ -69,6 +69,8 @@ import { publicChatActivity } from "./activity.ts";
 import { LiveThread } from "./live.ts";
 import { WorkerMcp } from "./worker-mcp.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
+import type { AppConnections } from "../app-connections.ts";
+import { supportsAppConnections } from "./app-connection-gateway.ts";
 import { stopOrderedWork } from "../ordered-work.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -114,6 +116,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   workerMcp;
   instructionUnsubscribe;
   nativeMcp;
+  appConnections?: AppConnections;
   backgroundCoordinator?: T3ChatCoordinator;
   readonly background: boolean;
   onBackgroundResult?: (workId: string, text: string, messageId: string) => void;
@@ -2903,9 +2906,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           serverInfo: { name: "tot-chat", version },
         };
       else if (body.method === "ping") result = {};
-      else if (body.method === "tools/list")
+      else if (body.method === "tools/list") {
+        let appTools = child ? [] : this.appConnections?.tools({
+          environmentId: session.environmentId,
+          threadId: session.threadId,
+          providerInstanceId: String(claims.providerInstanceId),
+        }) ?? [];
+        if (appTools.length) {
+          const instance = (await this.rpc.config()).providers.find((provider) => provider.instanceId === claims.providerInstanceId);
+          if (!instance?.enabled || !instance.installed || !supportsAppConnections(instance.driver)) appTools = [];
+        }
         result = {
           tools: [
+            ...appTools,
             ...(child
               ? await this.nativeMcp.catalog(claims)
               : await this.nativeMcp.advertised(claims)),
@@ -2926,7 +2939,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 ]),
           ],
         };
-      else if (body.method === "tools/call") {
+      } else if (body.method === "tools/call") {
         if (
           !body.params?.name ||
           (body.params.arguments != null && !isRecord(body.params.arguments))
@@ -3015,7 +3028,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             this.store.get(`work-kind:${work.id}`) === "request-control"
           )
             this.source(binding).assertCurrent();
-          result = !body.params.name.startsWith("worker_")
+          if (body.params.name.startsWith("app_") && !supportsAppConnections(providerThread?.driver ?? ""))
+            throw new Error("This provider does not support shared connections.");
+          result = body.params.name.startsWith("app_") && this.appConnections
+            ? await this.appConnections.call(
+                { environmentId: session.environmentId, threadId: session.threadId, providerInstanceId: String(claims.providerInstanceId) },
+                body.params.name, body.params.arguments ?? {}, assertInvocation,
+              )
+            : !body.params.name.startsWith("worker_")
             ? await this.nativeMcp.call(
                 binding,
                 claims,
@@ -3027,6 +3047,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 binding,
                 body.params.name.slice("worker_".length),
                 body.params.arguments ?? {},
+                projection,
               );
         }
       } else

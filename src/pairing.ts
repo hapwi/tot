@@ -59,6 +59,11 @@ const writes: Record<string, string> = {
   "/api/providers/create": "settings:write",
   "/api/providers/remove": "settings:write",
   "/api/provider-plugins/action": "settings:write",
+  "/api/app-connections/create": "settings:write",
+  "/api/app-connections/connect": "settings:write",
+  "/api/app-connections/disconnect": "settings:write",
+  "/api/app-connections/grant": "settings:write",
+  "/api/app-connections/callback": "settings:write",
   "/api/environments/local": "t3:connect",
   "/api/environments/add": "t3:connect",
   "/api/environments/enable": "t3:connect",
@@ -100,6 +105,7 @@ const writes: Record<string, string> = {
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
+  "/api/app-connections",
   "/api/state/delta",
   "/api/host-app-update",
   "/api/desktop-updates",

@@ -1,4 +1,6 @@
 import { DesktopBrowsers } from "./desktop-browser.ts";
+import { AppConnections } from "./app-connections.ts";
+import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity } from "./task-activity.ts";
@@ -186,6 +188,8 @@ const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
 chatProvider.nativeMcp.browsers = desktopBrowsers;
+const appConnections = new AppConnections({ store, sessions: () => appSessions(chatProvider), changed: () => notify(["connection"]) });
+chatProvider.appConnections = appConnections;
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider;
 engine.provider = provider;
@@ -383,6 +387,14 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", origin);
   const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
   try {
+    if (url.pathname === "/oauth/apps/callback" && req.method === "GET") {
+      const page = oauthCallbackPage();
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": `default-src 'none'; script-src 'nonce-${page.nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'` });
+      res.end(page.html);
+      return;
+    }
+    if (url.pathname === "/chat/apps-mcp")
+      return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req));
     if (isNativeRequest(url.pathname)) {
       nativeWeb.http(req, res);
       return;
@@ -451,6 +463,12 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (url.pathname.startsWith("/api/app-connections")) {
+      if (!deviceControls) return json(res, 403, { error: "Apps & connections requires full control access on this Tot device." });
+      res.setHeader("Cache-Control", "private, no-store");
+      if (req.method === "GET" && url.pathname === "/api/app-connections")
+        return json(res, 200, await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`));
+    }
     if (url.pathname === "/api/desktop-browser" || url.pathname === "/api/desktop-browser/stream") {
       if (!deviceControls)
         return json(res, 403, { error: "Desktop automation requires full control access." });
@@ -749,6 +767,8 @@ const server = createServer(async (req, res) => {
         );
         return json(res, 200, { ok: true });
       }
+      if (url.pathname === "/api/photo/adopt")
+        return json(res, 200, await nativeWeb.adoptAttachment(req, input));
       if (url.pathname === "/api/connect")
         throw new Error("Projects are owned by Tot. Add or import a project in Settings → Projects.");
       if (url.pathname === "/api/projects/add") {
@@ -952,6 +972,25 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
       if (url.pathname === "/api/provider-plugins/action")
         return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
+      if (url.pathname.startsWith("/api/app-connections/")) {
+        const owner = access.device ? `device:${access.device.deviceId}` : "host";
+        const redirect = `${requestOrigin ?? origin}/oauth/apps/callback`;
+        if (url.pathname === "/api/app-connections/create")
+          return json(res, 201, appConnections.create({ presetId: typeof input.presetId === "string" ? input.presetId : undefined, name: typeof input.name === "string" ? input.name : undefined, url: typeof input.url === "string" ? input.url : undefined }));
+        if (url.pathname === "/api/app-connections/connect") {
+          const { id } = strings(input, ["id"]);
+          return json(res, 200, await appConnections.connect(id, { owner, redirect, clientId: typeof input.clientId === "string" ? input.clientId : undefined, clientSecret: typeof input.clientSecret === "string" ? input.clientSecret : undefined }));
+        }
+        if (url.pathname === "/api/app-connections/disconnect")
+          return json(res, 200, appConnections.disconnect(strings(input, ["id"]).id));
+        if (url.pathname === "/api/app-connections/grant") {
+          const { id, environmentId, threadId, providerInstanceId } = strings(input, ["id", "environmentId", "threadId", "providerInstanceId"]);
+          if (typeof input.allowed !== "boolean") throw new Error("Choose whether to allow this agent session.");
+          return json(res, 200, await appConnections.grant(id, { environmentId, threadId, providerInstanceId }, input.allowed));
+        }
+        if (url.pathname === "/api/app-connections/callback")
+          return json(res, 200, await appConnections.callback({ ...strings(input, ["state"]), code: typeof input.code === "string" ? input.code : undefined, error: typeof input.error === "string" ? input.error : undefined, iss: typeof input.iss === "string" ? input.iss : undefined }, owner, redirect));
+      }
       if (url.pathname === "/api/providers/check")
         return json(res, 200, await providerMaintenance.check(input.automatic === true));
       if (url.pathname === "/api/providers/update") {
@@ -1500,10 +1539,23 @@ const server = createServer(async (req, res) => {
       );
     }
     if (url.pathname === "/api/project-icon") {
-      const icon = projectIcon(store, url.searchParams.get("projectId"));
+      const version = url.searchParams.get("version") ?? undefined;
+      const icon = projectIcon(
+        store,
+        url.searchParams.get("projectId"),
+        url.searchParams.get("environmentId") ?? undefined,
+        version,
+      );
       if (!icon) return json(res, 404, { error: "No project icon available." });
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
       res.setHeader("content-type", icon.type);
+      res.setHeader("cache-control", version ? "private, max-age=31536000, immutable" : "private, no-cache");
+      res.setHeader("vary", "Origin, Authorization, Cookie");
+      res.setHeader("etag", `"${icon.version}"`);
+      if (req.headers["if-none-match"] === `"${icon.version}"`) {
+        res.writeHead(304);
+        return res.end();
+      }
       return res.end(icon.bytes);
     }
     if (url.pathname === "/api/agents") {

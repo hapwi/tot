@@ -10,6 +10,7 @@ export function useVisualViewport() {
     if (!viewport) return;
     const root = document.documentElement;
     const mobile = window.matchMedia("(max-width: 767px), (pointer: coarse)");
+    const standalone = window.matchMedia("(display-mode: standalone)");
     // Safari's page gestures are separate from normal touch scrolling/selection.
     // The viewport meta and touch-action cover browsers that support them.
     const preventPageZoom = (event: Event) => {
@@ -23,7 +24,9 @@ export function useVisualViewport() {
       }
       // clientHeight is the layout viewport. Safari can change innerHeight during
       // keyboard/resume transitions; it is not a second bound on the visual viewport.
-      const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop);
+      // The standalone shell stays absolute through focus, so it uses document coordinates.
+      const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop,
+        standalone.matches ? window.scrollY : 0);
       root.toggleAttribute("data-keyboard", bounds.keyboard);
       // At rest the stylesheet's T3 height applies. Standalone iOS reports a visual
       // viewport that stops short of the screen by the status-bar inset.
@@ -33,10 +36,14 @@ export function useVisualViewport() {
         if (window.scrollY) window.scrollTo(0, 0);
         root.style.removeProperty("--tot-viewport-height");
         root.style.removeProperty("--tot-viewport-top");
+        root.style.removeProperty("--tot-viewport-page-top");
         return;
       }
       root.style.setProperty("--tot-viewport-height", `${bounds.height}px`);
-      root.style.setProperty("--tot-viewport-top", `${bounds.top}px`);
+      // Safe-area clearance uses viewport pan only, independently of the absolute page origin.
+      root.style.setProperty("--tot-viewport-top", `${Math.max(0, viewport.offsetTop)}px`);
+      if (standalone.matches) root.style.setProperty("--tot-viewport-page-top", `${bounds.top}px`);
+      else root.style.removeProperty("--tot-viewport-page-top");
     };
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -46,6 +53,8 @@ export function useVisualViewport() {
     viewport.addEventListener("resize", schedule);
     viewport.addEventListener("scroll", schedule);
     window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule);
+    document.addEventListener("focusin", schedule);
     window.addEventListener("pageshow", schedule);
     window.addEventListener("focus", schedule);
     document.addEventListener("visibilitychange", schedule);
@@ -56,6 +65,8 @@ export function useVisualViewport() {
       viewport.removeEventListener("resize", schedule);
       viewport.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule);
+      document.removeEventListener("focusin", schedule);
       window.removeEventListener("pageshow", schedule);
       window.removeEventListener("focus", schedule);
       document.removeEventListener("visibilitychange", schedule);
@@ -63,6 +74,7 @@ export function useVisualViewport() {
       document.removeEventListener("gesturechange", preventPageZoom);
       root.style.removeProperty("--tot-viewport-height");
       root.style.removeProperty("--tot-viewport-top");
+      root.style.removeProperty("--tot-viewport-page-top");
       root.removeAttribute("data-keyboard");
     };
   }, []);

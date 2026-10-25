@@ -207,6 +207,12 @@ function Entry({ row }: { row: Row }) {
     </details>
   );
 }
+export function ConversationNotices({ rows }: { rows: Row[] }) {
+  return <div className="space-y-2 py-2 text-xs text-muted-foreground">
+    {rows.map(row => <Entry key={`${row.sourceThreadId}:${row.sourceItemId}`} row={row} />)}
+  </div>;
+}
+
 export function Activity({ rows }: { rows: Row[] }) {
   const projects = useDiscoveryProjects();
   const agents = useAgentList();

@@ -11,6 +11,7 @@ import {
 } from "../host-service.ts";
 import { HapstackUpdates } from "../hapstack-updates.ts";
 import { writeSessionInstructions } from "./session-instructions.ts";
+import { snapshotChatBridge, snapshotChatLauncher } from "./bridge-snapshot.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
@@ -225,14 +226,10 @@ export class TotChatRuntime {
     }
     const entry = join(installedDistribution, artifact.entryRelative);
     await verifyDistribution({ ...artifact, distribution: installedDistribution });
-    const executable = join(
-      owned,
-      `tot-chat-${artifact.sourceCommit.slice(0, 12)}-${artifact.entrySha256.slice(0, 12)}`,
-    );
     const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    const browserRuntime = fileURLToPath(new URL("./browser-runtime.ts", import.meta.url));
+    const browserRuntime = await snapshotChatBridge(fileURLToPath(new URL("../", import.meta.url)), owned);
     const launcher = `#!/bin/sh\nexec ${shellQuote(artifact.node)} ${shellQuote(browserRuntime)} ${shellQuote(entry)} "$@"\n`;
-    await writeFile(executable, launcher, { mode: 0o700 });
+    const executable = await snapshotChatLauncher(owned, launcher);
     const unitPath = serviceFile(unit);
     const directory = dirname(unitPath);
     await mkdir(directory, { recursive: true });

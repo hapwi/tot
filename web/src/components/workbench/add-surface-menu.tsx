@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 
 import type { Project } from "@/lib/api";
-import { isDirectAdd, runDirect, surfaces, type AddContext, type AddKey } from "@/lib/workbench";
+import { isDirectAdd, runDirect, surfaces, workAreaEntryVisible, mobileWorkbenchQuery, type AddContext, type AddKey } from "@/lib/workbench";
 import { isScratch } from "@/lib/scratch-project";
 import { useDiscoveryProjects } from "@/state/selectors";
 import { useUiState } from "@/state/ui-store";
@@ -61,9 +61,10 @@ const projectLabel = (project: Project) => (isScratch(project) ? "Workspace" : p
 /** The add actions, each with the reason it is unavailable. An unavailable action stays visible. */
 export function useAddActions(context: AddContext): AddAction[] {
   const projects = useDiscoveryProjects();
+  const mobile = useMediaQuery(mobileWorkbenchQuery);
   const projectless =
     context.filesReason ?? (projects.length ? null : "No projects are authorized yet.");
-  return [
+  const actions: AddAction[] = [
     {
       key: "project",
       label: "Project",
@@ -89,6 +90,7 @@ export function useAddActions(context: AddContext): AddAction[] {
       reason: null,
     },
   ];
+  return actions.filter(action => workAreaEntryVisible(action.key, mobile));
 }
 
 /** What each action asks the person to choose, shared by the tab menu and the launcher. */

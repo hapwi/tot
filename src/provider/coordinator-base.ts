@@ -10,7 +10,9 @@ import {
   closeoutAttempt,
   shipmentId,
   verifiedCloseoutDelivery,
+  environmentClient,
 } from "../shipment-closeout.ts";
+import { workerEnvironment } from "../connections.ts";
 import { updateTaskActivity } from "../task-activity.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { PendingInput } from "../../web/src/lib/api.ts";
@@ -622,20 +624,25 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       }
       if (args.status === "completed" && !verifiedResults)
         for (const worker of this.store.get(`workers:${assessed.id}`, [])) {
+          const client = environmentClient(this.worker, worker.environmentId);
           if (
-            worker.environmentId !== this.worker.connection()?.environmentId ||
+            !client ||
+            worker.environmentId !== workerEnvironment(this.store, assessed.id) ||
+            client.connection()?.environmentId !== worker.environmentId ||
             this.store.get(`stopped-run:${worker.runId}`)
           )
             throw new Error("A worker environment or stop must be reconciled.");
           // eslint-disable-next-line react-doctor/async-await-in-loop -- completion confirms workers in order and stops at the first unsettled run
-          const data = await this.worker.call("t3_thread_read", {
+          const data = await client.call("t3_thread_read", {
             threadId: worker.threadId,
             limit: 1,
             runLimit: 50,
             maxCharsPerItem: 1,
           });
           const run = data.recentRuns?.find((r) => r.runId === worker.runId);
+          authority.assertCurrent();
           if (
+            client.connection()?.environmentId !== worker.environmentId ||
             data.thread.threadId !== worker.threadId ||
             data.thread.latestRunId !== worker.runId ||
             data.thread.projectId !== worker.projectId ||
@@ -723,17 +730,18 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return { recorded: true, status: args.status };
     }
     if (name === "tot_worker_activity") {
+      const environmentId = workerEnvironment(this.store, args.workId);
       const worker = this.store
         .get(`workers:${args.workId}`, [])
         .find(
           (w) =>
             w.threadId === args.threadId &&
             w.runId === args.runId &&
-            w.environmentId === this.worker.connection()?.environmentId,
+            w.environmentId === environmentId,
         );
       if (
         !worker ||
-        this.store.get(`work-worker-environment:${args.workId}`) !== worker.environmentId
+        !environmentId
       ) {
         const current = this.store
           .get(`workers:${args.workId}`, [])
@@ -741,8 +749,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
             (w) =>
               w.threadId === args.threadId &&
               w.runId !== args.runId &&
-              w.environmentId === this.worker.connection()?.environmentId &&
-              this.store.get(`work-worker-environment:${args.workId}`) === w.environmentId,
+              w.environmentId === environmentId,
           );
         throw new Error(
           current
@@ -750,6 +757,24 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
             : "Choose an exact accepted worker reference.",
         );
       }
+      const client = environmentClient(this.worker, worker.environmentId);
+      if (!client || client.connection()?.environmentId !== worker.environmentId)
+        throw new Error("The accepted worker environment has no authorized connection.");
+      const readWorker = async (read: T3ToolInput<"t3_thread_read">) => {
+        const page = await client.call("t3_thread_read", read);
+        this.source(binding).assertCurrent();
+        if (client.connection()?.environmentId !== worker.environmentId)
+          throw new Error("The accepted worker environment changed during the read.");
+        if (workerEnvironment(this.store, args.workId) !== worker.environmentId ||
+          !this.store.get(`workers:${args.workId}`, []).some(current =>
+            current.environmentId === worker.environmentId && current.threadId === worker.threadId && current.runId === worker.runId))
+          throw new Error("The accepted worker changed during the read.");
+        if (page.thread.threadId !== worker.threadId)
+          throw new Error("The worker thread changed.");
+        if (page.thread.projectId !== worker.projectId)
+          throw new Error("The worker project changed.");
+        return page;
+      };
       const wholeThread = args.scope === "thread";
       const read: T3ToolInput<"t3_thread_read"> & { limit: number } = {
         threadId: worker.threadId,
@@ -767,7 +792,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       )
         read.afterPosition = args.afterPosition;
       else if (wholeThread && args.recent) {
-        const metadata = await this.worker.call("t3_thread_read", {
+        const metadata = await readWorker({
           ...read,
           limit: 1,
           maxCharsPerItem: 1,
@@ -791,13 +816,11 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       const cursor =
         saved?.coordinatorRunId === binding.coordinatorRunId ? saved.position : undefined;
       if (cursor !== undefined) read.afterPosition = cursor;
-      let page = await this.worker.call("t3_thread_read", read);
-      if (page.thread.projectId !== worker.projectId)
-        throw new Error("The worker project changed.");
+      let page = await readWorker(read);
       // A thread shorter than the saved position was rolled back; read it from the start.
       if (cursor !== undefined && cursor >= page.thread.itemCount) {
         delete read.afterPosition;
-        page = await this.worker.call("t3_thread_read", read);
+        page = await readWorker(read);
       }
       const resumed = cursor !== undefined && read.afterPosition === cursor;
       if (incremental) {

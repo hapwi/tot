@@ -156,7 +156,7 @@ export async function apiFetch(path: string, options: RequestInit = {}) {
         ? "omit"
         : "same-origin",
     redirect: "error",
-    cache: "no-store",
+    cache: options.cache ?? "no-store",
     signal: options.signal ? AbortSignal.any([target.signal, options.signal]) : target.signal,
     headers: { ...Object.fromEntries(new Headers(options.headers)), ...target.headers },
   });

@@ -1,0 +1,131 @@
+{
+  "capturedAt": "2026-10-25T14:28:02.134407+00:00",
+  "kind": "read-only-live-metadata",
+  "threadId": "tot-chat:39444be1-b109-4fce-835c-7b67e5b4e4e8",
+  "runningInstructionVersion": 33,
+  "runs": [
+    {
+      "ordinal": 1627,
+      "status": "completed",
+      "requestedAt": "2026-10-25T14:03:18.331Z",
+      "completedAt": "2026-10-25T14:09:54.532Z",
+      "firstAssistantAt": "2026-10-25T14:08:52.554Z",
+      "tools": [
+        {
+          "name": "t3-code.tot_followthrough",
+          "status": "completed",
+          "count": 8
+        },
+        {
+          "name": "t3-code.tot_followthrough",
+          "status": "failed",
+          "count": 2
+        },
+        {
+          "name": "t3-code.tot_remember",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_task_activity",
+          "status": "completed",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "ordinal": 1628,
+      "status": "failed",
+      "requestedAt": "2026-10-25T14:09:55.841Z",
+      "completedAt": "2026-10-25T14:12:22.422Z",
+      "firstAssistantAt": "2026-10-25T14:11:17.967Z",
+      "tools": [
+        {
+          "name": "t3-code.tot_remember",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_tasks",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.worker_t3_thread_read",
+          "status": "completed",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "ordinal": 1629,
+      "status": "completed",
+      "requestedAt": "2026-10-25T14:12:28.096Z",
+      "completedAt": "2026-10-25T14:20:52.722Z",
+      "firstAssistantAt": "2026-10-25T14:20:52.230Z",
+      "tools": [
+        {
+          "name": "t3-code.tot_outcome",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_prepare_brief",
+          "status": "failed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_requests",
+          "status": "failed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_task_update",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_tasks",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "t3-code.tot_worker_activity",
+          "status": "completed",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "staleQuestion": {
+    "createdAt": "2026-10-25T02:16:00.669Z",
+    "ownerRunOrdinal": 1558,
+    "ownerRunStatus": "completed",
+    "responseCapability": "message",
+    "status": "pending",
+    "changed": false
+  },
+  "planBookkeeping": {
+    "runOrdinal": 1627,
+    "pages": 8,
+    "followthroughCalls": 10,
+    "pagedResultCharacters": 57602,
+    "replacementInputCharacters": 50949
+  },
+  "capacityFailure": {
+    "runOrdinal": 1628,
+    "category": "model_capacity",
+    "affectedUserMessages": 2
+  },
+  "limits": [
+    "No prompts, answers, tool arguments, tool outputs or credentials copied.",
+    "Provider-turn token totals were not treated as single-context size.",
+    "No runtime mutation, model switch, stop, restart, installation or release performed.",
+    "These observations do not isolate provider queue time from reasoning time."
+  ]
+}

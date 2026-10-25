@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { projectIconVersion } from "./project-icons.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
 import {
   environmentLabel,
@@ -478,6 +479,7 @@ export class Connections {
                 ...project,
                 workspaceRoot,
                 environmentId: target.environmentId,
+                faviconVersion: projectIconVersion(this.store, project.id, target.environmentId),
                 location: "local" as const,
               }
             : {

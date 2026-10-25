@@ -22,6 +22,7 @@ import {
   AWAY_MS,
   acknowledge,
   catchUpEntries,
+  catchUpStatus,
   collect,
   inlineOutcome,
   observe,
@@ -488,7 +489,7 @@ export function CatchUpPanel({
     >
       <div className="flex min-w-0 shrink-0 items-center gap-2 py-0.5 pr-0.5 pl-2">
         <span className="font-medium text-foreground/80">While you were away</span>
-        <span className="min-w-0 truncate text-muted-foreground">{summary}</span>
+        <span className="text-muted-foreground" aria-label={summary}>{entries.length}</span>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -508,49 +509,32 @@ export function CatchUpPanel({
           return (
             <li
               key={entry.taskId}
-              className="flex min-w-0 shrink-0 items-center gap-1 rounded-md hover:bg-accent/50"
+              className="min-w-0 shrink-0 border-t border-border/50 first:border-0"
             >
-              <button
-                type="button"
-                onPointerDown={preserveEditorFocus}
-                onClick={() => onReply(entry)}
-                aria-label={`${outcome.title}, ${outcome.status}${outcome.shipment ? `, ${outcome.shipment}` : ""}${detail ? `. ${detail}` : ""}. Attach task to draft`}
-                className="grid min-h-10 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 rounded-md px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
-              >
-                <span className="flex h-5 items-center">
-                  <StateMark state={outcome.state} />
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="flex min-w-0 items-baseline gap-2 leading-5">
-                    <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-foreground">
-                      {outcome.title}
-                    </span>
-                    <span
-                      className={cn(
-                        "max-w-[45%] shrink-0 truncate",
-                        tone[outcome.state] ?? "text-muted-foreground",
-                      )}
-                    >
-                      {outcome.status}
-                      {outcome.shipment ? ` · ${outcome.shipment}` : ""}
+              <details className="group/catch-up">
+                <summary className="grid min-h-12 cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2 rounded-md px-2 py-2 outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+                  <span className="flex h-5 items-center"><StateMark state={outcome.state} /></span>
+                  <span className="min-w-0">
+                    <span className="block text-[0.8125rem] leading-5 text-foreground [overflow-wrap:anywhere]">{outcome.title}</span>
+                    <span className={cn("mt-0.5 block leading-4", tone[outcome.state] ?? "text-muted-foreground")}>
+                      {catchUpStatus(outcome)}
                     </span>
                   </span>
-                  {detail && (
-                    <span className="truncate leading-4 text-muted-foreground">{detail}</span>
-                  )}
-                </span>
-              </button>
-              {onOpen && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="mr-0.5 shrink-0 text-muted-foreground"
-                  aria-label={`${openLabel(outcome.output)} for ${outcome.title}`}
-                  onClick={() => onOpen(entry)}
-                >
-                  {openLabel(outcome.output)}
-                </Button>
-              )}
+                  <ChevronRightIcon aria-hidden className="mt-1 size-3 shrink-0 text-muted-foreground transition-transform group-open/catch-up:rotate-90 motion-reduce:transition-none" />
+                </summary>
+                <div className="space-y-2 px-7 pb-2 text-muted-foreground [overflow-wrap:anywhere]">
+                  {outcome.status !== catchUpStatus(outcome) && <p>{outcome.status}</p>}
+                  {detail && <p>{detail}</p>}
+                  {outcome.waiting.length > 1 && <ul className="list-disc space-y-1 pl-4">
+                    {outcome.waiting.slice(1).map(waiting => <li key={waiting}>{waiting}</li>)}
+                  </ul>}
+                  {outcome.shipment && <p>{outcome.shipment}</p>}
+                  <div className="flex flex-wrap gap-2">
+                    {onOpen && <Button variant="outline" size="xs" aria-label={`${openLabel(outcome.output)} for ${outcome.title}`} onClick={() => onOpen(entry)}>{openLabel(outcome.output)}</Button>}
+                    <Button variant="ghost" size="xs" aria-label={`Reply about ${outcome.title}`} onPointerDown={preserveEditorFocus} onClick={() => onReply(entry)}>Reply</Button>
+                  </div>
+                </div>
+              </details>
             </li>
           );
         })}
