@@ -121,7 +121,7 @@ const tools = [
   {
     name: "tot_attach_proof",
     description:
-      "Show proof of an accepted worker's result in this chat as normal native attachments: screenshots (PNG, JPEG, WebP, GIF), video (MP4, WebM, MOV), PDFs, and text or log files. Name the exact task and the exact accepted result (threadId, runId, itemId). paths are 1 to 4 absolute files inside that worker thread's own checkout or its authorized project, within T3's size limits (images 10 MiB, other files 50 MiB). prUrl is shown only for a pull request already linked to this task with tot_task_pr. Never wrap an image in HTML or a custom card. This records evidence only and grants no authority to merge, ship or act externally.",
+      "Share requested deliverables and useful visual evidence from an accepted worker's result as native attachments. Keep routine handoff documents and bookkeeping internal. Text and logs belong here only when requested or necessary to the user's outcome. Supported: PNG, JPEG, WebP, GIF, MP4, WebM, MOV, PDF, text and logs. Name the exact task and result (threadId, runId, itemId). paths are 1 to 4 absolute files inside that worker's checkout or authorized project (images 10 MiB, other files 50 MiB). prUrl is shown only for a pull request already linked with tot_task_pr. Never wrap an image in HTML or a custom card. This records evidence only and grants no merge, shipping or external-action authority.",
     inputSchema: schema(
       {
         taskId: string,

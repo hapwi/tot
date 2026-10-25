@@ -18,8 +18,8 @@ import { useWorkSummary } from "@/components/work-summary";
 import { useStoreSelector } from "@/state/selectors";
 import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
-import { WorkerUpdateCard } from "./worker-update";
-import { workerUpdate } from "@/lib/chat/worker-update";
+import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
+import { workerFiles, workerUpdate } from "@/lib/chat/worker-update";
 import { internalBackgroundItem } from "@/lib/chat/background-visibility";
 import { Activity, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
@@ -172,6 +172,15 @@ const MessageItem = memo(function MessageItem({
       <div className="flex flex-wrap gap-2">
         {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
       </div>
+      {showResults && <MessageResults item={item} />}
+    </div>
+  );
+  const fileCaption = item.type === "assistant_message" ? workerFiles(item.messageId, text, attachments) : null;
+  if (fileCaption !== null) return (
+    <div data-chat-message={item.id}>
+      <WorkerFilesCard caption={fileCaption} count={attachments.length}>
+        {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
+      </WorkerFilesCard>
       {showResults && <MessageResults item={item} />}
     </div>
   );
