@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { resolve, join, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -73,5 +74,17 @@ if (target === "linux-x64") {
   const feed = await readFile(join(root, "out/install/linux-x64/alpha-linux.yml"), "utf8");
   if (!feed.includes(`version: ${version}\n`) || !feed.includes(manifest.appImage))
     throw new Error("The Linux updater feed does not match this release.");
+}
+if (target === "darwin-arm64") {
+  const extracted = await mkdtemp(join(tmpdir(), "tot-mac-release-verify-"));
+  try {
+    // Match the updater's extraction and verification, not just the build directory.
+    execFileSync("/usr/bin/ditto", ["-x", "-k", artifact.archive, extracted]);
+    execFileSync("/usr/bin/codesign", [
+      "--verify", "--deep", "--strict", join(extracted, "Tot.app"),
+    ], { stdio: "inherit" });
+  } finally {
+    await rm(extracted, { recursive: true, force: true });
+  }
 }
 console.log(`Verified ${target} release ${version} at ${manifest.sourceCommit}.`);

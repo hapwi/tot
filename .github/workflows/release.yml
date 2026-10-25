@@ -3,6 +3,11 @@ run-name: Tot ${{ github.ref_name }} · Linux and Mac
 
 on:
   workflow_dispatch:
+    inputs:
+      verifyMacVersion:
+        description: Only verify update staging for this exact published alpha version
+        required: false
+        type: string
   push:
     tags: ['v*-alpha.*']
 
@@ -38,7 +43,7 @@ jobs:
 
   package:
     needs: prepare
-    if: always() && github.repository == 'hapwi/tot' && (needs.prepare.result == 'success' || github.event_name == 'workflow_dispatch')
+    if: always() && github.repository == 'hapwi/tot' && (needs.prepare.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.verifyMacVersion))
     permissions:
       contents: write
     strategy:
@@ -128,6 +133,36 @@ jobs:
           TARGET: ${{ matrix.target }}
           TOT_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         run: node scripts/release-draft.ts upload "$GITHUB_REF_NAME" "$GITHUB_SHA" "$TARGET"
+
+  verify-published-mac:
+    if: github.event_name == 'workflow_dispatch' && inputs.verifyMacVersion != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Stage the exact published package through the real updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.verifyMacVersion }}
+        shell: bash
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[1-9][0-9]*$ ]]
+          assets="$RUNNER_TEMP/tot-update-assets"
+          mkdir -p "$assets"
+          gh release download "v$VERSION" --repo hapwi/tot --dir "$assets" \
+            --pattern "Tot-$VERSION-darwin-arm64.*"
+          sw_vers
+          node scripts/verify-mac-update.ts "$VERSION" "$assets"
 
   publish:
     needs: [prepare, package]
