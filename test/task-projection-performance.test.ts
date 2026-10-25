@@ -6,6 +6,8 @@ import { lifecycleSnapshot, taskRows } from "../src/task-lifecycle.ts";
 import { orderedWorkSummary } from "../src/ordered-work.ts";
 import { reconcileTaskReports } from "../src/task-reports.ts";
 import { changeTopics } from "../src/state-feed.ts";
+import { continuationGate } from "../src/autonomous-coordination.ts";
+import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 
 test("task snapshots share one history read and refresh task membership on the next pass", (t) => {
   const { store } = coordinatorFixture(t, T3ChatCoordinator);
@@ -31,11 +33,27 @@ test("task snapshots share one history read and refresh task membership on the n
     );
     assert.equal(snapshot.all("work", "id=?", "other")[0].id, "other");
     assert.equal(snapshot.all("work", "run_id=?", "run").length, 3);
+    assert.equal(continuationGate(snapshot, "first"), null);
   }
   assert.equal(reads.mock.callCount(), 1);
   store.set("work-goal:followup", "other");
   assert.equal(taskRows(snapshot, "first").length, 2);
   assert.equal(taskRows(lifecycleSnapshot(store), "first").length, 1);
+});
+
+test("pending decision checks use the existing settings key index instead of scanning unrelated history", (t) => {
+  const { store, worker, directory, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
+  const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  t.after(() => native.close());
+  const reads = t.mock.method(store.db, "prepare");
+  assert.deepEqual(chat.pending(), []);
+  assert.deepEqual(native.pending(), []);
+  const queries = reads.mock.calls.map(call => call.arguments[0]).filter(sql => sql.startsWith("SELECT value FROM settings WHERE key"));
+  assert.equal(queries.length, 2);
+  for (const sql of queries) {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
+    assert.ok(plan.some(row => String(row.detail).includes("SEARCH settings USING INDEX")), JSON.stringify(plan));
+  }
 });
 
 test("idle lifecycle reads are reused and transaction writes and rollback invalidate them", (t) => {
