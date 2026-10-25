@@ -58,6 +58,11 @@
   box-shadow: 0 12px 28px -18px rgb(0 0 0 / 40%);
   opacity: 1;
 }
+/* Popup expansion widens the native view, not the composer. Keep its text independent of
+   viewport breakpoints so opening activity details never changes font size or line height. */
+.tot-composer-main textarea {
+  font-size: 1rem;
+}
 .dark .tot-composer-main[data-slot="input-group"] {
   border-color: rgb(255 255 255 / 7%);
   box-shadow: none;
