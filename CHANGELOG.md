@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local updates recognize the recorded move from external workers into Tot-owned projects while preserving the same Tot instance and conversation.
+
 - Move new project execution into Tot-owned project threads, separate from the main conversation and private background coordination. Import previously connected local T3 repository folders without moving code or changing existing T3 worker identities. Add Settings → Projects with direct folder registration, a desktop host-folder picker, import retry and per-folder errors. New work requires the capable Tot backend and never falls back to regular T3. Preserve task scope, stop and approval gates, and defer backend updates while owned threads are busy.
 
 ## 0.6.0-alpha.37 - Publication pending
