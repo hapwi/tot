@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the new-tab button next to the last work-area tab when long page titles are truncated.
+
 - Align activity cards with Tasks without clipping their top borders in the composer row.
 
 - Keep worker file reports in a compact expandable Files card without a Proof heading or duplicate file list. Guide workers to keep routine handoff documents and bookkeeping internal while sharing useful requested outputs.
