@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { ProviderIcon } from "@/components/provider-icon";
+import { Companion } from "@/components/companion";
 import { ProjectFavicon } from "@/components/agent-task";
 import { usePreferences } from "@/components/preferences";
 import { providerLabel } from "@/lib/provider-label";
@@ -145,8 +146,8 @@ function ActivityCard({
       data-motion={animate ? "on" : "off"}
       title={members.map((member) => [member.title, member.model, member.detail].filter(Boolean).join("\n")).join("\n\n")}
     >
-      <span data-activity-icon className="inline-flex size-3.5 shrink-0 items-center justify-center">
-        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : <ProviderIcon
+      <span data-activity-icon className={cn("inline-flex shrink-0 items-center justify-center", row.id.startsWith("coordinator:") ? "size-4" : "size-3.5")}>
+        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : row.id.startsWith("coordinator:") ? <Companion className="size-4" motion={false} label={name} /> : <ProviderIcon
           driverKind={row.driver}
           label={providerLabel(row.driver)}
           className="size-3.5"
