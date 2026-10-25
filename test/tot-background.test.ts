@@ -5,6 +5,23 @@ import { BackgroundWork } from "../src/chat/background.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 
+test("background stream failure and recovery leave the main chat connection status alone", async (t) => {
+  const { background, main, store } = await fixture(t);
+  store.set("chat-connection-error", null);
+  t.mock.method(background.coordinator.rpc, "request", async () => {
+    throw new Error("Background stream failed");
+  });
+  t.mock.method(background.coordinator, "pumpBudget", async () => {});
+  T3ChatCoordinator.prototype.recover.call(background.coordinator);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(store.get("chat-connection-error"), null);
+  assert.match(store.get("chat-background-error") ?? "", /disconnected/);
+  background.coordinator.receive({ kind: "synchronized" });
+  assert.equal(store.get("chat-background-error"), null);
+  assert.equal(store.get("chat-connection-error"), null);
+  assert.equal(main.session()?.id, "main");
+});
+
 async function fixture(t: test.TestContext) {
   const f = coordinatorFixture(t, T3ChatCoordinator);
   const main = f.coordinator;
