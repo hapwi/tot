@@ -22,6 +22,8 @@ The latest published release is [`0.6.0-alpha.30`](https://github.com/hapwi/tot/
 
 A locally runnable companion with T3 OAuth onboarding, a persistent conversation, durable assignment tracking, bundled optional Hapstack workflows, a workspace overview and a customizable animated Tot. Execution uses T3 Code’s Orchestrator V2 MCP API.
 
+The current release candidate is `0.6.0-alpha.31`; publication is pending.
+
 ## First build
 
 Establish a supported connection to T3 Code, then build the smallest complete experience: chat with Tot, delegate a bounded task, see its activity, and receive a result linked to the actual T3 work. Start with one connected project before expanding across projects.
