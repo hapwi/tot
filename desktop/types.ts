@@ -50,8 +50,19 @@ export type ConnectionBridge = {
   read: () => Promise<ConnectionSettings>;
   save: (origin: string) => Promise<{ ok?: boolean; error?: string }>;
 };
+export type ServiceScreenState = {
+  origin: string;
+  checking: boolean;
+  error: string;
+  canOpenTailscale: boolean;
+};
 declare global {
   interface Window {
     totConnection: ConnectionBridge;
+    totServiceScreen: {
+      read: () => Promise<ServiceScreenState>;
+      action: (action: "retry" | "change" | "tailscale") => Promise<void>;
+      subscribe: (callback: (state: ServiceScreenState) => void) => () => void;
+    };
   }
 }

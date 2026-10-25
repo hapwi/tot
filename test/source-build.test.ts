@@ -15,6 +15,20 @@ test("classic browser scripts retain JavaScript syntax and globals after type er
   assert.doesNotMatch(source, /export\s*\{/);
 });
 
+test("offline connection screens carry their artwork without a host or built client", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-offline-screen-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "desktop"), output = join(directory, "staged");
+  await mkdir(source);
+  await mkdir(join(directory, "public/assets"), { recursive: true });
+  await writeFile(join(source, "package.json"), '{"type":"module"}');
+  await writeFile(join(source, "main.ts"), 'export const offline = true;');
+  await writeFile(join(source, "service-screen.html"), '<img src="service-tot.webp">');
+  await writeFile(join(directory, "public/assets/tot-pebble-face.webp"), "existing Tot artwork");
+  await stageDesktopSource(source, output);
+  assert.equal(await readFile(join(output, "service-tot.webp"), "utf8"), "existing Tot artwork");
+});
+
 test("desktop staging preserves module and sandboxed CommonJS preload filenames", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-source-build-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

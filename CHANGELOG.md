@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a quiet connection screen when the Tot host is unreachable, with automatic reconnection, Tailscale guidance and access to connection settings. Keep an existing conversation and draft in place during recovery.
+
 - Capture native browser screenshots without scaling the website's live surface, keeping agent inspection from flashing the page.
 
 ## 0.6.0-alpha.32 - Publication pending

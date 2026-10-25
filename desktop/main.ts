@@ -25,7 +25,10 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { capturePage } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
-import { serviceConnection, servicePage } from "./service-startup.ts";
+import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
+import { createServiceScreen } from "./service-screen.ts";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
@@ -78,6 +81,7 @@ const locked = app.requestSingleInstanceLock();
 const lifecycle = desktopLifecycle(app);
 let window: BrowserWindow | null;
 let composerView: WebContentsView | null = null;
+let connectionScreen: ReturnType<typeof createServiceScreen> | null = null;
 let composerRequested = false;
 let annotationPicking = false;
 let composerRect = {x:0,y:0,width:0,height:0};
@@ -93,13 +97,14 @@ function interceptWorkbenchClose(event: Electron.Event, input: Electron.Input) {
 }
 function syncComposerOverlay() {
   if (!window || window.isDestroyed() || !composerView || composerView.webContents.isDestroyed()) return;
-  const visible=composerRequested && !annotationPicking;
+  const visible=composerRequested && !annotationPicking && !connectionScreen?.visible;
   if (visible) {
     const size=window.getContentSize();
     composerView.setBounds(previewBounds(composerRect,size));
     window.contentView.addChildView(composerView);
   }
   composerView.setVisible(visible);
+  connectionScreen?.front();
 }
 async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:{x:number;y:number;width:number;height:number}}) {
   if (!window || window.isDestroyed()) return;
@@ -172,6 +177,7 @@ const snapshot = (): DesktopSnapshot => ({
   activeTabId,
 });
 const emit = () => {
+  connectionScreen?.front();
   revision++;
   if (window && !window.isDestroyed()) window.webContents.send("tot:desktop-state", snapshot());
   if (composerView && !composerView.webContents.isDestroyed()) composerView.webContents.send("tot:desktop-state",snapshot());
@@ -1084,14 +1090,12 @@ async function start() {
     load: () => desktopWindow.loadURL(origin),
     closed: () => desktopWindow.isDestroyed(),
   });
-  let recovery: Promise<void> | null = null,
-    monitor: string | number | NodeJS.Timeout | undefined;
+  let monitor: NodeJS.Timeout | undefined;
   const watchService = () => {
     if (desktopWindow.isDestroyed()) return;
     monitor = setTimeout(async () => {
-      // Recovery restores the connection while the current document keeps its draft and scroll.
       try {
-        if ((await service.probe(5000)) !== "absent") {
+        if ((await service.probe(5000)) === "ready") {
           watchService();
           return;
         }
@@ -1099,46 +1103,35 @@ async function start() {
       void loadService();
     }, 5000);
   };
+  const recovery = serviceRecovery({
+    ready: async () => {
+      await page.ready();
+      if (!desktopWindow.isDestroyed()) watchService();
+    },
+    show: (state) => { connectionScreen?.show(state); syncComposerOverlay(); },
+    hide: () => connectionScreen?.hide(),
+    closed: () => desktopWindow.isDestroyed(),
+  });
+  const screen = createServiceScreen(desktopWindow, {
+    origin,
+    retry: () => { clearTimeout(monitor); void recovery.retry(); },
+    change: changeConnection,
+    ...(process.platform === "darwin" && new URL(origin).hostname.endsWith(".ts.net")
+      ? { openTailscale: async () => { await promisify(execFile)("/usr/bin/open", ["-a", "Tailscale"], { timeout: 5000 }); } }
+      : {}),
+    hidden: syncComposerOverlay,
+  });
+  connectionScreen = screen;
   const loadService = () => {
-    if (recovery || desktopWindow.isDestroyed()) return recovery;
     clearTimeout(monitor);
-    recovery = (async () => {
-      while (!desktopWindow.isDestroyed()) {
-        try {
-          await page.ready();
-          if (desktopWindow.isDestroyed()) return;
-          watchService();
-          return;
-        } catch (error) {
-          if (desktopWindow.isDestroyed()) return;
-          const { response } = await dialog.showMessageBox(desktopWindow, {
-            type: "error",
-            title: "Tot could not connect",
-            message: "The selected Tot service is unavailable.",
-            detail: `${error instanceof Error ? error.message : String(error)}\n\nSelected service: ${origin}`,
-            buttons: ["Retry", "Change connection", "Close Tot"],
-            defaultId: 0,
-            cancelId: 2,
-          });
-          if (response === 1) {
-            await changeConnection();
-            if (!desktopWindow.isDestroyed()) continue;
-            return;
-          }
-          if (response !== 0) {
-            desktopWindow.close();
-            return;
-          }
-        }
-      }
-    })().finally(() => {
-      recovery = null;
-    });
-    return recovery;
+    return recovery.recover();
   };
   desktopWindow.on("closed", () => {
     clearTimeout(monitor);
+    recovery.close();
     service.close();
+    screen.close();
+    if (connectionScreen === screen) connectionScreen = null;
   });
   desktopWindow.webContents.on("did-fail-load", (_event, code, _description, url, mainFrame) => {
     if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) {

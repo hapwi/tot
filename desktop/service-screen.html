@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'" />
+    <title>Connecting to Tot</title>
+    <style>
+      :root { color-scheme: dark; font: 14px/1.55 system-ui, sans-serif; color: #eeeef0; background: #141517; }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 64px 24px 32px; }
+      header { position: fixed; inset: 0 0 auto; height: 38px; -webkit-app-region: drag; }
+      main { width: min(100%, 360px); }
+      img { display: block; width: 64px; height: 64px; margin: 0 0 24px; }
+      h1 { font-size: 24px; line-height: 1.25; font-weight: 600; letter-spacing: -.5px; margin: 0 0 8px; }
+      #host { color: #999ba5; margin: 0 0 20px; overflow-wrap: anywhere; font-size: 13px; }
+      #hint { color: #c0c1c8; margin: 0; }
+      #status { min-height: 22px; margin: 16px 0 24px; color: #999ba5; font-size: 12px; }
+      .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+      button { font: inherit; font-size: 13px; padding: 8px 14px; border-radius: 9px; border: 1px solid #3b3d43; color: inherit; background: #24262b; cursor: pointer; }
+      button:hover { background: #303238; }
+      button:disabled { opacity: .5; cursor: default; }
+      button.primary { background: #e5f5a0; color: #182004; border-color: transparent; }
+      button.primary:hover { background: #d4e490; }
+      button:focus-visible, summary:focus-visible { outline: 2px solid #e5f5a0; outline-offset: 3px; }
+      #change { display: block; margin: 20px 0 0; padding: 0; border: 0; color: #999ba5; background: transparent; }
+      #change:hover { color: #eeeef0; }
+      details { margin-top: 24px; font-size: 12px; color: #999ba5; }
+      summary { cursor: pointer; width: fit-content; }
+      pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <header aria-hidden="true"></header>
+    <main aria-labelledby="title">
+      <img src="service-tot.webp" alt="" />
+      <h1 id="title">Connecting to Tot</h1>
+      <p id="host"></p>
+      <p id="hint">We’ll connect automatically when your host is ready.</p>
+      <p id="status" role="status">Checking connection…</p>
+      <div class="actions">
+        <button id="tailscale" type="button" class="primary" hidden>Open Tailscale</button>
+        <button id="retry" type="button" disabled>Try again</button>
+      </div>
+      <button id="change" type="button">Change connection</button>
+      <details id="details" hidden><summary>Connection details</summary><pre id="error"></pre></details>
+    </main>
+    <script src="service-screen-ui.js"></script>
+  </body>
+</html>

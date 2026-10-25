@@ -11,6 +11,9 @@ export async function stageDesktopSource(source: string, output: string): Promis
     recursive: true,
     filter: (path) => !/\.(?:ts|cts)$/.test(path) && !path.includes(`${sep}node_modules`),
   });
+  if ((await readdir(source)).includes("service-screen.html")) {
+    await cp(join(source, "../public/assets/tot-pebble-face.webp"), join(output, "service-tot.webp"));
+  }
   for (const name of await readdir(source)) {
     if (!/\.(?:ts|cts)$/.test(name) || name.endsWith(".d.ts")) continue;
     const target = name.replace(/\.(ts|cts)$/, (extension) =>
