@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { workerFiles, workerUpdate } from "../web/src/lib/chat/worker-update.ts";
+import { splitWorkerTitle, workerFiles, workerUpdate } from "../web/src/lib/chat/worker-update.ts";
 
 const id = `tot-fact:${"a".repeat(40)}`;
 const text = "**Sol's update** · Run completed · Tot: Tot test thread\n\n> This test thread is ready.\n\n_Reported by the worker._";
@@ -26,6 +26,21 @@ test("a saved handoff summary leads instead of terminal report packaging", () =>
   assert.match(update.body, /focused checks passed/);
 });
 
+test("collapsed worker results omit checkout, branch and base while details retain the exact evidence", () => {
+  for (const evidence of [
+    "Apps and Browser implemented, uncommitted, in /home/hapwi/.t3/worktrees/tot/feat-settings on feat/settings, base 8ec47097.",
+    "Apps and Browser implemented on feat/settings, base HEAD 8ec47097.",
+    "Apps and Browser implemented. Checkout: /Users/example/worktree. Branch: feature/settings. Base: 8ec47097.",
+  ]) {
+    const update = workerUpdate(id, text.replace("This test thread is ready.", evidence))!;
+    assert.match(update.summary!, /^Apps and Browser implemented/);
+    assert.doesNotMatch(update.summary!, /\/home|\/Users|feat\/|feature\/|8ec47097|checkout|branch|base HEAD/i);
+    assert.ok(update.body.includes(evidence));
+  }
+  const normal = "Updated the base styles. PR https://github.com/example/app/pull/1 is ready.";
+  assert.equal(workerUpdate(id, text.replace("This test thread is ready.", normal))!.summary, normal);
+});
+
 test("failed reports, handoffs and truncation limitations survive compact presentation", () => {
   const update = workerUpdate(id, text.replace("Run completed", "Run failed")
     .replace("\n\n_Reported", "\n\n**Handoff**\n- Unfinished: review\n\n_Reported")
@@ -44,4 +59,11 @@ test("generated file reports drop packaging while retaining useful captions and 
   assert.equal(workerFiles("ordinary-message", text, files), null);
   assert.equal(workerFiles(`tot-proof:${"b".repeat(40)}`, "A requested document", files), null);
   assert.equal(workerFiles(`tot-proof:${"b".repeat(40)}`, text, []), null);
+});
+
+test("worker titles split into project and task without losing either", () => {
+  assert.deepEqual(splitWorkerTitle("Tot: Fix delayed message sending"), { project: "Tot", task: "Fix delayed message sending" });
+  assert.deepEqual(splitWorkerTitle("Nicolette: Payments: retry"), { project: "Nicolette", task: "Payments: retry" });
+  assert.deepEqual(splitWorkerTitle("Worker result"), { project: null, task: "Worker result" });
+  assert.deepEqual(splitWorkerTitle("Fixed: "), { project: null, task: "Fixed:" });
 });

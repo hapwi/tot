@@ -1,0 +1,44 @@
+import type { CSSProperties } from "react";
+import { brandIcons } from "@/lib/brand-icons";
+import { cn } from "@/lib/utils";
+
+/**
+ * A rounded logo tile. Apps and browsers without a vendored mark get a neutral monogram, so a row
+ * never shows a broken or invented logo.
+ */
+export function AppIcon({
+  icon,
+  name,
+  className,
+}: {
+  icon: string | null;
+  name: string;
+  className?: string;
+}) {
+  const brand = icon ? brandIcons[icon] : undefined;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/70 ring-1 ring-border/60 ring-inset",
+        className,
+      )}
+    >
+      {brand ? (
+        <svg
+          viewBox="0 0 24 24"
+          className="size-[55%] fill-(--brand-light) dark:fill-(--brand-dark)"
+          style={{ "--brand-light": brand.light, "--brand-dark": brand.dark } as CSSProperties}
+        >
+          {brand.paths.map((d) => (
+            <path key={d} d={d} />
+          ))}
+        </svg>
+      ) : (
+        <span className="text-sm font-semibold text-muted-foreground uppercase">
+          {name.trim().slice(0, 1) || "?"}
+        </span>
+      )}
+    </span>
+  );
+}

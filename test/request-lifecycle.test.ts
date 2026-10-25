@@ -769,3 +769,148 @@ test("a temporarily unreadable accepted worker remains unfinished and is retried
   await f.engine.readWork(f.engine.work(id));
   assert.equal(f.store.get(`workers:${id}`, [])[0].status, "running");
 });
+
+async function notificationSteering(t: test.TestContext) {
+  const { T3ChatCoordinator } = await import("../src/chat/coordinator.ts");
+  const { coordinatorFixture } = await import("./fixtures/coordinator.ts");
+  const { nativeRun, nativeMessage, nativeProjection } = await import("./fixtures/native-projection.ts");
+  const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
+  const session = {
+    backend: "tot-t3", id: "chat", epoch: "epoch", environmentId: "tot", threadId: "main",
+    projectId: "project", state: "running", activeInputId: "notice", activeRunId: "notification-run",
+    createdAt: "2026-10-25", updatedAt: "2026-10-25",
+    selection: { providerId: "codex", modelId: "model", runtimeMode: "approval-required" },
+  };
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", "chat");
+  store.set("chat-session:chat", session);
+  store.set("chat-native-client-since", "2026-10-24T00:00:00Z");
+  store.put("work", {
+    id: "notice", project_id: "__workspace__", coordinator_id: "tot-t3:chat",
+    request: "close this out", prompt: "", status: "running", thread_id: "main",
+    run_id: "notification-run", activity: "[]", created_at: "2026-10-25T00:00:00Z",
+    updated_at: "2026-10-25T00:00:00Z",
+  });
+  store.set("work-kind:notice", "provider-control");
+  store.set("work-source:notice", {
+    backend: "tot-t3", sessionId: "chat", epoch: "epoch", environmentId: "tot", threadId: "main",
+    messageId: "tot-event", runId: "notification-run",
+  });
+  store.set("provider-input:notice", {
+    id: "notice", workId: "notice", sessionId: "chat", messageId: "tot-event",
+    runId: "notification-run", phase: "accepted", kind: "tool-result",
+  });
+  store.set("chat-message-work:chat:tot-event", "notice");
+  store.set("chat-message-input:chat:tot-event", "notice");
+  const run = nativeRun("notification-run", "main", "running", { userMessageId: "tot-event" });
+  const message = nativeMessage("genuine-steer", {
+    threadId: "main", runId: run.id, role: "user", createdBy: "user", creationSource: "web",
+    text: "close this out", createdAt: "2026-10-25T00:01:00Z",
+  });
+  chat.synchronized = true;
+  t.mock.method(chat, "recover", () => {});
+  t.mock.method(chat, "refreshInstructions", async () => {});
+  t.mock.method(chat.rpc, "request", async () => nativeProjection({
+    thread: { id: "main" }, runs: [run], messages: [message],
+  }));
+  return { chat, store, run, message };
+}
+
+test("genuine steering received before its notification run keeps exact user authority", async (t) => {
+  const { chat, store, run, message } = await notificationSteering(t);
+  chat.receiveMessage(message);
+  chat.receiveRun(run);
+  chat.receiveMessage(message);
+  assert.equal(chat.requireSession().activeInputId, message.id);
+  assert.equal(store.get(`work-source:${message.id}`)?.primaryMessageId, "tot-event");
+  let authority: unknown;
+  chat.taskLifecycle = {
+    command: async (_args: unknown, source: unknown) => { authority = source; return { status: "done" }; },
+    enqueueCompletion: (_args: unknown, source: unknown) => { authority = source; return { status: "queued" }; },
+  } as never;
+  await chat.tool("chat", "tot_lifecycle", {
+    action: "complete", requestId: "close-exact", workId: "original-owner",
+    evidence: "close this out", reason: "Verify the selected task.",
+  });
+  assert.equal((authority as { workId: string }).workId, message.id);
+  assert.equal((authority as { source: { messageId: string } }).source.messageId, message.id);
+  const session = chat.requireSession();
+  chat.saveSession({ ...session, activeInputId: "notice" });
+  await assert.rejects(chat.tool("chat", "tot_lifecycle", {
+    action: "complete", requestId: "notice-close", workId: "original-owner",
+    evidence: "close this out", reason: "A notification cannot authorize this.",
+  }), /exact current user authority/);
+});
+
+test("slow background completion leaves the conversation available and retains original authority", async (t) => {
+  const { TaskLifecycle } = await import("../src/task-lifecycle.ts");
+  const { seedTaskEvidence } = await import("./fixtures/task-evidence.ts");
+  const { chat, store, run, message } = await notificationSteering(t);
+  chat.receiveMessage(message);
+  chat.receiveRun(run);
+  store.set("connection", { environmentId: "regular" });
+  const owner = "cleanup-owner";
+  store.put("work", {
+    ...chat.work("notice"), id: owner, status: "completed", request: "Finish the exact cleanup task",
+  });
+  const worker = { threadId: "cleanup-thread", runId: "cleanup-run", environmentId: "regular", projectId: "project", status: "completed" };
+  store.set(`workers:${owner}`, [worker]);
+  store.set(`provider-outcome:${owner}`, { status: "completed", evidence: "Verified scoped result." });
+  seedTaskEvidence(store, owner, worker);
+  const originalWorkers = store.get(`workers:${owner}`);
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  t.mock.method(chat.worker, "call", async (name: string) => {
+    if (name === "t3_pending_request_list") return { requestIds: [] };
+    if (name === "t3_queue_list") return { items: [], nextCursor: null };
+    if (name === "list_thread_pull_requests") return { pullRequests: [] };
+    assert.equal(name, "t3_thread_read");
+    entered.resolve();
+    await gate.promise;
+    return {
+      thread: { threadId: worker.threadId, projectId: "project", latestRunId: worker.runId, activeRunId: null, pendingRequestCount: 0 },
+      recentRuns: [{ runId: worker.runId, status: "completed" }],
+      items: [{ itemId: "cleanup-result", runId: worker.runId, sourceThreadId: worker.threadId,
+        type: "assistant_message", createdBy: "agent", visibility: "local", text: "Cleanup evidence.", textTruncated: false }],
+    };
+  });
+  const service = new TaskLifecycle(store, chat.worker);
+  t.after(() => service.close());
+  chat.taskLifecycle = service;
+  const queued = await chat.tool("chat", "tot_lifecycle", {
+    action: "complete", requestId: "slow-completion", workId: owner,
+    evidence: "close this out", reason: "Verify the exact cleanup result.",
+    results: [{ threadId: worker.threadId, runId: worker.runId, itemId: "cleanup-result" }],
+  });
+  assert.equal(queued.status, "queued");
+  assert.equal(store.get(`chat-retained-request:${message.id}`)?.retained, true);
+  assert.equal(store.get("task-lifecycle:cleanup-owner"), null);
+  const background = service.reconcileCommands();
+  await entered.promise;
+  try {
+    chat.receiveMessage({ ...message, id: "new-question", text: "Hello, are you available?", createdAt: "2026-10-25T00:02:00Z" });
+    chat.receiveRun(run);
+    assert.equal(chat.requireSession().activeInputId, "new-question");
+    chat.receiveMessage({ id: "prompt-reply", threadId: "main", runId: run.id, role: "assistant",
+      text: "I'm here. The cleanup check is running in the background.", streaming: false, createdAt: "2026-10-25T00:03:00Z" });
+    assert.equal(store.all("messages", "id=?", "tot-chat-message:tot:prompt-reply")[0].text,
+      "I'm here. The cleanup check is running in the background.");
+    assert.equal(store.get("task-lifecycle-command:slow-completion")?.receipt.status, "running");
+    await chat.requestToolCall("chat", { action: "addressed", reason: "Delivered the availability answer." });
+    chat.receiveRun({ ...run, status: "completed" });
+    assert.equal(store.get(`chat-retained-request:${message.id}`)?.status, "pending");
+    assert.equal(store.get("chat-request-review:chat:notification-run"), null);
+    assert.equal(chat.recoverRequests(), false);
+  } finally {
+    gate.resolve();
+    await background;
+  }
+  const receipt = store.get("task-lifecycle-command:slow-completion")!.receipt;
+  assert.equal(receipt.status, "done");
+  assert.equal(store.get("chat-request-review:chat:notification-run")?.phase, "pending");
+  assert.deepEqual(store.get("chat-request-review:chat:notification-run")?.workIds, [message.id]);
+  assert.equal(receipt.workId, owner);
+  assert.equal(receipt.authority!.workId, message.id);
+  assert.deepEqual(store.get(`workers:${owner}`), originalWorkers);
+  assert.equal(store.get("workers:new-question"), null);
+});

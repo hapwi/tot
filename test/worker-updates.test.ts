@@ -1256,7 +1256,8 @@ test("cleanup audits a release of the task the user selected without a new owner
   }));
   f.chat.shipmentCleanup = {
     register: () => reconciled.push("register"),
-    reconcile: async (id: string) => (reconciled.push(id), [{ id }]),
+    enqueue: (id: string) => (reconciled.push(id), { releaseId: id, status: "pending" }),
+    reconcile: async () => { throw new Error("Foreground cleanup must only enqueue."); },
   } as never;
   const quote = "Prepare the README";
   await assert.rejects(
@@ -1286,8 +1287,8 @@ test("cleanup audits a release of the task the user selected without a new owner
       closeoutId: "release",
       delivery: "unverified",
       recordingError: undefined,
-      cleanup: [{ id: "release" }],
-      settlement: undefined,
+      cleanup: { releaseId: "release", status: "pending" },
+      reconciliation: "queued",
     },
   );
   assert.deepEqual(reconciled, ["release"]);

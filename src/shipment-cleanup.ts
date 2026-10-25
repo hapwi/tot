@@ -301,6 +301,17 @@ export class ShipmentCleanup {
       nextAction: "Reconcile the exact registered owners.",
     });
   }
+  enqueue(releaseId: string) {
+    const release = closeoutSubjects(this.store).find((release) => release.id === releaseId);
+    if (!release) throw new Error("Select an exact recorded closeout.");
+    const receipt = cleanupReceipt(this.store, release);
+    if (!this.inflight.has(releaseId))
+      this.store.set(`shipment-cleanup:${releaseId}`, {
+        ...receipt, status: "pending", checkedAt: undefined,
+        reason: "Cleanup verification is queued. Existing owners and gates remain in place.",
+      });
+    return this.store.get(`shipment-cleanup:${releaseId}`)!;
+  }
   async reconcile(releaseId?: string) {
     const environments = workerEnvironmentIds(this.t3);
     const releases = closeoutSubjects(this.store, environments).filter((release) =>
@@ -317,6 +328,7 @@ export class ShipmentCleanup {
         );
       // eslint-disable-next-line react-doctor/async-await-in-loop -- release cleanups run one at a time behind the shared inflight guard
       results.push(await this.inflight.get(release.id));
+      if (!releaseId) break;
     }
     return results;
   }

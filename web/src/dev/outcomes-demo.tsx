@@ -8,6 +8,8 @@ import { PreferencesProvider } from "@/components/preferences";
 import { Companion } from "@/components/companion";
 import { CatchUpPanel, OutcomeCard } from "@/components/task-outcome";
 import { Button } from "@/components/ui/button";
+import { WorkerUpdateCard } from "@/components/chat/worker-update";
+import { workerUpdate } from "@/lib/chat/worker-update";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { catchUpEntries, taskOutcome, type OutcomeOutput } from "@/lib/outcomes";
 import type { CompanionMood } from "@/lib/companion-mood";
@@ -118,6 +120,12 @@ const question: PendingInput = {
   status: "pending",
   firstSeenAt: at,
 };
+
+const workerId = `tot-fact:${"a".repeat(40)}`;
+const workerReports = [
+  "**Worker update** · Run completed · Tot: Fix delayed message sending and image feedback\n\n**Handoff**\n> Implemented locally. Messages now stage before native uploads, with image previews and attachment-local progress. Removed visible “Sending” labels. Draft recovery and duplicate protection remain intact.\n- Checks: focused tests passed\n- Not committed, pushed or merged\n\n_Reported by the worker._",
+  "**Worker update** · Run failed · Acme web: Fix flaky checkout test in the payment sandbox when retries overlap\n\n> The payment sandbox timed out twice; the worker stopped before changing the test.\n\n_Reported by the worker. Report truncated._",
+].map((text) => workerUpdate(workerId, text)!);
 
 const moods: { mood: CompanionMood; label: string }[] = [
   { mood: "idle", label: "Idle" },
@@ -262,6 +270,10 @@ function Demo() {
                 </div>
               );
             })}
+          </section>
+          <section aria-label="Worker result cards" className="flex flex-col gap-1">
+            <h2 className="font-medium">Worker result cards</h2>
+            {workerReports.map((update) => <WorkerUpdateCard key={update.title} update={update} />)}
           </section>
           <section aria-label="Catch-up" className="flex flex-col gap-2">
             <h2 className="font-medium">Catch-up above the composer</h2>

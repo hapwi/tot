@@ -67,6 +67,7 @@ export type LifecycleResult =
     };
 export type LifecycleReceipt = LifecycleBasis & LifecycleResult;
 export type LifecycleCommandReceipt =
+  | BackgroundLifecycleReceipt
   | LifecycleReceipt
   | TaskReviewReceipt
   | ResumeAuthorization
@@ -88,6 +89,16 @@ export type LifecycleCommandReceipt =
       authority: LifecycleAuthority;
       recordedAt: string;
     };
+export interface BackgroundLifecycleReceipt {
+  status: "queued" | "running" | "blocked";
+  requestId: string;
+  workId: string;
+  reason: string;
+  recordedAt: string;
+  input: import("./tool-contracts.ts").TotToolArguments["tot_lifecycle"];
+  authority: LifecycleAuthority;
+  basis: string;
+}
 export interface TaskReviewReceipt {
   kind: string;
   needs: string;

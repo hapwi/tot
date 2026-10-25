@@ -413,3 +413,38 @@ test("failed recording still audits exact owned cleanup and can verify removal i
   assert.equal(releaseEvents(f.store, "environment").length, 0);
   assert.ok(f.calls.some((call) => call.name === "t3_thread_read"));
 });
+
+test("cleanup enqueue persists exact scope without waiting and a recovery pass handles only one closeout", async (t) => {
+  const f = fixture(t);
+  const cleanup = f.service();
+  const saved = { releaseId: "release", required: true, status: "blocked", candidates: [],
+    scope: [{ workId: "assignment", threadId: "worker", runId: "run" }], checkedAt: new Date().toISOString() };
+  f.store.set("shipment-cleanup:release", saved);
+  const queued = cleanup.enqueue("release");
+  assert.equal(queued.status, "pending");
+  assert.equal(queued.checkedAt, undefined);
+  assert.deepEqual(queued.scope, saved.scope);
+  assert.equal(f.calls.length, 0);
+  f.store.set("release-events", [f.release, { ...f.release, id: "second-release" }]);
+  f.store.set("release-source:second-release", f.store.get("release-source:release"));
+  cleanup.enqueue("second-release");
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let passes = 0;
+  t.mock.method(cleanup, "perform", async () => {
+    passes++;
+    entered.resolve();
+    await gate.promise;
+    return queued;
+  });
+  const background = cleanup.reconcile();
+  await entered.promise;
+  try {
+    assert.deepEqual(cleanup.enqueue("release"), queued);
+    assert.equal(passes, 1);
+    assert.equal(f.calls.length, 0);
+  } finally {
+    gate.resolve();
+    await background;
+  }
+});

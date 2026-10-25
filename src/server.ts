@@ -1687,6 +1687,7 @@ const recovery = setInterval(() => {
   void pendingInputs.refresh();
   void push.poll().catch(() => {});
   void shipmentCleanup.reconcile();
+  void taskLifecycle.reconcileCommands();
   if (clients.size && connections.clients().some((client) => client.connection()))
     void refreshAgents().catch(() => {});
 }, 5000);

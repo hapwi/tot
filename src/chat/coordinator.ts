@@ -59,6 +59,8 @@ import {
   requestGate,
   settleRequests,
   retainedStatus,
+  requestReconciliations,
+  pendingReconciliation,
 } from "./requests.ts";
 import type { RequestReview } from "./requests.ts";
 import { T3ChatClient } from "./t3-client.ts";
@@ -783,7 +785,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.store.set(key, { ...review, phase: "sent" });
       return false;
     }
-    const id = `request-control-${hash([session.epoch, review.runId]).slice(0, 40)}`;
+    const ready = pending.filter((row) => !pendingReconciliation(this.store, row!.workId));
+    if (!ready.length) return false;
+    const id = `request-control-${hash([session.epoch, review.runId, ...(review.revision ? [review.revision] : [])]).slice(0, 40)}`;
     const work = {
       id,
       project_id: "__workspace__",
@@ -804,7 +808,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const event = {
       kind: "tot-request-review",
       runId: review.runId,
-      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(pending.slice(0, 4).map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.`,
+      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(ready.slice(0, 4).map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.`,
     };
     this.store.transaction(() => {
       this.store.put("work", work);
@@ -874,6 +878,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           request: this.work(row.workId)?.request.slice(0, 2500),
           gate: requestGate(this.store, session, row),
           children: this.nativeMcp.requestChildren(row.workId),
+          reconciliations: requestReconciliations(this.store, row.workId),
         })),
         nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
       };
@@ -898,6 +903,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
       throw new Error("This request was already addressed; a new request does not reopen it.");
+    if (args.action === "addressed" && pendingReconciliation(this.store, row.workId))
+      throw new Error("Background verification is unfinished. Keep its original request pending.");
     if (args.action === "focus") {
       const gate = requestGate(this.store, session, row);
       if (!row.retained || row.status !== "pending" || gate)
@@ -1293,8 +1300,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!finished)
       for (const current of this.store.all("work", "run_id=?", run.id)) {
         const native = this.store.get(`provider-input:${current.id}`);
-        if (native?.nativeClient && native.sessionId === session.id)
+        if (native?.nativeClient && native.kind === "user" && native.sessionId === session.id) {
+          this.store.set(`provider-input:${current.id}`, {
+            ...native,
+            delivery: native.messageId === run.userMessageId ? "start" : "steer",
+          });
+          this.store.set(`work-source:${current.id}`, {
+            ...this.store.get(`work-source:${current.id}`),
+            primaryMessageId: run.userMessageId,
+          });
           observeRequest(this.store, session, current.id, run.id);
+        }
       }
     this.store.set(`provider-input:${input.id}`, {
       ...input,
@@ -1414,6 +1430,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const currentInput = session.activeInputId
         ? this.store.get(`provider-input:${session.activeInputId}`)
         : null;
+      const genuineInput = this.store
+        .all("work", "run_id=? ORDER BY created_at DESC, rowid DESC", run.id)
+        .map((row) => this.store.get(`provider-input:${row.id}`))
+        .find((candidate) => candidate?.nativeClient && candidate.kind === "user" &&
+          candidate.sessionId === session.id && candidate.phase === "accepted");
       this.saveSession({
         ...session,
         state: session.nativeChildGate
@@ -1421,7 +1442,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           : run.status === "waiting"
             ? "waiting"
             : "running",
-        activeInputId: currentInput?.runId === run.id ? currentInput.id : input.id,
+        activeInputId: genuineInput?.id ?? (currentInput?.runId === run.id ? currentInput.id : input.id),
         activeRunId: run.id,
       });
     }

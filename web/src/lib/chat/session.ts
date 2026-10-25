@@ -1,3 +1,4 @@
+import type { Photo } from "../api.ts";
 import type { ChatCommand, ChatProjection } from "../../../../src/chat/contracts.ts";
 import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
 import { ChatThreadStore, type ChatThreadState } from "./thread.ts";
@@ -5,7 +6,8 @@ import { ChatThreadStore, type ChatThreadState } from "./thread.ts";
 export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
   command: MessageCommand;
-  phase: "sending" | "unconfirmed" | "accepted";
+  phase: "uploading" | "sending" | "unconfirmed" | "accepted";
+  localAttachments?: readonly Photo[];
   draft?: { text: string; photoIds: string[]; taskId?: string; context?: string };
 };
 export type ChatSessionState = ChatThreadState & {
@@ -16,9 +18,8 @@ export type ChatSessionState = ChatThreadState & {
 };
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
-/** Acceptance and visible turn rows arrive independently. Keep presentation until the row exists. */
+/** Local uploads and sends do not establish work. After acceptance, wait for the reported run. */
 export function chatWorking(state: ChatSessionState) {
-  if (state.pending) return state.pending.phase !== "unconfirmed";
   if (!state.accepted) return false;
   const message = state.projection?.messages.find((item) => item.id === state.accepted!.messageId);
   const run = state.projection?.runs.findLast(
@@ -141,9 +142,7 @@ export class ChatSession {
     this.state = state;
     for (const listener of this.listeners) listener();
   }
-  private save(pending: PendingMessage) {
-    // Persist before dispatch: a storage failure must not leave an untraceable send.
-    this.storage.setItem(this.key, JSON.stringify(pending));
+  private show(pending: PendingMessage) {
     this.set({
       ...this.state,
       pending,
@@ -156,20 +155,42 @@ export class ChatSession {
     });
   }
 
-  async send(command: MessageCommand, draft?: PendingMessage["draft"]) {
+  private save(pending: PendingMessage) {
+    // Persist before dispatch: a storage failure must not leave an untraceable send.
+    this.storage.setItem(this.key, JSON.stringify(pending));
+    this.show(pending);
+  }
+
+  async send(
+    command: MessageCommand,
+    draft?: PendingMessage["draft"],
+    options: {
+      localAttachments?: readonly Photo[];
+      prepare?: () => Promise<Pick<MessageCommand, "attachments" | "context">>;
+      onStaged?: () => void;
+    } = {},
+  ) {
     if (this.state.pending)
       throw new Error("Check the previous message's acceptance before sending again.");
     if (this.thread.getState().status !== "live")
       throw new Error("Wait for Tot to reconnect before sending.");
-    this.save({ command, phase: "sending", draft });
+    let dispatched = false;
     try {
+      if (options.prepare) {
+        // Uploading is local-only. Until dispatch is durable the composer owns recovery.
+        this.show({ command, phase: "uploading", draft, localAttachments: options.localAttachments });
+        command = { ...command, ...await options.prepare() };
+      }
+      this.save({ command, phase: "sending", draft });
+      options.onStaged?.();
+      dispatched = true;
       await this.thread.dispatch(command);
       if (this.getState().pending?.command.commandId === command.commandId)
         this.save({ command, phase: "accepted", draft });
       this.set({ ...this.state, accepted: command, acceptedDraft: draft });
     } catch (error) {
       if (this.state.accepted?.messageId === command.messageId) return;
-      if (error instanceof ChatAcceptanceUnknown)
+      if (dispatched && error instanceof ChatAcceptanceUnknown)
         this.save({ command, phase: "unconfirmed", draft });
       else {
         this.storage.removeItem(this.key);
@@ -181,13 +202,15 @@ export class ChatSession {
           ),
         });
       }
+      if (!dispatched && error instanceof ChatAcceptanceUnknown)
+        throw new Error("The attachment upload could not be confirmed. Your draft and attachments are retained; retry.", { cause: error });
       throw error;
     }
   }
 
   async reconcile() {
     const pending = this.state.pending;
-    if (!pending) return;
+    if (!pending || pending.phase === "uploading") return;
     const projection = await this.thread.rpc.request("orchestration.getThreadProjection", {
       threadId: this.thread.threadId,
     });
