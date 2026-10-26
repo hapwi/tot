@@ -76,8 +76,8 @@ export function activityCaption(input: {
 }
 
 /** Intent is not evidence that the provider has begun inspecting or working. */
-export function coordinatorActivityCaption(latest?: { type: string; status?: string }) {
-  if (!latest || !["running", "in_progress"].includes(latest.status ?? "")) return "Waiting for model";
+export function coordinatorActivityCaption(latest?: { type: string; status?: string }, name = "Tot") {
+  if (!latest || !["running", "in_progress"].includes(latest.status ?? "")) return `${name.trim() || "Tot"} is working`;
   if (latest.type === "compaction") return "Preparing context";
   if (latest.type === "reasoning") return "Thinking";
   if (latest.type === "assistant_message") return "Responding";
@@ -213,7 +213,7 @@ export function backgroundActivity(input: {
       ...presentation(coordinator.status, coordinator.title, input.chatLive),
       ...(input.chatLive
         ? {
-            label: coordinatorActivityCaption(coordinator.latest),
+            label: coordinatorActivityCaption(coordinator.latest, coordinator.title),
           }
         : {}),
     });
