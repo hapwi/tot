@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remove Technical details from finished cards and reliably follow each finished run with Tot's plain-language explanation, even when pushing a follow-up leaves the task's status unchanged. Keep exact-result duplicate suppression separate from later assessment changes.
 - Restore the iOS standalone PWA's full-height document and absolute app frame so the composer reaches the bottom without being clipped by the fixed viewport. Keep the document at its origin during keyboard focus instead of applying its focus-scroll offset to the composer again.
 - Remove browser automation connection banners and T3-browser wording from Tot's built-in browser. Reconcile late closed-tab errors with fresh native inventory so a recovered page no longer retains a false failure, while preserving genuine navigation and command errors.
 - Keep covered macOS shell headers out of native drag hit-testing so expanded work-area add, composer and restore controls remain clickable. Give composer settings clearly filled selections and an access checkmark, and constrain the option grids without a horizontal scrollbar.

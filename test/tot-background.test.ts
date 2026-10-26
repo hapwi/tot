@@ -257,7 +257,75 @@ test("a newly assessed completion is delivered once even when the task's status 
     f.store.set("chat-background-result:control", null);
   }
   assert.equal(facts.length, 2);
-  assert.ok(facts.every(text => text.startsWith("**Completed**")));
+  assert.deepEqual(facts, [
+    "Finished first changes; focused checks passed.",
+    "Finished follow-up changes; focused checks passed.",
+  ]);
+});
+
+test("Tot answers after a finished card even when the task gate and assessment stay unchanged", async t => {
+  const f = await fixture(t);
+  f.store.put("work", { ...f.original, status: "blocked", error: "Retained verification gate" });
+  f.background.coordinator.bindControl(f.control);
+  const reportKey = "worker-report:pushed-follow-up";
+  const event = { workId: "task", environmentId: "tot", threadId: "project-thread",
+    runId: "project-run", update: { kind: "completed" } };
+  f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
+  f.store.set(reportKey, { phase: "pending", event } as never);
+  const summary = "Done — I pushed the saved-card and session-price fixes to the existing PR. The dev preview is still running. Payment verification remains open.";
+  const facts: string[] = [];
+  let available = false;
+  t.mock.method(f.main, "recordFact", async fact => {
+    if (!available) return null;
+    facts.push(fact.text);
+    return { messageId: fact.messageId };
+  });
+  f.background.coordinator.onBackgroundResult!("control", summary, "push-result");
+  await f.background.flush();
+  assert.notEqual(f.store.get("chat-background-result:control")?.delivered, true,
+    "the answer waits for the finished card instead of being dropped as no-change");
+  f.store.set(reportKey, { ...f.store.get(reportKey)!,
+    fact: { phase: "visible", messageId: "finished-card" } } as never);
+  await f.background.flush();
+  assert.notEqual(f.store.get("chat-background-result:control")?.delivered, true,
+    "a failed visible delivery stays pending");
+  available = true;
+  await f.background.flush();
+  await f.background.flush();
+  assert.deepEqual(facts, [summary], "the conversational reply is separate from the card");
+  assert.equal(f.store.get(reportKey)?.phase, "pending", "delivery does not invent an assessment");
+  assert.equal(f.store.all("work", "id=?", "task")[0]?.status, "blocked");
+  assert.equal(f.main.session()?.activeRunId, undefined, "no foreground model turn is needed");
+
+  // Late assessment and recovery must not announce the same finished run again.
+  f.store.set(reportKey, { ...f.store.get(reportKey)!, phase: "delivered", status: "completed", summary });
+  f.store.put("work", { ...f.original, status: "completed", error: null });
+  const result = f.store.get("chat-background-result:control")!;
+  f.store.set("chat-background-result:control", { ...result, delivered: false });
+  const recovered = new BackgroundWork(f.main, f.directory, "http://127.0.0.1:4317", () => {});
+  t.after(() => recovered.coordinator.close());
+  await recovered.flush();
+  assert.deepEqual(facts, [summary]);
+
+  const blocker = "The changes are pushed, but payment verification needs your input.";
+  f.store.set(reportKey, { ...f.store.get(reportKey)!, status: "blocked", summary: blocker });
+  f.store.set("chat-background-result:control", { ...result, delivered: false });
+  await recovered.flush();
+  await recovered.flush();
+  assert.deepEqual(facts, [summary, blocker], "a new actionable blocker is still reported");
+});
+
+test("an unchanged task cannot borrow another run's finished card for a completion reply", async t => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  const reportKey = "worker-report:other-run";
+  f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
+  f.store.set(reportKey, { phase: "pending", event: { workId: "task", environmentId: "tot",
+    threadId: "project-thread", runId: "unrelated-run", update: { kind: "completed" } },
+    fact: { phase: "visible", messageId: "other-card" } } as never);
+  t.mock.method(f.main, "recordFact", async () => assert.fail("Unrelated result entered chat"));
+  f.background.coordinator.onBackgroundResult!("control", "Done with another run.", "other-result");
+  await f.background.flush();
 });
 
 test("completion delivery uses Tot's saved explanation instead of report packaging", async t => {

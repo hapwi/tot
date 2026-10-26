@@ -69,7 +69,7 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
     )
     .trim();
   // The typed handoff is coordination evidence, not the result the user asked for. Prefer the
-  // final answer, retain its links and limitations, and keep the exact handoff in technical details.
+  // final answer and retain its links and limitations; exact handoffs stay in the worker record.
   const handoff = body.lastIndexOf("\n\n**Handoff**\n");
   const result = (handoff < 0 ? body : body.slice(0, handoff)).replace(/^>[ \t]?/gm, "").trim();
   const notes = /_Reported by the worker\.\s*([^\n]*?)_\s*$/.exec(match[3]!)?.[1]?.trim();

@@ -128,18 +128,6 @@ export function WorkerUpdateCard({
               showLabel
               className="self-start text-muted-foreground"
             />
-            <details className="group/evidence min-w-0 flex-1 text-muted-foreground">
-              <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 rounded-md px-2 py-1 text-ui-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
-                Technical details
-                <ChevronDownIcon
-                  aria-hidden
-                  className="size-3 transition-transform group-open/evidence:rotate-180"
-                />
-              </summary>
-              <div className="mt-3 text-ui-xs">
-                <Markdown text={update.body} />
-              </div>
-            </details>
           </div>
         </div>
       </CollapsibleContent>
