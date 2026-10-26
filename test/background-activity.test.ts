@@ -225,7 +225,7 @@ test("the main conversation and each background job keep independent activity ca
     status: "running",
   };
   const quiet = backgroundActivity({ ...input, children: [], agents: [], coordinator });
-  assert.equal(quiet[0]!.label, "Waiting for model");
+  assert.equal(quiet[0]!.label, "Dev Tot is working");
   for (const status of ["queued", "preparing", "starting", "waiting"]) {
     const rows = backgroundActivity({
       ...input,
@@ -233,7 +233,7 @@ test("the main conversation and each background job keep independent activity ca
       agents: [],
       coordinator: { ...coordinator, status },
     });
-    assert.equal(rows[0]!.label, "Waiting for model");
+    assert.equal(rows[0]!.label, "Dev Tot is working");
   }
   const afterOutput = backgroundActivity({
     ...input,
@@ -321,9 +321,9 @@ test("compaction preserves the user's activity caption without claiming saved me
 
 
 test("foreground activity reports observed provider work instead of guessing from the request", () => {
-  assert.equal(coordinatorActivityCaption(), "Waiting for model");
+  assert.equal(coordinatorActivityCaption(), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "running" }), "Thinking");
-  assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "completed" }), "Waiting for model");
+  assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "completed" }), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }), "Using tools");
   assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Preparing context");
   assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Responding");
