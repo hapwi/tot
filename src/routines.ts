@@ -12,6 +12,7 @@ export type RunStatus =
   | "succeeded"
   | "failed"
   | "cancelled"
+  | "skipped"
   | "unconfirmed";
 export type RoutineRun = {
   id: string;
@@ -43,7 +44,8 @@ export type RoutineRunner = {
   inspect: (run: RoutineRun) => Pick<RoutineRun, "status" | "error">;
 };
 export const isT3RoutineTool = (name: string) => /scheduled_tasks?|^schedule_task$/.test(name);
-const terminal = (status: string) => ["succeeded", "failed", "cancelled"].includes(status);
+const terminal = (status: string) =>
+  ["succeeded", "failed", "cancelled", "skipped"].includes(status);
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 40);
 const text = (value: unknown, field: string, limit: number) => {
@@ -314,11 +316,15 @@ export class RoutineScheduler {
       return { id: routine.id, deleted: true, historyRetained: true };
     }
     if (args.action === "pause" || args.action === "resume") {
-      routine.enabled = args.action === "resume";
+      const enabled = args.action === "resume";
+      if (routine.enabled === enabled) return routine;
+      routine.enabled = enabled;
       routine.nextRunAt = routine.enabled
         ? nextRoutineAt(routine.schedule, routine.timeZone, at)
         : null;
     } else if (args.action === "update") {
+      const priorSchedule = JSON.stringify([routine.schedule, routine.timeZone]);
+      const priorPrompt = routine.prompt;
       if (args.title !== undefined) routine.title = text(args.title, "title", 120);
       if (args.prompt !== undefined) routine.prompt = text(args.prompt, "prompt", 6000);
       if (args.timeZone !== undefined) {
@@ -326,11 +332,14 @@ export class RoutineScheduler {
         new Intl.DateTimeFormat("en", { timeZone: routine.timeZone }).format();
       }
       if (args.schedule !== undefined) routine.schedule = scheduleOf(args.schedule);
-      routine.nextRunAt = routine.enabled
-        ? nextRoutineAt(routine.schedule, routine.timeZone, at)
-        : null;
+      if (priorSchedule !== JSON.stringify([routine.schedule, routine.timeZone])) {
+        this.cancelPending(routine);
+        routine.nextRunAt = routine.enabled
+          ? nextRoutineAt(routine.schedule, routine.timeZone, at)
+          : null;
+      } else if (priorPrompt !== routine.prompt) this.cancelPending(routine);
     } else throw new Error("Unknown Tot routine action.");
-    if (args.action === "pause" || args.action === "update") this.cancelPending(routine);
+    if (args.action === "pause") this.cancelPending(routine);
     this.save(routine);
     return routine;
   }
@@ -341,7 +350,7 @@ export class RoutineScheduler {
       // Deleting a schedule prevents future dispatch without abandoning a run already in flight.
       const deletedRuns = this.store
         .statement(
-          "SELECT r.value FROM tot_routine_runs r JOIN tot_routines t ON t.id=r.routine_id WHERE json_extract(t.value,'$.deletedAt') IS NOT NULL AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled')",
+          "SELECT r.value FROM tot_routine_runs r JOIN tot_routines t ON t.id=r.routine_id WHERE json_extract(t.value,'$.deletedAt') IS NOT NULL AND json_extract(r.value,'$.status') NOT IN ('succeeded','failed','cancelled','skipped')",
         )
         .all();
       for (const row of deletedRuns) {
@@ -358,6 +367,13 @@ export class RoutineScheduler {
         if (run && !terminal(run.status)) {
           run = { ...run, ...this.runner.inspect(run) };
           this.saveRun(run);
+          // Like T3, an interval waits a full cadence after the preceding run finishes.
+          const current = this.get(routine.id);
+          if (terminal(run.status) && current.enabled && current.schedule.type === "interval")
+            this.save({
+              ...current,
+              nextRunAt: nextRoutineAt(current.schedule, current.timeZone, this.clock()),
+            });
         }
         routine = this.get(routine.id);
         if (!routine.enabled) continue;
@@ -383,13 +399,26 @@ export class RoutineScheduler {
             prompt: specialistRoutinePrompt(this.store, routine.id, routine.prompt),
             timeZone: routine.timeZone,
             scheduledFor,
-            status: "pending",
+            // T3 skips fixed-time deliveries over ten minutes late; avoid stale morning reports.
+            status:
+              routine.schedule.type === "fixed_time" &&
+              this.clock() - Date.parse(scheduledFor) > 10 * 60000
+                ? "skipped"
+                : "pending",
             error: null,
           };
           this.store.transaction(() => {
             this.save(routine);
             this.saveRun(run!);
           });
+        }
+        if (
+          run?.status === "pending" &&
+          routine.schedule.type === "fixed_time" &&
+          this.clock() - Date.parse(run.scheduledFor) > 10 * 60000
+        ) {
+          this.saveRun({ ...run, status: "skipped" });
+          continue;
         }
         if (run?.status !== "pending" || !this.runner.ready()) continue;
         this.saveRun({ ...run, status: "running" });

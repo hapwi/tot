@@ -625,6 +625,11 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/prompt-stash")
         return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
       const input = await body(req);
+      if (url.pathname === "/api/routines") {
+        if (!["pause", "resume"].includes(String(input.action)) || typeof input.id !== "string")
+          return json(res, 400, { error: "Choose a routine and pause or resume. Ask Tot to create or edit routines." });
+        return json(res, 200, routines.command(input, `device:${access.device?.deviceId ?? "local"}`));
+      }
       if (url.pathname === "/api/host-app-update") {
         if (input.action === "controller") {
           if (!hostControls)
@@ -1476,6 +1481,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
     if (url.pathname === "/api/routines") {
+      const history = url.searchParams.get("history");
+      if (history) return json(res, 200, routines.history(history));
       return json(res, 200, routines.view());
     }
     if (url.pathname === "/api/media") {
