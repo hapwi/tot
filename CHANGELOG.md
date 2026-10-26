@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Queue ordinary chat follow-ups behind the active reply using the native T3 queue instead of automatically steering every new message into the current provider turn. Keep queued messages editable and retain Steer now for intentional corrections.
+- Keep ordinary follow-ups together in the active native T3 turn through live steering. Preserve user message order and queue only when the active turn cannot accept steering, including compaction. Ordinary chat remains separate from task creation and cleanup.
 
 - Stop treating overlapping chat messages as unfinished assignments that need a second model turn to verify their replies. Keep explicit retained work, accepted tasks, project workers and native child results durable, and retire queued legacy chat-only cleanup checks after their original turn completes.
 
