@@ -133,6 +133,12 @@ export function DirectComposer({
   const [stopping, setStopping] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DraftPhoto | null>(null);
   const savePrompt = useRef<(() => Promise<void>) | null>(null);
+  const stashedDraft = useRef<{
+    draft: string;
+    task: TaskReference | null;
+    photoIds: string[];
+    records: unknown[];
+  } | null>(null);
   const pasteAsTextUntil = useRef(0);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const sendStarted = useRef(false);
@@ -222,8 +228,7 @@ export function DirectComposer({
     if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping]);
   const blocked = state.status !== "live" ? "Reconnecting to Tot…" : null;
-  const ready = Boolean(
-    !blocked &&
+  const canStash = Boolean(
     !state.pending &&
     !busy &&
     draft.trim().length + photos.length > 0 &&
@@ -232,6 +237,7 @@ export function DirectComposer({
       (photo) => (photo.photo || photo.file) && !photo.error && !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
     ),
   );
+  const ready = !blocked && canStash;
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
@@ -381,7 +387,9 @@ export function DirectComposer({
     }
   }
   async function stash() {
-    const savedPhotos = photos.map((photo) => photo.photo!);
+    const snapshot = { draft, task, photoIds: photos.map((photo) => photo.id).sort(), records };
+    stashedDraft.current = snapshot;
+    const savedPhotos = await attachments.readyPhotos(snapshot.photoIds);
     const images = await Promise.all(
       savedPhotos
         .filter((photo) => photo.type === "image")
@@ -429,17 +437,16 @@ export function DirectComposer({
       records,
     };
   }
-  const onStashed = useStableCallback((entry: StashedPrompt) => {
-    const saved = taskMessage(entry.prompt);
-    const savedIds = [...entry.attachments, ...(entry.files ?? [])]
-      .map((item) => (item as { id: string }).id)
-      .sort();
+  const onStashed = useStableCallback(() => {
+    const saved = stashedDraft.current;
+    stashedDraft.current = null;
     // Saving files can take time. Leave any newer draft intact.
     if (
-      draft !== saved.text ||
-      task?.taskId !== saved.reference?.taskId ||
-      JSON.stringify(photos.map((photo) => photo.id).sort()) !== JSON.stringify(savedIds) ||
-      JSON.stringify(records) !== JSON.stringify(entry.records ?? [])
+      !saved ||
+      draft !== saved.draft ||
+      JSON.stringify(task) !== JSON.stringify(saved.task) ||
+      JSON.stringify(photos.map((photo) => photo.id).sort()) !== JSON.stringify(saved.photoIds) ||
+      JSON.stringify(records) !== JSON.stringify(saved.records)
     )
       return;
     update("");
@@ -746,7 +753,7 @@ export function DirectComposer({
           <ComposerToolbar
             extra={
               <PromptStash
-                canSave={ready && !state.pending}
+                canSave={canStash}
                 onSave={stash}
                 onSaved={onStashed}
                 saveRef={savePrompt}
