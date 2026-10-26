@@ -410,7 +410,7 @@ export class StateProjector {
       if (topic === "agents") result.agents = this.agents();
       if (topic === "pendingInputs") result.pendingInputs = this.pendingInputs.view();
       if (topic === "workSummary")
-        result.workSummary = workSummary(this.store, this.pendingInputs.view());
+        result.workSummary = workSummary(this.store, this.pendingInputs.view(), Date.now(), false, true);
       if (topic === "pullRequests") result.pullRequests = store.get("pull-request-cards", []);
       if (topic === "releases")
         result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));

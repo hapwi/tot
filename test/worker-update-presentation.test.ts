@@ -9,7 +9,7 @@ test("only server fact identities with the generated report format become compac
   assert.equal(workerUpdate("ordinary-message", text), null);
   assert.equal(workerUpdate(id, "A regular reply"), null);
   assert.deepEqual(workerUpdate(id, text), {
-    title: "Tot: Tot test thread", failed: false, summary: "This test thread is ready.", body: "> This test thread is ready.",
+    title: "Tot: Tot test thread", failed: false, summary: "This test thread is ready.", result: "This test thread is ready.", body: "> This test thread is ready.",
   });
 });
 
@@ -20,9 +20,11 @@ test("a completed worker's short change summary is visible without expanding its
   assert.equal(update.failed, false);
 });
 
-test("a saved handoff summary leads instead of terminal report packaging", () => {
+test("the final answer leads while internal handoff text stays in technical evidence", () => {
   const update = workerUpdate(id, text.replace("\n\n_Reported", "\n\n**Handoff**\n> Unified the four booking drawers.\n- Checks: focused checks passed\n\n_Reported"))!;
-  assert.equal(update.summary, "Unified the four booking drawers.");
+  assert.equal(update.summary, "This test thread is ready.");
+  assert.equal(update.result, "This test thread is ready.");
+  assert.doesNotMatch(update.result, /Handoff|Unified the four|focused checks/);
   assert.match(update.body, /focused checks passed/);
 });
 
@@ -48,6 +50,7 @@ test("failed reports, handoffs and truncation limitations survive compact presen
   assert.equal(update?.failed, true);
   assert.match(update!.body, /Unfinished: review/);
   assert.match(update!.body, /Report truncated/);
+  assert.match(update!.result, /Report truncated/);
   assert.doesNotMatch(update!.body, /Reported by the worker/);
 });
 

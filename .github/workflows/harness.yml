@@ -58,5 +58,10 @@ jobs:
           test/chat-request-state.test.ts
           test/outcome-hosts.test.ts
           test/worker-update-presentation.test.ts
+          test/desktop-command.test.ts
+          test/desktop-window-chrome.test.ts
+          test/visual-viewport.test.ts
+          test/visual-viewport-hook.test.ts
+          test/tot-background.test.ts
           test/work-summary.test.ts
           test/background-visibility.test.ts

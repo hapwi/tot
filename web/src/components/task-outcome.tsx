@@ -242,7 +242,7 @@ export function OutcomeCard({
 }
 
 /** The outcome a conversation message hosts, while that task has one to show. */
-export function MessageOutcome({ taskId, children }: { taskId: string; children?: ReactNode }) {
+export function MessageOutcome({ taskId, children, actionsOnly = false }: { taskId: string; children?: ReactNode; actionsOnly?: boolean }) {
   const items = useWorkSummary();
   const projects = useDiscoveryProjects();
   const pending = usePendingInputs() ?? NO_PENDING;
@@ -255,6 +255,13 @@ export function MessageOutcome({ taskId, children }: { taskId: string; children?
     [item, pending, previews],
   );
   if (!item || !outcome || !inlineOutcome(outcome)) return null;
+  if (actionsOnly)
+    return <>
+      {outcome.output && navigation && <OutputButton output={outcome.output} onOpen={openOutput} />}
+      {navigation && <Button variant="ghost" size="icon-xs" aria-label={`Task details for ${outcome.title}`} onClick={() => navigation.work(item.id)}>
+        <ListTreeIcon aria-hidden />
+      </Button>}
+    </>;
   return (
     <OutcomeCard
       outcome={outcome}

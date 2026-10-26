@@ -31,7 +31,7 @@ export const macWindowChromeCss = `
 /* Electron 44 inherits app-region. Match T3's titlebar boundary: blank chrome can drag, but the
    covering work area's tabs, overflow controls and composer toggle must receive pointer input. */
 .tot-workbench[data-overlay] > [data-slot="workbench-header"] > * {
-  -webkit-app-region: initial;
+  -webkit-app-region: no-drag;
 }
 [data-slot="workbench-header"] :is(button, a, input, select, textarea, [role="tablist"], [tabindex]) {
   -webkit-app-region: no-drag;
@@ -53,6 +53,12 @@ header.pointer-events-none > [data-native-panel-controls] {
 header.pointer-events-none,
 [data-slot="sidebar-inner"] > [data-sidebar="header"] {
   -webkit-app-region: drag;
+}
+/* Native drag hit-testing ignores z-index. The covered shell/sidebar headers must stop
+   contributing drag regions too; no-drag controls in a covering sibling cannot cancel them. */
+body:has(.tot-workbench[data-overlay]) header.pointer-events-none,
+body:has(.tot-workbench[data-overlay]) [data-slot="sidebar-inner"] > [data-sidebar="header"] {
+  -webkit-app-region: no-drag;
 }
 header.pointer-events-none :is(button, a, input, select, textarea, [role="button"], [tabindex]),
 [data-slot="sidebar-inner"] > [data-sidebar="header"] :is(button, a, input, select, textarea, [role="button"], [tabindex]) {

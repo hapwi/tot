@@ -45,7 +45,11 @@ function mount(mobile = true) {
       window.scrollY = y;
     },
   };
-  const document = { ...events(), documentElement: root };
+  const document = {
+    ...events(),
+    documentElement: root,
+    activeElement: null as { tagName: string } | null,
+  };
   const frames = new Map<number, () => void>();
   let sequence = 0,
     cleanup: () => void = () => {};
@@ -58,6 +62,7 @@ function mount(mobile = true) {
   runInNewContext(stripTypeScriptTypes(source) + "\nuseVisualViewport();", {
     window,
     document,
+    HTMLElement: class {},
     visualViewportBounds,
     useEffect: (effect: () => () => void) => {
       cleanup = effect();
@@ -86,12 +91,13 @@ function mount(mobile = true) {
   };
 }
 
-test("mobile keeps the actual resting height through keyboard dismissal and resume", () => {
+test("mobile returns to the dynamic CSS frame after keyboard dismissal and resume", () => {
   const app = mount();
-  assert.equal(app.styles.get("--tot-viewport-height"), "844px");
+  assert.equal(app.styles.has("--tot-viewport-height"), false);
   for (let focus = 0; focus < 3; focus++) {
     app.viewport.height = 500;
     app.viewport.offsetTop = 344;
+    app.document.activeElement = { tagName: "TEXTAREA" };
     app.document.dispatch("focusin");
     app.frame();
     app.frame();
@@ -100,11 +106,12 @@ test("mobile keeps the actual resting height through keyboard dismissal and resu
     assert.ok(app.attributes.has("data-keyboard"));
     app.viewport.height = 810;
     app.window.scrollY = 34;
+    app.document.activeElement = null;
     app.document.dispatch("focusout");
     app.window.dispatch("pageshow");
     app.frame();
     app.frame();
-    assert.equal(app.styles.get("--tot-viewport-height"), "810px");
+    assert.equal(app.styles.has("--tot-viewport-height"), false);
     assert.equal(app.styles.has("--tot-viewport-top"), false);
     assert.equal(app.attributes.has("data-keyboard"), false);
     assert.equal(app.window.scrollY, 0);
@@ -116,6 +123,7 @@ test("mobile keeps the actual resting height through keyboard dismissal and resu
 
 test("late Safari geometry gets one settling frame; desktop and zoom stay unchanged", () => {
   const app = mount();
+  app.document.activeElement = { tagName: "TEXTAREA" };
   app.viewport.height = 500;
   app.viewport.dispatch("resize");
   app.frame();
@@ -133,4 +141,19 @@ test("late Safari geometry gets one settling frame; desktop and zoom stay unchan
   const desktop = mount(false);
   assert.equal(desktop.styles.size, 0);
   desktop.cleanup();
+});
+
+test("standalone resting safe-area and stale keyboard measurements cannot lift the composer", () => {
+  const app = mount();
+  for (const height of [751, 700, 500]) {
+    app.viewport.height = height;
+    app.viewport.offsetTop = 100;
+    app.window.dispatch("pageshow");
+    app.frame();
+    app.frame();
+    assert.equal(app.styles.has("--tot-viewport-height"), false);
+    assert.equal(app.styles.has("--tot-viewport-top"), false);
+    assert.equal(app.attributes.has("data-keyboard"), false);
+  }
+  app.cleanup();
 });

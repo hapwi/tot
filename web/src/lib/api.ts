@@ -441,6 +441,8 @@ export type WorkSummaryItem = {
   chatRuns?: string[];
   /** Exact saved result messages, including worker facts with no coordinator run. */
   chatMessages?: string[];
+  /** Tot's delivered explanation of an exact worker result, without handoff packaging. */
+  resultSummaries?: { messageId: string; summary: string }[];
   followUps: number;
   threads: TaskThread[];
   pullRequests: TaskPullRequest[];

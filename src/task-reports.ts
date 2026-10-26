@@ -206,6 +206,7 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
     if (!worker) throw new Error("The exact accepted worker is no longer available.");
     const goal = store.get(`goal:${store.get(`work-goal:${work.id}`) ?? work.id}`);
     report.context = reportContext(store, work, worker, goal);
+    report.summary = input.summary.trim();
     if (input.requestDescription)
       report.context.requestDescription = plain(clean(input.requestDescription));
     report.text = contextText(

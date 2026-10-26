@@ -170,9 +170,12 @@ export class BackgroundWork {
           return [project.slice(0, 60), (title || "Task update").slice(0, 100)].filter(Boolean).join(": ");
         });
         if (changed.length > 2) subjects.push(`${changed.length - 2} more tasks`);
-        const summary = result.text.trim();
+        // The saved narrative is Tot's answer to the user. Report headings, quoted requests and
+        // handoff packaging stay in the durable record rather than becoming the visible reply.
+        const summary = report?.summary?.trim() || result.text.trim();
         const heading = completedReport ? report.status === "completed" ? "Completed" : "Ready to review" : "Update";
-        const text = `**${heading}** · ${subjects.join("; ")}\n\n${summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary}`;
+        const visible = summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary;
+        const text = completedReport && report.summary ? visible : `**${heading}** · ${subjects.join("; ")}\n\n${visible}`;
         const recorded = await this.main.recordFact({ ...result, text, attempt: 1 });
         if (recorded) this.main.store.transaction(() => {
           for (const id of changed) this.main.store.set(visibleKey(id), deliveredOutcome(id)!);
