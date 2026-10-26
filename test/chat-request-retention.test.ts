@@ -8,6 +8,7 @@ import { requests } from "../src/chat/requests.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeRun } from "./fixtures/native-projection.ts";
+import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 
 function fixture(t: test.TestContext) {
   const { store, directory, worker, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
@@ -55,9 +56,15 @@ function fixture(t: test.TestContext) {
     chat.receiveMessage(message("first", "Investigate the slow Mac update"));
     chat.receiveRun(current);
   };
-  const overlap = () => {
+  const overlap = (retain = true) => {
     start();
     chat.receiveMessage(message("second", "Also tell me what changed in the README"));
+    if (retain) for (const id of ["first", "second"]) {
+      const row = store.get(`chat-retained-request:${id}`)!;
+      store.set(`chat-retained-request:${id}`, {
+        ...row, retained: true, retention: "explicit", reason: "The requested outcome is unfinished.", revision: 1,
+      });
+    }
   };
   const finish = (status: "completed" | "interrupted" = "completed") => {
     chat.receiveRun({ ...current, status });
@@ -89,7 +96,7 @@ function fixture(t: test.TestContext) {
   return { store, directory, worker, chat, session, message, start, overlap, finish, control };
 }
 
-test("overlapping direct requests remain separate and unresolved when one model turn ends", (t) => {
+test("explicitly retained requests remain separate and unresolved when one model turn ends", (t) => {
   const { store, chat, session, overlap, finish } = fixture(t);
   overlap();
   finish();
@@ -105,6 +112,101 @@ test("overlapping direct requests remain separate and unresolved when one model 
   assert.equal(store.get("chat-request-review:session:run")?.phase, "pending");
   finish();
   assert.equal(requests(store, session)[0].revision, 1);
+});
+
+test("overlapping conversation inputs finish without a second model turn or task closure proof", t => {
+  const { store, chat, session, overlap, finish } = fixture(t);
+  overlap(false);
+  finish();
+  assert.deepEqual(requests(store, session).map(row => [row.workId, row.retained, row.status]),
+    [["first", false, "addressed"], ["second", false, "addressed"]]);
+  assert.equal(store.get("chat-request-review:session:run"), null);
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(chat.work("first").status, "completed");
+  assert.equal(chat.work("second").status, "completed");
+  assert.equal(store.get("ordered-work"), null);
+});
+
+test("legacy chat-only cleanup is retired before another model can be dispatched", t => {
+  const { store, chat, session, overlap, finish } = fixture(t);
+  overlap(false);
+  finish();
+  for (const row of requests(store, session)) {
+    store.set(`chat-retained-request:${row.workId}`, { ...row, retained: true, status: "pending", reason: null });
+    chat.update(row.workId, { status: "awaiting_request_review" });
+  }
+  // Retain the old pending review as it would appear after recovery of a prior build.
+  store.set("chat-request-review:session:run", {
+    sessionId: session.id, epoch: session.epoch, runId: "run", workIds: ["first", "second"], phase: "pending",
+  });
+  t.mock.method(chat, "dispatch", async () => assert.fail("Legacy chat accounting dispatched a model turn"));
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get("chat-request-review:session:run")?.phase, "sent");
+  assert.equal(chat.work("first").status, "completed");
+  assert.equal(chat.work("second").status, "completed");
+});
+
+test("a later ordinary turn cannot re-arm legacy chat-only intake from a different completed run", t => {
+  const { store, chat, session, start, finish, message } = fixture(t);
+  start();
+  finish();
+  const prior = store.get("chat-retained-request:first")!;
+  store.set("chat-retained-request:first", { ...prior, retained: true, status: "pending", reason: null });
+  chat.update("first", { status: "awaiting_request_review" });
+  store.set("chat-request-review:session:old-check", {
+    sessionId: session.id, epoch: session.epoch, runId: "old-check", workIds: ["first"], phase: "pending",
+  });
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get("chat-request-review:session:old-check")?.phase, "sent");
+  // Simulate another stale implicit record that a new genuine turn would previously carry forward.
+  store.set("chat-retained-request:first", { ...prior, retained: true, status: "pending", reason: null });
+  const later = nativeRun("later", "thread", "running", { userMessageId: "later-message" });
+  chat.receiveRun(later);
+  chat.receiveMessage(message("later-message", "Thanks", "later"));
+  chat.receiveRun({ ...later, status: "completed" });
+  assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
+  assert.equal(store.get("chat-request-review:session:later"), null);
+  assert.equal(chat.recoverRequests(), false);
+});
+
+test("accepted project work stays pending without a polling cleanup turn while its worker runs", t => {
+  const { store, chat, start, finish } = fixture(t);
+  start();
+  store.set("workers:first", [{ environmentId: "tot", projectId: "project", threadId: "project-worker", runId: "worker-run", status: "running" }]);
+  finish();
+  assert.equal(store.get("chat-retained-request:first")?.retained, true);
+  assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+  assert.equal(store.get("chat-request-review:session:run"), null);
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get("workers:first")?.[0].status, "running");
+});
+
+test("user-accepted work finishes its intake without another proof job or altered machine evidence", t => {
+  const { store, start, finish, chat } = fixture(t);
+  start();
+  store.set("workers:first", [{ environmentId: "tot", projectId: "project", threadId: "worker", runId: "worker-run", status: "completed" }]);
+  const outcome = { status: "blocked", evidence: "Old source verification unavailable" };
+  store.set("provider-outcome:first", outcome);
+  store.set("task-user-acceptance:first", {
+    taskId: "first", scopeBasis: taskAcceptanceScope(store, "first"), source: "host-user",
+    sourceWorkId: null, runId: null, evidence: "It is fixed", reason: "User confirmed the outcome", recordedAt: new Date().toISOString(),
+  });
+  finish();
+  assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
+  assert.equal(store.get("chat-request-review:session:run"), null);
+  assert.deepEqual(store.get("provider-outcome:first"), outcome);
+  assert.equal(chat.recoverRequests(), false);
+});
+
+test("continuations retain their canonical running task without a cleanup polling turn", t => {
+  const { store, start, finish } = fixture(t);
+  start();
+  store.set("work-goal:first", "original-task");
+  store.set("workers:original-task", [{ environmentId: "tot", projectId: "project", threadId: "worker", runId: "worker-run", status: "running" }]);
+  finish();
+  assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+  assert.equal(store.get("chat-retained-request:first")?.retention, "task");
+  assert.equal(store.get("chat-request-review:session:run"), null);
 });
 
 test("ordinary chat completes without a review or an assignment", (t) => {
@@ -299,7 +401,7 @@ test("explicitly retained promises survive a single-message turn and stop does n
   assert.equal(chat.recoverRequests(), false);
 });
 
-test("a late steering acknowledgement reopens only automatic intake accounting", (t) => {
+test("late steering acceptance does not reopen a completed conversation for cleanup", (t) => {
   const { store, chat, session, start, finish, message } = fixture(t);
   start();
   finish();
@@ -308,10 +410,10 @@ test("a late steering acknowledgement reopens only automatic intake accounting",
   );
   assert.deepEqual(
     requests(store, session).map((row) => row.status),
-    ["pending", "pending"],
+    ["addressed", "addressed"],
   );
-  assert.equal(chat.work("first").status, "awaiting_request_review");
-  assert.equal(store.get("chat-request-review:session:run")?.phase, "pending");
+  assert.equal(chat.work("first").status, "completed");
+  assert.equal(store.get("chat-request-review:session:run"), null);
 });
 
 test("a genuine later user can resume blocked intake while its original owner and task gates remain", async (t) => {
@@ -424,7 +526,7 @@ test("three requests survive a question during follow-through and a restart whil
   await chat.requestToolCall("session", {
     action: "blocked",
     workId: "third",
-    revision: 1,
+    revision: 0,
     reason: "Awaiting the user's deployment target; no deployment is authorized yet.",
   });
   finish();
@@ -517,16 +619,18 @@ test("parallel project workers keep separate owners and completion while another
   await chat.requestToolCall("session", {
     action: "blocked",
     workId: "third",
-    revision: 1,
+    revision: 0,
     reason: "Waiting for the user's deployment target.",
   });
   finish();
   assert.equal(chat.work("first").status, "waiting_for_workers");
   assert.equal(chat.work("second").status, "waiting_for_workers");
-  await control();
-  // Simulate the separate, verified worker-assessment path finishing only project A.
+  assert.equal(chat.recoverRequests(), false, "running project workers do not need polling turns");
   const leftCompleted = { ...left, status: "completed" };
   store.set("workers:first", [leftCompleted]);
+  finish();
+  await control();
+  // Simulate the separate, verified worker-assessment path finishing only project A.
   store.set("provider-outcome:first", {
     status: "completed",
     evidence: "Verified project A's exact result",
@@ -546,7 +650,8 @@ test("parallel project workers keep separate owners and completion while another
   assert.equal(store.get("provider-outcome:first")?.status, "completed");
   assert.equal(store.get("provider-outcome:second"), null);
   assert.equal(store.get("chat-retained-request:third")?.status, "blocked");
-  assert.deepEqual(store.get("chat-request-review:session:review-run")?.workIds, ["second"]);
+  assert.equal(store.get("chat-request-review:session:review-run"), null);
+  assert.equal(store.get("chat-retained-request:second")?.status, "pending");
   assert.equal(chat.work("first").status, "completed");
   assert.equal(chat.work("second").status, "waiting_for_workers");
 });
@@ -578,7 +683,7 @@ test("focused pause survives later steering without resending the plan or weaken
     evidence: "back to paused",
   };
   await assert.rejects(chat.tool("session", "tot_followthrough", input), /exact words/);
-  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 });
+  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 0 });
   const receipt = await chat.tool("session", "tot_followthrough", input);
   assert.equal(store.get("ordered-work")?.version, 55);
   assert.equal(store.get("ordered-work")?.items[4].gate, "deferred");

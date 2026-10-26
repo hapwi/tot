@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop treating overlapping chat messages as unfinished assignments that need a second model turn to verify their replies. Keep explicit retained work, accepted tasks, project workers and native child results durable, and retire queued legacy chat-only cleanup checks after their original turn completes.
+
 - Scope the agent indicator and worker inventory to Tot-owned threads and their descendants in the exact environment. Exclude unrelated regular T3 Code work and private conversation/coordinator roots, while retaining tracked legacy Tot workers.
 
 - Preserve a healthy chat connection when the Tot window regains focus, using the native RPC liveness check before reconnecting. Keep answered-request housekeeping out of chat updates, and accept task confirmations from overlapping messages in the same live turn without repeated source or request-id errors.
