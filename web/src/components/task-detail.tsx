@@ -5,7 +5,7 @@ import {
   GitPullRequestIcon,
   PackageCheckIcon,
   PaperclipIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { relativeTime, type WorkSummaryItem } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
 import { taskReference, taskWorking, taskStatus } from "@/lib/task-presentation";

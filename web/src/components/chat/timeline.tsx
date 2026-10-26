@@ -1,6 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type RefObject,
+} from "react";
 import { LegendList } from "@legendapp/list/react";
-import { ArrowDownIcon, CopyIcon, ReplyIcon } from "lucide-react";
+import { ArrowDownIcon, ReplyIcon } from "@/components/icons";
+import { CopyButton } from "@/components/copy-button";
 import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat-context";
 import type { PendingMessage } from "@/lib/chat/session";
 import { activeChatRun } from "@/lib/chat/session";
@@ -43,6 +52,7 @@ import {
   MAINTAIN_VISIBLE_CONTENT_POSITION,
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
+import { TotWorkingIndicator } from "./background-activity";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
@@ -184,33 +194,51 @@ const MessageItem = memo(function MessageItem({
   const { text, visibleText, attachments } = messageContent(item);
   const streaming = item.type === "assistant_message" && item.streaming;
   const update = item.type === "assistant_message" ? workerUpdate(item.messageId, text) : null;
-  if (update) return (
-    <div data-chat-message={item.id}>
-      <WorkerUpdateCard update={update} />
-      <div className="flex flex-wrap gap-2">
-        {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
+  if (update)
+    return (
+      <div data-chat-message={item.id}>
+        <WorkerUpdateCard update={update} />
+        <div className="flex flex-wrap gap-2">
+          {attachments.map((attachment) => (
+            <ChatAttachment key={attachment.id} attachment={attachment} />
+          ))}
+        </div>
+        {showResults && <MessageResults item={item} />}
+        {outcomes.map((taskId) => (
+          <MessageOutcome key={taskId} taskId={taskId} />
+        ))}
       </div>
-      {showResults && <MessageResults item={item} />}
-      {outcomes.map((taskId) => <MessageOutcome key={taskId} taskId={taskId} />)}
-    </div>
-  );
-  const fileCaption = item.type === "assistant_message" ? workerFiles(item.messageId, text, attachments) : null;
-  if (fileCaption !== null) return (
-    <div data-chat-message={item.id}>
-      <WorkerFilesCard caption={fileCaption} count={attachments.length}>
-        {attachments.map((attachment) => <ChatAttachment key={attachment.id} attachment={attachment} />)}
-      </WorkerFilesCard>
-      {showResults && <MessageResults item={item} />}
-      {outcomes.map((taskId) => <MessageOutcome key={taskId} taskId={taskId} />)}
-    </div>
-  );
+    );
+  const fileCaption =
+    item.type === "assistant_message" ? workerFiles(item.messageId, text, attachments) : null;
+  if (fileCaption !== null)
+    return (
+      <div data-chat-message={item.id}>
+        <WorkerFilesCard caption={fileCaption} count={attachments.length}>
+          {attachments.map((attachment) => (
+            <ChatAttachment key={attachment.id} attachment={attachment} />
+          ))}
+        </WorkerFilesCard>
+        {showResults && <MessageResults item={item} />}
+        {outcomes.map((taskId) => (
+          <MessageOutcome key={taskId} taskId={taskId} />
+        ))}
+      </div>
+    );
   const report = !streaming ? parseTaskReport(text) : null;
   const replyToItem = () => {
     if (item.type !== "assistant_message") return;
-    window.dispatchEvent(new CustomEvent(REPLY_EVENT, {
-      detail: replyRecord({ environmentId: session.environmentId, threadId: session.thread.threadId,
-        messageId: item.messageId, runId: item.runId, text: visibleText }),
-    }));
+    window.dispatchEvent(
+      new CustomEvent(REPLY_EVENT, {
+        detail: replyRecord({
+          environmentId: session.environmentId,
+          threadId: session.thread.threadId,
+          messageId: item.messageId,
+          runId: item.runId,
+          text: visibleText,
+        }),
+      }),
+    );
   };
   const body = (
     <>
@@ -238,29 +266,30 @@ const MessageItem = memo(function MessageItem({
     <div className="group/message py-3" data-chat-message={item.id}>
       {!outcomes.length && !report && <MessageTask item={item} text={text} />}
       {!foldedReport && <div className="min-w-0">{body}</div>}
-      {report && !outcomes.length && <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>{body}</EarlierReport>}
+      {report && !outcomes.length && (
+        <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
+          {body}
+        </EarlierReport>
+      )}
       {showResults && !streaming && <MessageResults item={item} />}
-      {!streaming && outcomes.map((taskId, index) => (
-        <MessageOutcome key={taskId} taskId={taskId}>
-          {foldedReport && index === 0 ? body : undefined}
-        </MessageOutcome>
-      ))}
+      {!streaming &&
+        outcomes.map((taskId, index) => (
+          <MessageOutcome key={taskId} taskId={taskId}>
+            {foldedReport && index === 0 ? body : undefined}
+          </MessageOutcome>
+        ))}
       {visibleText && (
         <div
-          className={cn("tot-message-actions mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none", streaming ? "pointer-events-none" : "group-hover/message:opacity-100 group-focus-within/message:opacity-100")}
+          className={cn(
+            "tot-message-actions mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
+            streaming
+              ? "pointer-events-none"
+              : "group-hover/message:opacity-100 group-focus-within/message:opacity-100",
+          )}
           aria-hidden={streaming || undefined}
           inert={streaming}
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Copy message"
-            className="text-muted-foreground"
-            onClick={() => void navigator.clipboard.writeText(visibleText)}
-          >
-            <CopyIcon />
-          </Button>
+          <CopyButton text={visibleText} className="text-muted-foreground" />
           {item.type === "assistant_message" && (
             <Button
               type="button"
@@ -317,8 +346,15 @@ const TimelineRow = memo(
           />
         ) : row.kind === "message" ? (
           row.row.item.type === "user_message" ? (
-            <UserMessageRow messageId={row.row.item.messageId} text={row.row.item.text} attachments={row.row.item.attachments ?? []} item={row.row.item} />
-          ) : <MessageItem item={row.row.item} showResults={showResults} outcomes={outcomes} />
+            <UserMessageRow
+              messageId={row.row.item.messageId}
+              text={row.row.item.text}
+              attachments={row.row.item.attachments ?? []}
+              item={row.row.item}
+            />
+          ) : (
+            <MessageItem item={row.row.item} showResults={showResults} outcomes={outcomes} />
+          )
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
         ) : (
@@ -490,11 +526,19 @@ export function DirectTimeline({
     [lastAssistant, hosts],
   );
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" aria-label="Conversation" aria-busy={initializing}
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      aria-label="Conversation"
+      aria-busy={initializing}
       onClickCapture={(event) => {
         // Opening a result is a reading action. Stop following the bottom before its height
         // changes, so virtualization does not chase the expansion and flash the conversation.
-        if ((event.target as Element).closest?.('[data-slot="task-outcome"] [data-slot="collapsible-trigger"]')) pauseFollow();
+        if (
+          (event.target as Element).closest?.(
+            '[data-slot="task-outcome"] [data-slot="collapsible-trigger"]',
+          )
+        )
+          pauseFollow();
       }}
     >
       {state.error && (
@@ -515,12 +559,21 @@ export function DirectTimeline({
           onLoad={onListLoad}
           initialScrollOffset={initialScrollOffset}
           initialScrollAtEnd={initialScrollOffset === undefined}
-          maintainScrollAtEnd={following && state.optimistic.length === 0 ? (smoothFollow ? MAINTAIN_SCROLL_AT_END_SMOOTH : MAINTAIN_SCROLL_AT_END) : false}
+          maintainScrollAtEnd={
+            following && state.optimistic.length === 0
+              ? smoothFollow
+                ? MAINTAIN_SCROLL_AT_END_SMOOTH
+                : MAINTAIN_SCROLL_AT_END
+              : false
+          }
           maintainScrollAtEndThreshold={1}
           maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
           onScroll={onScroll}
           // Keep measuring while initial task/model metadata arrives; reveal the settled list once.
-          className={cn("h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]", initializing && "invisible")}
+          className={cn(
+            "h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
+            initializing && "invisible",
+          )}
           aria-hidden={initializing || undefined}
           inert={initializing}
           ListHeaderComponent={
@@ -533,6 +586,7 @@ export function DirectTimeline({
             </div>
           }
           renderItem={renderItem}
+          ListFooterComponent={TotWorkingIndicator}
           // Native list padding participates in its scroll extent immediately;
           // a measured footer can lag behind the floating dock's size.
           contentContainerStyle={{ paddingBottom: composerInset + 12 }}

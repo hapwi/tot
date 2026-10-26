@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon } from "@/components/icons";
 import { getJson, type Project } from "@/lib/api";
 import { machineStorageKey } from "@/lib/machines";
 import { targetKey, type ChangeTarget } from "@/lib/workbench";

@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { MessageSquarePlus } from "lucide-react";
+import { MessageSquarePlus } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { getJson } from "@/lib/api";
 import { Button } from "@/components/ui/button";

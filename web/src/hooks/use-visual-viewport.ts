@@ -26,12 +26,13 @@ export function useVisualViewport() {
       // keyboard/resume transitions; it is not a second bound on the visual viewport.
       const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop);
       root.toggleAttribute("data-keyboard", bounds.keyboard);
-      // At rest the stylesheet's T3 height applies. Standalone iOS reports a visual
-      // viewport that stops short of the screen by the status-bar inset.
       if (!bounds.keyboard) {
         // Clear Safari's leftover document focus scroll when returning to the resting shell.
         if (window.scrollY) window.scrollTo(0, 0);
-        root.style.removeProperty("--tot-viewport-height");
+        // The installed PWA can clip a fixed shell extended by safe-area-inset-top. Keep the
+        // actual visible height at rest too; safe-area padding is already inside the composer.
+        if (mobile.matches) root.style.setProperty("--tot-viewport-height", `${bounds.height}px`);
+        else root.style.removeProperty("--tot-viewport-height");
         root.style.removeProperty("--tot-viewport-top");
         return;
       }

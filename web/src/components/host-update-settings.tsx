@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ServerIcon } from "lucide-react";
+import { ServerIcon } from "@/components/icons";
 import { getJson, post } from "@/lib/api";
 import {
   completedHostUpdate,

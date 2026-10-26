@@ -1,7 +1,7 @@
 // Presentation adapted from T3 Code's composer preview-annotation context (MIT),
 // apps/web/src/components/composerContextPresentation.tsx.
 // Copyright (c) 2026 T3 Tools Inc. See ../../lib/chat/LICENSE.t3.
-import { MousePointerClickIcon, RotateCwIcon, XIcon } from "lucide-react";
+import { MousePointerClickIcon, RotateCwIcon, XIcon } from "@/components/icons";
 import { isRecord } from "../../../../src/shared/json.ts";
 import type { DraftPhoto } from "@/components/composer-attachments";
 import { ImageView } from "@/components/chat-media";

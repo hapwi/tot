@@ -1,6 +1,6 @@
 import { isShippedRelease } from "@/lib/release";
 import { useContext, useEffect, useState, type ReactNode } from "react";
-import { ChevronDownIcon, RefreshCwIcon, SquareIcon } from "lucide-react";
+import { ChevronDownIcon, RefreshCwIcon, SquareIcon } from "@/components/icons";
 
 import {
   getJson,

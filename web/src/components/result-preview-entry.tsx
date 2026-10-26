@@ -1,5 +1,5 @@
 import { useContext, useState } from "react";
-import { FileTextIcon, LoaderCircleIcon } from "lucide-react";
+import { FileTextIcon, LoaderCircleIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Maximize2Icon } from "lucide-react";
+import { Maximize2Icon } from "@/components/icons";
 import { useChatAsset } from "./assets";
 import { useDirectChat } from "./chat-context";
 import {

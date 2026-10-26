@@ -1,5 +1,5 @@
 import { useMemo, type KeyboardEvent } from "react";
-import { ArrowLeft, ChevronRight, File, Folder, ExternalLink, RefreshCw } from "lucide-react";
+import { ArrowLeft, ChevronRight, File, Folder, ExternalLink, RefreshCw } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import type { ChangeTarget, FileSurface } from "@/lib/workbench";
 import { CHECKOUT } from "@/lib/workbench";

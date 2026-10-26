@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { FolderGit2Icon, GitBranchIcon } from "lucide-react";
+import { FolderGit2Icon, GitBranchIcon } from "@/components/icons";
 import {
   Select,
   SelectContent,

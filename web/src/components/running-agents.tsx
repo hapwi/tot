@@ -9,7 +9,7 @@ import {
   PlayIcon,
   SquareIcon,
   TelescopeIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import { PendingInputPanel } from "@/components/pending-input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";

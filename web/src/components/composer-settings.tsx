@@ -1,20 +1,21 @@
-import { useState } from "react";
-import { RefreshCwIcon, SettingsIcon } from "lucide-react";
-
-import { post, type ModelOption, type ModelOptionValues, type TotState } from "@/lib/api";
-import { InputGroupButton } from "@/components/ui/input-group";
+import { useEffect, useRef, useState } from "react";
+import { holdComposerPopup } from "@/lib/composer-overlay";
 import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+  GaugeIcon,
+  RefreshCwIcon,
+  SettingsIcon,
+  ShieldCheckIcon,
+  ZapIcon,
+} from "@/components/icons";
+
+import { post, type ModelOption, type ModelOptionValues } from "@/lib/api";
+import { InputGroupButton } from "@/components/ui/input-group";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Separator } from "@/components/ui/separator";
+import { Button } from "@/components/ui/button";
 import { usePreferences } from "@/components/preferences";
 import { useChatModelMeta } from "@/state/selectors";
 import { allowedRuntimeModes, runtimeModeConfig, runtimeModeLabel } from "@/lib/runtime-modes";
@@ -54,18 +55,6 @@ function selectionValues(options: ModelOption[], saved: ModelOptionValues | unde
   return values;
 }
 
-function settingsStatus(
-  selection: TotState["selection"],
-  model: { options?: ModelOption[] } | undefined,
-  optionCount: number,
-  locked: string | null,
-) {
-  if (!selection) return "Choose a lead model to see its settings.";
-  if (!model) return "T3 is not advertising this model right now.";
-  if (optionCount) return locked ?? "Applies to new requests.";
-  return "T3 offers no adjustable settings for this model.";
-}
-
 // The saved selection wins, then Tot's policy, then T3's live value and advertised default.
 function effectiveValue(
   option: ModelOption,
@@ -90,6 +79,40 @@ export function ComposerSettings({
   const state = useChatModelMeta();
   const coordinator = state.coordinator?.backend === "tot-provider" ? state.coordinator : null;
   const [busy, setBusy] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const opening = useRef(0);
+  const popup = useRef<ReturnType<typeof holdComposerPopup>>(null);
+  useEffect(
+    () => () => {
+      opening.current++;
+      popup.current?.release();
+    },
+    [],
+  );
+  const changeOpen = (next: boolean) => {
+    const request = ++opening.current;
+    if (!next || popup.current) {
+      popup.current?.release();
+      popup.current = null;
+      setOpen(false);
+      return;
+    }
+    const hold = holdComposerPopup();
+    if (!hold) {
+      setOpen(true);
+      return;
+    }
+    popup.current = hold;
+    const show = () => {
+      if (opening.current === request) setOpen(true);
+      else hold.release();
+    };
+    void hold.ready.then(show, () => {
+      hold.release();
+      if (popup.current === hold) popup.current = null;
+      if (opening.current === request) setOpen(true);
+    });
+  };
   const selection = state.selection;
   const provider = state.discovery?.providers.find(
     (p) => p.providerInstanceId === selection?.providerId,
@@ -169,161 +192,146 @@ export function ComposerSettings({
   }
 
   const optionsDisabled = Boolean(locked) || busy !== null;
-  const status = coordinator
-    ? "Tot chat uses its own saved model and access policy. Project tools connect separately through T3."
-    : settingsStatus(selection, model, options.length, locked);
-  // Settings menus stay open after a choice so the result is visible.
-  const keepOpen = (event: Event) => event.preventDefault();
-
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>
         <InputGroupButton size="icon-sm" className="rounded-full" aria-label="Composer settings">
           <SettingsIcon />
         </InputGroupButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
+      </PopoverTrigger>
+      <PopoverContent
         align="start"
         side="top"
         collisionPadding={8}
-        className="w-72 max-w-[calc(100vw-1rem)] max-h-[min(30rem,var(--radix-dropdown-menu-content-available-height))]"
+        aria-label="Composer settings"
+        className="w-72 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
       >
-        <DropdownMenuLabel className="flex flex-col gap-0.5 py-1.5">
-          <span className="text-sm font-medium text-foreground">
-            {coordinator
-              ? (coordinator.catalog?.models.find(
-                  (model) => model.id === coordinator.selection?.modelId,
-                )?.label ?? coordinator.selection?.modelId)
-              : selection
-                ? selection.modelTitle
-                : "No lead model"}
-          </span>
-          <span className="text-xs font-normal text-muted-foreground">{status}</span>
-        </DropdownMenuLabel>
-        {options.map((option) => (
-          <DropdownMenuGroup key={option.id}>
-            <DropdownMenuSeparator />
-            {option.type === "boolean" ? (
-              <DropdownMenuCheckboxItem
-                checked={values[option.id] === true}
-                disabled={optionsDisabled}
-                onSelect={keepOpen}
-                onCheckedChange={(checked) => void setOption(option.id, checked === true)}
-              >
-                <ItemText
-                  label={option.label}
-                  hint={values[option.id] === undefined ? "T3 default" : undefined}
-                  description={option.description}
-                />
-              </DropdownMenuCheckboxItem>
-            ) : (
-              <>
-                <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+        <FieldGroup className="gap-3">
+          {options.map((option) => {
+            const Icon = /effort|reason/i.test(`${option.id} ${option.label}`)
+              ? GaugeIcon
+              : ZapIcon;
+            return option.type === "boolean" ? (
+              <Field key={option.id} orientation="horizontal" data-disabled={optionsDisabled}>
+                <FieldLabel htmlFor={`composer-option-${option.id}`}>
+                  <Icon />
                   {option.label}
-                </DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={typeof values[option.id] === "string" ? (values[option.id] as string) : ""}
-                  onValueChange={(value) => void setOption(option.id, value)}
+                </FieldLabel>
+                <Switch
+                  id={`composer-option-${option.id}`}
+                  checked={values[option.id] === true}
+                  disabled={optionsDisabled}
+                  onCheckedChange={(value) => void setOption(option.id, value)}
+                />
+              </Field>
+            ) : (
+              <FieldSet
+                key={option.id}
+                className="gap-1"
+                disabled={optionsDisabled}
+                title={locked ?? undefined}
+              >
+                <FieldLegend variant="label">
+                  <span className="flex items-center gap-2">
+                    <Icon className="size-4" />
+                    {option.label}
+                  </span>
+                </FieldLegend>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  size="sm"
+                  value={String(values[option.id] ?? "")}
+                  disabled={optionsDisabled}
+                  aria-label={option.label}
+                  onValueChange={(value) => {
+                    if (value) void setOption(option.id, value);
+                  }}
+                  className={
+                    option.options.length > 4
+                      ? "grid w-full grid-cols-3"
+                      : "grid w-full grid-cols-2"
+                  }
                 >
                   {option.options.map((choice) => (
-                    <DropdownMenuRadioItem
+                    <ToggleGroupItem
                       key={choice.id}
                       value={choice.id}
-                      disabled={optionsDisabled}
-                      onSelect={keepOpen}
+                      title={choice.description ?? undefined}
                     >
-                      <ItemText
-                        label={choice.label}
-                        hint={choice.isDefault ? "default" : undefined}
-                        description={choice.description}
-                      />
-                    </DropdownMenuRadioItem>
+                      {choice.label}
+                    </ToggleGroupItem>
                   ))}
-                </DropdownMenuRadioGroup>
-              </>
-            )}
-          </DropdownMenuGroup>
-        ))}
-        {accessModes.length > 0 && (
-          <DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel className="flex flex-col gap-0.5 text-xs font-normal text-muted-foreground">
-              Execution access
-              <span className="opacity-80">
-                Applies from the next request. Consequential actions still need your approval.
-              </span>
-            </DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={access ?? ""}
-              onValueChange={(mode) => void setAccess(mode)}
+                </ToggleGroup>
+              </FieldSet>
+            );
+          })}
+          {accessModes.length > 0 && (
+            <>
+              {options.length > 0 && <Separator />}
+              <FieldSet className="gap-1" disabled={optionsDisabled} title={locked ?? undefined}>
+                <FieldLegend variant="label">
+                  <span className="flex items-center gap-2">
+                    <ShieldCheckIcon className="size-4" />
+                    Execution access
+                  </span>
+                </FieldLegend>
+                <ToggleGroup
+                  type="single"
+                  orientation="vertical"
+                  size="sm"
+                  value={access ?? ""}
+                  disabled={optionsDisabled}
+                  aria-label="Execution access"
+                  className="w-full items-stretch"
+                  onValueChange={(mode) => {
+                    if (mode) void setAccess(mode);
+                  }}
+                >
+                  {accessModes.map((mode) => {
+                    const Icon = runtimeModeConfig[mode]?.icon;
+                    return (
+                      <ToggleGroupItem
+                        key={mode}
+                        value={mode}
+                        className="justify-start gap-2"
+                        title={runtimeModeConfig[mode]?.description}
+                      >
+                        {Icon && <Icon className="size-4" />}
+                        {runtimeModeLabel(mode)}
+                      </ToggleGroupItem>
+                    );
+                  })}
+                </ToggleGroup>
+              </FieldSet>
+            </>
+          )}
+          <Separator />
+          <Field orientation="horizontal" data-disabled={busy !== null}>
+            <FieldLabel htmlFor="composer-hapstack">
+              <img src="/assets/brands/hapstack.png" alt="" className="size-6 object-contain" />
+              Hapstack
+            </FieldLabel>
+            <Switch
+              id="composer-hapstack"
+              checked={saved.hapstack}
+              disabled={busy !== null}
+              onCheckedChange={(checked) => void setHapstack(checked)}
+            />
+          </Field>
+          {canReconcile && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void reconcile()}
             >
-              {accessModes.map((mode) => {
-                const Icon = runtimeModeConfig[mode]?.icon;
-                return (
-                  <DropdownMenuRadioItem
-                    key={mode}
-                    value={mode}
-                    disabled={optionsDisabled}
-                    onSelect={keepOpen}
-                  >
-                    {Icon && <Icon className="self-start mt-0.5" />}
-                    <ItemText
-                      label={runtimeModeLabel(mode)}
-                      hint={mode === ceiling ? "connection default" : undefined}
-                      description={runtimeModeConfig[mode]?.description}
-                    />
-                  </DropdownMenuRadioItem>
-                );
-              })}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuGroup>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuCheckboxItem
-          checked={saved.hapstack}
-          disabled={busy !== null}
-          onSelect={keepOpen}
-          onCheckedChange={(checked) => void setHapstack(checked === true)}
-        >
-          <ItemText
-            label="Hapstack"
-            description="Makes engineering workflow guidance available when relevant."
-          />
-        </DropdownMenuCheckboxItem>
-        {canReconcile && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled={busy !== null} onSelect={() => void reconcile()}>
               <RefreshCwIcon />
-              <ItemText
-                label="Reconcile with T3"
-                description="Re-read the current work's state from T3."
-              />
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-// Opacity, not a muted color, keeps the hierarchy when the menu item's focus color applies.
-function ItemText({
-  label,
-  hint,
-  description,
-}: {
-  label: string;
-  hint?: string;
-  description?: string | null;
-}) {
-  return (
-    <span className="flex min-w-0 flex-col">
-      <span>
-        {label}
-        {hint && <span className="opacity-60"> {hint}</span>}
-      </span>
-      {description && <span className="text-xs opacity-65">{description}</span>}
-    </span>
+              Reconcile with T3
+            </Button>
+          )}
+        </FieldGroup>
+      </PopoverContent>
+    </Popover>
   );
 }

@@ -21,7 +21,7 @@ import {
   PaperclipIcon,
   TerminalIcon,
   WrenchIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import {
   relativeTime,

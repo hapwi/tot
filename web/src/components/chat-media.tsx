@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Maximize2Icon } from "lucide-react";
+import { Maximize2Icon } from "@/components/icons";
 
 import type { VisualArtifact } from "@/lib/api";
 import { Button } from "@/components/ui/button";

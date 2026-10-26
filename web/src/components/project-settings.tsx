@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderIcon, PlusIcon } from "lucide-react";
+import { FolderIcon, PlusIcon } from "@/components/icons";
 import { post, type Project } from "@/lib/api";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";

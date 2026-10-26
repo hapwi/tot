@@ -13,7 +13,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "@/components/icons";
 
 import { post, type ReplyScope, type Photo } from "@/lib/api";
 import { useComposerGate, useMeta, useChatModelMeta, useStoreSelector } from "@/state/selectors";

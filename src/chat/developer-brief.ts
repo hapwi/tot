@@ -17,6 +17,7 @@ import type { Store } from "../store.ts";
 import { checkedTaskContract } from "../task-contract.ts";
 import { workerEnvironment } from "../connections.ts";
 import { acceptedRun } from "../accepted-runs.ts";
+import { requestGate } from "./requests.ts";
 
 const bounded = (value: string, max: number) =>
   typeof value === "string" && value.trim() && value.length <= max;
@@ -50,7 +51,19 @@ export function prepareDeveloperBrief(
     (input.projectId && input.projectId !== continuation.projectId) ||
     (input.environmentId && input.environmentId !== continuation.environmentId)))
     throw new Error("Prepare only the exact accepted, unstopped worker continuation.");
-  const feedback = ordered || continuation
+  const focus = !ordered && !continuation ? store.get(`chat-request-focus:${source.id}`) : null;
+  const retained = focus && store.get(`chat-retained-request:${focus.workId}`);
+  const focusedWork = focus && store.all("work", "id=?", focus.workId)[0];
+  const origin = store.get(`work-source:${source.id}`);
+  const background = store.get(`chat-background-control:${source.id}`);
+  const session = origin && store.get(`chat-session:${background?.parentSessionId ?? origin.sessionId}`);
+  if (focus && (!retained || !focusedWork || !session || !retained.retained ||
+    retained.status !== "pending" || retained.revision !== focus.revision ||
+    origin?.assignmentWorkId !== focus.workId || requestGate(store, session, retained)))
+    throw new Error("The selected retained request changed, stopped or needs a decision before continuing.");
+  const feedback = focusedWork && !ordered && !continuation
+    ? [focusedWork]
+    : ordered || continuation
     ? [source]
     : store
         .all("work", "thread_id=? AND run_id=?", source.thread_id, source.run_id)
@@ -59,7 +72,7 @@ export function prepareDeveloperBrief(
             store.get(`provider-input:${work.id}`)?.nativeClient && !store.get(`stop:${work.id}`),
         )
         .sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
-  const ids = input.feedbackIds ?? [source.id];
+  const ids = input.feedbackIds ?? [focusedWork && !ordered && !continuation ? focusedWork.id : source.id];
   if (
     !Array.isArray(ids) ||
     !ids.length ||

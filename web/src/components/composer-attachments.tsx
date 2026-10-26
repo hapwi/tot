@@ -1,4 +1,4 @@
-import { FileTextIcon, RotateCwIcon, XIcon } from "lucide-react";
+import { FileTextIcon, RotateCwIcon, XIcon } from "@/components/icons";
 
 import type { Photo } from "@/lib/api";
 import { cn } from "@/lib/utils";

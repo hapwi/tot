@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { CircleArrowDownIcon, RotateCwIcon } from "lucide-react";
+import { CircleArrowDownIcon, RotateCwIcon } from "@/components/icons";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import { updateStep, useDesktopUpdates, type UpdateStep } from "@/hooks/use-desktop-updates";
 import { Button } from "@/components/ui/button";

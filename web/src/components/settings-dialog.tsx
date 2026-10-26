@@ -19,7 +19,7 @@ import {
   SparklesIcon,
   SunIcon,
   SunMoonIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
 import { appearances, colors, companionArt, companionColors, devLook } from "@/lib/companion";

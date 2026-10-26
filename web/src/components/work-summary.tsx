@@ -12,21 +12,20 @@ import {
   CirclePauseIcon,
   ListChecksIcon,
   MessageCircleQuestionIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import type { WorkSummaryItem, WorkSummaryState } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/components/preferences";
 import { ProjectFavicon } from "@/components/agent-task";
-import { ProviderIcon } from "@/components/provider-icon";
+import { activityTitle } from "@/lib/chat/background-activity";
 import { useNow } from "@/state/clock";
 import {
   taskFinished,
   taskVisible,
   taskWorking,
-  taskBlocked,
-  taskStatus,
   taskReference,
+  taskListStatus,
 } from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
@@ -82,57 +81,22 @@ export function StateMark({
 }
 
 function headline(items: WorkSummaryItem[]) {
-  const count = (state: WorkSummaryState) => items.filter((item) => item.state === state).length;
+  const count = (state: WorkSummaryState) =>
+    items.filter((item) => taskListStatus(item).state === state).length;
   const parts = [
     [count("needs-input"), "needs you", "need you"],
     [items.filter(taskWorking).length, "working", "working"],
     [count("ready-to-test"), "to test", "to test"],
-    [items.filter(taskBlocked).length + count("failed"), "blocked", "blocked"],
+    [
+      count("blocked") + count("budget-wait") + count("failed"),
+      "needs attention",
+      "need attention",
+    ],
   ]
     .filter(([n]) => n)
     .map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
   const open = items.filter((item) => !finished(item)).length;
   return parts.length ? parts.join(" · ") : open ? `${open} open` : "All finished";
-}
-
-function RowState({ item }: { item: WorkSummaryItem }) {
-  const status = taskStatus(item);
-  return (
-    <span className="flex h-5 justify-center">
-      <span className="flex items-center gap-1">
-        <StateMark state={status} />
-        {taskWorking(item) && !["working", "checking"].includes(status) && (
-          <StateMark state="working" className="size-3" />
-        )}
-      </span>
-    </span>
-  );
-}
-
-function RowProviders({ threads }: { threads: WorkSummaryItem["threads"] }) {
-  const providers = [
-    ...new Map(
-      threads.flatMap((thread) =>
-        thread.provider ? [[thread.provider.instanceId, thread.provider] as const] : [],
-      ),
-    ).values(),
-  ];
-  if (!providers.length) return null;
-  return (
-    <span
-      className="flex shrink-0 items-center gap-1"
-      title={providers.map((p) => p.name).join(", ")}
-    >
-      {providers.map((provider) => (
-        <ProviderIcon
-          key={provider.instanceId}
-          driverKind={provider.driverKind}
-          label={provider.name}
-          className="size-3.5"
-        />
-      ))}
-    </span>
-  );
 }
 
 function RowProject({ item }: { item: WorkSummaryItem }) {
@@ -149,26 +113,14 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
   );
 }
 
-const attentionStates = new Set(["needs-input", "blocked", "budget-wait", "failed"]);
-
-/**
- * Task titles and statuses wrap when needed. Project, providers and one reason, next step or
- * progress snippet share a quiet secondary line.
- */
+/** One readable title, project and gate badge. Full evidence remains in task details. */
 function Row({ item }: { item: WorkSummaryItem }) {
-  const done = finished(item);
-  const needsLook = attentionStates.has(item.state) || item.state === "held";
-  const detail = done
-    ? null
-    : needsLook
-      ? (item.reason ?? item.next ?? null)
-      : (item.activity ?? item.progress ?? item.next ?? null);
-  const tone = attentionStates.has(item.state)
-    ? cn("font-medium", stateTone[item.state])
-    : "text-muted-foreground";
-  const context = [item.title, item.project, detail, item.asked ? `You asked: ${item.asked}` : null]
-    .filter(Boolean)
-    .join("\n");
+  const status = taskListStatus(item);
+  const title = activityTitle(
+    item.title,
+    item.project ? { id: item.projectId ?? "", title: item.project } : undefined,
+  );
+  const context = [item.title, item.project, item.reason, item.next].filter(Boolean).join("\n");
   return (
     <li>
       <button
@@ -180,33 +132,26 @@ function Row({ item }: { item: WorkSummaryItem }) {
         }
         onPointerDown={preserveEditorFocus}
         title={context}
-        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${item.label}${taskWorking(item) ? ", working" : ""}${detail ? `. ${detail}` : ""}. Attach task to draft`}
-        className="grid min-h-11 w-full min-w-0 grid-cols-[minmax(1.25rem,auto)_minmax(0,1fr)] items-start gap-x-2.5 rounded-md px-2 py-1 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${status.label}. Attach task to draft`}
+        className="flex min-h-11 w-full min-w-0 flex-col gap-1.5 rounded-lg px-2.5 py-2.5 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
-        <RowState item={item} />
-        <span className="flex min-w-0 flex-col">
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-            <span
-              className={cn(
-                "min-w-0 flex-1 basis-40 text-[0.8125rem] leading-5 [overflow-wrap:anywhere]",
-                done ? "text-muted-foreground" : "text-foreground",
-              )}
-            >
-              {item.title}
-            </span>
-            <span className={cn("max-w-full leading-5 [overflow-wrap:anywhere]", tone)}>
-              {item.label}
-            </span>
-          </span>
-          <span className="flex min-w-0 items-center gap-x-2 leading-4 text-muted-foreground">
-            <RowProject item={item} />
-            <RowProviders threads={item.threads} />
-            {detail && (
-              <>
-                {(item.project || item.threads.length > 0) && <span aria-hidden>·</span>}
-                <span className="min-w-0 flex-1 truncate">{detail}</span>
-              </>
+        <span
+          className={cn(
+            "w-full min-w-0 text-ui leading-5 [overflow-wrap:anywhere]",
+            finished(item) ? "text-muted-foreground" : "text-foreground",
+          )}
+        >
+          {title}
+        </span>
+        <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
+          <RowProject item={item} />
+          <span
+            className={cn(
+              "max-w-full rounded-md bg-muted px-1.5 py-0.5 text-ui-2xs leading-4 [overflow-wrap:anywhere]",
+              stateTone[status.state],
             )}
+          >
+            {status.label}
           </span>
         </span>
       </button>
@@ -216,7 +161,9 @@ function Row({ item }: { item: WorkSummaryItem }) {
 
 /** A compact task card opens the existing list. Background cards share its row. */
 export function WorkSummary({ children }: { children?: ReactNode }) {
-  const drag = useRef<{ pointerId: number; x: number; scrollLeft: number; moved: boolean } | null>(null);
+  const drag = useRef<{ pointerId: number; x: number; scrollLeft: number; moved: boolean } | null>(
+    null,
+  );
   const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
   const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
@@ -245,14 +192,30 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
         data-dragging={dragging || undefined}
         onPointerDownCapture={(event) => {
           suppressClick.current = false;
-          if (event.pointerType !== "mouse" || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          if (
+            event.pointerType !== "mouse" ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey ||
+            event.shiftKey
+          )
+            return;
           if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
-          drag.current = { pointerId: event.pointerId, x: event.clientX, scrollLeft: event.currentTarget.scrollLeft, moved: false };
+          drag.current = {
+            pointerId: event.pointerId,
+            x: event.clientX,
+            scrollLeft: event.currentTarget.scrollLeft,
+            moved: false,
+          };
         }}
         onPointerMoveCapture={(event) => {
           const current = drag.current;
           if (!current || current.pointerId !== event.pointerId) return;
-          if (!(event.buttons & 1)) { finishDrag(event); return; }
+          if (!(event.buttons & 1)) {
+            finishDrag(event);
+            return;
+          }
           const distance = event.clientX - current.x;
           if (!current.moved) {
             if (Math.abs(distance) < 5) return;

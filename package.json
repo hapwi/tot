@@ -26,6 +26,8 @@
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
+    "@hugeicons/core-free-icons": "4.3.5",
+    "@hugeicons/react": "1.1.10",
     "@legendapp/list": "3.3.5",
     "@modelcontextprotocol/client": "2.3.1",
     "@pierre/diffs": "1.5.2",
@@ -33,9 +35,6 @@
     "class-variance-authority": "^0.7.1",
     "cmdk": "^1.1.1",
     "cn": "^0.5.0",
-    "lucide": "1.59.0",
-    "lucide-react": "^1.59.0",
-    "morphicons": "1.7.1",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

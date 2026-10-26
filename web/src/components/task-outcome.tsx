@@ -15,7 +15,7 @@ import {
   PanelRightOpenIcon,
   ReplyIcon,
   XIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import type { PendingInput, Project, WorkSummaryItem, WorkSummaryState } from "@/lib/api";
 import {

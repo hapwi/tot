@@ -11,6 +11,29 @@ export const taskBlocked = (item: WorkSummaryItem) =>
   item.blocked || ["blocked", "needs-input", "budget-wait"].includes(item.state);
 export const taskStatus = (item: WorkSummaryItem) =>
   item.state === "failed" ? "failed" : taskBlocked(item) ? "blocked" : item.state;
+/** Compact wording comes from the recorded gate, never from guessing at a blocker description. */
+export function taskListStatus(item: WorkSummaryItem) {
+  const labels = {
+    failed: "Failed",
+    held: "On hold",
+    "budget-wait": "Provider limit",
+    working: "Working",
+    checking: "Checking",
+    queued: "Queued",
+    partial: "In progress",
+    blocked: "Blocked",
+    "needs-input": "Waiting for you",
+    "ready-to-test": "Waiting for review",
+    done: "Done",
+    shipped: "Shipped",
+  };
+  if (item.state === "failed" || item.state === "held" || item.state === "budget-wait")
+    return { state: item.state, label: labels[item.state] };
+  if (item.state === "needs-input") return { state: item.state, label: "Waiting for you" };
+  if (!taskWorking(item) && (item.review || item.state === "ready-to-test"))
+    return { state: "ready-to-test" as const, label: "Waiting for review" };
+  return { state: item.state, label: labels[item.state] };
+}
 export const taskReference = (item: WorkSummaryItem): TaskReference => ({
   taskId: item.id,
   workIds: item.workIds,

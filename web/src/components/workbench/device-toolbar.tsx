@@ -1,6 +1,6 @@
 // Adapted from T3 Code BrowserDeviceToolbar (MIT, desktop/T3-LICENSE.txt).
 import { useRef, useState } from "react";
-import { Link2Icon, Unlink2Icon, RotateCwIcon, XIcon } from "lucide-react";
+import { Link2Icon, Unlink2Icon, RotateCwIcon, XIcon } from "@/components/icons";
 import {
   DEVICE_PRESETS,
   MIN_VIEWPORT,

@@ -7,7 +7,7 @@ import {
   type CodeViewReactOptions,
 } from "@pierre/diffs/react";
 import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
-import { Copy, WrapText } from "lucide-react";
+import { Copy, WrapText } from "@/components/icons";
 
 import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";

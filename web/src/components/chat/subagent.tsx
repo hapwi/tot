@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { TurnItem } from "@/lib/chat/projection";

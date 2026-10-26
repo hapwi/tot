@@ -5,7 +5,7 @@ import {
   MoreHorizontalIcon,
   RefreshCwIcon,
   SearchIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
 import { ProviderIcon } from "@/components/provider-icon";

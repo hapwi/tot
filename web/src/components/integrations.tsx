@@ -1,6 +1,6 @@
 import { currentMachine } from "@/lib/machines";
 import { useState } from "react";
-import { ArrowUpRightIcon, RefreshCwIcon } from "lucide-react";
+import { ArrowUpRightIcon, RefreshCwIcon } from "@/components/icons";
 
 import { post } from "@/lib/api";
 import { cn } from "@/lib/utils";

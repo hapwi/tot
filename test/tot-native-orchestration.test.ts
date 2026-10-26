@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isRecord } from "../src/shared/json.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
@@ -839,3 +840,64 @@ test("a launch keeps its entry owner when its projection imports a later steerin
   assert.equal(f.store.get("chat-child-receipt:task")?.sourceWorkId, "input");
   assert.equal(f.chat.requireSession().activeInputId, "steer");
 });
+
+async function researchReturn(t: test.TestContext) {
+  const { observeRequest } = await import("../src/chat/requests.ts");
+  const f = fixture(t);
+  observeRequest(f.store, f.session, "input", "run");
+  await f.invoke("delegate_task", { task: "Research the accepted change", mode: "async", clientRequestId: "research" });
+  f.chat.receiveRun(nativeRun("run", "thread", "completed", {
+    userMessageId: "input",
+    delegatedCompletion: { disposition: "open", nextGeneration: 2,
+      delivery: { generation: 1, messageId: "completion", taskIds: ["task"] } },
+  }));
+  f.chat.adoptNativeMessage(nativeMessage("completion", {
+    id: "completion", role: "user", createdBy: "agent", creationSource: "server",
+    threadId: "thread", runId: "result-run", text: "Research is ready.",
+    delegatedCompletion: { parentRunId: "run", generation: 1, taskIds: ["task"] },
+  }));
+  const resumed = nativeRun("result-run", "thread", "running", {
+    userMessageId: "completion", providerThreadId: "provider-thread",
+  });
+  f.parent.runs.push(resumed);
+  f.chat.receiveRun(resumed);
+  f.store.set("connection", { owner: "tot", environmentId: "native", credentialId: "fixture" });
+  f.store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
+  return { ...f, briefInput: {
+    projectId: "project", intendedBehavior: "Continue only the originally accepted change.",
+    context: "Use the completed research findings as context, without new scope.",
+    acceptanceCriteria: ["Keep the original accepted request as owner."], checksNotApplicable: "Research handoff only.",
+  } };
+}
+
+test("a verified research return prepares its original pending request across completed model turns", async t => {
+  const f = await researchReturn(t);
+  const brief = await f.chat.tool("session", "tot_prepare_brief", f.briefInput);
+  assert.ok(isRecord(brief));
+  assert.equal(brief.sourceWorkId, "completion");
+  assert.equal(brief.assignmentWorkId, "input");
+  assert.deepEqual(brief.feedbackIds, ["input"]);
+  assert.equal(brief.runId, "result-run");
+  assert.equal(f.store.get("chat-request-focus:completion")?.workId, "input");
+  f.chat.source({ workId: "input", sourceWorkId: "completion", coordinatorRunId: "result-run" }).assertCurrent();
+  // The old feedback remains accepted evidence, not a fabricated new user message.
+  assert.equal(f.store.get("provider-input:completion")?.kind, "tool-result");
+  f.store.set("stop:input", { requestedAt: "2026-10-20" });
+  assert.throws(() => f.chat.source({ workId: "input", sourceWorkId: "completion", coordinatorRunId: "result-run" }), /stopped/);
+});
+
+for (const gate of ["foreign", "addressed", "stopped", "hold", "session"] as const) {
+  test(`research handoff preserves ${gate} ownership and gates`, async t => {
+    const f = await researchReturn(t);
+    const retained = f.store.get("chat-retained-request:input")!;
+    if (gate === "addressed") f.store.set("chat-retained-request:input", { ...retained, status: "addressed" });
+    if (gate === "stopped") f.store.set("stop:input", { requestedAt: "2026-10-20" });
+    if (gate === "session") f.store.set("chat-retained-request:input", { ...retained, epoch: "old" });
+    if (gate === "hold") f.store.set("ordered-work", { version: 1, items: [{ id: "hold", title: "Wait for review", request: "Keep paused", finishCriteria: "User resumes", completion: "outcome", revision: 0, delivery: null, gate: "deferred", workId: "input" }] });
+    await assert.rejects(f.chat.tool("session", "tot_prepare_brief", {
+      ...f.briefInput, ...(gate === "foreign" ? { feedbackIds: ["other"] } : {}),
+    }));
+    assert.equal(f.workerCalls.length, 0);
+    assert.equal(f.store.get("chat-request-focus:completion"), null);
+  });
+}

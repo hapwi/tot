@@ -905,6 +905,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   requestToolCall(sessionId: string, args: unknown, projection?: ChatProjection) {
     return harnessTiming("request_reconciliation", () => this.reconcileRequest(sessionId, args, projection));
   }
+  async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (name === "tot_prepare_brief" && isRecord(args)) {
+      const session = this.requireSession(sessionId);
+      const input = this.store.get(`provider-input:${session.activeInputId}`);
+      const completion = input && this.store.get(`chat-native-completion:${input.workId}`);
+      if (completion) {
+        const owners = this.nativeMcp.completionWorkIds(completion.taskIds);
+        const ids = args.feedbackIds ?? (owners.length === 1 ? owners : null);
+        if (!Array.isArray(ids) || ids.length !== 1 || !owners.includes(ids[0]))
+          throw new Error("Prepare this child result only for one of its exact retained original requests.");
+        // Use the existing focus operation: same session/epoch, pending revision, stops and task
+        // gates are checked here and again at dispatch. A result never supplies new authority.
+        await this.requestToolCall(sessionId, { action: "focus", workId: ids[0] }, projection);
+        args = { ...args, feedbackIds: ids };
+      }
+    }
+    return super.tool(sessionId, name, args);
+  }
   private async reconcileRequest(sessionId: string, args: unknown, projection?: ChatProjection) {
     if (!isRecord(args)) throw new Error("Use request actions with an exact work ID and revision.");
     const session = this.requireSession(sessionId),
@@ -2822,6 +2840,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           hash(assessment.source) === hash(binding) &&
           outcome?.status === "completed" &&
           hash(outcome.source) === hash(binding);
+        // The model's original turn may have completed while its accepted research was still
+        // pending. Only the current, gated retained request can continue across that boundary.
+        const completedPendingRequest = requestContinuation && currentTarget.status === "completed";
         if (
           (!sameTurnRequest &&
             !requestContinuation &&
@@ -2835,6 +2856,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             currentTarget.status,
           ) &&
             !completedBySource &&
+            !completedPendingRequest &&
             !taskControl &&
             !retainedAssessment)
         )
@@ -3039,7 +3061,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           const value =
               params.name === requestTool.name
                 ? await this.requestToolCall(session.id, params.arguments ?? {}, projection)
-                : await this.tool(session.id, body.params.name, params.arguments ?? {}),
+                : await this.tool(session.id, body.params.name, params.arguments ?? {}, projection),
             text = JSON.stringify(value);
           if (Buffer.byteLength(text ?? "") > 32000)
             throw new Error("Retrieve a smaller scoped result.");
