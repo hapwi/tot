@@ -841,6 +841,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .find(({ review }) => review.sessionId === session.id && review.epoch === session.epoch);
     if (!saved) return false;
     const { key, review } = saved;
+    const originalRun = this.store.get(`chat-run:${session.id}:${review.runId}`);
+    if (originalRun?.status === "completed")
+      settleRequests(this.store, session, review.runId, "completed");
     const pending = review.workIds
       .map((id) => this.store.get(`chat-retained-request:${id}`))
       .filter((row) => row && row.status === "pending" && !requestGate(this.store, session, row));
@@ -972,7 +975,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("Background verification is unfinished. Keep its original request pending.");
     if (args.action === "focus") {
       const gate = requestGate(this.store, requestSession, row);
-      if (!row.retained || row.status !== "pending" || gate)
+      const sameTurn = input.nativeClient && input.kind === "user" &&
+        row.runId === input.runId && row.runId === source.run_id;
+      if ((!row.retained && !sameTurn) || row.status !== "pending" || gate)
         throw new Error(gate || "Only an unfinished pending request can be selected.");
       this.store.transaction(() => {
         this.store.set(`chat-request-focus:${source.id}`, {
@@ -1029,6 +1034,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const next = {
       ...row,
       retained: true,
+      retention: "explicit" as const,
       revision: row.revision + 1,
       status: ["retain", "resume"].includes(String(args.action))
         ? ("pending" as const)

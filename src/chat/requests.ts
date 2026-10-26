@@ -1,6 +1,7 @@
 import type { Store } from "../store.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
+import { userTaskAcceptance } from "../task-acceptance.ts";
 
 export interface RetainedRequest {
   workId: string;
@@ -9,6 +10,7 @@ export interface RetainedRequest {
   threadId: string;
   runId: string;
   retained: boolean;
+  retention?: "explicit" | "delegated" | "task";
   status: "pending" | "addressed" | "blocked" | "cancelled";
   reason: string | null;
   revision: number;
@@ -74,18 +76,7 @@ export function observeRequest(
     reason: null,
     revision: 0,
   });
-  const group = requests(store, session).filter((row) => row.runId === runId);
-  if (group.length < 2) return;
-  for (const row of group)
-    if (!row.retained)
-      store.set(`chat-retained-request:${row.workId}`, {
-        ...row,
-        retained: true,
-        ...(row.status === "addressed" && row.reason === "Single-message response ended."
-          ? { status: "pending" as const, reason: null }
-          : {}),
-        revision: row.revision + 1,
-      });
+  // Native steering keeps messages in one turn. Overlap alone is not accepted background work.
 }
 
 /** An accepted child is unfinished work even if its parent turn ends with one message. */
@@ -93,7 +84,7 @@ export function retainDelegatedRequest(store: Store, session: ChatProviderSessio
   const row = store.get(`chat-retained-request:${workId}`);
   if (
     !row ||
-    row.retained ||
+    (row.retained && (row.retention || row.reason)) ||
     row.status !== "pending" ||
     row.sessionId !== session.id ||
     row.epoch !== session.epoch ||
@@ -103,6 +94,7 @@ export function retainDelegatedRequest(store: Store, session: ChatProviderSessio
   store.set(`chat-retained-request:${workId}`, {
     ...row,
     retained: true,
+    retention: "delegated",
     revision: row.revision + 1,
     reason: "Background work accepted; awaiting its result.",
   });
@@ -142,6 +134,10 @@ export function pendingReconciliation(store: Store, workId: string) {
 }
 function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
   if (pendingReconciliation(store, workId)) return true;
+  const taskId = store.get(`work-goal:${workId}`) ?? workId;
+  if ([...store.get(`workers:${workId}`, []),
+    ...(taskId !== workId ? store.get(`workers:${taskId}`, []) : [])].some(worker =>
+    ["preparing", "queued", "starting", "running", "waiting", "unverified", "recovering"].includes(worker.status ?? ""))) return true;
   const receipts = store.db
     .prepare(
       "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.sourceWorkId')=? AND json_extract(value, '$.sessionId')=? AND json_extract(value, '$.environmentId')=? AND json_extract(value, '$.threadId')=?",
@@ -160,6 +156,20 @@ function pendingChildren(store: Store, session: ChatProviderSession, workId: str
   });
 }
 
+/** Durable work needs follow-through; chat intake does not need a second model to prove its reply. */
+function acceptedRequestWork(store: Store, session: ChatProviderSession, row: RetainedRequest) {
+  if (row.retention || (row.retained && row.reason?.trim())) return true;
+  const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
+  if (store.get(`workers:${row.workId}`, []).length || store.get(`workers:${taskId}`, []).length ||
+    store.get(`goal:${taskId}`) || store.get(`task-identity:${taskId}`) ||
+    pendingReconciliation(store, row.workId)) return true;
+  if (store.get("ordered-work")?.items.some(item => item.workId === row.workId || item.workId === taskId)) return true;
+  // A terminal child still belongs to its parent until its result has been handled.
+  return Boolean(store.db.prepare(
+    "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.sourceWorkId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.threadId')=? LIMIT 1",
+  ).get(row.workId, session.id, session.environmentId, session.threadId));
+}
+
 export function settleRequests(
   store: Store,
   session: ChatProviderSession,
@@ -168,9 +178,22 @@ export function settleRequests(
   newUserTurn = false,
 ) {
   const group = requests(store, session).filter((row) => row.runId === runId);
-  for (const row of group) {
+  for (let row of group) {
+    if (status !== "completed") continue;
+    const accepted = acceptedRequestWork(store, session, row);
+    if (row.status === "pending" && accepted && !row.retained) {
+      row = { ...row, retained: true, retention: "task", revision: row.revision + 1 };
+      store.set(`chat-retained-request:${row.workId}`, row);
+    }
     const workers = store.get(`workers:${row.workId}`, []),
       outcome = store.get(`provider-outcome:${row.workId}`);
+    const acceptance = userTaskAcceptance(store, store.get(`work-goal:${row.workId}`) ?? row.workId);
+    if (row.status === "pending" && acceptance) {
+      store.set(`chat-retained-request:${row.workId}`, {
+        ...row, status: "addressed", reason: acceptance.reason, revision: row.revision + 1,
+      });
+      continue;
+    }
     if (
       status === "completed" &&
       row.status === "pending" &&
@@ -189,13 +212,19 @@ export function settleRequests(
       });
       continue;
     }
-    if (!row.retained && row.status === "pending" && status === "completed")
+    if (!accepted && row.status === "pending") {
       store.set(`chat-retained-request:${row.workId}`, {
         ...row,
+        retained: false,
         status: "addressed",
-        reason: "Single-message response ended.",
+        reason: "Conversation response ended.",
         revision: row.revision + 1,
       });
+      // Also retire legacy implicit-overlap intake, without touching task/worker evidence.
+      const work = store.all("work", "id=?", row.workId)[0];
+      if (work?.status === "awaiting_request_review")
+        store.put("work", { ...work, status: "completed" });
+    }
   }
   if (status !== "completed") return;
   // A fresh genuine user turn gives unfinished requests one new continuation opportunity.

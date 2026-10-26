@@ -760,6 +760,10 @@ test("verified child completion can reconcile only its original retained request
   const f = fixture(t);
   observeRequest(f.store, f.session, "input", "run");
   observeRequest(f.store, f.session, "other", "run");
+  f.store.set("chat-retained-request:other", {
+    ...f.store.get("chat-retained-request:other")!,
+    retained: true, retention: "explicit", reason: "Unfinished independent work", revision: 1,
+  });
   await f.invoke("delegate_task", { task: "Research", mode: "async", clientRequestId: "research" });
   const delivery = { generation: 1, messageId: "completion", taskIds: ["task"] };
   f.chat.receiveRun(
