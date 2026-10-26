@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Move project-agent pause/resume controls and live elapsed time into chat's inline project activity. Keep paused workers available to continue in the same thread, remove the top-right agent popover, and omit redundant project prefixes from activity titles without changing saved thread names.
+
 - Restore host-side Files, Changes and Changelog for Tot projects imported from a disabled local T3 registration of the same folder. Keep genuinely remote or conflicting checkouts blocked. Recover browser status and new open requests when the same desktop confirms a previously known saved page disappeared after restart, without replaying navigation or actions.
 
 - Keep ordinary follow-ups together in the active native T3 turn through live steering. Preserve user message order and queue only when the active turn cannot accept steering, including compaction. Ordinary chat remains separate from task creation and cleanup.

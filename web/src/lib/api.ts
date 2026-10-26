@@ -150,6 +150,7 @@ export type Worker = {
   runId?: string | null;
 };
 export type Agent = {
+  completedAt?: string | null;
   environmentId?: string | null;
   targetVersion?: string | null;
   resumable?: boolean;

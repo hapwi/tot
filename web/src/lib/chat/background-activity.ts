@@ -11,13 +11,38 @@ export type BackgroundActivityItem = {
   attention: boolean;
   detail: string | null;
   project?: Project;
+  status?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  agent?: Agent;
 };
+
+/** Remove only a leading project label, keeping the saved thread title intact. */
+export function activityTitle(title: string, project?: Project) {
+  if (!project) return title;
+  const colon = title.indexOf(":");
+  if (colon < 0) return title;
+  const normalize = (value: string) =>
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/[-_]\d+$/, "")
+      .replace(/[-_\s]/g, "");
+  return normalize(title.slice(0, colon)) === normalize(project.title)
+    ? title.slice(colon + 1).trim() || title
+    : title;
+}
 
 /** Only regular T3 workers share a project card; their thread identities stay intact. */
 export function groupBackgroundActivity(rows: readonly BackgroundActivityItem[]) {
-  const groups = new Map<string, { id: string; row: BackgroundActivityItem; members: BackgroundActivityItem[] }>();
+  const groups = new Map<
+    string,
+    { id: string; row: BackgroundActivityItem; members: BackgroundActivityItem[] }
+  >();
   for (const row of rows) {
-    const id = row.project ? `project:${JSON.stringify([row.project.environmentId ?? null, row.project.id])}` : row.id;
+    const id = row.project
+      ? `project:${JSON.stringify([row.project.environmentId ?? null, row.project.id])}`
+      : row.id;
     const group = groups.get(id);
     if (group) {
       group.members.push(row);
@@ -102,6 +127,9 @@ export function backgroundActivity(input: {
       driver: child.driver,
       model: child.modelSelection?.model ?? child.model,
       detail: child.progress?.trim() || null,
+      status: child.status,
+      startedAt: child.startedAt,
+      completedAt: child.completedAt,
       ...state,
       ...(!state.attention ? { label: activityCaption({ title, progress: child.progress }) } : {}),
     });
@@ -110,20 +138,25 @@ export function backgroundActivity(input: {
     if (
       !agent.ownedByTot ||
       !agent.runId ||
-      !active.has(agent.status) ||
+      (!active.has(agent.status) && !agent.resumable) ||
       childThreads.has(`${agent.environmentId}:${agent.threadId}`)
     )
       continue;
-    const candidates = (input.projects ?? []).filter((project) =>
-      project.id === agent.projectId &&
-      (!project.environmentId || project.environmentId === agent.environmentId),
+    const candidates = (input.projects ?? []).filter(
+      (project) =>
+        project.id === agent.projectId &&
+        (!project.environmentId || project.environmentId === agent.environmentId),
     );
-    const project = candidates.length === 1 ? candidates[0] :
-      agent.projectId && agent.projectTitle ? {
-        id: agent.projectId,
-        title: agent.projectTitle,
-        environmentId: agent.environmentId ?? undefined,
-      } : undefined;
+    const project =
+      candidates.length === 1
+        ? candidates[0]
+        : agent.projectId && agent.projectTitle
+          ? {
+              id: agent.projectId,
+              title: agent.projectTitle,
+              environmentId: agent.environmentId ?? undefined,
+            }
+          : undefined;
     const state = presentation(
       agent.status,
       agent.role === "research" ? "Research" : agent.title,
@@ -132,13 +165,29 @@ export function backgroundActivity(input: {
     );
     rows.push({
       id: `agent:${agent.environmentId ?? ""}:${agent.threadId}`,
-      title: agent.title || "Project work",
+      title: activityTitle(agent.title || "Project work", project),
       driver: agent.driverKind,
       model: agent.model,
       detail: null,
       project,
+      agent,
+      status: agent.status,
+      startedAt: agent.startedAt,
+      completedAt: agent.completedAt,
       ...state,
-      ...(project ? { label: state.attention ? `${project.title} · ${state.label}` : `Working in ${project.title}` } : {}),
+      ...(agent.resumable
+        ? {
+            label: project ? `Paused in ${project.title}` : "Paused",
+            spinning: false,
+            attention: false,
+          }
+        : project
+          ? {
+              label: state.attention
+                ? `${project.title} · ${state.label}`
+                : `Working in ${project.title}`,
+            }
+          : {}),
     });
   }
   // The main conversation and its independent workers can execute at the same time.
