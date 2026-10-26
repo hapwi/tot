@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import { activityCaption, activityTitle, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
@@ -52,6 +52,47 @@ const input = {
   chatLive: true,
   agentsLive: true,
 };
+
+test("project activity retains exact pause/resume identity and reported elapsed-time bounds", () => {
+  const project = { id: "nicolette", title: "nicolette-0002", environmentId: "worker-env" };
+  const worker = agent({
+    projectId: project.id,
+    title: "Nicolette: local pay-in-person fee demo",
+    startedAt: "2026-10-26T11:00:00Z",
+  });
+  const running = backgroundActivity({
+    ...input,
+    children: [],
+    projects: [project],
+    agents: [worker],
+  })[0]!;
+  assert.equal(running.title, "local pay-in-person fee demo");
+  assert.equal(running.agent, worker);
+  assert.equal(running.startedAt, worker.startedAt);
+  assert.equal(worker.title, "Nicolette: local pay-in-person fee demo");
+  const paused = backgroundActivity({
+    ...input,
+    children: [],
+    projects: [project],
+    agents: [
+      { ...worker, status: "interrupted", resumable: true, completedAt: "2026-10-26T11:03:00Z" },
+    ],
+  })[0]!;
+  assert.equal(paused.label, "Paused in nicolette-0002");
+  assert.equal(paused.spinning, false);
+  assert.equal(paused.completedAt, "2026-10-26T11:03:00Z");
+  assert.equal(paused.agent?.runId, worker.runId);
+  assert.equal(
+    backgroundActivity({
+      ...input,
+      children: [],
+      agents: [{ ...worker, status: "interrupted", resumable: false }],
+    }).length,
+    0,
+  );
+  assert.equal(activityTitle("Stripe: test checkout", project), "Stripe: test checkout");
+  assert.equal(activityTitle("Nicolette: test checkout"), "Nicolette: test checkout");
+});
 
 test("workers on one project share a card, keep every thread, and surface any pending question", () => {
   const project = { id: "nicolette", title: "Nicolette", environmentId: "worker-env" };

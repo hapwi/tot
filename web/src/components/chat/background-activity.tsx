@@ -1,14 +1,24 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { PauseIcon, PlayIcon } from "lucide-react";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Companion } from "@/components/companion";
-import { ProjectFavicon } from "@/components/agent-task";
+import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
+import { Spinner } from "@/components/ui/spinner";
+import { post, type Agent } from "@/lib/api";
+import { confirmedStop, preserveEditorFocus } from "@/lib/confirmed-stop";
+import { LocalNavigationContext } from "@/lib/local-navigation";
+import { useTotStore } from "@/state/tot-store";
 import { usePreferences } from "@/components/preferences";
 import { providerLabel } from "@/lib/provider-label";
-import { backgroundActivity, groupBackgroundActivity, type BackgroundActivityItem } from "@/lib/chat/background-activity";
+import {
+  backgroundActivity,
+  groupBackgroundActivity,
+  type BackgroundActivityItem,
+} from "@/lib/chat/background-activity";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ActivityPresentation } from "@/lib/chat/activity-presentation";
@@ -22,6 +32,8 @@ const noChat = () => null;
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
 export function BackgroundActivity() {
+  const store = useTotStore();
+  const navigation = useContext(LocalNavigationContext);
   const session = useDirectChat();
   const chat = useSyncExternalStore(
     session?.subscribe ?? subscribeNothing,
@@ -49,46 +61,85 @@ export function BackgroundActivity() {
     latestRunId: projection?.runs.at(-1)?.id,
     chatLive: chat?.status === "live",
     agentsLive: !agentsError,
-    coordinator: run || local ? {
-      id: session!.thread.threadId,
-      title: name,
-      driver: typeof provider?.driver === "string" ? provider.driver : null,
-      model: typeof model === "string" ? model : "",
-      status: run?.status ?? "starting",
-      request: projection?.messages.find((item) => item.id === run?.userMessageId)?.text ?? "",
-      latest: projection?.turnItems.some((item) =>
-        item.runId === run?.id && item.type === "compaction" && item.status === "running")
-        ? { type: "compaction", status: "running" } : undefined,
-    } : undefined,
+    coordinator:
+      run || local
+        ? {
+            id: session!.thread.threadId,
+            title: name,
+            driver: typeof provider?.driver === "string" ? provider.driver : null,
+            model: typeof model === "string" ? model : "",
+            status: run?.status ?? "starting",
+            request:
+              projection?.messages.find((item) => item.id === run?.userMessageId)?.text ?? "",
+            latest: projection?.turnItems.some(
+              (item) =>
+                item.runId === run?.id && item.type === "compaction" && item.status === "running",
+            )
+              ? { type: "compaction", status: "running" }
+              : undefined,
+          }
+        : undefined,
   });
   // Tot's run is waiting on the user's approval or answer, not working.
-  const incoming = local ? chat?.pending?.command.messageId ?? chat?.accepted?.messageId : undefined;
+  const incoming = local
+    ? (chat?.pending?.command.messageId ?? chat?.accepted?.messageId)
+    : undefined;
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  if (coordinator && local && !run)
-    Object.assign(coordinator, { label: "Waiting for response" });
+  if (coordinator && local && !run) Object.assign(coordinator, { label: "Waiting for response" });
   if (awaiting) {
-    if (coordinator) Object.assign(coordinator, {
-      label: "Needs you", spinning: false, attention: true,
-    });
+    if (coordinator)
+      Object.assign(coordinator, {
+        label: "Needs you",
+        spinning: false,
+        attention: true,
+      });
   }
   // The main header is covered while the work area is open. Keep Tot visible for an actual
   // decision or one brief finish there too; idle adds no extra card.
-  if (!rows.some((row) => row.id.startsWith("coordinator:")) &&
-      (mood === "waiting" || mood === "settled")) rows.unshift({
-    id: `coordinator:${session?.thread.threadId ?? "tot"}`,
-    title: name,
-    driver: null,
-    model: null,
-    label: mood === "waiting" ? "Needs you" : "All set",
-    spinning: false,
-    attention: mood === "waiting",
-    detail: null,
-  });
+  if (
+    !rows.some((row) => row.id.startsWith("coordinator:")) &&
+    (mood === "waiting" || mood === "settled")
+  )
+    rows.unshift({
+      id: `coordinator:${session?.thread.threadId ?? "tot"}`,
+      title: name,
+      driver: null,
+      model: null,
+      label: mood === "waiting" ? "Needs you" : "All set",
+      spinning: false,
+      attention: mood === "waiting",
+      detail: null,
+    });
   return (
-    <BackgroundActivityCards rows={rows} animate={animate} name={name} awaiting={awaiting} mood={mood} />
+    <BackgroundActivityCards
+      rows={rows}
+      animate={animate}
+      name={name}
+      awaiting={awaiting}
+      mood={mood}
+      onOpenAgent={(agent) =>
+        navigation?.thread(agent.threadId, agent.environmentId ?? undefined, agent)
+      }
+      onAgentAction={async (agent) => {
+        if (!agent.runId) return;
+        const input = {
+          threadId: agent.threadId,
+          runId: agent.runId,
+          ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
+        };
+        if (agent.resumable) await post("/api/agent/resume", input);
+        else await confirmedStop("/api/agent/stop", input);
+        await Promise.all([store.loadAgents(), store.refresh()]);
+      }}
+    />
   );
 }
+
+type AgentActions = {
+  onAgentAction?: (agent: Agent) => Promise<void>;
+  onOpenAgent?: (agent: Agent) => void;
+};
 
 export function BackgroundActivityCards({
   rows,
@@ -96,6 +147,8 @@ export function BackgroundActivityCards({
   name,
   awaiting = false,
   mood,
+  onAgentAction,
+  onOpenAgent,
 }: {
   rows: BackgroundActivityItem[];
   animate: boolean;
@@ -103,7 +156,7 @@ export function BackgroundActivityCards({
   /** The compact Tot looks to the user while its run waits on them. */
   awaiting?: boolean;
   mood?: CompanionMood;
-}) {
+} & AgentActions) {
   const [presentation] = useState(() => new ActivityPresentation());
   const [shown, setShown] = useState(rows);
   const latest = useRef(rows);
@@ -123,7 +176,17 @@ export function BackgroundActivityCards({
     <section aria-label="Background activity" data-slot="background-activity" className="contents">
       <ul className="contents">
         {groupBackgroundActivity(shown).map((group) => (
-          <ActivityCard key={group.id} row={group.row} members={group.members} animate={animate} name={name} awaiting={awaiting} mood={mood} />
+          <ActivityCard
+            key={group.id}
+            row={group.row}
+            members={group.members}
+            animate={animate}
+            name={name}
+            awaiting={awaiting}
+            mood={mood}
+            onAgentAction={onAgentAction}
+            onOpenAgent={onOpenAgent}
+          />
         ))}
       </ul>
     </section>
@@ -137,6 +200,8 @@ function ActivityCard({
   name,
   awaiting,
   mood,
+  onAgentAction,
+  onOpenAgent,
 }: {
   row: BackgroundActivityItem;
   members: BackgroundActivityItem[];
@@ -144,52 +209,165 @@ function ActivityCard({
   name: string;
   awaiting: boolean;
   mood?: CompanionMood;
-}) {
+} & AgentActions) {
   const label = members.length > 1 ? `${row.label} · ${members.length}` : row.label;
-  return (
-    <li className="flex shrink-0 list-none">
-      <Popover>
-        <PopoverTrigger asChild>
-    <button
-      type="button"
-      disabled={!row.project}
-      className="tot-activity-card relative inline-flex h-7 min-w-0 max-w-[min(22rem,calc(100vw-10rem))] shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
-      data-motion={animate ? "on" : "off"}
-      title={members.map((member) => [member.title, member.model, member.detail].filter(Boolean).join("\n")).join("\n\n")}
-    >
-      <span data-activity-icon className={cn("inline-flex shrink-0 items-center justify-center", row.id.startsWith("coordinator:") ? "size-6" : "size-3.5")}>
-        {row.project ? <ProjectFavicon project={row.project} className="size-3.5" /> : row.id.startsWith("coordinator:") ? <Companion className="size-6" mood={mood ?? (awaiting ? "waiting" : row.spinning ? "working" : "idle")} label={name} /> : <ProviderIcon
-          driverKind={row.driver}
-          label={providerLabel(row.driver)}
-          className="size-3.5"
-        />}
-      </span>
-      <span
-        role="status"
-        aria-label={`${name}, ${row.project?.title ?? row.title}: ${row.label}${members.length > 1 ? `, ${members.length} threads` : ""}`}
-        className={cn("min-w-0 truncate", row.attention ? "text-(--tot-waiting)" : "text-foreground/80")}
+  const [pending, setPending] = useState<string | null>(null);
+  const pendingRef = useRef<string | null>(null);
+  const [error, setError] = useState("");
+  const act = async (member: BackgroundActivityItem) => {
+    if (!member.agent || !onAgentAction || pendingRef.current) return;
+    pendingRef.current = member.id;
+    setPending(member.id);
+    setError("");
+    try {
+      await onAgentAction(member.agent);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update this agent.");
+    } finally {
+      pendingRef.current = null;
+      setPending(null);
+    }
+  };
+  const control = (member: BackgroundActivityItem) =>
+    member.agent &&
+    onAgentAction && (
+      <button
+        type="button"
+        disabled={Boolean(pending) || !member.agent.runId}
+        aria-busy={pending === member.id}
+        aria-label={`${member.agent.resumable ? "Resume" : "Pause"} ${member.title}`}
+        title={
+          member.agent.resumable
+            ? "Continue in the same thread with existing edits"
+            : "Pause this run and keep its edits"
+        }
+        onPointerDown={preserveEditorFocus}
+        onClick={() => void act(member)}
+        className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 [@media(pointer:coarse)]:size-10"
       >
-        <span
-          className={cn("block truncate", !row.attention && "tot-activity-text")}
-          data-motion={members.some((member) => member.spinning) && animate ? "on" : "off"}
-        >
-          {label}
-        </span>
-      </span>
-    </button>
-        </PopoverTrigger>
-        {row.project && <PopoverContent side="top" align="start" className="max-h-64 max-w-[calc(100vw-2rem)] overflow-y-auto" aria-label={`${row.project.title} threads`}>
-          <ul className="flex flex-col gap-3">
-            {members.map((member) => <li key={member.id} className="flex items-start gap-2">
-              <ProviderIcon driverKind={member.driver} label={providerLabel(member.driver)} className="mt-0.5 size-3.5 shrink-0" />
-              <div className="min-w-0 text-xs">
-                <p className="break-words text-foreground">{member.title}</p>
-                {member.attention && <p className="mt-0.5 text-(--tot-waiting)">{member.label}</p>}
-              </div>
-            </li>)}
-          </ul>
-        </PopoverContent>}
-      </Popover>
+        {pending === member.id ? (
+          <Spinner className="size-3" />
+        ) : member.agent.resumable ? (
+          <PlayIcon className="size-3" />
+        ) : (
+          <PauseIcon className="size-3" />
+        )}
+      </button>
+    );
+  return (
+    <li className="flex shrink-0 list-none flex-col items-start gap-1">
+      <div className="inline-flex items-center rounded-lg border border-border bg-card">
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              disabled={!row.project && !row.agent}
+              className="tot-activity-card relative inline-flex h-7 min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
+              data-motion={animate ? "on" : "off"}
+              title={members
+                .map((member) =>
+                  [member.title, member.model, member.detail].filter(Boolean).join("\n"),
+                )
+                .join("\n\n")}
+            >
+              <span
+                data-activity-icon
+                className={cn(
+                  "inline-flex shrink-0 items-center justify-center",
+                  row.id.startsWith("coordinator:") ? "size-6" : "size-3.5",
+                )}
+              >
+                {row.project ? (
+                  <ProjectFavicon project={row.project} className="size-3.5" />
+                ) : row.id.startsWith("coordinator:") ? (
+                  <Companion
+                    className="size-6"
+                    mood={mood ?? (awaiting ? "waiting" : row.spinning ? "working" : "idle")}
+                    label={name}
+                  />
+                ) : (
+                  <ProviderIcon
+                    driverKind={row.driver}
+                    label={providerLabel(row.driver)}
+                    className="size-3.5"
+                  />
+                )}
+              </span>
+              <span
+                role="status"
+                aria-label={`${name}, ${row.project?.title ?? row.title}: ${row.label}${members.length > 1 ? `, ${members.length} threads` : ""}`}
+                className={cn(
+                  "min-w-0 truncate",
+                  row.attention ? "text-(--tot-waiting)" : "text-foreground/80",
+                )}
+              >
+                <span
+                  className={cn("block truncate", !row.attention && "tot-activity-text")}
+                  data-motion={members.some((member) => member.spinning) && animate ? "on" : "off"}
+                >
+                  {label}
+                </span>
+              </span>
+              {members.length === 1 && row.startedAt && (
+                <AgentElapsed
+                  status={row.status ?? "running"}
+                  startedAt={row.startedAt}
+                  completedAt={row.completedAt}
+                />
+              )}
+            </button>
+          </PopoverTrigger>
+        {(row.project || row.agent) && (
+            <PopoverContent
+              side="top"
+              align="start"
+              className="max-h-64 max-w-[calc(100vw-2rem)] overflow-y-auto"
+            aria-label={`${row.project?.title ?? "Workspace"} threads`}
+            >
+              <ul className="flex flex-col gap-3">
+                {members.map((member) => (
+                  <li key={member.id} className="flex items-center gap-2">
+                    <ProviderIcon
+                      driverKind={member.driver}
+                      label={providerLabel(member.driver)}
+                      className="mt-0.5 size-3.5 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 text-xs">
+                      <button
+                        type="button"
+                        disabled={!member.agent || !onOpenAgent}
+                        onClick={() => member.agent && onOpenAgent?.(member.agent)}
+                        className="text-left break-words text-foreground outline-none enabled:hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {member.title}
+                      </button>
+                      {member.startedAt && (
+                        <div className="mt-1">
+                          <AgentElapsed
+                            status={member.status ?? "running"}
+                            startedAt={member.startedAt}
+                            completedAt={member.completedAt}
+                          />
+                        </div>
+                      )}
+                      {member.attention && (
+                        <p className="mt-0.5 text-(--tot-waiting)">{member.label}</p>
+                      )}
+                    </div>
+                    {control(member)}
+                  </li>
+                ))}
+              </ul>
+            </PopoverContent>
+          )}
+        </Popover>
+        {members.length === 1 && control(row)}
+      </div>
+      {error && (
+        <p role="alert" className="max-w-72 text-xs text-destructive">
+          {error}
+        </p>
+      )}
     </li>
   );
 }

@@ -33,3 +33,20 @@ test("a discovered project favicon updates the retained card without changing it
   assert.equal(view.update([discovered], 100)[0], discovered);
   assert.equal(view.update([{ ...discovered, project: { ...discovered.project } }], 200)[0], discovered);
 });
+
+test("control state and elapsed-time bounds refresh when the exact worker run changes", () => {
+  const view = new ActivityPresentation();
+  const initial = {
+    ...row,
+    status: "running",
+    startedAt: "2026-10-26T11:00:00Z",
+    agent: { threadId: "thread", runId: "first" } as never,
+  };
+  view.update([initial], 0);
+  const resumed = {
+    ...initial,
+    startedAt: "2026-10-26T11:05:00Z",
+    agent: { threadId: "thread", runId: "second" } as never,
+  };
+  assert.equal(view.update([resumed], 100)[0], resumed);
+});

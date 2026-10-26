@@ -1,18 +1,35 @@
 import type { BackgroundActivityItem } from "./background-activity.ts";
 
 const same = (a: BackgroundActivityItem, b: BackgroundActivityItem) =>
-  a.id === b.id && a.title === b.title && a.driver === b.driver && a.model === b.model &&
-  a.label === b.label && a.spinning === b.spinning && a.attention === b.attention && a.detail === b.detail &&
-  a.project?.id === b.project?.id && a.project?.title === b.project?.title &&
-  a.project?.environmentId === b.project?.environmentId && a.project?.faviconPath === b.project?.faviconPath &&
-  a.project?.location === b.project?.location;
+  a.id === b.id &&
+  a.title === b.title &&
+  a.driver === b.driver &&
+  a.model === b.model &&
+  a.label === b.label &&
+  a.spinning === b.spinning &&
+  a.attention === b.attention &&
+  a.detail === b.detail &&
+  a.project?.id === b.project?.id &&
+  a.project?.title === b.project?.title &&
+  a.project?.environmentId === b.project?.environmentId &&
+  a.project?.faviconPath === b.project?.faviconPath &&
+  a.project?.location === b.project?.location &&
+  a.status === b.status &&
+  a.startedAt === b.startedAt &&
+  a.completedAt === b.completedAt &&
+  a.agent?.runId === b.agent?.runId &&
+  a.agent?.resumable === b.agent?.resumable &&
+  a.agent?.threadId === b.agent?.threadId &&
+  a.agent?.environmentId === b.agent?.environmentId;
 
 /** Presentation only: bridge brief empty updates without changing execution or request state. */
 export class ActivityPresentation {
   private shown: BackgroundActivityItem[] = [];
   private removing = new Map<string, number>();
   private graceMs: number;
-  constructor(graceMs = 1600) { this.graceMs = graceMs; }
+  constructor(graceMs = 1600) {
+    this.graceMs = graceMs;
+  }
 
   update(incoming: BackgroundActivityItem[], now: number) {
     const current = new Map(incoming.map((row) => [row.id, row]));

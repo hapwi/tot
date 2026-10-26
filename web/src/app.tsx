@@ -68,7 +68,6 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
-import { AgentsPopover } from "@/components/running-agents";
 import { Companion } from "@/components/companion";
 import { SettingsButton } from "@/components/settings-menu";
 import { prefetchSettings } from "@/lib/settings-data";
@@ -1089,7 +1088,6 @@ function ShellHeader({
       <div className="ml-auto flex items-center gap-1">
         <SettingsButton onOpen={onOpenSettings} />
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
-        {!disconnected && <AgentsPopover />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && !bench.open && (
           <Tooltip>
