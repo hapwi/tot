@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let paired Mac, desktop and phone clients register their own uploaded chat attachments and synchronize saved prompts under their existing chat permissions. Keep read-only devices unable to change drafts or attachments.
+- Clear the composer after saving a prompt with attachments, comparing the original local draft instead of server-assigned image IDs. Wait for pending uploads, preserve newer edits, and allow saving text while reconnecting.
+
 - Keep loaded chat, composer and project state stable while renewing foreground authorization. Ignore retired stream callbacks and share the startup metadata read. Preserve original task and child-result owners across restart while allowing the private coordinator to inspect only its explicitly scoped parent results, without transferring execution or acknowledging delivery.
 
 - Keep virtualized chat rows stable during bookkeeping-only stream updates, and retain report checks across large recovery batches so they do not evict one another on every tick.
