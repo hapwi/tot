@@ -473,7 +473,38 @@ export class DesktopBrowsers {
         `This conversation has no Tot browser tab on ${label}. Use tot_browser_open.`,
       );
     }
-    if (!tab.attached) await this.ensureAttached(tab, false);
+    if (!tab.attached) {
+      try {
+        await this.ensureAttached(tab, false);
+      } catch (error) {
+        // A restarted desktop can confirm that a saved local page no longer exists.
+        // Only implicit open/status may discard that exact closed page. No navigation
+        // or action has run yet; replaced channels and explicit tab targets still fail.
+        if (
+          !tab.closed ||
+          this.tabs.has(desktopBrowserKey(tab)) ||
+          args.tabId !== undefined ||
+          !["preview_open", "preview_status"].includes(name) ||
+          this.connected(clientId).response !== channel ||
+          this.runtime !== runtime
+        ) throw error;
+        owned = owned.filter((item) => item !== tab);
+        tab = undefined;
+        if (name === "preview_open") {
+          tab = await this.open(clientId, threadId, args);
+          owned.push(tab);
+          reused = false;
+          await this.ensureAttached(tab, false);
+        } else {
+          return result({
+            available: true, tabId: null, url: null, title: null, loading: false,
+            tabs: [], profiles: [], device: label,
+            browser: { owner: "tot", route: "device", device: label, connected: true },
+            note: `The previous local page was closed. Use tot_browser_open to open a page on ${label}.`,
+          });
+        }
+      }
+    }
     if (reused && typeof args.url === "string") {
       const navigated = await invoke("preview_navigate", { tabId: tab.tabId, url: args.url });
       if (navigated.isError) return navigated;

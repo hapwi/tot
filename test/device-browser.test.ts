@@ -162,6 +162,39 @@ test("open waits for the attached page's backend status without creating another
   assert.ok(calls.every((call) => call.name === "preview_status" && call.input.tabId === frame.tabId));
 });
 
+test("a restarted desktop's confirmed missing page does not block implicit status or a fresh open", async (t) => {
+  for (const operation of ["preview_status", "preview_open", "preview_snapshot"] as const) {
+    const { browsers, connect, requests } = fixture(t);
+    const mac = connect("mac");
+    const old = await browsers.open(mac.clientId, "parent", { localTabId: "previous-app-page" });
+    const calls: string[] = [];
+    const pending = browsers.call(mac.clientId, "parent", operation,
+      operation === "preview_open" ? { url: "https://example.com" } : {},
+      async (name) => { calls.push(name); return { content: [], structuredContent: { available: true } }; });
+    const rejected = operation === "preview_snapshot"
+      ? assert.rejects(pending, /tab or connection changed/) : undefined;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // The device reports that this exact saved page is absent, without a disconnect.
+    await browsers.event(mac.clientId, mac.auth, { type: "closed", ...old });
+    if (operation === "preview_open") {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const opened = mac.frames.filter((frame) => frame.type === "open").at(-1)!;
+      assert.notEqual(opened.tabId, old.tabId);
+      assert.equal(opened.url, "https://example.com");
+      await browsers.event(mac.clientId, mac.auth, { type: "attached", threadId: "parent",
+        tabId: opened.tabId, localTabId: "fresh-page" });
+      await pending;
+      assert.deepEqual(calls, ["preview_status"]);
+      assert.equal(requests.filter((request) => request.name === "preview.open").length, 2);
+    } else if (operation === "preview_status") {
+      const value = await pending;
+      assert.equal(value.structuredContent?.tabId, null);
+      assert.equal(value.structuredContent?.available, true);
+      assert.deepEqual(calls, []);
+    } else await rejected;
+  }
+});
+
 test("disconnect during backend readiness never retries an open or changes computers", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");

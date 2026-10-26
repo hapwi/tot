@@ -113,20 +113,31 @@ export function relativePath(value = "") {
   return parts.join("/");
 }
 function authorizedProject(store: WorkbenchStore, projectId: string | null) {
+  const connection = store.get("connection"),
+    discovery = store.get("discovery");
+  const project = discovery?.projects?.find((project) => project.id === projectId);
   const remote = store
     .get("environment-registry")
     ?.remotes.some((entry) =>
       store
         .get(`discovery:${entry.slot}` as `discovery:env-${string}`)
-        ?.projects.some((project) => project.id === projectId),
+        ?.projects.some((saved) => {
+          if (saved.id !== projectId) return false;
+          // Import preserves the old T3 catalog for exact historical execution references.
+          // A disabled, same-host registration of Tot's exact folder is not a remote checkout.
+          const importedLocal =
+            connection?.owner === "tot" &&
+            !entry.enabled &&
+            localWorkerConnection(store.get(`connection:${entry.slot}`)) &&
+            project?.workspaceRoot === saved.workspaceRoot;
+          return !importedLocal;
+        }),
     );
   if (remote)
     fail(
       "This project is on another computer or has an ambiguous checkout. Its files, Git changes and changelog are not available in Tot.",
       403,
     );
-  const connection = store.get("connection"),
-    discovery = store.get("discovery");
   if (!connection || discovery?.environmentId !== connection.environmentId)
     fail("Refresh the T3 connection before browsing project files.", 403);
   if (!localWorkerConnection(connection))
@@ -134,7 +145,6 @@ function authorizedProject(store: WorkbenchStore, projectId: string | null) {
       "Project files and Git views require T3 on the Tot host. Remote T3 filesystem paths are unavailable here.",
       403,
     );
-  const project = discovery.projects?.find((project) => project.id === projectId);
   if (!project?.workspaceRoot || !isAbsolute(project.workspaceRoot))
     fail("This project has no authorized local root.", 403);
   return { ...project, workspaceRoot: project.workspaceRoot };

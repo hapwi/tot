@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { Store } from "../src/store.ts";
-import { projectFiles, projectFile, projectContent, projectChanges } from "../src/workbench.ts";
+import { projectFiles, projectFile, projectContent, projectChanges, changedProjects } from "../src/workbench.ts";
 import { browserUrl, serviceOrigin, trustedSender, previewBounds } from "../desktop/guards.ts";
 
 test("project browser reads actual files and git changes and rejects escaped/secret/unauthorized paths", async () => {
@@ -61,6 +61,27 @@ test("project browser reads actual files and git changes and rejects escaped/sec
     assert.equal(changes.files.find((x) => x.path === "src/a.ts")?.status, "modified");
     assert.ok(typeof changes.diff === "string");
     assert.match(changes.diff, /\+export const x = 2/);
+    // The owned-project import retains original IDs and a disabled local T3 catalog.
+    const archive = "env-previous" as const;
+    store.set("connection", { ...store.get("connection")!, owner: "tot" });
+    store.set("environment-registry", {
+      version: 1, remotes: [{ slot: archive, endpoint: "http://127.0.0.1:3773",
+        label: "Previous T3 work", enabled: false, addedAt: Date.now() }],
+    });
+    store.set(`connection:${archive}`, { endpoint: "http://127.0.0.1:3773", environmentId: "previous" });
+    store.set(`discovery:${archive}`, { environmentId: "previous",
+      projects: [{ id: "p", title: "Fixture", workspaceRoot: root }] });
+    assert.equal((await projectFile(store, "p", "src/a.ts")).text, file.text);
+    const inventory = await changedProjects(store);
+    assert.equal(inventory.items[0]?.projectId, "p");
+    assert.deepEqual(inventory.unavailable, []);
+    store.set(`connection:${archive}`, { endpoint: "https://other.tail.ts.net", environmentId: "previous" });
+    await assert.rejects(projectFiles(store, "p"), /another computer|ambiguous checkout/);
+    store.set(`connection:${archive}`, { endpoint: "http://127.0.0.1:3773", environmentId: "previous" });
+    store.set(`discovery:${archive}`, { environmentId: "previous",
+      projects: [{ id: "p", title: "Fixture", workspaceRoot: parent }] });
+    await assert.rejects(projectFiles(store, "p"), /another computer|ambiguous checkout/);
+    store.set("environment-registry", { version: 1, remotes: [] });
     assert.ok(changes.files.every((x) => !x.path.startsWith(".env")));
     await assert.rejects(() => projectChanges(store, "p", "--output=outside"));
     await writeFile(join(root, "binary"), Buffer.from([1, 0, 2]));
