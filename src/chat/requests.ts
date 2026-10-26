@@ -170,6 +170,16 @@ function acceptedRequestWork(store: Store, session: ChatProviderSession, row: Re
   ).get(row.workId, session.id, session.environmentId, session.threadId));
 }
 
+function finishConversationInput(store: Store, row: RetainedRequest) {
+  store.set(`chat-retained-request:${row.workId}`, {
+    ...row, retained: false, status: "addressed", reason: "Conversation response ended.",
+    revision: row.revision + 1,
+  });
+  const work = store.all("work", "id=?", row.workId)[0];
+  if (work?.status === "awaiting_request_review")
+    store.put("work", { ...work, status: "completed" });
+}
+
 export function settleRequests(
   store: Store,
   session: ChatProviderSession,
@@ -213,17 +223,8 @@ export function settleRequests(
       continue;
     }
     if (!accepted && row.status === "pending") {
-      store.set(`chat-retained-request:${row.workId}`, {
-        ...row,
-        retained: false,
-        status: "addressed",
-        reason: "Conversation response ended.",
-        revision: row.revision + 1,
-      });
       // Also retire legacy implicit-overlap intake, without touching task/worker evidence.
-      const work = store.all("work", "id=?", row.workId)[0];
-      if (work?.status === "awaiting_request_review")
-        store.put("work", { ...work, status: "completed" });
+      finishConversationInput(store, row);
     }
   }
   if (status !== "completed") return;
@@ -232,7 +233,16 @@ export function settleRequests(
   const carryPending = newUserTurn && group.length > 0;
   const pending = requests(store, session)
     .filter((row) => row.runId === runId || carryPending)
-    .filter((row) => row.retained && row.status === "pending");
+    .filter((row) => {
+      if (!row.retained || row.status !== "pending") return false;
+      // A later chat turn must not re-arm implicit intake left behind by an older build.
+      if (!acceptedRequestWork(store, session, row) &&
+        store.get(`chat-run:${session.id}:${row.runId}`)?.status === "completed") {
+        finishConversationInput(store, row);
+        return false;
+      }
+      return true;
+    });
   // Do not wake solely to wait on children. When another request needs a check,
   // keep the original pending owners in scope as their children may finish meanwhile.
   if (!pending.some((row) => !pendingChildren(store, session, row.workId))) return;

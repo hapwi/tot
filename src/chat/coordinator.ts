@@ -841,9 +841,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .find(({ review }) => review.sessionId === session.id && review.epoch === session.epoch);
     if (!saved) return false;
     const { key, review } = saved;
-    const originalRun = this.store.get(`chat-run:${session.id}:${review.runId}`);
-    if (originalRun?.status === "completed")
-      settleRequests(this.store, session, review.runId, "completed");
+    const originalRuns = new Set(review.workIds.map(id =>
+      this.store.get(`chat-retained-request:${id}`)?.runId).filter(Boolean));
+    for (const runId of originalRuns)
+      if (this.store.get(`chat-run:${session.id}:${runId}`)?.status === "completed")
+        settleRequests(this.store, session, runId!, "completed");
     const pending = review.workIds
       .map((id) => this.store.get(`chat-retained-request:${id}`))
       .filter((row) => row && row.status === "pending" && !requestGate(this.store, session, row));

@@ -146,6 +146,29 @@ test("legacy chat-only cleanup is retired before another model can be dispatched
   assert.equal(chat.work("second").status, "completed");
 });
 
+test("a later ordinary turn cannot re-arm legacy chat-only intake from a different completed run", t => {
+  const { store, chat, session, start, finish, message } = fixture(t);
+  start();
+  finish();
+  const prior = store.get("chat-retained-request:first")!;
+  store.set("chat-retained-request:first", { ...prior, retained: true, status: "pending", reason: null });
+  chat.update("first", { status: "awaiting_request_review" });
+  store.set("chat-request-review:session:old-check", {
+    sessionId: session.id, epoch: session.epoch, runId: "old-check", workIds: ["first"], phase: "pending",
+  });
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get("chat-request-review:session:old-check")?.phase, "sent");
+  // Simulate another stale implicit record that a new genuine turn would previously carry forward.
+  store.set("chat-retained-request:first", { ...prior, retained: true, status: "pending", reason: null });
+  const later = nativeRun("later", "thread", "running", { userMessageId: "later-message" });
+  chat.receiveRun(later);
+  chat.receiveMessage(message("later-message", "Thanks", "later"));
+  chat.receiveRun({ ...later, status: "completed" });
+  assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
+  assert.equal(store.get("chat-request-review:session:later"), null);
+  assert.equal(chat.recoverRequests(), false);
+});
+
 test("accepted project work stays pending without a polling cleanup turn while its worker runs", t => {
   const { store, chat, start, finish } = fixture(t);
   start();
