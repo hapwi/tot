@@ -1,5 +1,8 @@
 import { specialistCommand } from "../specialists.ts";
 import { taskRunReceipt } from "../task-run-receipt.ts";
+import { workerResultRead } from "../worker-result-read.ts";
+import { taskRecoveryContext } from "../task-recovery-context.ts";
+import { orderedWorkSummary } from "../ordered-work.ts";
 import type { TaskCheckVerifier } from "../task-checks.ts";
 import { assertTaskEvidence } from "../task-evidence.ts";
 import { taskChangeCurrent } from "../task-change.ts";
@@ -39,7 +42,7 @@ import { syncPullRequests } from "../pull-requests.ts";
 import { attachGeneratedImages } from "../generated-images.ts";
 import { attachProof, type ProofPost } from "../proof-attachments.ts";
 
-import { prepareDeveloperBrief } from "../chat/developer-brief.ts";
+import { prepareDeveloperBrief, preparedBriefId } from "../chat/developer-brief.ts";
 import { recordRelease } from "../releases.ts";
 import { recordReleaseCoverage } from "../release-coverage.ts";
 import { selectShipmentTarget } from "../task-target.ts";
@@ -562,9 +565,17 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     if (name === "tot_route_receipt")
       return this.store.get(`project-route:${binding.workId}:${args.routeId}`);
     if (name === "tot_prepare_brief") {
-      // The saved record keeps both fields for dispatch matching; the caller needs the brief once.
-      const { content: _same, ...brief } = prepareDeveloperBrief(this.store, work, args);
-      return brief;
+      const brief = prepareDeveloperBrief(this.store, work, args);
+      return {
+        briefId: preparedBriefId(brief),
+        sourceWorkId: brief.sourceWorkId,
+        assignmentWorkId: brief.assignmentWorkId,
+        projectId: brief.projectId,
+        environmentId: brief.environmentId,
+        runId: brief.runId,
+        feedbackIds: brief.feedbackIds,
+        summary: args.intendedBehavior,
+      };
     }
     if (name === "tot_worker_questions" || name === "tot_answer_worker_question") {
       if (!this.pendingInputs)
@@ -746,35 +757,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return { recorded: true, status: args.status };
     }
     if (name === "tot_worker_activity") {
-      if (args.workId !== binding.workId)
-        this.source({ ...binding, workId: args.workId }).assertCurrent();
-      const environmentId = workerEnvironment(this.store, args.workId);
-      const worker = this.store
-        .get(`workers:${args.workId}`, [])
-        .find(
-          (w) =>
-            w.threadId === args.threadId &&
-            w.runId === args.runId &&
-            w.environmentId === environmentId,
-        );
-      if (
-        !worker ||
-        !environmentId
-      ) {
-        const current = this.store
-          .get(`workers:${args.workId}`, [])
-          .find(
-            (w) =>
-              w.threadId === args.threadId &&
-              w.runId !== args.runId &&
-              w.environmentId === environmentId,
-          );
-        throw new Error(
-          current
-            ? `That run is no longer the accepted run for this task. Its current accepted run is ${current.runId}; use it, with scope "thread" to read earlier runs.`
-            : "Choose an exact accepted worker reference.",
-        );
-      }
+      const access = workerResultRead(this.store, binding, args, input);
+      const { worker } = access;
       const client = environmentClient(this.worker, worker.environmentId);
       if (!client || client.connection()?.environmentId !== worker.environmentId)
         throw new Error("The accepted worker environment has no authorized connection.");
@@ -783,10 +767,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         this.source(binding).assertCurrent();
         if (client.connection()?.environmentId !== worker.environmentId)
           throw new Error("The accepted worker environment changed during the read.");
-        if (workerEnvironment(this.store, args.workId) !== worker.environmentId ||
-          !this.store.get(`workers:${args.workId}`, []).some(current =>
-            current.environmentId === worker.environmentId && current.threadId === worker.threadId && current.runId === worker.runId))
-          throw new Error("The accepted worker changed during the read.");
+        access.assertCurrent();
         if (page.thread.threadId !== worker.threadId)
           throw new Error("The worker thread changed.");
         if (page.thread.projectId !== worker.projectId)
@@ -985,6 +966,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
             message: "Hapstack is disabled. Do not invoke optional Hapstack workflows.",
           };
     }
+    if (args.kind === "recovery")
+      return { tasks: taskRecoveryContext(this.store), order: orderedWorkSummary(this.store, 2400) };
     if (args.kind === "workers")
       return {
         environmentId: this.worker.connection()?.environmentId,

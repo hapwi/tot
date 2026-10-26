@@ -11,7 +11,7 @@ import type { PeerHandoffProof } from "../shared/routing.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { WorkRow } from "../shared/records.ts";
-import type { McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
+import type { DeveloperBrief, McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
 import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { workspaceBinding } from "../project-routing.ts";
@@ -54,7 +54,7 @@ function acceptance(value: unknown): NativeMcpAcceptance {
     ...(selection ? { modelSelection: selection } : {}),
   };
 }
-import { preparedBriefForMessage } from "./developer-brief.ts";
+import { preparedBriefForId, preparedBriefForMessage } from "./developer-brief.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
@@ -111,6 +111,21 @@ export function topLevelThreadList(tool: McpTool): McpTool {
     : tool;
 }
 
+/** Resolve saved briefs server-side; the model never has to echo their content. */
+export function withPreparedBrief(tool: McpTool): McpTool {
+  if (!["t3_thread_launch", "t3_thread_send"].includes(tool.name) || !isRecord(tool.inputSchema?.properties)) return tool;
+  return {
+    ...tool,
+    description: `${tool.description ?? ""} For new assignments pass briefId from tot_prepare_brief instead of message. Related follow-ups need only the existing threadId and a short message; auto steers a running thread or continues an idle one.`,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...tool.inputSchema.properties, briefId: { type: "string", pattern: "^[a-f0-9]{64}$" } },
+      required: Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required.filter(key => key !== "message") : [],
+      anyOf: [{ required: ["message"] }, { required: ["briefId"] }],
+    },
+  };
+}
+
 // The regular T3 instance owns the schemas, implementations and execution state.
 // Tot supplies caller context across the instance boundary and retains acceptance
 // receipts for its project-lead harness. It does not implement another launcher.
@@ -148,6 +163,7 @@ export class WorkerMcp {
     const tools = (await this.rawTools())
       .filter((tool) => projectToolAllowed(tool.name))
       .map(topLevelThreadList)
+      .map(withPreparedBrief)
       .map(withFreshCatalog)
       .map(withSpecialist);
     return this.chat.worker.roles?.registry().remotes.length ? withEnvironmentChoice(tools) : tools;
@@ -301,10 +317,14 @@ export class WorkerMcp {
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
     if (send && !threadId) throw new Error("Choose an exact worker thread.");
     if (launch && !projectId) throw new Error("Choose an authorized project.");
-    const selectedBrief =
-      (launch || send) && typeof args.message === "string"
-        ? preparedBriefForMessage(store, args.message)
-        : null;
+    if (args.briefId !== undefined && args.message !== undefined)
+      throw new Error("Pass briefId or message, not both.");
+    const selectedBrief = (launch || send) && args.briefId !== undefined
+      ? preparedBriefForId(store, args.briefId)
+      : (launch || send) && typeof args.message === "string"
+        ? preparedBriefForMessage(store, args.message) : null;
+    delete args.briefId;
+    if (selectedBrief) args.message = selectedBrief.message;
     const preparedAuthorities = selectedBrief
       ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
           chat.source({ ...binding, workId }),
@@ -503,24 +523,45 @@ export class WorkerMcp {
     }
     let contract: ReturnType<typeof checkedTaskContract> | undefined;
     if (launch || send) {
-      if (!selectedBrief?.contract)
+      let requirements = selectedBrief?.contract;
+      // A genuine follow-up keeps the accepted worker, workspace and durable
+      // contract. Only its changed instruction enters the worker's conversation.
+      if (!requirements && send && owner && !change && !notification) {
+        const inputReceipt = store.get(`provider-input:${requestWorkId}`);
+        const previousWorker = store.get(`workers:${owner.id}`, []).find(item =>
+          item.threadId === threadId && item.environmentId === environmentId);
+        const previousReceipt = previousWorker?.routingReceipt?.startsWith("native-mcp:")
+          ? store.get(previousWorker.routingReceipt as `native-mcp:${string}`) : null;
+        if (inputReceipt?.kind === "user" && previousReceipt?.phase === "accepted" &&
+          previousReceipt.accepted?.threadId === threadId && previousReceipt.contract &&
+          typeof args.message === "string" && args.message.trim() && args.message.length <= 2400) {
+          requirements = { ...previousReceipt.contract, workId: requestWorkId,
+            goal: args.message.trim(), doneWhen: [args.message.trim()],
+            // A previous read-only exemption does not exempt a later edit.
+            requiredEvidence: previousReceipt.contract.requiredEvidence.checks === "required"
+              ? previousReceipt.contract.requiredEvidence : { checks: "required" } };
+        }
+      }
+      if (!requirements)
         throw new Error(
-          "Prepare a task contract with tot_prepare_brief and send its complete message before project dispatch.",
+          "Prepare a task contract with tot_prepare_brief and pass briefId for new work. A short user follow-up can continue its accepted worker directly.",
         );
       const boundProject = launch ? projectId! : target!.projectId;
       if (launch && worker.connection()?.owner === "tot") assertExternalProjectIdle(store, boundProject, environmentId);
       const project = await worker.call("t3_project_read", { projectId: boundProject });
       if (project.id !== boundProject || project.deletedAt)
         throw new Error("The registered project is no longer available.");
-      contract = checkedTaskContract(selectedBrief.contract, {
+      contract = checkedTaskContract(requirements, {
         workId: requestWorkId,
         projectId: boundProject,
         workspaceRoot: project.workspaceRoot,
       });
-      assertContractScope(contract, selectedBrief.coordination?.files);
+      assertContractScope(contract, selectedBrief ? selectedBrief.coordination?.files : requirements.scope);
     }
-    if (send)
+    if (send) {
       args.clientRequestId ??= `tot-send-${hash([environmentId, requestWorkId, input]).slice(0, 40)}`;
+      args.mode ??= "auto";
+    }
     if (launch) {
       if (typeof args.title === "string")
         args.title = versionedTitle(
@@ -544,7 +585,7 @@ export class WorkerMcp {
         throw new Error("The requested runtime mode exceeds the current caller or worker grant.");
     }
     let dispatchWorkflow: WorkflowPin | undefined;
-    let dispatchBrief = selectedBrief;
+    let dispatchBrief: DeveloperBrief | null = selectedBrief;
     if ((launch || send) && typeof args.message === "string") {
       let content = selectedBrief?.content ?? args.message;
       // Preparing a first correction can precede its canonical goal association. Bind the report
@@ -576,6 +617,17 @@ export class WorkerMcp {
       const priorReceipt = priorWorker?.routingReceipt?.startsWith("native-mcp:")
         ? store.get(priorWorker.routingReceipt as `native-mcp:${string}`)
         : undefined;
+      if (!selectedBrief && send && owner && contract) {
+        if (priorReceipt?.brief?.message.includes("totcap_")) {
+          const token = mintWorkerCapability(store, { workId: owner.id, projectId: contract.projectId,
+            environmentId, scope: hash([requestKey, contract]) });
+          content += `\n\nFor this follow-up use reporting capability ${token}. Existing reporting instructions and endpoint still apply.`;
+        }
+        dispatchBrief = { contract, sourceWorkId, source: store.get(`work-source:${sourceWorkId}`),
+          assignmentWorkId: requestWorkId, projectId: contract.projectId, environmentId,
+          coordination: null, content, message: content, runId: binding.coordinatorRunId,
+          feedbackIds: [requestWorkId], fingerprint: hash(content) };
+      }
       const initialized =
         priorReceipt?.phase === "accepted" &&
         priorReceipt.accepted?.threadId === threadId &&

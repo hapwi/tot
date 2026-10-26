@@ -1,0 +1,11 @@
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -762,7 +762,7 @@
+     );
+     const t3Context =
+       process.env.TOT_CHAT_GATEWAY_URL
+-        ? totChatAdditionalContext(developerInstructions, input.cwd)
++        ? totChatAdditionalContext(developerInstructions, input.runtimePolicy.cwd)
+         : input.hasT3Mcp === true
+         ? buildCodexAdditionalContext(
+             { model: input.modelSelection.model, reasoningEffort: effort ?? "medium" },

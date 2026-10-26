@@ -1,5 +1,5 @@
 export const harnessPerformanceEnabled = () => process.env.TOT_HARNESS_PERFORMANCE === "1";
-type Phase = "dispatch_acceptance" | "source_projection" | "request_reconciliation" | "catalog_fetch" | "first_reply" | "final_reply" | "request_closeout";
+type Phase = "dispatch_acceptance" | "source_projection" | "request_reconciliation" | "catalog_fetch" | "first_provider_event" | "first_tool" | "first_reply" | "final_reply" | "request_closeout";
 
 /** Opt-in stages only: never log prompts, results, identities, arguments or credentials. */
 export function harnessLatency(phase: Phase, durationMs: number, outcome = "success") {

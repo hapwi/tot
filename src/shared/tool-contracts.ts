@@ -154,7 +154,8 @@ type ChatRecord14 = {
     | "preferences"
     | "workflow"
     | "guide"
-    | "reply";
+    | "reply"
+    | "recovery";
   query?: string;
   projectId?: string;
   workId?: string;

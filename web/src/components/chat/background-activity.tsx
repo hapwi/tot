@@ -49,6 +49,8 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
     ["queued", "preparing", "starting", "running", "waiting"].includes(item.status),
   );
   const provider = projection?.providerThreads.find((item) => item.id === run?.providerThreadId);
+  const latest = projection?.turnItems.findLast(item => item.runId === run?.id &&
+    !["user_message", "checkpoint"].includes(item.type));
   const model = run?.modelSelection.model;
   const local = Boolean(chat && chatWorking(chat));
   const mood = useCompanionMood(Boolean(run) || local);
@@ -71,12 +73,8 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
             status: run?.status ?? "starting",
             request:
               projection?.messages.find((item) => item.id === run?.userMessageId)?.text ?? "",
-            latest: projection?.turnItems.some(
-              (item) =>
-                item.runId === run?.id && item.type === "compaction" && item.status === "running",
-            )
-              ? { type: "compaction", status: "running" }
-              : undefined,
+            latest: latest ? { type: latest.type,
+              status: typeof latest.status === "string" ? latest.status : undefined } : undefined,
           }
         : undefined,
   });

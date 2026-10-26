@@ -6,6 +6,7 @@ type WorkFor = (messageId: string | null | undefined) => string | null | undefin
 type RunUpdate = Pick<ChatRun, "id" | "threadId" | "status"> & Partial<ChatRun>;
 import { factEnvelope } from "../personal-memory.ts";
 import { publicChatActivity } from "./activity.ts";
+import { harnessLatency } from "./harness-performance.ts";
 
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
 
@@ -19,12 +20,18 @@ export class LiveThread {
   runs = new Map<string, LiveRun>();
   replies = new Map<string, LiveReply>();
   activity = new Map<string, LiveActivity>();
+  private firstEvents = new Set<string>();
+  private firstTools = new Set<string>();
+  private providerStarts = new Map<string, string>();
 
   constructor() {
     this.reset(null);
   }
   reset(threadId: string | null) {
     Object.assign(this, { threadId, runs: new Map(), replies: new Map(), activity: new Map() });
+    this.firstEvents.clear();
+    this.firstTools.clear();
+    this.providerStarts.clear();
   }
   subscribe(listener: (frame: ThreadFrame) => void) {
     this.listeners.add(listener);
@@ -78,10 +85,15 @@ export class LiveThread {
           run.workStartedAt ?? run.startedAt ?? run.requestedAt ?? known?.startedAt ?? null,
         ...(known?.activityWorkId ? { activityWorkId: known.activityWorkId } : {}),
       };
+    const providerStart = run.startedAt ?? run.requestedAt;
+    if (providerStart) this.providerStarts.set(run.id, providerStart);
     if (terminal.has(run.status)) {
       this.runs.delete(run.id);
       for (const [id, reply] of this.replies) if (reply.runId === run.id) this.replies.delete(id);
       for (const [id, entry] of this.activity) if (entry.runId === run.id) this.activity.delete(id);
+      this.firstEvents.delete(run.id);
+      this.firstTools.delete(run.id);
+      this.providerStarts.delete(run.id);
     } else this.runs.set(run.id, next);
     if (emit) this.emit({ type: "run", run: next });
   }
@@ -105,6 +117,7 @@ export class LiveThread {
       return;
     }
     if (message.role !== "assistant" || message.text.length > 500000) return;
+    if (message.text.trim()) this.providerEvent(message.runId, message.createdAt, false, emit);
     const id = `tot-chat-message:${session.environmentId}:${message.id}`,
       previous = this.replies.get(id);
     const reply = {
@@ -131,6 +144,9 @@ export class LiveThread {
     const item = coordinatorTurnItem(value);
     if (!item || !item.runId || item.threadId !== this.threadId || !this.runs.has(item.runId))
       return;
+    if (!["user_message", "checkpoint"].includes(item.type))
+      this.providerEvent(item.runId, item.startedAt ?? item.updatedAt,
+        ["dynamic_tool", "mcp_tool_call", "command_execution", "web_search", "file_search"].includes(item.type), emit);
     if (item.type === "assistant_message") {
       this.message(
         {
@@ -156,5 +172,18 @@ export class LiveThread {
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     this.activity.set(item.id, next);
     if (emit) this.emit({ type: "activity", activity: next });
+  }
+  private providerEvent(runId: string, at: string, tool = false, emit = true) {
+    const started = this.providerStarts.get(runId);
+    if (!started) return;
+    const elapsed = Date.parse(at) - Date.parse(started);
+    if (!this.firstEvents.has(runId)) {
+      this.firstEvents.add(runId);
+      if (emit) harnessLatency("first_provider_event", elapsed);
+    }
+    if (tool && !this.firstTools.has(runId)) {
+      this.firstTools.add(runId);
+      if (emit) harnessLatency("first_tool", elapsed);
+    }
   }
 }

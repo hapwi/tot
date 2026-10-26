@@ -652,7 +652,8 @@ test("authoritative policy and generated compatibility files retain bounded orde
   assert.equal(readOrderedWork(f.store, 4).items.length, 4);
   const policy = providerInstructions(f.store);
   assert.match(policy.guides.tasks, /Record direct\/deferred work and order in tot_followthrough/);
-  assert.match(policy.text, /Ordered work v1/);
+  assert.doesNotMatch(policy.text, /Ordered work v1/);
+  assert.match(orderedWorkSummary(f.store), /Ordered work v1/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000, String(Buffer.byteLength(policy.text)));
   const instructionsFile = join(f.directory, "instructions");
   await writeSessionInstructions({ workspace: f.directory, instructionsFile }, policy);

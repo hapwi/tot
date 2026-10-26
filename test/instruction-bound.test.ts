@@ -49,7 +49,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   assert.match(text, /Acknowledge a simple preference or scope correction briefly before necessary bookkeeping/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
-  assert.match(text, /Ordered work v9/);
+  assert.doesNotMatch(text, /Ordered work v9/);
   assert.match(guidance, /Routine completed delivery is done/);
   assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);
   assert.match(text, /Workers implement and run focused checks/);
@@ -75,7 +75,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 43);
+  assert.equal(policy.version, 44);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [

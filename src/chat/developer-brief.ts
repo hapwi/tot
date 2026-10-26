@@ -2,7 +2,7 @@ import { taskChangeCurrent } from "../task-change.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
-import { requestWorkflow, workerHandoffInstructions, ownedWorkerHandoffInstructions } from "../hapstack-context.ts";
+import { requestWorkflow } from "../hapstack-context.ts";
 import { recordTaskTarget } from "../task-target.ts";
 import {
   mintWorkerCapability,
@@ -210,7 +210,6 @@ export function prepareDeveloperBrief(
   // Offered where it can be used: over MCP once a worker host has reached Tot's tool server, and
   // over local HTTP when the worker runs on this machine. Its capability is for this brief alone.
   const environmentId = matches[0]?.connection?.environmentId;
-  const handoff = matches[0]?.connection?.owner === "tot" ? ownedWorkerHandoffInstructions : workerHandoffInstructions;
   const mcp = Boolean(store.get("worker-gateway-seen"));
   const reportUrl = localWorkerConnection(matches[0]?.connection) ? workerReportUrl(store) : null;
   const reportScope = createHash("sha256")
@@ -237,7 +236,9 @@ export function prepareDeveloperBrief(
           { mcp, url: reportUrl },
         )}`
       : "";
-  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}` : ""}\n\n${handoff}${reporting}`;
+  // The structured contract stays on the dispatch receipt. Workers need its
+  // requirements once, not another JSON copy of the same outcome and criteria.
+  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map(item => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes."}` : ""}${reporting}`;
   const change = taskChangeCurrent(store, assignmentWorkId);
   const scopedContent = change
     ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`
@@ -270,7 +271,21 @@ export function prepareDeveloperBrief(
     record,
   );
   store.set(`developer-brief:${source.id}`, record);
+  store.set(`developer-brief:ref:${preparedBriefId(record)}`, record);
   return record;
+}
+
+export const preparedBriefId = (brief: DeveloperBrief) => createHash("sha256")
+  .update(JSON.stringify([brief.sourceWorkId, brief.runId, brief.fingerprint])).digest("hex");
+
+/** A reference is scoped to the saved source and run; dispatch rechecks authority. */
+export function preparedBriefForId(store: Store, id: unknown): DeveloperBrief {
+  if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id))
+    throw new Error("Choose an exact prepared briefId.");
+  const brief = store.get(`developer-brief:ref:${id}`);
+  if (!brief || preparedBriefId(brief) !== id)
+    throw new Error("The prepared briefId is unavailable or changed.");
+  return brief;
 }
 
 /** Resolve exact prepared content independently of the latest composer input.
