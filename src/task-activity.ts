@@ -178,6 +178,9 @@ export async function updateTaskActivity(
   binding: CoordinatorBinding,
   input: TotToolArguments["tot_task_activity"],
 ) {
+  const userAcceptance = ["accept", "reopen"].includes(input.action ?? "");
+  if (userAcceptance && !input.requestId)
+    input = { ...input, requestId: `accept-${hash([input, binding.coordinatorRunId]).slice(0, 40)}` };
   const scope = target(store, input.taskId);
   const current = store.get(`task-activity:${input.taskId}`);
   if (!input.action)
@@ -188,7 +191,28 @@ export async function updateTaskActivity(
       title: store.get(`task-title:${input.taskId}`),
       userAcceptance: userTaskAcceptance(store, input.taskId),
     };
-  const sourceWorkId = binding.sourceWorkId ?? binding.workId;
+  let sourceWorkId = binding.sourceWorkId ?? binding.workId;
+  // Steering can bind tools to the newest input while the model answers an earlier message
+  // in the same live turn. Keep the exact genuine user source rather than requiring new words.
+  const currentSource = store.get(`work-source:${sourceWorkId}`);
+  if (
+    userAcceptance &&
+    input.evidence?.trim() &&
+    store.get(`provider-input:${sourceWorkId}`)?.kind === "user" &&
+    currentSource?.backend === "tot-t3" &&
+    !workById(store, sourceWorkId)?.request.includes(input.evidence)
+  ) {
+    const sibling = store.all("work", "run_id=?", binding.coordinatorRunId).find((work) => {
+      const source = store.get(`work-source:${work.id}`);
+      return work.request.includes(input.evidence!) &&
+        store.get(`provider-input:${work.id}`)?.kind === "user" &&
+        !store.get(`stop:${work.id}`) &&
+        source?.backend === "tot-t3" && source.sessionId === currentSource.sessionId &&
+        source.epoch === currentSource.epoch && source.threadId === currentSource.threadId &&
+        source.environmentId === currentSource.environmentId;
+    });
+    if (sibling) sourceWorkId = sibling.id;
+  }
   const source = workById(store, sourceWorkId);
   if (
     !source ||
@@ -213,7 +237,7 @@ export async function updateTaskActivity(
       throw new Error("This task request id has different content.");
     return prior.receipt;
   }
-  const authority = coordinatorSource(store, t3, { ...binding, workId: sourceWorkId });
+  const authority = coordinatorSource(store, t3, { ...binding, workId: sourceWorkId, sourceWorkId });
   await authority.verify();
   authority.assertCurrent();
   if (

@@ -8,7 +8,10 @@ export function backgroundOutcomes(store: Store, workIds: readonly string[]) {
     const work = workById(store, id);
     const goal = store.get(`goal:${store.get(`work-goal:${id}`) ?? id}`);
     const request = store.get(`chat-retained-request:${id}`);
-    const value = [work?.status, work?.error, request?.status, request?.reason,
+    // Marking an already answered input addressed is private accounting, not another outcome.
+    const requestBlocker = request?.status === "blocked" ? request.reason : null;
+    const status = work?.status === "awaiting_request_review" ? "completed" : work?.status;
+    const value = [status, work?.error, requestBlocker,
       goal?.stage, goal?.done, goal?.next, goal?.risks,
       goal?.parts?.map(part => [part.id, part.state, part.next, part.blocker])];
     return [id, createHash("sha256").update(JSON.stringify(value)).digest("hex")];

@@ -149,6 +149,13 @@ export class ChatThreadStore {
     this.connect();
   };
 
+  resume = async () => {
+    if (!this.active) return;
+    const generation = this.generation;
+    if (this.state.status === "live" && await this.rpc.checkConnection()) return;
+    if (this.active && generation === this.generation) this.reconnect();
+  };
+
   offline = () => {
     if (!this.active) return;
     this.generation++;

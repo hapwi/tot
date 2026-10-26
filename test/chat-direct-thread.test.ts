@@ -27,7 +27,7 @@ class Socket extends EventTarget {
   }
 }
 
-function connection() {
+function connection(timeoutMs = 1000) {
   const sockets: Socket[] = [];
   const tickets: string[] = [];
   const rpc = new ChatRpc({
@@ -44,7 +44,7 @@ function connection() {
       sockets.push(socket);
       return socket as unknown as WebSocket;
     },
-    timeoutMs: 1000,
+    timeoutMs,
   });
   return { rpc, sockets, tickets };
 }
@@ -53,6 +53,44 @@ const snapshot = (sequence = 12): ChatThreadEvent => ({
   kind: "snapshot",
   snapshotSequence: sequence,
   projection: nativeProjection(),
+});
+
+test("foreground liveness keeps the healthy stream and an in-flight send on the same socket", async () => {
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  store.start();
+  await tick();
+  const socket = sockets[0], request = socket.sent[0];
+  socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(), { kind: "synchronized" }] });
+  const state = store.getState();
+  const send = rpc.request("orchestration.dispatchCommand", {} as never, { mutation: true });
+  await tick();
+  const command = socket.sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  const first = store.resume(), second = store.resume();
+  assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+  socket.receive({ _tag: "Pong" });
+  await Promise.all([first, second]);
+  assert.equal(sockets.length, 1);
+  assert.equal(store.getState(), state);
+  socket.receive({ _tag: "Exit", requestId: command.id, exit: { _tag: "Success", value: { sequence: 13 } } });
+  assert.deepEqual(await send, { sequence: 13 });
+  store.close();
+});
+
+test("a foreground liveness timeout replaces a frozen socket while retaining the replay cursor", async () => {
+  const { rpc, sockets } = connection(5);
+  const store = new ChatThreadStore("thread", rpc);
+  store.start();
+  await tick();
+  sockets[0].receive({ _tag: "Chunk", requestId: sockets[0].sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  const projection = store.getState().projection;
+  await store.resume();
+  await tick();
+  assert.equal(sockets[0].readyState, 3);
+  assert.equal(sockets.length, 2);
+  assert.equal((sockets[1].sent[0].payload as { afterSequence: number }).afterSequence, 42);
+  assert.equal(store.getState().projection, projection);
+  store.close();
 });
 
 test("snapshot and replay use one native subscription and cancel it on stop", async () => {
