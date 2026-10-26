@@ -2811,22 +2811,28 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           event.epoch === (backgroundScope?.parent.epoch ?? session.epoch) &&
           (!backgroundScope || backgroundScope.workIds.includes(workId)) &&
           !this.store.get(`stopped-run:${event.runId}`);
-        // A current user can reconcile an old result without taking over its execution.
-        // The caller must verify the exact native terminal items before saving an assessment.
+        // Task assessment belongs to Tot, independently of project execution. A current
+        // user or the parent's scoped private coordinator may reconcile an old result.
+        // The internal capability still requires exact terminal-item verification.
+        const assessmentParent = backgroundScope?.parent ?? session;
+        const assessmentSource = backgroundScope
+          ? backgroundScope.workIds.some(id =>
+              (this.store.get(`work-goal:${id}`) ?? id) ===
+              (this.store.get(`work-goal:${workId}`) ?? workId))
+          : currentInput?.nativeClient && currentInput.kind === "user";
         const retainedAssessment =
           reconcileOutcome &&
-          currentInput?.nativeClient &&
-          currentInput.kind === "user" &&
-          currentInput.phase === "accepted" &&
+          assessmentSource &&
+          currentInput?.phase === "accepted" &&
           currentInput.runId === coordinatorRunId &&
           accepted?.nativeClient &&
           accepted.phase === "terminal" &&
           accepted.status === "completed" &&
           original?.backend === "tot-t3" &&
-          original.sessionId === session.id &&
-          original.epoch === session.epoch &&
-          original.environmentId === binding.environmentId &&
-          original.threadId === binding.threadId &&
+          original.sessionId === assessmentParent.id &&
+          original.epoch === assessmentParent.epoch &&
+          original.environmentId === assessmentParent.environmentId &&
+          original.threadId === assessmentParent.threadId &&
           this.store.get(`workers:${workId}`, []).length > 0 &&
           !["cancelled", "interrupted", "rolled_back"].includes(currentTarget.status);
         const assessment = this.store.get(`assessment-source:${workId}`),

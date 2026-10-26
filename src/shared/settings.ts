@@ -4,6 +4,7 @@ import type { TaskResumption } from "../task-resumption.ts";
 import type { TaskIdentity } from "../task-identity.ts";
 import type { TaskChange } from "../task-change.ts";
 import type { TaskActivityReceipt } from "../task-activity.ts";
+import type { TaskStatusOverride } from "../task-status.ts";
 import type { PendingInputRecord, PendingAnswerAttempt } from "./pending-input.ts";
 import type { ResultPreview } from "./result-preview.ts";
 import type { InstalledHapstackBundle, HapstackUpdate } from "./hapstack.ts";
@@ -527,6 +528,7 @@ export interface Settings {
   [key: `chat-thread-settlement:${string}`]: import("../chat/thread-settlement.ts").ThreadSettlementReceipt;
   [key: `task-user-acceptance:${string}`]: import("../task-acceptance.ts").UserTaskAcceptance;
   [key: `task-activity:${string}`]: TaskActivityReceipt;
+  [key: `task-status:${string}`]: TaskStatusOverride;
   [key: `task-title:${string}`]: {
     title: string;
     previous?: unknown;

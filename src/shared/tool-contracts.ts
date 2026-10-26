@@ -13,7 +13,31 @@ type ChatRecord0 = {
 };
 type ChatRecord1 = {
   taskId: string;
-  action?: "working" | "idle" | "rename" | "done" | "resume" | "amend" | "accept" | "reopen";
+  action?:
+    | "working"
+    | "idle"
+    | "rename"
+    | "done"
+    | "resume"
+    | "amend"
+    | "accept"
+    | "reopen"
+    | "override-status"
+    | "clear-status";
+  status?:
+    | "needs-input"
+    | "working"
+    | "checking"
+    | "queued"
+    | "ready-to-test"
+    | "blocked"
+    | "failed"
+    | "partial"
+    | "held"
+    | "done"
+    | "shipped"
+    | "budget-wait";
+  userWorkId?: string;
   requestId?: string;
   revision?: number;
   title?: string;

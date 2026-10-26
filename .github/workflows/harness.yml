@@ -53,6 +53,7 @@ jobs:
           test/hapstack-runtime.test.ts
           test/harness-performance.test.ts
           test/worker-result-read.test.ts
+          test/background-task-assessment.test.ts
           test/worker-instruction-scope.test.ts
           test/chat-worker-activity.test.ts
           test/chat-request-state.test.ts

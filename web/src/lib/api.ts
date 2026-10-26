@@ -429,6 +429,9 @@ export type WorkSummaryItem = {
   projectId: string | null;
   state: WorkSummaryState;
   label: string;
+  /** An explicit user choice of task status, independent of execution and verification. */
+  statusOverride?: { reason: string; recordedAt: string };
+  observedStatus?: { state: WorkSummaryState; label: string; reason: string | null; next: string | null };
   /** Why it is blocked, failed or held, in plain words. */
   reason: string | null;
   next: string | null;

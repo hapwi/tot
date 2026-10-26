@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep task bookkeeping in Tot's conversation and scoped private coordinator instead of sending status changes to project workers. Allow exact-result assessments of retained tasks without execution ownership transfer. An explicit user instruction can override any displayed task status or restore automatic status, independently of worker evidence, holds and stops; retain actual execution, approvals and verification receipts.
 - Use “Tot is working” (or the saved personal name) instead of “Waiting for model” while a reply is getting started.
 
 - Remove Technical details from finished cards and reliably follow each finished run with Tot's plain-language explanation, even when pushing a follow-up leaves the task's status unchanged. Keep exact-result duplicate suppression separate from later assessment changes.

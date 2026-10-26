@@ -64,6 +64,7 @@ import {
 } from "../ordered-work.ts";
 
 import { finishQueuedWork } from "../queue.ts";
+import { updateTaskStatus } from "../task-status.ts";
 
 import { prepareTaskReport } from "../task-reports.ts";
 import type { Store } from "../store.ts";
@@ -250,7 +251,10 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       sourceWorkId: work.id,
       coordinatorRunId: work.run_id,
     };
-    if (name === "tot_task_update") binding.workId = work.id;
+    if (name === "tot_task_update" || name === "tot_tasks" ||
+      (name === "tot_outcome" && args.status === "completed" && args.results?.length) ||
+      (name === "tot_task_activity" && (!args.action || ["override-status", "clear-status"].includes(args.action))))
+      binding.workId = work.id;
     if (
       (name === "tot_task_update" ||
         name === "tot_record_shipment" ||
@@ -364,6 +368,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           state: item.state,
           label: item.label,
           isWorking: item.isWorking,
+          ...(item.statusOverride ? { statusOverride: item.statusOverride, observedStatus: item.observedStatus } : {}),
           blocked: item.blocked,
           reason: item.reason,
           next: item.next,
@@ -389,6 +394,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       this.notify(["agents", "work"]);
       return result;
     }
+    if (name === "tot_task_activity" && ["override-status", "clear-status"].includes(args.action ?? ""))
+      return updateTaskStatus(this.store, binding, args, this.source(binding));
     if (name === "tot_task_activity")
       return updateTaskActivity(this.store, this.worker, binding, args);
     if (name === "tot_attach_proof") {

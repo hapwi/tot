@@ -13,6 +13,7 @@ export const taskStatus = (item: WorkSummaryItem) =>
   item.state === "failed" ? "failed" : taskBlocked(item) ? "blocked" : item.state;
 /** Compact wording comes from the recorded gate, never from guessing at a blocker description. */
 export function taskListStatus(item: WorkSummaryItem) {
+  if (item.statusOverride) return { state: item.state, label: item.label };
   const labels = {
     failed: "Failed",
     held: "On hold",
