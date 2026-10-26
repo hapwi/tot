@@ -1,3 +1,8 @@
+import {
+  marketplacePresentation,
+  packagePresentation,
+  pluginPresentation,
+} from "./provider-plugin-metadata.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -94,6 +99,7 @@ const PLUGIN_ACTIONS: Record<string, ExtensionAction[]> = {
   codex: ["install", "remove"],
   claudeAgent: ACTIONS,
   muse: ACTIONS,
+  grok: ["remove", "enable", "disable", "update"],
   antigravity: ["install", "enable", "disable", "remove"],
   pi: ["install", "remove"],
   opencode: ["install", "remove"],
@@ -279,7 +285,7 @@ export class ProviderPlugins {
         "Native marketplace packages. Install and remove with the Codex CLI; enable/disable remains in native config. Browse may contact configured marketplaces.",
       claudeAgent:
         "Native marketplace packages. User-scope install, enable, disable, update and remove. Native dependencies and policy checks still apply. Removal preserves saved data.",
-      grok: "Lists native and inherited Claude plugins. A reliable source/scope-specific mutation contract was not verified, so management stays read-only. Use Grok's native extensions and trust controls.",
+      grok: "Browse native marketplaces and inspect inherited plugins. Manage Grok-owned installs; inherited entries stay read-only. New installations require Grok’s native trust step, which Tot does not bypass.",
       muse: "Native marketplace packages. Hooks and MCP capabilities require separate native review even after installation. Built-ins cannot be changed here.",
       antigravity:
         "Installed plugin list and official marketplace installs through agy. No machine-readable discovery API was verified; enter an official plugin ID.",
@@ -350,7 +356,14 @@ export class ProviderPlugins {
       const driver = p.provider.driver;
       if (["codex", "claudeAgent", "grok", "muse", "antigravity"].includes(driver)) {
         try {
-          entries.push(...(await this.plugins(p, discover)));
+          try {
+            entries.push(...(await this.plugins(p, discover)));
+          } catch (error) {
+            if (!discover) throw error;
+            // Catalog failure must not hide installed packages or disable their supported controls.
+            entries.push(...(await this.plugins(p, false)));
+            notice = `Marketplace discovery is unavailable. Installed extensions are still listed. ${NOTICE}`;
+          }
         } catch (error) {
           capabilities[0] = {
             ...capabilities[0]!,
@@ -456,8 +469,91 @@ export class ProviderPlugins {
       discovery: ["codex", "claudeAgent", "grok", "muse"].includes(p.provider.driver),
     };
   }
+  async grokPlugins(p: Profile, discover: boolean): Promise<ProviderExtension[]> {
+    await this.help(p, ["plugin", "list"], ["--json", ...(discover ? ["--available"] : [])]);
+    const raw = parse(
+      await this.command(p, ["plugin", "list", "--json", ...(discover ? ["--available"] : [])]),
+    );
+    if (!Array.isArray(raw))
+      fail(502, "Unsupported Grok plugin listing. Use its native extensions controls.");
+    let inspected: unknown[] = [];
+    try {
+      await this.help(p, ["inspect"], ["--json"]);
+      inspected = array(obj(parse(await this.command(p, ["inspect", "--json"]))).plugins);
+    } catch {
+      /* Installed registry entries remain visible when enablement cannot be inspected. */
+    }
+    const result: ProviderExtension[] = [];
+    for (const value of raw) {
+      const row = obj(value),
+        name = str(row.name);
+      if (!NAME.test(name)) continue;
+      if (row.status === "available") {
+        const marketplace = str(row.marketplace).slice(0, 100);
+        if (!marketplace) continue;
+        result.push({
+          id: `${name}@${marketplace}`,
+          kind: "plugin",
+          scope: "user",
+          state: "available",
+          version: str(row.version) || null,
+          actions: [],
+          ...pluginPresentation(row),
+        });
+      } else if (row.status === "installed" && str(row.repo_key) && isAbsolute(str(row.path))) {
+        const detail = inspected
+          .map(obj)
+          .find(
+            (item) =>
+              item.name === name &&
+              item.scope === "user" &&
+              typeof item.enabled === "boolean" &&
+              (str(item.path) === str(row.path) || str(item.path).startsWith(`${str(row.path)}/`)),
+          );
+        const enabled = detail?.enabled;
+        result.push({
+          id: name,
+          kind: "plugin",
+          scope: "user",
+          state: enabled === false ? "disabled" : "installed",
+          version: str(row.version) || null,
+          actions: [
+            "remove",
+            "update",
+            ...(enabled === true
+              ? ["disable" as const]
+              : enabled === false
+                ? ["enable" as const]
+                : []),
+          ],
+          ...pluginPresentation(row),
+          ...(await packagePresentation(str(row.path))),
+        });
+      }
+    }
+    for (const value of inspected) {
+      const row = obj(value),
+        name = str(row.name);
+      if (
+        !NAME.test(name) ||
+        result.some((entry) => entry.id === name && entry.state !== "available")
+      )
+        continue;
+      result.push({
+        id: name,
+        kind: "plugin",
+        scope: scope(row.scope),
+        state: row.enabled === false ? "disabled" : "installed",
+        version: null,
+        actions: [],
+        ...pluginPresentation(row),
+      });
+    }
+    return result;
+  }
   async plugins(p: Profile, discover: boolean): Promise<ProviderExtension[]> {
     const driver = p.provider.driver;
+    if (driver === "grok") return this.grokPlugins(p, discover);
     const root = driver === "muse" ? "plugins" : "plugin";
     await this.help(
       p,
@@ -472,7 +568,11 @@ export class ProviderPlugins {
     ];
     const raw = parse(await this.command(p, args));
     const data = obj(raw);
-    const installed = Array.isArray(raw) ? raw : array(data.installed ?? data.plugins);
+    const installedRaw =
+      driver === "muse" && discover ? parse(await this.command(p, [root, "list", "--json"])) : raw;
+    const installed = Array.isArray(installedRaw)
+      ? installedRaw
+      : array(obj(installedRaw).installed ?? obj(installedRaw).plugins);
     if (
       !Array.isArray(raw) &&
       !Array.isArray(data.installed) &&
@@ -520,18 +620,20 @@ export class ProviderPlugins {
         state: error ? "error" : enabled === false ? "disabled" : "installed",
         version: str(row.version) || null,
         actions: availableActions,
+        ...pluginPresentation(row),
+        ...(driver === "muse" ? pluginPresentation(wrapper.plugin) : {}),
       });
     }
     for (const item of array(data.available)) {
       const row = obj(item);
       const id =
         str(row.pluginId) || `${str(row.name)}@${str(row.marketplaceName ?? row.marketplace)}`;
-      if (
-        !SELECTOR.test(id) ||
-        result.some((e) => e.id === id) ||
-        (row.status && row.status !== "available")
-      )
+      if (!SELECTOR.test(id) || (row.status && row.status !== "available")) continue;
+      const existing = result.find((e) => e.id === id);
+      if (existing) {
+        Object.assign(existing, pluginPresentation(row));
         continue;
+      }
       result.push({
         id,
         kind: "plugin",
@@ -539,7 +641,41 @@ export class ProviderPlugins {
         state: "available",
         version: str(row.version) || null,
         actions: driver === "grok" || row.installPolicy === "NOT_AVAILABLE" ? [] : ["install"],
+        ...pluginPresentation(row),
       });
+    }
+    if (["codex", "claudeAgent"].includes(driver)) {
+      try {
+        await this.help(p, [root, "marketplace", "list"], ["--json"]);
+        const listing = parse(await this.command(p, [root, "marketplace", "list", "--json"]));
+        const markets = Array.isArray(listing) ? listing : array(obj(listing).marketplaces);
+        let iconBudget = 2 * 1024 * 1024;
+        for (const value of markets.slice(0, 30)) {
+          const market = obj(value),
+            name = str(market.name),
+            directory = str(market.root ?? market.installLocation);
+          if (!name || !isAbsolute(directory)) continue;
+          const names = new Set(
+            result
+              .filter((entry) => entry.id.endsWith(`@${name}`))
+              .map((entry) => entry.id.slice(0, -name.length - 1)),
+          );
+          if (!names.size) continue;
+          const metadata = await marketplacePresentation(directory, names);
+          for (const entry of result) {
+            const suffix = `@${name}`;
+            if (!entry.id.endsWith(suffix)) continue;
+            const presentation = { ...metadata.get(entry.id.slice(0, -suffix.length)) };
+            if (presentation.icon?.startsWith("data:")) {
+              if (presentation.icon.length > iconBudget) delete presentation.icon;
+              else iconBudget -= presentation.icon.length;
+            }
+            Object.assign(entry, presentation);
+          }
+        }
+      } catch {
+        /* Presentation is optional; native listing/action contracts remain authoritative. */
+      }
     }
     return result;
   }
@@ -816,7 +952,9 @@ export class ProviderPlugins {
         ? ["--scope", "user", "--json", ...(action === "remove" ? ["--keep-data"] : [])]
         : ["codex", "muse"].includes(driver)
           ? ["--json"]
-          : [];
+          : driver === "grok" && action === "remove"
+            ? ["--keep-data"]
+            : [];
     await this.help(
       p,
       [root, command],

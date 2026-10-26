@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
-  CompassIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -66,7 +65,7 @@ function RowStatus({ app }: { app: CatalogApp }) {
   return (
     <span className="flex items-center gap-1 text-xs text-muted-foreground">
       <CheckIcon aria-hidden className="size-3.5 text-emerald-500" />
-      Added
+      Installed
     </span>
   );
 }
@@ -84,8 +83,8 @@ function AppRow({
   const canInstall = entry.state === "available" && entry.actions.includes("install");
   const manage = isAdded(entry) ? entry.actions : [];
   return (
-    <li className="flex min-w-0 items-center gap-3 rounded-xl px-2 py-2 hover:bg-muted/40">
-      <AppIcon icon={app.icon} name={app.name} />
+    <li className="flex min-w-0 items-center gap-3 py-3">
+      <AppIcon icon={app.icon} source={app.nativeIcon} name={app.name} />
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
           <span className="truncate" title={entry.id}>
@@ -106,7 +105,7 @@ function AppRow({
         {canInstall ? (
           <Button
             size="sm"
-            variant="secondary"
+            variant="outline"
             disabled={disabled}
             aria-label={`Add ${app.name}`}
             onClick={() => onChoose("install", entry.kind, entry.id)}
@@ -178,9 +177,6 @@ export function AppsConnections({
   const [review, setReview] = useState<Omit<ExtensionRequest, "reviewed"> | null>(null);
   const [trusted, setTrusted] = useState(false);
   const [message, setMessage] = useState("");
-  const [id, setId] = useState("");
-  const [url, setUrl] = useState("");
-  const [kind, setKind] = useState<"plugin" | "mcp">("plugin");
   const [filter, setFilter] = useState<CatalogFilter>({ query: "", category: "all" });
   const epoch = machineEpoch();
   const reviewRef = useRef<HTMLDivElement>(null);
@@ -193,14 +189,10 @@ export function AppsConnections({
     setReview(null);
     setMessage("");
     setPending(false);
-    setId("");
-    setUrl("");
   }, [epoch]);
   useEffect(() => {
     setReview(null);
     setMessage("");
-    setId("");
-    setUrl("");
     setFilter((current) => ({ ...current, category: "all" }));
   }, [selectedId]);
   useEffect(() => {
@@ -213,7 +205,7 @@ export function AppsConnections({
     if (review) reviewRef.current?.focus();
   }, [review]);
 
-  async function load(target: string, discover = false) {
+  async function load(target: string, discover = true) {
     const started = machineEpoch();
     setPending(true);
     setMessage("");
@@ -251,7 +243,6 @@ export function AppsConnections({
       action,
       id: entryId,
       scope: "user",
-      ...(entryKind === "mcp" && action === "install" ? { url } : {}),
     });
   }
   async function apply() {
@@ -265,12 +256,14 @@ export function AppsConnections({
         reviewed: true,
       });
       if (started !== machineEpoch()) return;
-      setMessage(`${result.outcome === "unconfirmed" ? "Unconfirmed. " : ""}${result.message}`);
+
       setReview(null);
       setStates((current) => {
         const { [target]: _stale, ...rest } = current;
         return result.view ? { ...rest, [target]: { phase: "ready", view: result.view } } : rest;
       });
+      await load(target);
+      setMessage(`${result.outcome === "unconfirmed" ? "Unconfirmed. " : ""}${result.message}`);
     } catch (error) {
       if (started === machineEpoch()) {
         setMessage(
@@ -285,29 +278,28 @@ export function AppsConnections({
     }
   }
 
-  const canAdd = view?.capabilities.find((c) => c.kind === kind)?.actions.includes("install");
-  const manualId =
-    kind === "mcp" || (view && ["pi", "opencode", "antigravity"].includes(view.driver));
   const apps = view?.entries.map(describeApp) ?? [];
   const matches = filterApps(apps, filter);
-  const shown = matches.slice(0, RENDER_LIMIT);
+  const shown = matches
+    .toSorted(
+      (a, b) => Number(isAdded(b.entry)) - Number(isAdded(a.entry)) || a.name.localeCompare(b.name),
+    )
+    .slice(0, RENDER_LIMIT);
   const chips: { value: CatalogFilter["category"]; label: string }[] = [
     { value: "all", label: "All" },
     ...(apps.some((app) => isAdded(app.entry))
-      ? [{ value: "added" as const, label: "Added" }]
+      ? [{ value: "added" as const, label: "Installed" }]
       : []),
     ...groupApps(apps).map(({ category }) => ({ value: category, label: category })),
   ];
   const providerName = selected ? selected.name : "this provider";
-  const marketplaceLoaded = apps.some((app) => app.entry.state === "available");
 
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       <div className="flex flex-col gap-1">
         <h3 className="text-base font-medium">Apps &amp; connections</h3>
         <p className="text-sm text-muted-foreground">
-          Add plugins and MCP servers to the provider you choose. Changes apply to that provider on
-          this Tot host.
+          Browse apps supported by your provider. Install and manage them here on this Tot host.
         </p>
       </div>
 
@@ -359,7 +351,7 @@ export function AppsConnections({
                   placeholder="Search apps and skills"
                   value={filter.query}
                   onChange={(event) => setFilter({ ...filter, query: event.target.value })}
-                  className="h-10 rounded-full pl-9"
+                  className="h-10 pl-9"
                 />
               </div>
               <Button
@@ -371,20 +363,8 @@ export function AppsConnections({
               >
                 {pending ? <Spinner /> : <RefreshCwIcon />}
               </Button>
-              {view?.discovery && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-8"
-                  disabled={pending}
-                  onClick={() => selectedId && void load(selectedId, true)}
-                >
-                  <CompassIcon data-icon="inline-start" />
-                  Browse marketplaces
-                </Button>
-              )}
             </div>
-            {chips.length > 2 && (
+            {chips.length > 1 && (
               <div className="flex flex-wrap gap-1.5" role="group" aria-label="Categories">
                 {chips.map((chip) => (
                   <button
@@ -403,12 +383,6 @@ export function AppsConnections({
                   </button>
                 ))}
               </div>
-            )}
-            {view?.discovery && !marketplaceLoaded && (
-              <p className="text-xs text-muted-foreground">
-                Browse marketplaces to list more apps. This may contact the marketplaces configured
-                for {providerName}.
-              </p>
             )}
           </div>
 
@@ -497,32 +471,39 @@ export function AppsConnections({
             <div className="flex flex-col gap-6" aria-label="Native extensions">
               {apps.length === 0 && (
                 <p className="text-sm text-muted-foreground">
-                  No extensions reported. Browse supported marketplaces or register an MCP endpoint
-                  below.
+                  No extensions were reported by this provider. Check its catalog support below or
+                  refresh to try again.
                 </p>
               )}
               {apps.length > 0 && matches.length === 0 && (
                 <p className="text-sm text-muted-foreground">
                   {filter.query.trim()
-                    ? `No apps match “${filter.query.trim()}”. Tot lists only what ${providerName} reports${view.discovery ? "; browse marketplaces to look further" : ""}.`
+                    ? `No apps match “${filter.query.trim()}”. Tot lists only what ${providerName} reports.`
                     : "Nothing in this category yet."}
                 </p>
               )}
-              {groupApps(shown).map((group) => (
-                <section key={group.category} className="flex flex-col gap-1">
-                  <h4 className="px-2 text-sm font-medium">{group.category}</h4>
-                  <ul className="grid grid-cols-1 gap-x-4 @lg:grid-cols-2">
-                    {group.apps.map((app) => (
-                      <AppRow
-                        key={app.key}
-                        app={app}
-                        disabled={!local || pending}
-                        onChoose={choose}
-                      />
-                    ))}
-                  </ul>
-                </section>
-              ))}
+              {[
+                { title: "Installed", rows: shown.filter((app) => isAdded(app.entry)) },
+                { title: "Available", rows: shown.filter((app) => !isAdded(app.entry)) },
+              ]
+                .filter((group) => group.rows.length > 0)
+                .map((group) => (
+                  <section key={group.title} className="space-y-2" aria-label={group.title}>
+                    <h4 className="text-xs font-medium text-muted-foreground">
+                      {group.title} <span className="ml-1 tabular-nums">{group.rows.length}</span>
+                    </h4>
+                    <ul className="divide-y divide-border/60">
+                      {group.rows.map((app) => (
+                        <AppRow
+                          key={app.key}
+                          app={app}
+                          disabled={!local || pending}
+                          onChoose={choose}
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                ))}
               {matches.length > RENDER_LIMIT && (
                 <p className="text-xs text-muted-foreground">
                   Showing the first {RENDER_LIMIT} of {matches.length} extensions. Search by name to
@@ -534,94 +515,6 @@ export function AppsConnections({
 
           {view && (
             <div className="flex flex-col gap-1 border-t border-border/50 pt-3">
-              <Collapsible>
-                <CollapsibleTrigger asChild>
-                  <Button size="sm" variant="ghost" className="group -ml-2">
-                    Add manually
-                    <ChevronDownIcon
-                      data-icon="inline-end"
-                      className="transition-transform group-data-[state=open]:rotate-180"
-                    />
-                  </Button>
-                </CollapsibleTrigger>
-                <CollapsibleContent className="flex flex-col gap-2 pt-2">
-                  <label className="text-xs text-muted-foreground">
-                    Add to this user profile
-                    <select
-                      aria-label="Extension type"
-                      className="ml-2 rounded border bg-background p-1 text-foreground"
-                      value={kind}
-                      disabled={pending}
-                      onChange={(e) => {
-                        setKind(e.target.value as "plugin" | "mcp");
-                        setId("");
-                        setReview(null);
-                      }}
-                    >
-                      <option value="plugin">Plugin package</option>
-                      <option value="mcp">HTTPS MCP server</option>
-                    </select>
-                  </label>
-                  {manualId && canAdd ? (
-                    <>
-                      <label className="text-xs text-muted-foreground">
-                        {kind === "mcp" ? "Server name" : "Native package ID"}
-                        <Input
-                          value={id}
-                          autoComplete="off"
-                          spellCheck={false}
-                          disabled={pending || !local}
-                          placeholder={
-                            kind === "mcp"
-                              ? "service-name"
-                              : view.driver === "pi"
-                                ? "npm:package-name@1.0.0"
-                                : view.driver === "antigravity"
-                                  ? "name@antigravity-plugins-official"
-                                  : "package-name@1.0.0"
-                          }
-                          onChange={(e) => setId(e.target.value)}
-                        />
-                      </label>
-                      {kind === "mcp" && (
-                        <label className="text-xs text-muted-foreground">
-                          Official HTTPS MCP endpoint
-                          <Input
-                            value={url}
-                            autoComplete="off"
-                            spellCheck={false}
-                            type="url"
-                            disabled={pending || !local}
-                            placeholder="https://service.example/mcp"
-                            onChange={(e) => setUrl(e.target.value)}
-                          />
-                          <span>
-                            No tokens, passwords, query parameters or headers. Configure
-                            authentication privately in the provider.
-                          </span>
-                        </label>
-                      )}
-                      <div>
-                        <Button
-                          size="sm"
-                          disabled={
-                            !local || pending || !id.trim() || (kind === "mcp" && !url.trim())
-                          }
-                          onClick={() => choose("install", kind, id.trim())}
-                        >
-                          {kind === "mcp" ? "Review registration" : "Review package"}
-                        </Button>
-                      </div>
-                    </>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      {canAdd
-                        ? "Browse marketplaces, then choose Add on an available native package. Discovery may contact configured marketplaces."
-                        : "Use the provider guide for this installation route."}
-                    </p>
-                  )}
-                </CollapsibleContent>
-              </Collapsible>
               <Collapsible>
                 <CollapsibleTrigger asChild>
                   <Button size="sm" variant="ghost" className="group -ml-2">

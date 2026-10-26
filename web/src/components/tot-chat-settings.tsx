@@ -8,7 +8,6 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 
 type CoordinatorAction = (path: string, input: unknown) => Promise<void>;
-type PendingRequest = CoordinatorStatus["pending"][number];
 
 function MigrationActions({
   status,
@@ -53,81 +52,6 @@ function MigrationActions({
         <Button variant="ghost" size="sm" disabled={busy} onClick={() => void action("cancel")}>
           Cancel migration
         </Button>
-      )}
-    </div>
-  );
-}
-
-function PendingRequestControls({
-  request,
-  busy,
-  coordinatorAction,
-}: {
-  request: PendingRequest;
-  busy: boolean;
-  coordinatorAction: CoordinatorAction;
-}) {
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const disabled = busy || !request.live || request.status !== "pending";
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-sm">{request.summary}</p>
-      {!request.live && (
-        <p className="text-xs text-muted-foreground">
-          Reconcile this exact decision before responding.
-        </p>
-      )}
-      {request.kind === "question" ? (
-        <>
-          {request.questions?.map((question) => (
-            <label className="text-sm" key={question.id}>
-              {question.question}
-              <Input
-                value={answers[question.id] ?? ""}
-                onChange={(event) => setAnswers({ ...answers, [question.id]: event.target.value })}
-              />
-            </label>
-          ))}
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={() =>
-              void coordinatorAction("answer", {
-                key: request.key,
-                answers: Object.fromEntries(
-                  request.questions?.map((question) => [
-                    question.id,
-                    { answers: [answers[question.id] ?? ""] },
-                  ]) ?? [],
-                ),
-              })
-            }
-          >
-            Answer
-          </Button>
-        </>
-      ) : (
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            disabled={disabled}
-            onClick={() =>
-              void coordinatorAction("answer", { key: request.key, decision: "accept" })
-            }
-          >
-            Approve once
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={disabled}
-            onClick={() =>
-              void coordinatorAction("answer", { key: request.key, decision: "decline" })
-            }
-          >
-            Decline
-          </Button>
-        </div>
       )}
     </div>
   );
@@ -192,15 +116,6 @@ function CoordinatorControls({
           }
         />
       )}
-      {(coordinator.pending ?? []).map((request) => (
-        <div key={request.key} className="px-4 py-3">
-          <PendingRequestControls
-            request={request}
-            busy={busy}
-            coordinatorAction={coordinatorAction}
-          />
-        </div>
-      ))}
     </>
   );
 }
@@ -258,6 +173,7 @@ export function TotChatSettings({
   const coordinator = meta.coordinator;
   const ownsConversation = coordinator?.backend === "tot-t3";
   const failure = migration?.error || status?.chat.error;
+  if (ownsConversation && !failure && coordinator?.session?.state !== "unverified") return null;
   return (
     <SettingsSection title="Tot Chat" icon={<MessagesSquareIcon />}>
       <SettingsRow

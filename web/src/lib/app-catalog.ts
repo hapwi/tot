@@ -140,6 +140,7 @@ export type CatalogApp = {
   category: Category;
   /** A key into the vendored brand marks, or null for a monogram. */
   icon: string | null;
+  nativeIcon: string | null;
   recognized: boolean;
 };
 
@@ -160,10 +161,11 @@ export function describeApp(entry: ProviderExtension, index: number): CatalogApp
   return {
     key: `${entry.kind}-${entry.scope}-${entry.id}-${index}`,
     entry,
-    name: match?.name ?? (titleCase(slug) || entry.id),
-    description: match?.description ?? fallback,
+    name: entry.name ?? match?.name ?? (titleCase(slug) || entry.id),
+    description: entry.description ?? match?.description ?? fallback,
     category: match?.category ?? (entry.kind === "skill" ? "Skills" : "Other"),
     icon: match?.icon || null,
+    nativeIcon: entry.icon ?? null,
     recognized: Boolean(match),
   };
 }
