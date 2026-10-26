@@ -189,8 +189,11 @@ export async function updateTaskActivity(
       revision: current?.revision ?? 0,
       activity: taskActivity(store, input.taskId),
       title: store.get(`task-title:${input.taskId}`),
+      statusOverride: store.get(`task-status:${input.taskId}`),
       userAcceptance: userTaskAcceptance(store, input.taskId),
     };
+  if (input.action === "override-status" || input.action === "clear-status")
+    throw new Error("Use Tot's user-authorized status override control.");
   let sourceWorkId = binding.sourceWorkId ?? binding.workId;
   // Steering can bind tools to the newest input while the model answers an earlier message
   // in the same live turn. Keep the exact genuine user source rather than requiring new words.

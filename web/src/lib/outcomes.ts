@@ -152,7 +152,7 @@ export function taskOutcome(
   // A verified shipment is already in the service's label and links; otherwise say plainly that
   // reviewable or merged work has not shipped.
   const shipment =
-    item.state === "shipped" || item.shipments.length
+    item.statusOverride || item.state === "shipped" || item.shipments.length
       ? null
       : item.state === "ready-to-test" || item.pullRequests.length
         ? "Not shipped"
@@ -162,10 +162,12 @@ export function taskOutcome(
     title: item.title,
     project: item.project,
     state: item.state,
-    status: item.state === "ready-to-test" ? "Ready for review" : item.label,
+    status: item.statusOverride ? item.label : item.state === "ready-to-test" ? "Ready for review" : item.label,
     shipment,
     changed: plainSummary(
-      ["failed", "blocked"].includes(item.state)
+      item.statusOverride
+        ? item.statusOverride.reason
+        : ["failed", "blocked"].includes(item.state)
         ? (item.reason ?? item.result)
         : (item.activity ?? item.result),
     ),

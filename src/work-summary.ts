@@ -1,4 +1,5 @@
 import { userTaskAcceptance } from "./task-acceptance.ts";
+import { applyTaskStatus } from "./task-status.ts";
 import { taskChangeActivity } from "./task-change.ts";
 import { taskActivity, taskControlActivity, directTaskDone } from "./task-activity.ts";
 import { focusedTracks, taskWakes } from "./autonomous-coordination.ts";
@@ -798,6 +799,7 @@ export function workSummary(
       userAcceptedAt:accepted.recordedAt,finishedAt:accepted.recordedAt,updatedAt:accepted.recordedAt,
       result:accepted.reason,reason:null,next:null,activity:null,remaining:[],review:null});
   }
+  for (const item of items) applyTaskStatus(store, item);
   const open = items
     .filter((item) => !FINISHED.has(item.state))
     .sort(
