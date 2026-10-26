@@ -195,6 +195,19 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
   }
 });
 
+test("closing a newly requested page before attachment never replays open", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const mac = connect("mac");
+  const pending = browsers.call(mac.clientId, "parent", "preview_open", { url: "https://example.com" },
+    async () => { throw Error("No operation should run"); });
+  const rejected = assert.rejects(pending, /tab or connection changed/);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const frame = mac.frames.find((frame) => frame.type === "open")!;
+  await browsers.event(mac.clientId, mac.auth, { type: "closed", threadId: "parent", tabId: frame.tabId });
+  await rejected;
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
+});
+
 test("disconnect during backend readiness never retries an open or changes computers", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");
