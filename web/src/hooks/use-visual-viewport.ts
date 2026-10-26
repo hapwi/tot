@@ -10,6 +10,7 @@ export function useVisualViewport() {
     if (!viewport) return;
     const root = document.documentElement;
     const mobile = window.matchMedia("(max-width: 767px), (pointer: coarse)");
+    const standalone = window.matchMedia("(display-mode: standalone)");
     // Safari's page gestures are separate from normal touch scrolling/selection.
     // The viewport meta and touch-action cover browsers that support them.
     const preventPageZoom = (event: Event) => {
@@ -22,6 +23,9 @@ export function useVisualViewport() {
       if (viewport.scale > 1.01) {
         return;
       }
+      // The standalone shell stays in document coordinates during focus. Keep that document
+      // at its origin; following Safari's focus scroll moves the caret and causes another pan.
+      if (standalone.matches && window.scrollY) window.scrollTo(0, 0);
       // clientHeight is the layout viewport. Safari can change innerHeight during
       // keyboard/resume transitions; it is not a second bound on the visual viewport.
       const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop);
@@ -35,9 +39,8 @@ export function useVisualViewport() {
       if (!keyboard) {
         // Clear Safari's leftover document focus scroll when returning to the resting shell.
         if (window.scrollY) window.scrollTo(0, 0);
-        // At rest, CSS owns the frame, including the standalone status-bar compensation.
-        // Safari can report a visual height that
-        // already excludes safe areas; using it here subtracts them again and lifts the composer.
+        // At rest, CSS owns the full standalone document, including the status-bar extent.
+        // Do not shrink it to the shorter visual viewport or move the composer above that area.
         root.style.removeProperty("--tot-viewport-height");
         root.style.removeProperty("--tot-viewport-top");
         return;

@@ -7,7 +7,7 @@ import { visualViewportBounds } from "../web/src/lib/visual-viewport.ts";
 
 // Exercise the actual hook's event/animation lifecycle without pretending this simulates WebKit's
 // rendering. A phone check is still needed for the installed PWA's native safe-area clipping.
-function mount(mobile = true) {
+function mount(mobile = true, standalone = mobile) {
   const events = () => {
     const listeners = new Map<string, Set<() => void>>();
     return {
@@ -40,7 +40,7 @@ function mount(mobile = true) {
     ...events(),
     visualViewport: viewport,
     scrollY: 0,
-    matchMedia: () => ({ matches: mobile }),
+    matchMedia: (query: string) => ({ matches: query === "(display-mode: standalone)" ? standalone : mobile }),
     scrollTo: (_x: number, y: number) => {
       window.scrollY = y;
     },
@@ -155,5 +155,28 @@ test("standalone resting safe-area and stale keyboard measurements cannot lift t
     assert.equal(app.styles.has("--tot-viewport-top"), false);
     assert.equal(app.attributes.has("data-keyboard"), false);
   }
+  app.cleanup();
+});
+
+test("standalone focus scrolling never feeds back into the absolute composer's keyboard position", () => {
+  const app = mount();
+  app.document.activeElement = { tagName: "TEXTAREA" };
+  app.viewport.height = 500;
+  app.viewport.offsetTop = 344;
+  for (const scroll of [34, 200, 688]) {
+    app.window.scrollY = scroll;
+    app.window.dispatch("scroll");
+    app.frame();
+    app.frame();
+    assert.equal(app.window.scrollY, 0);
+    assert.equal(app.styles.get("--tot-viewport-top"), "344px");
+    assert.equal(app.styles.get("--tot-viewport-height"), "500px");
+  }
+  app.document.activeElement = null;
+  app.viewport.height = 782;
+  app.document.dispatch("focusout");
+  app.frame();
+  app.frame();
+  assert.equal(app.styles.has("--tot-viewport-height"), false, "the full CSS document resumes, not the shortened visual height");
   app.cleanup();
 });
