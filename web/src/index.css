@@ -350,13 +350,21 @@
     height: var(--tot-viewport-height);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  /* T3's small-viewport + status-bar formula (MIT, vendor/t3/LICENSE) compensates for standalone
-     Safari measuring viewport units below its translucent status bar. Keyboard bounds still win
-     through the hook's inline property. Keep safe-bottom padding inside the restored frame. */
+  /* The standalone document must extend with its shell. A fixed frame is clipped at Safari's
+     shorter layout viewport even when its CSS height includes the status-bar extent. Keep the
+     same absolute containing block during focus; the hook normalizes document focus scroll
+     instead of feeding scrollY back into the composer's position. T3 root sizing: vendor/t3/LICENSE. */
   @media (display-mode: standalone) {
     @supports (-webkit-touch-callout: none) {
       :root {
         --tot-viewport-height: calc(100svh + env(safe-area-inset-top, 0px));
+      }
+      :root,
+      body {
+        min-height: calc(100svh + env(safe-area-inset-top, 0px));
+      }
+      .tot-viewport {
+        position: absolute;
       }
     }
   }
