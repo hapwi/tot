@@ -321,7 +321,7 @@ export function DirectComposer({
         thread: state.projection.thread,
         text: attachTaskReference(withReplyLink(draft, records), task),
         attachments: [],
-        activeRunId: active?.id,
+        projection: state.projection,
       });
       const context = (uploaded: MessageCommand["attachments"]) => records.length ? {
         version: 1 as const,

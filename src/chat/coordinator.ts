@@ -73,6 +73,7 @@ import type { AppConnections } from "../app-connections.ts";
 import { supportsAppConnections } from "./app-connection-gateway.ts";
 import { stopOrderedWork } from "../ordered-work.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
+import { backgroundOutcomes } from "./background-outcomes.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Store } from "../store.ts";
 
@@ -210,7 +211,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!workIds.length || workIds.some(id => this.store.get(`stop:${id}`)))
       throw new Error("The background control has no current, unstopped task scope.");
     this.store.transaction(() => {
-      this.store.set(`chat-background-control:${work.id}`, { source, parentSessionId: parent.id, parentEpoch: parent.epoch, workIds });
+      this.store.set(`chat-background-control:${work.id}`, { source, parentSessionId: parent.id, parentEpoch: parent.epoch, workIds,
+        outcomes: backgroundOutcomes(this.store, workIds) });
       this.store.set(`work-source:${work.id}`, { ...source, lane: "background", sessionId: session.id,
         epoch: session.epoch, threadId: session.threadId, environmentId: session.environmentId });
       this.update(work.id, { coordinator_id: `tot-t3:${session.id}`, thread_id: session.threadId });

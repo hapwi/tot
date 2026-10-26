@@ -1,0 +1,16 @@
+import { createHash } from "node:crypto";
+import { workById } from "../coordinator-source.ts";
+import type { Store } from "../store.ts";
+
+/** Compare durable outcomes, excluding cursor, timestamp and housekeeping changes. */
+export function backgroundOutcomes(store: Store, workIds: readonly string[]) {
+  return Object.fromEntries(workIds.map(id => {
+    const work = workById(store, id);
+    const goal = store.get(`goal:${store.get(`work-goal:${id}`) ?? id}`);
+    const request = store.get(`chat-retained-request:${id}`);
+    const value = [work?.status, work?.error, request?.status, request?.reason,
+      goal?.stage, goal?.done, goal?.next, goal?.risks,
+      goal?.parts?.map(part => [part.id, part.state, part.next, part.blocker])];
+    return [id, createHash("sha256").update(JSON.stringify(value)).digest("hex")];
+  }));
+}

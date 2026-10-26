@@ -104,7 +104,7 @@ export function assertTaskEvidence(
       const verified = handoffVerification(store, handoff.receiptId);
       if (verified?.phase !== "verified" || verified.runStatus !== "completed")
         throw new Error(
-          "Task evidence needs independently verified native command results for this handoff. Worker check labels alone are insufficient; missing read pairing or evidence remains a blocker.",
+          "Task evidence needs independently verified native command results for this handoff. Reconcile the saved exact-run receipts through the authorized environment; do not rerun passing checks just to clear this gate.",
         );
       for (const command of contract.requiredEvidence.commands ?? [])
         if (!checks.some((check) => check.command === command && check.result === "passed"))

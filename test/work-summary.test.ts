@@ -10,6 +10,20 @@ import { workSummary } from "../src/work-summary.ts";
 import { taskVisible } from "../web/src/lib/task-presentation.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
+test("verified full shipment stays delivered while stale verification and closeout remain separate", t => {
+  const { store } = fixture(t);
+  store.set("provider-outcome:login", { status: "blocked", evidence: "Old verification failed" });
+  store.set("release-events", [{ id: "release", workId: "login", projectId: "app", status: "shipped", version: "1.2.0" }] as never);
+  store.set("release-source:release", { environmentId: "regular", threadId: "login-thread", runId: "r2",
+    verification: "github_default_branch_and_package_version" } as never);
+  store.set("shipment-cleanup:release", { releaseId: "release", required: true, status: "pending", reason: "Checkout still in use" } as never);
+  const item = workSummary(store, [], now).items.find(item => item.id === "login")!;
+  assert.equal(item.state, "shipped");
+  assert.equal(item.blocked, false);
+  assert.equal(store.get("shipment-cleanup:release")?.status, "pending");
+  store.set("stop:login", { requestedAt: "2026-10-20" } as never);
+  assert.equal(workSummary(store, [], now).items.find(item => item.id === "login")?.state, "held");
+});
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-work-summary-")),
     store = new Store(directory);

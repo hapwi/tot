@@ -37,8 +37,6 @@ export function activityCaption(input: {
   progress?: string | null;
   latest?: { type: string; status?: string; toolName?: string | null };
 }): string {
-  if (input.latest?.type === "compaction" && input.latest.status === "running")
-    return "Refreshing memory";
   const intent = `${input.request ?? ""} ${input.title ?? ""}`.slice(0, 800);
   const introducing =
     /\b(who are you|introduce yourself|what do you do|tell me about yourself)\b/i.test(intent);

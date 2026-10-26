@@ -7,6 +7,7 @@ import {
   memoryScopes,
   safeMemoryText,
   exportPersonalMemory,
+  memorySearchTerms,
 } from "./personal-memory.ts";
 import type { Store } from "./store.ts";
 export { exportPersonalMemory };
@@ -47,9 +48,10 @@ export function readMemory(
   const count = Math.max(1, Math.min(50, Math.floor(Number(limit) || 20)));
   const conditions = [scope];
   const values: SQLInputValue[] = [...scopes];
+  const terms = memorySearchTerms(query.slice(0, 500));
   if (query) {
-    for (const term of query.trim().slice(0, 500).split(/\s+/).filter(Boolean).slice(0, 12)) {
-      conditions.push("text LIKE ? ESCAPE '\\'");
+    conditions.push(terms.length ? `(${terms.map(() => "text LIKE ? ESCAPE '\\'").join(" OR ")})` : "0");
+    for (const term of terms) {
       values.push(`%${term.replace(/[\\%_]/g, (c) => "\\" + c)}%`);
     }
   }
@@ -70,14 +72,13 @@ export function readMemory(
   );
   const hasMore = messages.length > count;
   const results = messages.slice(0, count);
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
   const scopeSet = new Set(scopes);
   const storedNotes = store
     .all("knowledge")
     .filter(
       (note) =>
         scopeSet.has(note.project_id) &&
-        terms.every((term) => `${note.text} ${note.details ?? ""}`.toLowerCase().includes(term)),
+        (!query || terms.some((term) => `${note.text} ${note.details ?? ""}`.toLowerCase().includes(term))),
     )
     .map((note) => ({
       projectId: note.project_id,
@@ -107,15 +108,7 @@ export function searchConversation(
   { projectId = "__workspace__", query = "", limit = 5 } = {},
 ) {
   const scopes = memoryScopes(store, projectId);
-  const terms = (query.match(/[\p{L}\p{N}_-]+/gu) ?? [])
-    .filter(
-      (term) =>
-        term.length > 2 &&
-        !/^(what|when|where|about|that|this|with|have|does|did|the|and|for|you|our|was|are|can|please|remember)$/i.test(
-          term,
-        ),
-    )
-    .slice(0, 12);
+  const terms = memorySearchTerms(query);
   if (!terms.length) return [];
   const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
   return (

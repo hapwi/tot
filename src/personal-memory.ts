@@ -285,7 +285,7 @@ export function searchPersonalMemory(
 ) {
   const scopes = memoryScopes(store, projectId),
     marks = scopes.map(() => "?").join(",");
-  const terms = query.match(/[\p{L}\p{N}_-]+/gu)?.slice(0, 12) ?? [];
+  const terms = memorySearchTerms(query);
   if (!terms.length) return [];
   const match = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
   return store.db
@@ -294,6 +294,12 @@ export function searchPersonalMemory(
     )
     .all(match, ...scopes, Math.min(20, Math.max(1, limit)))
     .filter((row) => safeMemoryText(row.text));
+}
+export function memorySearchTerms(query: string) {
+  const terms = [...new Set((query.match(/[\p{L}\p{N}_-]+/gu) ?? []).map(term => term.toLowerCase()))];
+  return terms.filter(term => (term.length > 2 || terms.length === 1) &&
+      !/^(what|when|where|which|about|that|this|with|have|does|did|the|and|for|you|our|was|are|can|please|remember|decide|decided|tell|how)$/i.test(term))
+    .slice(0, 12);
 }
 export function memoryProfile(
   store: Store,
@@ -306,7 +312,19 @@ export function memoryProfile(
       `SELECT * FROM memory_facts WHERE scope IN (${marks}) ORDER BY (category='profile') DESC,(category='preference') DESC,(scope='__workspace__') DESC,corrected DESC,updated_at DESC LIMIT 40`,
     )
     .all(...scopes) as MemoryFactRow[];
-  const facts = factRows
+  const retrieved = searchPersonalMemory(store, { projectId, query, limit: 6 });
+  const focused = memorySearchTerms(query).length > 0;
+  // An old relevant decision must not disappear behind forty newer unrelated preferences.
+  const matchedFacts = retrieved.filter(row => row.kind === "fact").flatMap(row => {
+    const fact = store.db.prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
+      .get(row.scope, row.entity) as MemoryFactRow | undefined;
+    return fact ? [fact] : [];
+  });
+  const matchedKeys = new Set(matchedFacts.map(row => JSON.stringify([row.scope, row.key])));
+  const candidates = [...matchedFacts, ...factRows.filter(row =>
+    !matchedKeys.has(JSON.stringify([row.scope, row.key])) &&
+    (!focused || (row.scope === workspace && ["profile", "preference"].includes(row.category))))];
+  const facts = candidates
     .filter((row) => safeMemoryText(row.value))
     .map((row) => ({
       projectId: row.scope,
@@ -325,7 +343,6 @@ export function memoryProfile(
     )
     .all(...scopes)
     .filter((row) => safeMemoryText(row.text));
-  const retrieved = searchPersonalMemory(store, { projectId, query, limit: 6 });
   const result = {
     facts,
     journal,
@@ -335,9 +352,11 @@ export function memoryProfile(
       semantic: "not configured; no embedding model/service is installed by Tot",
     },
   };
+  while (focused && JSON.stringify(result).length > budget && result.facts.length > matchedFacts.length) result.facts.pop();
   while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
-  while (JSON.stringify(result).length > budget && result.retrieved.length) result.retrieved.pop();
+  while (JSON.stringify(result).length > budget && result.retrieved.length > 1) result.retrieved.pop();
   while (JSON.stringify(result).length > budget && result.facts.length) result.facts.pop();
+  while (JSON.stringify(result).length > budget && result.retrieved.length) result.retrieved.pop();
   return result;
 }
 export function exportPersonalMemory(store: Store, { projectId = workspace } = {}) {

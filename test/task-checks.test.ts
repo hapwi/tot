@@ -73,6 +73,42 @@ test("worker labels cannot complete a task; exact native exit status supplies in
   assert.throws(() => assertTaskEvidence(f.store, "task"), /stop/);
 });
 
+test("saved native shell launchers verify the original command without accepting surrounding work", t => {
+  const f = fixture(t);
+  for (const input of ["/usr/bin/zsh -lc 'focused check'", '/bin/bash -c "focused check"']) {
+    f.projection.turnItems = [{ ...f.item, input }];
+    assert.equal(recordCheckedHandoff(f.store, f.receipt, "project", f.projection).phase, "verified");
+  }
+  for (const input of [
+    "echo 'focused check'", "/tmp/bash -lc 'focused check'",
+    "/bin/bash -lc 'echo focused check'", "/bin/bash -lc 'focused check; true'",
+    "/bin/bash -lc 'focused check' && true", "/bin/bash -lc focused check",
+  ]) {
+    f.projection.turnItems = [{ ...f.item, input }];
+    assert.equal(recordCheckedHandoff(f.store, f.receipt, "project", f.projection).phase, "unverified", input);
+  }
+  f.projection.turnItems = [{ ...f.item, input: "/bin/sh -c 'focused check'" },
+    { ...f.item, id: "new-failure", ordinal: 2, input: "focused check", status: "failed", exitCode: 1 }];
+  assert.equal(recordCheckedHandoff(f.store, f.receipt, "project", f.projection).checks[0].result, "failed");
+});
+
+test("an unavailable saved result is retried after a bounded delay without executing any command", async t => {
+  const f = fixture(t);
+  let reads = 0;
+  const verifier = new TaskCheckVerifier(f.store, async () => {
+    if (++reads === 1) throw Error("temporary read failure");
+    return f.projection;
+  });
+  await verifier.verifyTask("task");
+  await verifier.verifyTask("task");
+  assert.equal(reads, 1);
+  const key = `check-verification:${f.receipt.receiptId}` as const;
+  f.store.set(key, { ...f.store.get(key)!, verifiedAt: new Date(Date.now() - 61000).toISOString() });
+  await verifier.verifyTask("task");
+  assert.equal(reads, 2);
+  assert.equal(f.store.get(key)?.phase, "verified");
+});
+
 for (const change of [
   { exitCode: 1 },
   { exitCode: undefined },

@@ -654,7 +654,8 @@ export interface Settings {
   "chat-background-session": string;
   "chat-background-parent": { sessionId: string; epoch: string };
   [key: `chat-background-create:${string}`]: { command: ChatCommand; selection: Selection };
-  [key: `chat-background-control:${string}`]: { source: WorkSource; parentSessionId: string; parentEpoch: string; workIds: string[] };
+  [key: `chat-background-control:${string}`]: { source: WorkSource; parentSessionId: string; parentEpoch: string; workIds: string[]; outcomes?: Record<string, string> };
+  [key: `chat-background-visible:${string}`]: string;
   [key: `chat-background-result:${string}`]: { text: string; messageId: string; parentSessionId: string; parentEpoch: string; delivered?: boolean };
   "chat-provider-source": {
     environmentId: string;
