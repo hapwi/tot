@@ -11,6 +11,29 @@ import { retainTaskIdentity } from "../src/task-identity.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { StateFeed, type StateProjector } from "../src/state-feed.ts";
 
+test("acceptance keeps the exact user source across steering and derives a stable request id", async t => {
+  const f = fixture(t);
+  const original = f.store.all("work", "id=?", "source")[0];
+  f.store.put("work", { ...original, request: "this can be closed as well" });
+  f.store.put("work", { ...original, id: "earlier", request: "can you close this please ?" });
+  const source = f.store.get("work-source:source")!;
+  f.store.set("work-source:earlier", { ...source, sessionId: "another-session" });
+  f.store.set("provider-input:earlier", { ...f.store.get("provider-input:source")!, id: "earlier", workId: "earlier" });
+  const input = { ...f.input, action: "accept" as const, requestId: undefined, evidence: "can you close this please ?" };
+  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
+  f.store.set("work-source:earlier", source);
+  f.store.put("work", { ...original, id: "earlier", request: input.evidence, run_id: "old-run" });
+  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
+  f.store.put("work", { ...original, id: "earlier", request: input.evidence });
+  f.store.set("provider-input:source", { ...f.store.get("provider-input:source")!, kind: "notification" } as never);
+  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
+  f.store.set("provider-input:source", { ...f.store.get("provider-input:source")!, kind: "user" });
+  const receipt = await updateTaskActivity(f.store, f.t3, f.binding, input);
+  assert.equal(receipt.sourceWorkId, "earlier");
+  assert.equal(f.store.get("task-user-acceptance:ordered:reconcile")?.sourceWorkId, "earlier");
+  assert.deepEqual(await updateTaskActivity(f.store, f.t3, f.binding, input), receipt);
+});
+
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-activity-"));
   const store = new Store(directory),

@@ -6,6 +6,26 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 
+test("addressing answered overlapping requests stays private but a new blocker is visible", async t => {
+  const f = await fixture(t);
+  f.store.put("work", { ...f.original, status: "awaiting_request_review" });
+  f.store.set("chat-retained-request:task", { workId: "task", status: "pending" } as never);
+  f.background.coordinator.bindControl(f.control);
+  f.store.put("work", { ...f.original, status: "completed" });
+  f.store.set("chat-retained-request:task", { workId: "task", status: "addressed", reason: "Both tasks were already closed in chat." } as never);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  f.background.coordinator.onBackgroundResult!("control", "Verified both tasks were already closed.", "closed-again");
+  await f.background.flush();
+  assert.deepEqual(facts, []);
+  assert.equal(f.store.get("chat-background-result:control")?.delivered, true);
+  f.store.set("chat-background-result:control", null);
+  f.store.set("chat-retained-request:task", { workId: "task", status: "blocked", reason: "Provider needs sign-in." } as never);
+  f.background.coordinator.onBackgroundResult!("control", "Provider needs sign-in.", "new-blocker");
+  await f.background.flush();
+  assert.equal(facts.length, 1);
+});
+
 test("an accepted worker notification can prepare only its bounded continuation feedback", async (t) => {
   const f = await fixture(t);
   f.background.coordinator.bindControl(f.control);

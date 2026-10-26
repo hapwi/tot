@@ -40,8 +40,8 @@ function ConnectedChat({
   useEffect(() => {
     const generation = ++lifecycle.current;
     session.thread.start();
-    const stopForeground = watchForeground({ window, document }, session.thread.reconnect, session.thread.offline);
-    const nativeReady = () => { if (!document.hidden) session.thread.reconnect(); };
+    const stopForeground = watchForeground({ window, document }, session.thread.resume, session.thread.offline);
+    const nativeReady = () => { if (!document.hidden) void session.thread.resume(); };
     window.addEventListener("tot-native-ready", nativeReady);
     return () => {
       stopForeground();

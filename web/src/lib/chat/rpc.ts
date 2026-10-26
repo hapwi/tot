@@ -34,6 +34,7 @@ export class ChatRpc {
   private abort = new AbortController();
   private connectionAbort = new AbortController();
   private generation = 0;
+  private probe: { socket: WebSocket; done: Promise<boolean>; finish: (live: boolean) => void } | null = null;
 
   private readonly options: RpcOptions;
   constructor(options: RpcOptions) {
@@ -71,6 +72,7 @@ export class ChatRpc {
     socket.addEventListener("message", (event) => this.receive(socket, event));
     socket.addEventListener("close", () => {
       if (this.socket !== socket) return;
+      this.probe?.finish(false);
       this.socket = null;
       for (const pending of [...this.pending.values()])
         pending.finish(
@@ -119,6 +121,10 @@ export class ChatRpc {
       if (typeof event.data !== "string" || event.data.length > 4 * 1024 * 1024)
         throw new Error("Invalid conversation frame.");
       const frame = JSON.parse(event.data);
+      if (frame._tag === "Pong") {
+        if (this.probe?.socket === socket) this.probe.finish(true);
+        return;
+      }
       if (frame._tag === "Ping") {
         socket.send(JSON.stringify({ _tag: "Pong" }));
         return;
@@ -217,8 +223,29 @@ export class ChatRpc {
     return this.start(tag, payload, { item });
   }
 
+  /** Native Effect RPC ping: foreground checks keep healthy subscriptions and sent commands intact. */
+  checkConnection(): Promise<boolean> {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== 1) return Promise.resolve(false);
+    if (this.probe?.socket === socket) return this.probe.done;
+    let finish!: (live: boolean) => void;
+    const done = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => finish(false), Math.min(this.options.timeoutMs ?? 5000, 5000));
+      finish = (live) => {
+        clearTimeout(timer);
+        if (this.probe?.socket === socket) this.probe = null;
+        resolve(live);
+      };
+    });
+    this.probe = { socket, done, finish };
+    try { socket.send(JSON.stringify({ _tag: "Ping" })); }
+    catch { finish(false); }
+    return done;
+  }
+
   /** A suspended OPEN socket may never close. Retire it without replaying sent mutations. */
   reset() {
+    this.probe?.finish(false);
     this.generation++;
     this.connectionAbort.abort();
     this.connectionAbort = new AbortController();
