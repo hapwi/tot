@@ -165,3 +165,12 @@ test("a task whose source is Tot Chat reads the shared thread but owns only its 
     "an unlinked pull request stays unassigned",
   );
 });
+
+test("task review can distinguish observed branch and merge commits without inventing them", () => {
+  const head = "a".repeat(40),
+    merge = "b".repeat(40);
+  const record = githubSnapshot({ state: "MERGED", headRefOid: head, mergeCommit: { oid: merge } });
+  assert.equal(record.headCommit, head);
+  assert.equal(record.mergeCommit, merge);
+  assert.equal(githubSnapshot({ mergeCommit: { oid: "not-a-commit" } }).mergeCommit, null);
+});

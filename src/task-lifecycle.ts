@@ -1,3 +1,4 @@
+import { userTaskAcceptance } from "./task-acceptance.ts";
 import { taskChangeCurrent } from "./task-change.ts";
 import { retainDelegatedRequest, settleRequests } from "./chat/requests.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
@@ -201,6 +202,12 @@ function basis(store: LifecycleRead, id: string) {
   ]);
 }
 export function taskLifecycle(store: LifecycleRead, id: string) {
+  const accepted = userTaskAcceptance(store, root(store, id));
+  if (accepted) return {
+    workId: accepted.taskId, basis: accepted.scopeBasis, reason: accepted.reason, recordedAt: accepted.recordedAt,
+    status: "done", completion: "user-acceptance", releaseIds: [], results: [],
+    authority: {kind: accepted.source, workId: accepted.sourceWorkId ?? undefined, evidence: accepted.evidence},
+  } satisfies LifecycleReceipt;
   const receipt = store.get(`task-lifecycle:${root(store, id)}`);
   return receipt && receipt.basis === basis(store, id) ? receipt : null;
 }

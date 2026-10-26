@@ -1,9 +1,10 @@
+import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { AppConnections } from "./app-connections.ts";
 import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { PrivateNetwork } from "./private-network.ts";
-import { updateTaskActivity } from "./task-activity.ts";
+import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
 import { writeEvent } from "./event-stream.ts";
 import {
   strings,
@@ -154,6 +155,7 @@ const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notif
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
 const projects = new TotProjects(store, t3, chatProvider.rpc);
 const backgroundWork = new BackgroundWork(chatProvider, dataDir, origin, notify);
+const privateSettlement = new PrivateThreadSettlement(chatProvider);
 const providerMaintenance = new ProviderMaintenance({
   store,
   rpc: chatProvider.rpc,
@@ -1203,6 +1205,9 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/tasks/activity") {
         if (!hostControls)
           return json(res, 403, { error: "Task reconciliation requires the Tot host owner." });
+        const activity = toolInput("tot_task_activity", input);
+        if (!input.binding && ["accept", "reopen"].includes(activity.action ?? ""))
+          return json(res, 200, acceptTaskFromHost(store, activity));
         return json(
           res,
           200,
@@ -1758,6 +1763,7 @@ try {
 } catch (error) {
   store.set("chat-connection-error", errorMessage(error));
 }
+privateSettlement.start();
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
   engine.recover();
@@ -1834,6 +1840,7 @@ function close() {
   environmentStreams.close();
   taskLifecycle.close();
   shipmentSettlement.close();
+  privateSettlement.close();
   push.close();
   nativeWeb.close();
   stopThread();

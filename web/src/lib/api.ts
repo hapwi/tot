@@ -416,6 +416,9 @@ export type TaskPullRequest = {
   state: string | null;
   isDraft: boolean;
   checks: { total: number; passed: number; failed: number; pending: number } | null;
+  headCommit?: string | null;
+  mergeCommit?: string | null;
+  checkedAt?: string | null;
   live: boolean;
 };
 export type WorkSummaryItem = {
@@ -444,6 +447,7 @@ export type WorkSummaryItem = {
   isWorking?: boolean;
   blocked?: boolean;
   finishedAt?: string | null;
+  userAcceptedAt?: string | null;
   nextWake?: { at: string; timeZone: string; reason: string; status: string } | null;
   activity?: string | null;
   result?: string | null;
@@ -564,6 +568,8 @@ export type PullRequest = {
   isDraft?: boolean | null;
   headBranch?: string | null;
   baseBranch?: string | null;
+  headCommit?: string | null;
+  mergeCommit?: string | null;
   checkedAt: string;
   source: "github_live" | "t3_snapshot";
   checks?: { total: number; passed: number; failed: number; pending: number } | null;

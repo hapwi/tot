@@ -631,3 +631,208 @@ test("cancelling the parent pause invalidates an in-flight change and cannot tur
     lifecycle.close();
   }
 });
+
+test("a genuine user confirmation closes a blocked task without machine proofs, retains history and reopens on a correction", async (t) => {
+  const f = fixture(t),
+    source = f.store.all("work", "id=?", "source")[0];
+  f.store.put("work", { ...source, request: "The flickering is fixed, it looks stable now" });
+  f.store.put("work", {
+    ...source,
+    id: "flicker",
+    request: "Fix UI flickering",
+    status: "blocked",
+    run_id: "old-run",
+  });
+  f.store.set("workers:flicker", [
+    {
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "worker-run",
+      projectId: "tot",
+      status: "completed",
+    },
+  ]);
+  retainTaskIdentity(f.store, "flicker");
+  f.store.set("provider-outcome:flicker", {
+    status: "blocked",
+    evidence: "Old terminal receipt cannot be verified",
+    assessedAt: source.created_at,
+  });
+  const accept = {
+    ...f.input,
+    taskId: "flicker",
+    action: "accept" as const,
+    requestId: "accept-flicker",
+    evidence: "it looks stable now",
+    reason: "User confirmed the flickering is fixed",
+  };
+  const oldOutcome = f.store.get("provider-outcome:flicker"),
+    oldWorkers = f.store.get("workers:flicker");
+  await updateTaskActivity(f.store, f.t3, f.binding, accept);
+  const accepted = f.rows().find((row) => row.id === "flicker")!;
+  const { taskVisible } = await import("../src/shared/task-presentation.ts");
+  assert.deepEqual(
+    [accepted.state, accepted.label, accepted.blocked],
+    ["done", "Accepted by you", false],
+  );
+  assert.equal(taskVisible(accepted, Date.now()), false);
+  assert.deepEqual(f.store.get("provider-outcome:flicker"), oldOutcome);
+  assert.deepEqual(f.store.get("workers:flicker"), oldWorkers);
+  assert.deepEqual(accepted.shipments, []);
+  const {taskLifecycle}=await import("../src/task-lifecycle.ts");
+  assert.equal(taskLifecycle(f.store,"flicker")?.completion,"user-acceptance");
+  assert.deepEqual(taskLifecycle(f.store,"flicker")?.releaseIds,[]);
+  f.store.set("provider-outcome:flicker", {
+    ...oldOutcome!,
+    evidence: "Incidental bookkeeping changed",
+  });
+  assert.equal(f.rows().find((row) => row.id === "flicker")?.state, "done");
+  const future = Date.now() + 24 * 60 * 60 * 1000;
+  assert.equal(
+    workSummary(f.store, [], future, true).items.find((row) => row.id === "flicker")?.state,
+    "done",
+  );
+  await updateTaskActivity(f.store, f.t3, f.binding, {
+    ...accept,
+    action: "reopen",
+    revision: 1,
+    requestId: "reopen-flicker",
+    reason: "User reports the issue has returned",
+  });
+  assert.notEqual(f.rows().find((row) => row.id === "flicker")?.state, "done");
+});
+
+test("acceptance is scoped, cannot hide live work, and reopens for new execution or scope", async (t) => {
+  const f = fixture(t),
+    source = f.store.all("work", "id=?", "source")[0];
+  const accept = {
+    ...f.input,
+    action: "accept" as const,
+    requestId: "accept-direct",
+    reason: "User accepted this task",
+  };
+  await updateTaskActivity(f.store, f.t3, f.binding, accept);
+  assert.equal(f.rows().find((row) => row.id === "ordered:reconcile")?.label, "Accepted by you");
+  assert.equal(f.rows().find((row) => row.id === "ordered:held")?.state, "held");
+  const plan = f.store.get("ordered-work")!;
+  plan.items[0].revision++;
+  f.store.set("ordered-work", plan);
+  assert.equal(f.rows().find((row) => row.id === "ordered:reconcile")?.state, "queued");
+  f.store.put("work", {
+    ...source,
+    id: "active",
+    request: "Active task",
+    status: "waiting_for_workers",
+  });
+  f.store.set("workers:active", [
+    {
+      environmentId: "regular",
+      threadId: "active-thread",
+      runId: "r1",
+      projectId: "tot",
+      status: "running",
+    },
+  ]);
+  retainTaskIdentity(f.store, "active");
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...accept,
+      taskId: "active",
+      requestId: "active",
+    }),
+    /active worker/,
+  );
+  f.store.set("work-kind:source", "provider-control");
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...accept,
+      taskId: "ordered:release",
+      requestId: "control",
+    }),
+    /current user/,
+  );
+});
+
+test("explicit host-owner acceptance records its real provenance without manufacturing a chat turn", async (t) => {
+  const f = fixture(t),
+    before = f.store.all("work");
+  const { acceptTaskFromHost } = await import("../src/task-activity.ts");
+  const input = {
+    taskId: "ordered:reconcile",
+    action: "accept" as const,
+    requestId: "host-accept",
+    evidence: "this task shouldnt show",
+    reason: "User confirms the problem is finished",
+  };
+  const first = acceptTaskFromHost(f.store, input);
+  assert.deepEqual(acceptTaskFromHost(f.store, input), first);
+  const receipt = f.store.get("task-user-acceptance:ordered:reconcile")!;
+  assert.equal(receipt.source, "host-user");
+  assert.equal(receipt.sourceWorkId, null);
+  assert.deepEqual(f.store.all("work"), before);
+  assert.equal(f.rows().find((row) => row.id === input.taskId)?.label, "Accepted by you");
+});
+
+test("chat task review pages retained history with observed PR states and commit links", async (t) => {
+  const f = fixture(t);
+  const { CoordinatorBase } = await import("../src/provider/coordinator-base.ts");
+  const { acceptTaskFromHost } = await import("../src/task-activity.ts");
+  const plan = f.store.get("ordered-work")!;
+  for (let i = 0; i < 7; i++)
+    plan.items.push({
+      id: `old-${i}`,
+      title: `Finished ${i}`,
+      request: `Finish ${i}`,
+      finishCriteria: "Done",
+      gate: "continue",
+      completion: "outcome",
+      workId: null,
+      revision: 1,
+      delivery: null,
+    });
+  f.store.set("ordered-work", plan);
+  for (let i = 0; i < 7; i++)
+    acceptTaskFromHost(f.store, {
+      taskId: `ordered:old-${i}`,
+      action: "accept",
+      requestId: `accept-history-${i}`,
+      evidence: "These tasks are finished",
+      reason: `User accepted ${i}`,
+    });
+  assert.equal(f.rows().filter((row) => row.userAcceptedAt).length, 5);
+  const source = f.store.all("work", "id=?", "source")[0];
+  f.store.put("work", {...source,id:"review-pr",request:"Review actual merged code",status:"blocked"});
+  f.store.set("workers:review-pr",[{threadId:"pr-thread",runId:"pr-run",environmentId:"regular",projectId:"tot",status:"completed"}]);
+  retainTaskIdentity(f.store,"review-pr");
+  f.store.set("pull-request-cards",[{id:"github.com/owner/repo#1",workId:"review-pr",host:"github.com",repository:"owner/repo",number:1,url:"https://github.com/owner/repo/pull/1",state:"merged",headCommit:"a".repeat(40),mergeCommit:"b".repeat(40),source:"github_live",checkedAt:new Date().toISOString()}]);
+  const coordinator = {
+    store: f.store,
+    session: () => ({ ...f.store.get("chat-session:session"), activeInputId: "source" }),
+    work: (id: string) => f.store.all("work", "id=?", id)[0],
+    source: () => ({ assertCurrent() {} }),
+  } as unknown as CoordinatorBase;
+  const one = await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+    includeHistory: true,
+  });
+  const two = await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+    includeHistory: true,
+    offset: 6,
+  });
+  assert.equal(one.total, 11);
+  assert.equal(one.nextOffset, 6);
+  const linked = [...one.items,...two.items].find((item:{id:string})=>item.id === "review-pr");
+  assert.equal(linked.pullRequests[0].state,"merged");
+  assert.deepEqual(linked.commits,["b".repeat(40),"a".repeat(40)]);
+  assert.notEqual(linked.state,"shipped");
+  assert.equal(
+    [...one.items, ...two.items].filter((item: { userAcceptedAt?: string }) => item.userAcceptedAt)
+      .length,
+    7,
+  );
+  assert.ok(
+    one.items.every(
+      (item: { pullRequests: unknown[]; commits: unknown[] }) =>
+        Array.isArray(item.pullRequests) && Array.isArray(item.commits),
+    ),
+  );
+});

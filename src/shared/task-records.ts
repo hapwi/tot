@@ -59,6 +59,7 @@ type LifecycleBasis = {
   authority?: LifecycleAuthority;
 };
 export type LifecycleResult =
+  | { status: "done"; completion: "user-acceptance"; releaseIds: string[]; transfers?: never }
   | { status: "done" | "shipped"; completion: "delivery"; releaseIds: string[]; transfers?: never }
   | {
       status: "superseded";

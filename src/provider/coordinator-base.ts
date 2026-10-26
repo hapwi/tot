@@ -342,7 +342,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         throw new Error("Use a nonnegative task offset and a search query up to 200 characters.");
       const query = args.query?.trim().toLowerCase();
       const now = Date.now();
-      const matches = workSummary(this.store).items.filter(
+      const matches = workSummary(this.store, [], Date.now(), args.includeHistory === true).items.filter(
         (item) =>
           (!args.projectId || item.projectId === args.projectId) &&
           (!query || taskMatches(item, query)),
@@ -364,6 +364,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           reason: item.reason,
           next: item.next,
           activity: item.activity,
+          result: item.result?.slice(0, 800) ?? null,
+          userAcceptedAt: item.userAcceptedAt ?? null,
+          remaining: item.remaining,
+          pullRequests: item.pullRequests.slice(0, 8),
+          morePullRequests: item.pullRequests.length > 8,
+          shipments: item.shipments,
+          commits: [...new Set([...(item.releaseCoverage ?? []).map(entry => entry.commit), ...item.pullRequests.flatMap(pr => [pr.mergeCommit,pr.headCommit].filter((value): value is string => Boolean(value)))])].slice(0, 16),
           workIds: item.workIds.slice(-8),
           olderWorkCount: Math.max(0, item.workIds.length - 8),
         })),
