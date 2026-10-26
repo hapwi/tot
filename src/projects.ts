@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import { T3 } from "./t3.ts";
 import type { Store } from "./store.ts";
-import type { ConnectionRecord } from "./shared/settings.ts";
+import type { ConnectionRecord, RuntimeRecord } from "./shared/settings.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
 import { localWorkerConnection } from "./provider/host-source.ts";
 
@@ -17,6 +17,16 @@ const scopes = [
   "settings:write",
   "source-control:write",
 ];
+
+/** Hide app-owned runtime folders in Settings without changing registrations or execution references. */
+export function settingsProjects<T extends { workspaceRoot: string }>(
+  projects: T[],
+  runtime: Pick<RuntimeRecord, "workspace" | "baseDir"> | null,
+): T[] {
+  if (!runtime) return projects;
+  const internal = new Set([resolve(runtime.workspace), resolve(runtime.baseDir, "scratch")]);
+  return projects.filter((project) => !internal.has(resolve(project.workspaceRoot)));
+}
 
 export function assertExternalProjectIdle(store: Store, projectId: string, environmentId: string) {
   for (const work of store.all("work"))

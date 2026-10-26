@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderIcon } from "lucide-react";
+import { FolderIcon, PlusIcon } from "lucide-react";
 import { post, type Project } from "@/lib/api";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
@@ -20,6 +20,7 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
   const view = useSetting<Projects>(settingsSources.projects, (error) => onError(error.message));
   const [workspaceRoot, setRoot] = useState("");
   const [title, setTitle] = useState("");
+  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [canChoose, setCanChoose] = useState(false);
   useEffect(() => {
@@ -48,110 +49,141 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
       setBusy(false);
     }
   }
+  const showForm = adding || Boolean(view?.ready && !view.projects.length);
   return (
-    <SettingsSection title="Projects" icon={<FolderIcon />}>
-      <SettingsRow
-        title="Tot owns your projects"
-        description="Project threads run in Tot, independently of your main conversation. T3 Code keeps its own threads and settings."
-      />
+    <SettingsSection
+      title="Projects"
+      icon={<FolderIcon />}
+      action={
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || !view?.ready}
+          aria-expanded={showForm}
+          onClick={() => setAdding((value) => !value)}
+        >
+          <PlusIcon /> Add project
+        </Button>
+      }
+    >
       {view?.error && (
-        <p className="text-sm text-destructive" role="status">
+        <p className="px-4 py-3 text-sm text-destructive" role="status">
           {view.error}
         </p>
       )}
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void action(async () => {
-            await post("/api/projects/add", { workspaceRoot, title });
-            setRoot("");
-            setTitle("");
-          });
-        }}
-      >
-        <Field>
-          <FieldLabel htmlFor="tot-project-folder">Project folder</FieldLabel>
-          <div className="flex gap-2">
+      {showForm && (
+        <form
+          className="flex flex-col gap-4 px-4 py-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void action(async () => {
+              await post("/api/projects/add", { workspaceRoot, title });
+              setRoot("");
+              setTitle("");
+              setAdding(false);
+            });
+          }}
+        >
+          <p className="text-sm font-medium">Add a repository folder</p>
+          <Field>
+            <FieldLabel htmlFor="tot-project-folder">Project folder</FieldLabel>
+            <div className="flex gap-2">
+              <Input
+                id="tot-project-folder"
+                autoFocus
+                value={workspaceRoot}
+                onChange={(event) => setRoot(event.target.value)}
+                placeholder="Absolute folder path on the Tot host"
+                required
+                disabled={busy || !view?.ready}
+              />
+              {canChoose && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy || !view?.ready}
+                  onClick={() =>
+                    void action(async () => {
+                      const path = await desktopBridge()?.chooseProjectFolder?.();
+                      if (path) setRoot(path);
+                    })
+                  }
+                >
+                  Browse…
+                </Button>
+              )}
+            </div>
+            <FieldDescription>
+              Use an existing folder on the Tot host. The code stays in that folder.
+            </FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="tot-project-name">Name (optional)</FieldLabel>
             <Input
-              id="tot-project-folder"
-              value={workspaceRoot}
-              onChange={(event) => setRoot(event.target.value)}
-              placeholder="/home/you/projects/my-app"
-              required
+              id="tot-project-name"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
               disabled={busy || !view?.ready}
             />
-            {canChoose && (
+          </Field>
+          <div className="flex items-center gap-2">
+            <Button type="submit" disabled={busy || !view?.ready || !workspaceRoot.trim()}>
+              Add project
+            </Button>
+            {view?.projects.length ? (
               <Button
                 type="button"
-                variant="outline"
-                disabled={busy || !view?.ready}
-                onClick={() =>
-                  void action(async () => {
-                    const path = await desktopBridge()?.chooseProjectFolder?.();
-                    if (path) setRoot(path);
-                  })
-                }
+                variant="ghost"
+                disabled={busy}
+                onClick={() => setAdding(false)}
               >
-                Browse…
+                Cancel
               </Button>
-            )}
+            ) : null}
           </div>
-          <FieldDescription>
-            Use an existing folder on the Tot host. The code stays in that folder.
-          </FieldDescription>
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="tot-project-name">Name (optional)</FieldLabel>
-          <Input
-            id="tot-project-name"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            disabled={busy || !view?.ready}
-          />
-        </Field>
-        <Button
-          className="self-start"
-          type="submit"
-          disabled={busy || !view?.ready || !workspaceRoot.trim()}
-        >
-          Add project
-        </Button>
-      </form>
-      <SettingsRow
-        title="Existing T3 projects"
-        description="Register your previously connected repositories in Tot. Code and T3 threads stay where they are."
-        control={
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy || !view?.ready}
-            onClick={() =>
-              void action(async () => {
-                await post("/api/projects/import", {});
-              })
-            }
-          >
-            Import projects
-          </Button>
-        }
-      />
-      {view?.importResult && (
-        <div className="text-sm text-muted-foreground" role="status">
-          <p>{view.importResult.imported.length} projects imported.</p>
-          {view.importResult.unavailable.map((row) => (
-            <p key={row.title}>
-              {row.title}: {row.reason}
-            </p>
-          ))}
-        </div>
+        </form>
       )}
       {view?.projects.map((project) => (
-        <SettingsRow key={project.id} title={project.title} description={project.workspaceRoot} />
+        <SettingsRow
+          key={project.id}
+          title={
+            <span className="flex items-center gap-2">
+              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+              {project.title}
+            </span>
+          }
+          description={project.workspaceRoot}
+        />
       ))}
-      {view?.ready && !view.projects.length && (
-        <p className="text-sm text-muted-foreground">No projects yet. Add a folder above.</p>
-      )}
+      <details className="px-4 py-3 text-sm">
+        <summary className="cursor-pointer text-muted-foreground">Import from T3 Code</summary>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Add previously connected repository folders. Code and existing threads stay in place.
+        </p>
+        <Button
+          className="mt-3"
+          variant="outline"
+          size="sm"
+          disabled={busy || !view?.ready}
+          onClick={() =>
+            void action(async () => {
+              await post("/api/projects/import", {});
+            })
+          }
+        >
+          Import projects
+        </Button>
+        {view?.importResult && (
+          <div className="mt-3 space-y-1 text-xs text-muted-foreground" role="status">
+            <p>{view.importResult.imported.length} projects imported.</p>
+            {view.importResult.unavailable.map((row) => (
+              <p key={row.title}>
+                {row.title}: {row.reason}
+              </p>
+            ))}
+          </div>
+        )}
+      </details>
     </SettingsSection>
   );
 }

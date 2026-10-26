@@ -31,7 +31,7 @@ import { TotChatHandoff } from "./chat/handoff.ts";
 import { validBotName, botName } from "./bot-name.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
-import { TotProjects } from "./projects.ts";
+import { TotProjects, settingsProjects } from "./projects.ts";
 import { BackgroundWork } from "./chat/background.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
@@ -1340,7 +1340,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/projects") return json(res, 200, {
       ready: t3.connection()?.owner === "tot",
       error: store.get("tot-project-error"),
-      projects: t3.connection()?.owner === "tot" ? t3.catalog()?.projects ?? [] : [],
+      projects: t3.connection()?.owner === "tot" ? settingsProjects(t3.catalog()?.projects ?? [], store.get("chat-t3-runtime")) : [],
       importResult: store.get("tot-project-import-completed"),
     });
     if (url.pathname === "/api/runtime/workers") {

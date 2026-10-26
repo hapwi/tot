@@ -87,7 +87,7 @@ The [changelog](CHANGELOG.md) separates published versions, pending candidates a
 
 Tot can continue authorized work when results or prerequisites arrive. Stops, holds, pending questions, uncertain delivery, and action-specific approval gates remain binding. Reliable autonomous completion of arbitrary project goals is not established.
 
-Settings → Providers → **Plugins & services** manages supported native user-profile packages and HTTPS MCP registrations. Authentication stays in the provider. See the [compatibility and usage guide](docs/provider-plugins.md).
+Settings → **Apps & connections** searches supported provider-native catalogs and manages installed user-profile packages. Available actions and native sign-in/trust requirements depend on the provider. Authentication stays in the provider. See the [compatibility and usage guide](docs/provider-plugins.md).
 
 Tot Desktop → Settings → **Browser** imports cookies from supported local browsers into the existing device-local profile. Passwords and passkeys are not imported. Linux requires protected keyring storage. See [browser login support](docs/browser-login-support.md).
 

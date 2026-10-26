@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Clean up Projects settings with a compact repository list, padded add form and secondary T3 import. Hide Tot’s internal conversation/scratch folders in this view without changing their records. Discover Zen browser profiles on Mac and Linux using the existing Firefox cookie reader and consent/lock protections.
+
+
 - Correct Grok’s flat catalog status parsing and expose owned-plugin management using native inspected state, keeping inherited plugins read-only and preserving new-install trust. Keep Muse installed packages visible alongside marketplace discovery.
 - Unify Apps & connections around provider-native catalogs using the compact Connections layout, automatic discovery, searchable available apps and a separate Installed section. Prefer native package names, descriptions and safe logos, retain supported native actions and review gates, and preserve installed entries when discovery fails. Keep existing shared connection data intact.
 - Remove duplicate decision/Answer cards from Provider settings. Keep real conversation approvals and repair controls, and move executable/install details into Configure.

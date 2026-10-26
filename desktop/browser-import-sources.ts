@@ -108,6 +108,23 @@ export function sourceDefinitions(
     engine: "firefox",
     root: mac ? join(home, "Library/Application Support/Firefox") : join(home, ".mozilla/firefox"),
   });
+  // Same Firefox-family source roots as the read-only T3 BrowserImport reference.
+  result.push({
+    id: "zen",
+    name: "Zen",
+    engine: "firefox",
+    root: mac ? join(home, "Library/Application Support/zen") : join(config, "zen"),
+  });
+  if (!mac)
+    result.push(
+      { id: "zen-legacy", name: "Zen", engine: "firefox", root: join(home, ".zen") },
+      {
+        id: "zen-flatpak",
+        name: "Zen (Flatpak)",
+        engine: "firefox",
+        root: join(home, ".var/app/app.zen_browser.zen/zen"),
+      },
+    );
   if (!mac) {
     result.push({
       id: "firefox-snap",
