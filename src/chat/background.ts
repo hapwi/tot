@@ -141,7 +141,8 @@ export class BackgroundWork {
         );
         if (!scope || scope.workIds.some((id) => this.main.store.get(`stop:${id}`))) continue;
         const controlId = String(row.key).slice("chat-background-result:".length);
-        const reportKey = this.main.store.get(`worker-control:${controlId}`)?.reportKey;
+        const control = this.main.store.get(`worker-control:${controlId}`);
+        const reportKey = control?.reportKey;
         const report = reportKey?.startsWith("worker-report:")
           ? this.main.store.get(reportKey as `worker-report:${string}`) : null;
         // A dismissed no-change report has no user-facing outcome to announce.
@@ -155,11 +156,24 @@ export class BackgroundWork {
           .some(value => ["blocked", "failed", "needs-input", "pending-input"].includes(value ?? ""));
         const completedReport = report?.event.update.kind === "completed" &&
           ["completed", "local-review"].includes(report.status ?? "");
-        const deliveredOutcome = (id: string) => completedReport && report.event.workId === id
+        // A worker can finish without changing the task's gate (for example, pushing an
+        // existing PR). Tot's answer still belongs in chat after the card, even while the
+        // separate assessment record is pending. This never marks the task completed.
+        const exactFinishedRun = report?.event.update.kind === "completed" &&
+          report.event.workId === control?.workId &&
+          report.event.environmentId === control?.environmentId &&
+          report.event.threadId === control?.threadId && report.event.runId === control?.runId;
+        // If the card's save is still in flight, retain the answer for the next flush.
+        if (exactFinishedRun && !completedReport && report.fact?.phase !== "visible") continue;
+        const finishedRunReport = completedReport || exactFinishedRun;
+        const resultVisibleKey = finishedRunReport && reportKey ? visibleKey(reportKey) : null;
+        const resultAlreadyVisible = resultVisibleKey && this.main.store.get(resultVisibleKey) === reportKey;
+        const deliveredOutcome = (id: string) => finishedRunReport && report.event.workId === id
           ? `${outcomes[id]}:${reportKey}` : outcomes[id];
         const changed = scope.workIds.filter(id =>
+          !(resultAlreadyVisible && !attention && report.event.workId === id) &&
           (scope.outcomes?.[id] !== outcomes[id] || (attention && report.event.workId === id) ||
-            (completedReport && report.event.workId === id)) &&
+            (finishedRunReport && report.event.workId === id)) &&
           this.main.store.get(visibleKey(id)) !== deliveredOutcome(id));
         if (!changed.length) {
           this.main.store.set(key, { ...result, delivered: true });
@@ -173,12 +187,13 @@ export class BackgroundWork {
         // The saved narrative is Tot's answer to the user. Report headings, quoted requests and
         // handoff packaging stay in the durable record rather than becoming the visible reply.
         const summary = report?.summary?.trim() || result.text.trim();
-        const heading = completedReport ? report.status === "completed" ? "Completed" : "Ready to review" : "Update";
         const visible = summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary;
-        const text = completedReport && report.summary ? visible : `**${heading}** · ${subjects.join("; ")}\n\n${visible}`;
+        const text = finishedRunReport ? visible : `**Update** · ${subjects.join("; ")}\n\n${visible}`;
         const recorded = await this.main.recordFact({ ...result, text, attempt: 1 });
         if (recorded) this.main.store.transaction(() => {
           for (const id of changed) this.main.store.set(visibleKey(id), deliveredOutcome(id)!);
+          if (resultVisibleKey && changed.includes(report!.event.workId))
+            this.main.store.set(resultVisibleKey, reportKey!);
           this.main.store.set(key, { ...result, delivered: true });
         });
       }
