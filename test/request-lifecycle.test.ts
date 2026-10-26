@@ -185,6 +185,8 @@ test("visual-only completion is a durable result without a missing-assistant war
 
 test("active job order stays stable as tool events change thread update times", async (t) => {
   const f = fixture(t);
+  f.store.put("work", { id: "tracked", project_id: "project-a", coordinator_id: "tot", request: "Work", prompt: "", status: "running", created_at: "2026-10-17", updated_at: "2026-10-17" });
+  f.store.set("workers:tracked", ["a", "b", "c"].map(threadId => ({ threadId, runId: threadId, projectId: "project-a" })));
   let reverse = false,
     partial = false,
     added = false;

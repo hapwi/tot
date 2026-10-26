@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Scope the agent indicator and worker inventory to Tot-owned threads and their descendants in the exact environment. Exclude unrelated regular T3 Code work and private conversation/coordinator roots, while retaining tracked legacy Tot workers.
+
 - Preserve a healthy chat connection when the Tot window regains focus, using the native RPC liveness check before reconnecting. Keep answered-request housekeeping out of chat updates, and accept task confirmations from overlapping messages in the same live turn without repeated source or request-id errors.
 
 - Accept a user’s confirmation that a task is fixed or satisfactory without another worker-proof verification job. Remove accepted tasks from the active bar immediately, retain their history and reopen them for new scope or explicit corrections without fabricating merge/shipment evidence.
