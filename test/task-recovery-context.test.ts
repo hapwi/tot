@@ -4,7 +4,7 @@ import { Store } from "../src/store.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
-import { taskRecoveryContext, affectsTaskRecovery } from "../src/task-recovery-context.ts";
+import { taskRecoveryContext } from "../src/task-recovery-context.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 
@@ -59,27 +59,10 @@ test("unfinished contract, owner, risks and next step survive a fresh provider c
   t.after(() => reopened.close());
   assert.equal(taskRecoveryContext(reopened), capsule);
   const policy = providerInstructions(reopened);
-  assert.match(policy.text, /never authorization/);
+  assert.doesNotMatch(policy.text, /accepted-owner|Physical Mac remains unverified/);
+  assert.match(policy.text, /kind=recovery/);
   assert.ok(Buffer.byteLength(policy.text) <= 12000);
   assert.equal(calls, 0);
-});
-
-test("only durable task changes refresh recovery instructions; cursor and usage events do not", () => {
-  for (const key of [
-    "workers:task",
-    "goal:task",
-    "stop:task",
-    "chat-child-receipt:child",
-    "ordered-work",
-  ])
-    assert.equal(affectsTaskRecovery(key), true);
-  for (const key of [
-    "chat-cursor:session",
-    "run-usage:id",
-    "provider-tool:delta",
-    "chat-message-work:message",
-  ])
-    assert.equal(affectsTaskRecovery(key), false);
 });
 
 test("unfinished native research restores its accepted child IDs without importing the result", (t) => {
@@ -108,7 +91,7 @@ test("unfinished native research restores its accepted child IDs without importi
   assert.doesNotMatch(capsule, /PRIVATE RESULT/);
 });
 
-test("saved task changes refresh only at an idle boundary with no pending decision", async (t) => {
+test("task changes never refresh application instructions; real preferences refresh only when idle", async (t) => {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
   let state = "idle",
     pending = false;
@@ -116,19 +99,22 @@ test("saved task changes refresh only at an idle boundary with no pending decisi
   t.mock.method(chat, "session", () => ({ state }) as ChatProviderSession);
   t.mock.method(chat, "blockingPending", () => (pending ? [null!] : []));
   const refresh = t.mock.method(chat, "refreshInstructions", async () => {});
+  const policy = providerInstructions(store);
   store.set("stop:task", true);
+  store.set("ordered-work", { version: 1, items: [] });
   await Promise.resolve();
-  assert.equal(refresh.mock.callCount(), 1);
-  store.set("chat-cursor:session", 10);
+  assert.equal(refresh.mock.callCount(), 0);
+  assert.equal(providerInstructions(store).hash, policy.hash);
+  store.set("preferences", { detailedReplies: true });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 1);
   pending = true;
-  store.set("stop:task", false);
+  store.set("preferences", { detailedReplies: false });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 1);
   pending = false;
   state = "running";
-  store.set("stop:task", true);
+  store.set("preferences", { detailedReplies: true });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 1);
 });

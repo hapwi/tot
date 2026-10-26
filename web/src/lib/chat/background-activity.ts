@@ -75,6 +75,17 @@ export function activityCaption(input: {
   return "Working through it";
 }
 
+/** Intent is not evidence that the provider has begun inspecting or working. */
+export function coordinatorActivityCaption(latest?: { type: string; status?: string }) {
+  if (!latest || !["running", "in_progress"].includes(latest.status ?? "")) return "Waiting for model";
+  if (latest.type === "compaction") return "Preparing context";
+  if (latest.type === "reasoning") return "Thinking";
+  if (latest.type === "assistant_message") return "Responding";
+  if (latest.type === "command_execution") return "Running command";
+  if (["dynamic_tool", "mcp_tool_call", "web_search", "file_search"].includes(latest.type)) return "Using tools";
+  return "Working";
+}
+
 function presentation(status: string, title: string, connected: boolean, needsAnswer = false) {
   if (!connected) return { label: "Connection lost", spinning: false, attention: true };
   if (needsAnswer) return { label: "Needs your answer", spinning: false, attention: true };
@@ -202,7 +213,7 @@ export function backgroundActivity(input: {
       ...presentation(coordinator.status, coordinator.title, input.chatLive),
       ...(input.chatLive
         ? {
-            label: activityCaption({ request: coordinator.request, latest: coordinator.latest }),
+            label: coordinatorActivityCaption(coordinator.latest),
           }
         : {}),
     });

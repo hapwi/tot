@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep changing task state out of Tot's stable application instructions; retrieve bounded recovery context only when needed. Dispatch new project work by saved brief reference and steer related follow-ups into their existing worker with only the changed instruction. Keep contracts on durable receipts and initialize worker policy once instead of repeating it in every message.
+- Keep native Codex shell execution in project workers and research children. Show foreground model wait separately from observed thinking and tool activity, with opt-in first-provider-event and first-tool timing that excludes background work duration.
+- Resolve native worker instructions from the actual bound workspace instead of accidentally applying Tot's coordinator role. Allow scoped foreground/background reads of exact accepted worker results without transferring execution ownership or changing stops, holds or assignments.
+
 - Keep expanded work-area tabs and composer controls outside macOS drag regions, and remove the opacity restart that exposed the chat companion while expanding or restoring the panel.
 - Simplify compact task rows to their title, project and one status badge. Distinguish actual user-review/input gates from blockers, retaining full details and provider evidence outside the compact list.
 - Briefly confirm successful message and worker-report copies with a checkmark before restoring the copy icon.

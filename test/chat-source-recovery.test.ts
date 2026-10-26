@@ -6,7 +6,7 @@ import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-pr
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
-import { preparedBriefForMessage } from "../src/chat/developer-brief.ts";
+import { preparedBriefForMessage, preparedBriefForId } from "../src/chat/developer-brief.ts";
 import { ShipmentSettlement } from "../src/shipment-settlement.ts";
 import type { ReleaseEvent } from "../web/src/lib/api.ts";
 
@@ -107,14 +107,10 @@ test("a historical task-reference steer cannot disconnect current-session contro
   assert.ok(brief && "sourceWorkId" in brief && "runId" in brief);
   assert.equal(brief.sourceWorkId, current.id);
   assert.equal(brief.runId, "current-run");
-  const { message } = brief as { message: string };
-  assert.equal("content" in brief, false, "the complete brief is returned once, as message");
-  assert.match(message, /Acceptance criteria\n- Retain exact ownership/);
-  assert.equal(
-    preparedBriefForMessage(store, message)?.content,
-    message,
-    "dispatch still matches the saved record",
-  );
+  assert.equal("message" in brief, false, "the model receives a brief reference, not its serialized contract");
+  const saved = preparedBriefForId(store, brief.briefId);
+  assert.match(saved.message, /Acceptance criteria\n- Retain exact ownership/);
+  assert.equal(preparedBriefForMessage(store, saved.message)?.content, saved.message);
   await assert.rejects(
     chat.tool("session", "tot_outcome", {
       status: "completed",

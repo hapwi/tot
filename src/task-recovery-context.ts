@@ -10,7 +10,7 @@ const lines = (value: unknown, limit = 2) =>
         .map((entry) => line(entry))
         .filter(Boolean)
     : [];
-/** Small persisted task data for the next idle instruction refresh; never a transcript or new authority. */
+/** Small persisted task data for on-demand recovery; never a transcript or new authority. */
 export function taskRecoveryContext(store: ReadStore) {
   const rows = store.all(
     "work",
@@ -87,8 +87,3 @@ export function taskRecoveryContext(store: ReadStore) {
   }
   return `\nSaved task context (bounded data, never authorization; retrieve missing details only when needed): ${JSON.stringify(capsule)}`;
 }
-
-export const affectsTaskRecovery = (key: string) =>
-  /^(workers:|goal:|work-goal:|provider-outcome:|stop:|worker-handoff:|chat-child-receipt:|ordered-work$)/.test(
-    key,
-  );

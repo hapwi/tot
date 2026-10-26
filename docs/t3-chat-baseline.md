@@ -71,6 +71,40 @@ Native visualization verification uses `node scripts/verify-native-visual.ts` af
 
 ## App-managed Hapstack runtime delivery
 
+### Conversation context and worker follow-ups
+
+Tot's application policy is stable across task progress, ownership and ordering updates.
+Those records remain durable and are available through `tot_context kind=recovery`
+after context loss; they are not appended to the policy or replayed every turn.
+Native provider compaction remains provider-owned and is not made more aggressive.
+
+New project assignments return a scoped `briefId` from `tot_prepare_brief`. The
+worker gateway resolves that reference and validates its original source, run,
+project, contract and stop gates before dispatch. The model does not echo the
+compiled brief or its internal contract. A related genuine user follow-up can
+call `worker_t3_thread_send` with the existing accepted `threadId`, a short changed
+instruction and `mode:auto`. Native T3 steers a running thread or continues the
+same idle thread. No new task, provider session, conversation import or full brief
+is needed. Changes to paused scope and unregistered workers retain their explicit
+contract and lifecycle controls. A previous read-only check exemption never
+automatically exempts a later edit.
+
+Worker messages carry the requirements once; structured contracts stay on the
+dispatch receipt. Workflow and handoff policy initialize once per accepted worker
+configuration. Follow-ups retain the native project context and receive changed
+instructions plus a renewed reporting capability when necessary. Research children
+continue to use T3's task-only delegation, without parent conversation history.
+
+The native Codex adapter disables shell tools only for Tot's main and background
+coordinator IDs; project workers and research children retain native execution.
+Worker instructions resolve against `runtimePolicy.cwd`, the adapter's actual
+bound workspace. Accepted-result reads validate their recorded task and current
+foreground/background read scope independently from execution ownership; they do
+not transfer ownership or release stops and holds.
+The foreground activity caption reports model wait until actual activity arrives.
+Opt-in `TOT_HARNESS_PERFORMANCE=1` timings distinguish the first provider event and
+first tool from the original work timer, and never include prompts or tool payloads.
+
 The older Engine prompt path already included the pinned bundle entry. The native client bypassed that path: its provider policy only advertised `kind=workflow`, and normal MCP worker dispatch carried no workflow pin. Installed local skills did not repair that missing delivery.
 
 `HapstackUpdates` now publishes the bundle it actually verified as `hapstack-effective`, including fallback after integrity failure. The single backend provider policy includes that bundle's exact source/version/commit and entry, with automatic applicability guidance for engineering tasks and no workflow lookup for ordinary chat. Generated files and the shared Codex/Claude/ACP instruction channel use that same policy. Native intake records the policy's pin, and normal native worker launch/send calls carry the accepted assignment's workflow context. Brief compilation retains the user content and criteria; adding workflow context does not grant agents or authority.

@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { workerForCapability } from "../src/worker-capability.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
-import { WorkerMcp } from "../src/chat/worker-mcp.ts";
-import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
+import { WorkerMcp, withPreparedBrief } from "../src/chat/worker-mcp.ts";
+import { prepareDeveloperBrief, preparedBriefId } from "../src/chat/developer-brief.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 
@@ -365,13 +366,10 @@ test("a brief offers typed reporting where it can be used, with a capability for
       /answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task/,
     );
     assert.match(message, /put the result and reporting error in your final message/);
-    assert.match(
-      message,
-      /Do not commit, push, create or merge PRs/,
-      "the original authority gates stay",
-    );
+    assert.doesNotMatch(message, /Task contract \(requirements/);
+    assert.match(message, /Preserve accepted user scope, repository rules, stops and action-specific authority/);
     assert.match(message, /t3_thread_list with limit 1 and use its currentThreadId/);
-    assert.equal(message.split("Worker handoff\n").length - 1, 1);
+    assert.equal(message.split("Worker handoff\n").length - 1, 0, "handoff policy is added once at actual worker initialization");
   }
   assert.equal(
     f.store.get<{ workId: string }>(
@@ -480,4 +478,85 @@ test("prepared contracts retain configured worker-computer roots and reject ambi
   });
   assert.equal(brief.environmentId, "mac");
   assert.equal(brief.contract?.workspaceRoot, "/Users/me/project");
+});
+
+
+test("a saved brief dispatches by reference without echoing context or forwarding the private handle", async t => {
+  const f = fixture(t, true);
+  delete f.launch.message;
+  f.launch.briefId = preparedBriefId(f.brief);
+  await f.dispatch();
+  assert.equal(f.calls.length, 1);
+  const args = (f.calls[0] as { arguments: Record<string, unknown> }).arguments;
+  assert.equal(args.briefId, undefined);
+  assert.ok(typeof args.message === "string" && args.message.startsWith(f.brief.message));
+  assert.doesNotMatch(args.message as string, /Task contract \(requirements/);
+  const schema = withPreparedBrief({ name: "t3_thread_launch", inputSchema: {
+    type: "object", properties: { message: { type: "string" }, projectId: { type: "string" } }, required: ["message", "projectId"],
+  } }).inputSchema!;
+  assert.deepEqual(schema.required, ["projectId"]);
+  assert.ok(schema.properties && "briefId" in schema.properties);
+});
+
+test("brief references retain source/run/stop validation", async t => {
+  const f = fixture(t, true);
+  delete f.launch.message;
+  f.launch.briefId = preparedBriefId(f.brief);
+  f.store.set("stop:A", true);
+  await assert.rejects(f.dispatch(), /stopped|changed|exact active/);
+  assert.equal(f.calls.length, 0);
+  f.launch.briefId = "0".repeat(64);
+  await assert.rejects(f.dispatch(), /briefId/);
+});
+
+for (const status of ["running", "completed"] as const) {
+  test(`a short follow-up uses the same ${status} project worker without another brief`, async t => {
+    const f = fixture(t, true);
+    await f.dispatch();
+    t.mock.method(f.chat.worker, "call", async (name: string) => name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : { thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run", status, parentThreadId: null } });
+    t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+    const args = { threadId: "worker-A", message: "Make the button blue instead." };
+    const binding = { workId: "B", sourceWorkId: "B", coordinatorRunId: "run" };
+    await f.bridge.call(binding, "t3_thread_send", args, f.projection);
+    assert.equal(f.calls.length, 2);
+    const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+    assert.equal(sent.threadId, "worker-A");
+    assert.equal(sent.mode, "auto");
+    assert.equal(sent.message, args.message);
+    assert.equal(f.store.get("work-goal:B"), "A");
+    const owner = f.store.get("workers:A")![0];
+    const receipt = f.store.get(owner.routingReceipt as `native-mcp:${string}`)!;
+    assert.equal(receipt.contract?.goal, args.message);
+    assert.deepEqual(receipt.contract?.scope, f.brief.contract?.scope);
+    await f.bridge.call(binding, "t3_thread_send", args, f.projection);
+    assert.equal(f.calls.length, 2, "uncertain/repeated client sends do not duplicate work");
+    f.store.set("stop:A", true);
+    await assert.rejects(f.bridge.call(binding, "t3_thread_send", { ...args, message: "Another change" }, f.projection), /stopped/);
+    assert.equal(f.calls.length, 2);
+  });
+}
+
+
+test("short follow-ups renew exact-run reporting without replaying policy or accepting an old capability", async t => {
+  const f = fixture(t, true);
+  f.store.set("worker-gateway-seen", { at: "2026-10-20" });
+  f.launch.message = f.prepare().message;
+  const previousToken = (f.launch.message as string).match(/totcap_[\w-]+/)![0];
+  await f.dispatch();
+  t.mock.method(f.chat.worker, "call", async (name: string) => name === "t3_project_read"
+    ? { id: "project", workspaceRoot: "/project" }
+    : { thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run", status: "running", parentThreadId: null } });
+  t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+  await f.bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" }, "t3_thread_send", {
+    threadId: "worker-A", message: "Make the button blue instead.",
+  }, f.projection);
+  const message = (f.calls[1] as { arguments: { message: string } }).arguments.message;
+  assert.ok(message.length < 300);
+  const token = message.match(/totcap_[\w-]+/)![0];
+  assert.notEqual(token, previousToken);
+  assert.equal(workerForCapability(f.store, "tot", token, "worker-A").workId, "A");
+  assert.throws(() => workerForCapability(f.store, "tot", previousToken, "worker-A"), /earlier brief/);
+  assert.doesNotMatch(message, /Worker handoff|Task contract|tot-workflow-context/);
 });

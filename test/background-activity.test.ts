@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, activityTitle, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import { activityCaption, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
@@ -225,7 +225,7 @@ test("the main conversation and each background job keep independent activity ca
     status: "running",
   };
   const quiet = backgroundActivity({ ...input, children: [], agents: [], coordinator });
-  assert.equal(quiet[0]!.label, "Working through it");
+  assert.equal(quiet[0]!.label, "Waiting for model");
   for (const status of ["queued", "preparing", "starting", "waiting"]) {
     const rows = backgroundActivity({
       ...input,
@@ -233,7 +233,7 @@ test("the main conversation and each background job keep independent activity ca
       agents: [],
       coordinator: { ...coordinator, status },
     });
-    assert.equal(rows[0]!.label, "Working through it");
+    assert.equal(rows[0]!.label, "Waiting for model");
   }
   const afterOutput = backgroundActivity({
     ...input,
@@ -317,4 +317,14 @@ test("compaction preserves the user's activity caption without claiming saved me
   assert.equal(activityCaption({ request: "hey", latest: { type: "compaction", status: "running" } }), "Working through it");
   assert.equal(activityCaption({ request: "hey", latest: { type: "compaction", status: "completed" } }), "Working through it");
   assert.equal(activityCaption({ request: "hey", latest: { type: "reasoning", status: "running" } }), "Working through it");
+});
+
+
+test("foreground activity reports observed provider work instead of guessing from the request", () => {
+  assert.equal(coordinatorActivityCaption(), "Waiting for model");
+  assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "running" }), "Thinking");
+  assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "completed" }), "Waiting for model");
+  assert.equal(coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }), "Using tools");
+  assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Preparing context");
+  assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Responding");
 });

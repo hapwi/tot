@@ -188,12 +188,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   });
   assert.ok(sent[1].arguments.message.startsWith(brief.content));
   assert.ok(!sent[1].arguments.message.includes("tot-workflow-context"));
-  assert.ok(sent[1].arguments.message.includes(originalPin.entryPath));
-  assert.ok(sent[1].arguments.message.includes(originalPin.commit));
-  assert.match(
-    sent[1].arguments.message,
-    /fresh provider context.*read that entry and references\/runtime.md/,
-  );
+  assert.equal(sent[1].arguments.message, brief.content, "accepted workers receive only changed context");
   assert.ok(!sent[1].arguments.message.includes(commit));
   store.set("preferences", { hapstack: false });
   await bridge.call(binding, "t3_thread_send", {
@@ -220,8 +215,8 @@ test("managed workflow is injected automatically, carried by native worker calls
       acceptanceCriteria: ["Preserve workflow pin."],
     }).message,
   });
-  assert.match(sent[3].arguments.message, /Hapstack remains OFF/);
-  for (const sentMessage of sent) {
+  assert.doesNotMatch(sent[3].arguments.message, /Hapstack remains OFF|tot-workflow-context/);
+  for (const sentMessage of [sent[0], sent[2]]) {
     assert.match(
       sentMessage.arguments.message,
       /Do not commit, push, create or merge PRs, update\/restart apps/,

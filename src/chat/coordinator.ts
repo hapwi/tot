@@ -34,7 +34,6 @@ import { nativeModelSelection, coordinatorEvent, coordinatorTurnItem } from "./c
 import type { PublicChatMessage } from "./contracts.ts";
 import { taskReference } from "../autonomous-coordination.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
-import { affectsTaskRecovery } from "../task-recovery-context.ts";
 import { blocksChatRun } from "./request-state.ts";
 import { recordProviderTurnUsage } from "../run-usage.ts";
 import { version } from "../version.ts";
@@ -140,7 +139,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (
         table !== "settings" ||
         !key ||
-        (!["preferences", "hapstack-effective"].includes(key) && !affectsTaskRecovery(key)) ||
+        !["preferences", "hapstack-effective"].includes(key) ||
         !this.active() ||
         this.session()?.state !== "idle" ||
         this.blockingPending().length > 0

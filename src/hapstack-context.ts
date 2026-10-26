@@ -50,9 +50,8 @@ export function withWorkflowContext(message: string, workflow: WorkflowPin) {
   return `${message}\n\n<tot-workflow-context>\n${workflowGuidance(workflow)}\n</tot-workflow-context>`;
 }
 
-/** Accepted worker receipts, rather than brief preparation, establish initialization.
- * T3 exposes no external system-prompt/session-context control. A compact recovery
- * reference therefore travels with continuations, including after context loss.
+/** Accepted receipts establish initialization. The native worker retains its
+ * context through follow-ups; resend policy only when its configuration changes.
  */
 export function workerWorkflowContext(
   message: string,
@@ -71,7 +70,6 @@ export function workerWorkflowContext(
       (initialized.enabled &&
         initialized.bundle.commit === workflow.bundle.commit &&
         initialized.bundle.entryPath === workflow.bundle.entryPath));
-  if (!same) return withWorkflowContext(message, workflow) + handoff;
-  if (!workflow.enabled) return `${message}\n\nHapstack remains OFF.${handoff}`;
-  return `${message}\n\nHapstack configuration: ${workflow.bundle.entryPath} (pin ${workflow.bundle.commit}). If configuration was lost or this is a fresh provider context, read that entry and references/runtime.md before engineering work. User/repository rules and stop/approval gates still win.${handoff}`;
+  if (same) return message;
+  return withWorkflowContext(message, workflow) + handoff;
 }
