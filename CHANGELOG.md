@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep full task titles, delivery statuses and shipment labels readable in compact chat results and the task list by wrapping them instead of cutting them off.
+
+
 - Clean up Projects settings with a compact repository list, padded add form and secondary T3 import. Hide Tot’s internal conversation/scratch folders in this view without changing their records. Discover Zen browser profiles on Mac and Linux using the existing Firefox cookie reader and consent/lock protections.
 
 
