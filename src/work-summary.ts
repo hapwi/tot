@@ -249,6 +249,7 @@ export function workSummary(
   pendingInputs: PendingInput[] = [],
   now = Date.now(),
   includeHistory = false,
+  includeResultSummaries = false,
 ) {
   const store = lifecycleSnapshot(source);
   const discovery = store.get("discovery"),
@@ -277,6 +278,7 @@ export function workSummary(
     .all()
     .map((row) => JSON.parse(String(row.value)) as WorkerWake);
   const reports = new Map<string, ReportSummary>();
+  const resultSummaries = new Map<string, { messageId: string; summary: string }[]>();
   // Coordinator chat runs that spoke about a work: its own accepted run, delivered reports and
   // control inputs aimed at it. A reply in any of them belongs to that task.
   const speakingRuns = new Map<string, Set<string>>();
@@ -305,6 +307,12 @@ export function workSummary(
     const report = JSON.parse(String(row.value)) as WorkerReport & { status: string },
       at = report.deliveredAt ?? report.preparedAt ?? "";
     if (!report.event?.workId || report.phase === "dismissed") continue;
+    if (includeResultSummaries && report.phase === "delivered" && report.summary && report.fact?.messageId &&
+      ["completed", "local-review"].includes(report.status)) {
+      const items = resultSummaries.get(report.event.workId) ?? [];
+      items.push({ messageId: report.fact.messageId, summary: report.summary });
+      resultSummaries.set(report.event.workId, items);
+    }
     speaks(report.event.workId, report.source?.runId);
     if ((reports.get(report.event.workId)?.at ?? "") <= at)
       reports.set(report.event.workId, {
@@ -372,6 +380,8 @@ export function workSummary(
     }
     const chatMessages = group.rows.flatMap((row) => factMessages.get(row.id) ?? [])
       .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 16).map((message) => message.id);
+    const narratives = group.rows.flatMap(row => resultSummaries.get(row.id) ?? [])
+      .filter(result => chatMessages.includes(result.messageId));
     const threads = [
       ...new Map(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
@@ -632,6 +642,7 @@ export function workSummary(
       workIds: [...workIds],
       chatRuns: [...chatRuns],
       ...(chatMessages.length ? { chatMessages } : {}),
+      ...(narratives.length ? { resultSummaries: narratives } : {}),
       followUps: group.rows.filter((row) => row.id !== owner.id && row.request).length,
       projects: [...new Set(associatedWorkers.map((worker) => worker.projectId))].flatMap((id) => {
         const project = id ? projects.get(id) : null;

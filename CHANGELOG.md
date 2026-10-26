@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Remove browser automation connection banners and T3-browser wording from Tot's built-in browser. Reconcile late closed-tab errors with fresh native inventory so a recovered page no longer retains a false failure, while preserving genuine navigation and command errors.
+- Keep covered macOS shell headers out of native drag hit-testing so expanded work-area add, composer and restore controls remain clickable. Give composer settings clearly filled selections and an access checkmark, and constrain the option grids without a horizontal scrollbar.
+- Give finished-run cards a direct Reply action tied to their task and exact result, lead with Tot's delivered explanation, and keep handoff evidence behind Technical details. Keep today's task gates out of historical run cards instead of repeating a contradictory Blocked row below them.
+- Restore the installed iOS PWA's status-bar height compensation, remove extra header clearance, and use visual-viewport overrides only for a focused keyboard. Keep the composer above the home indicator without subtracting the resting safe areas twice.
+
 - Keep changing task state out of Tot's stable application instructions; retrieve bounded recovery context only when needed. Dispatch new project work by saved brief reference and steer related follow-ups into their existing worker with only the changed instruction. Keep contracts on durable receipts and initialize worker policy once instead of repeating it in every message.
 - Keep native Codex shell execution in project workers and research children. Show foreground model wait separately from observed thinking and tool activity, with opt-in first-provider-event and first-tool timing that excludes background work duration.
 - Resolve native worker instructions from the actual bound workspace instead of accidentally applying Tot's coordinator role. Allow scoped foreground/background reads of exact accepted worker results without transferring execution ownership or changing stops, holds or assignments.

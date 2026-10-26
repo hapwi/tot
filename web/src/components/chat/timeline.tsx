@@ -194,19 +194,45 @@ const MessageItem = memo(function MessageItem({
   const { text, visibleText, attachments } = messageContent(item);
   const streaming = item.type === "assistant_message" && item.streaming;
   const update = item.type === "assistant_message" ? workerUpdate(item.messageId, text) : null;
+  const resultTask = useStoreSelector((state) =>
+    update && item.type === "assistant_message"
+      ? state.meta?.workSummary?.items.find((task) => task.chatMessages?.includes(item.messageId))
+      : undefined,
+  );
+  const narrative = resultTask?.resultSummaries?.find(
+    (result) => result.messageId === (item.type === "assistant_message" ? item.messageId : null),
+  )?.summary;
+  const replyToItem = () => {
+    if (item.type !== "assistant_message") return;
+    if (resultTask)
+      window.dispatchEvent(
+        new CustomEvent("tot-task-reference", { detail: taskReference(resultTask) }),
+      );
+    window.dispatchEvent(
+      new CustomEvent(REPLY_EVENT, {
+        detail: replyRecord({
+          environmentId: session.environmentId,
+          threadId: session.thread.threadId,
+          messageId: item.messageId,
+          runId: item.runId,
+          text: narrative ?? update?.result ?? visibleText,
+        }),
+      }),
+    );
+  };
   if (update)
     return (
       <div data-chat-message={item.id}>
-        <WorkerUpdateCard update={update} />
+        <WorkerUpdateCard update={update} narrative={narrative} onReply={replyToItem}
+          actions={outcomes.map(taskId => <MessageOutcome key={taskId} taskId={taskId} actionsOnly />)} />
         <div className="flex flex-wrap gap-2">
           {attachments.map((attachment) => (
             <ChatAttachment key={attachment.id} attachment={attachment} />
           ))}
         </div>
         {showResults && <MessageResults item={item} />}
-        {outcomes.map((taskId) => (
-          <MessageOutcome key={taskId} taskId={taskId} />
-        ))}
+        {/* This historical run result is not today's task state. Current task gates stay in
+            Tasks and on Tot's own assessed reply, rather than contradicting a finished run. */}
       </div>
     );
   const fileCaption =
@@ -226,20 +252,6 @@ const MessageItem = memo(function MessageItem({
       </div>
     );
   const report = !streaming ? parseTaskReport(text) : null;
-  const replyToItem = () => {
-    if (item.type !== "assistant_message") return;
-    window.dispatchEvent(
-      new CustomEvent(REPLY_EVENT, {
-        detail: replyRecord({
-          environmentId: session.environmentId,
-          threadId: session.thread.threadId,
-          messageId: item.messageId,
-          runId: item.runId,
-          text: visibleText,
-        }),
-      }),
-    );
-  };
   const body = (
     <>
       {text && (

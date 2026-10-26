@@ -1433,6 +1433,7 @@ test("the worker's exact final report is saved once, stays out of the prompt, an
     createdAt: new Date().toISOString(),
   });
   assert.equal(f.store.get(event.reportKey!)!.phase, "delivered");
+  assert.equal(f.store.get(event.reportKey!)!.summary, "The local README change is ready.");
   assert.deepEqual(f.store.get("message-report:tot-chat-message:tot:visible")?.terminal, {
     itemId: "final-item",
     textHash: hash(text),

@@ -279,8 +279,8 @@
       )
     );
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
-    /* Fixed shells must fit the visible frame. Safe-area padding belongs inside it, not in its
-       height. On mobile useVisualViewport supplies the actual resting and keyboard heights. */
+    /* Safe-area padding stays inside the dynamic frame. Only an open keyboard overrides its
+       height; standalone Safari's resting visual height can already exclude the safe areas. */
     --tot-viewport-height: 100dvh;
     /* Room the floating header keeps at the top of the viewport. */
     --tot-header-reserve: 4.75rem;
@@ -350,15 +350,13 @@
     height: var(--tot-viewport-height);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  /* Keep the same fixed containing block in browser and installed mode, including keyboard focus.
-     An absolute shell moved by scrollY feeds Safari's focus scrolling back into its own position.
-     Safe-area clearance stays inside the measured frame without extending its bottom edge. */
+  /* T3's small-viewport + status-bar formula (MIT, vendor/t3/LICENSE) compensates for standalone
+     Safari measuring viewport units below its translucent status bar. Keyboard bounds still win
+     through the hook's inline property. Keep safe-bottom padding inside the restored frame. */
   @media (display-mode: standalone) {
     @supports (-webkit-touch-callout: none) {
       :root {
-        /* iOS's standalone status-bar blur reaches below the reported safe area. Keep the
-           floating controls below that fade without changing the document/keyboard height. */
-        --tot-status-bar-clearance: min(1.5rem, env(safe-area-inset-top, 0px));
+        --tot-viewport-height: calc(100svh + env(safe-area-inset-top, 0px));
       }
     }
   }

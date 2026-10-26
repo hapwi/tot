@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import { desktopBridge, type DesktopBridge, type DesktopSnapshot } from "@/lib/workbench-bridge";
-import { desktopCommand } from "../lib/browser/desktop-command.ts";
+import { closedTabErrorRecovered, desktopCommand } from "../lib/browser/desktop-command.ts";
 
 type DesktopState = { readonly snapshot: DesktopSnapshot | null; readonly error: string | null };
 
@@ -33,9 +33,13 @@ function accept(next: DesktopSnapshot) {
     next.revision <= known.revision
   )
     return;
-  const closed = errorTabId && !next.tabs.some(tab => tab.id === errorTabId);
-  if (closed) errorTabId = null;
-  set({ snapshot: next, ...(closed ? { error: null } : {}) });
+  const recovered = Boolean(
+    state.error &&
+    ((errorTabId && !next.tabs.some((tab) => tab.id === errorTabId)) ||
+      closedTabErrorRecovered(state.error, errorTabId, next)),
+  );
+  if (recovered) errorTabId = null;
+  set({ snapshot: next, ...(recovered ? { error: null } : {}) });
 }
 
 function connect() {
@@ -67,12 +71,18 @@ function subscribe(listener: () => void) {
   };
 }
 
-async function run(fn: (bridge: DesktopBridge) => Promise<DesktopSnapshot | void>, tabId = state.snapshot?.activeTabId ?? null) {
+async function run(
+  fn: (bridge: DesktopBridge) => Promise<DesktopSnapshot | void>,
+  tabId = state.snapshot?.activeTabId ?? null,
+) {
   const current = getBridge();
   if (!current) return;
   const revision = ++commandRevision;
-  const error = await desktopCommand(current, fn, { tabId, current: () => state.snapshot,
-    accept, isCurrent: () => revision === commandRevision });
+  const error = await desktopCommand(current, fn, {
+    tabId,
+    accept,
+    isCurrent: () => revision === commandRevision,
+  });
   if (error !== undefined) {
     errorTabId = error ? tabId : null;
     set({ error });
@@ -90,7 +100,7 @@ export function useDesktop() {
   );
   const error = useSyncExternalStore(
     subscribe,
-    () => !errorTabId || errorTabId === state.snapshot?.activeTabId ? state.error : null,
+    () => (!errorTabId || errorTabId === state.snapshot?.activeTabId ? state.error : null),
     () => null,
   );
   return { bridge: getBridge() ?? null, snapshot, error, run: useCallback(run, []) };

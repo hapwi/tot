@@ -1,9 +1,19 @@
-import { ChevronDownIcon, CircleCheckIcon, CircleXIcon, PaperclipIcon } from "@/components/icons";
+import {
+  ChevronDownIcon,
+  CircleCheckIcon,
+  CircleXIcon,
+  PaperclipIcon,
+  ReplyIcon,
+} from "@/components/icons";
 import type { ReactNode } from "react";
 import { Markdown } from "@/components/markdown";
 import { CopyButton } from "@/components/copy-button";
 import { splitWorkerTitle, type WorkerUpdate } from "@/lib/chat/worker-update";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { preserveEditorFocus } from "@/lib/confirmed-stop";
+import { plainSummary } from "@/lib/outcomes";
 
 export function WorkerFilesCard({
   caption,
@@ -33,62 +43,106 @@ export function WorkerFilesCard({
   );
 }
 
-/** A report is worker evidence, not Tot's acceptance or proof of shipment. */
-export function WorkerUpdateCard({ update }: { update: WorkerUpdate }) {
+/** A completed run keeps its own result; current task gates live in Tasks, not below this card. */
+export function WorkerUpdateCard({
+  update,
+  narrative,
+  onReply,
+  actions,
+}: {
+  update: WorkerUpdate;
+  narrative?: string;
+  onReply: () => void;
+  actions?: ReactNode;
+}) {
   const { project, task } = splitWorkerTitle(update.title);
-  const status = update.failed ? "Failed" : "Finished";
   const Icon = update.failed ? CircleXIcon : CircleCheckIcon;
+  const result = narrative || update.result;
+  const summary = narrative ? plainSummary(narrative) : update.summary;
   return (
-    <details className="group min-w-0 py-2" data-slot="worker-update">
-      <summary
-        className="flex max-w-2xl cursor-pointer list-none flex-col gap-0.5 rounded-xl border border-border/60 bg-card/40 px-3 py-2 outline-none transition-colors hover:bg-card/70 focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none [&::-webkit-details-marker]:hidden"
-        title={update.title}
-      >
-        <span className="flex min-w-0 items-center gap-1.5 text-[11px]">
+    <Collapsible
+      data-slot="worker-update"
+      className="group/result my-3 max-w-2xl min-w-0 rounded-xl border border-border/60 bg-card/40 text-foreground"
+    >
+      <div className="flex min-w-0 flex-col gap-2 px-4 pt-3 pb-2">
+        <div className="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
           <Icon
             aria-hidden
             className={cn(
-              "size-3.5 shrink-0",
+              "size-4 shrink-0",
               update.failed ? "text-destructive" : "text-(--tot-settled)",
             )}
           />
           <span
             className={cn(
-              "shrink-0 font-medium",
+              "font-medium",
               update.failed ? "text-destructive" : "text-(--tot-settled)",
             )}
           >
-            <span className="sr-only">Worker </span>
-            {status}
+            {update.failed ? "Needs attention" : "Work finished"}
           </span>
-          {project && <span className="min-w-0 truncate text-muted-foreground">· {project}</span>}
-          <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
-            <span className="group-open:hidden">Details</span>
-            <span className="hidden group-open:inline">Hide</span>
+          {project && <span className="min-w-0 truncate">{project}</span>}
+        </div>
+        <h3 className="text-body font-medium leading-snug [overflow-wrap:anywhere]">{task}</h3>
+        {summary && (
+          <p className="text-ui leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {summary}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-1 px-2 pb-2">
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-label={`Reply about ${task}`}
+          onPointerDown={preserveEditorFocus}
+          onClick={onReply}
+        >
+          <ReplyIcon aria-hidden />
+          Reply
+        </Button>
+        {actions}
+        <CollapsibleTrigger asChild>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="ml-auto text-muted-foreground"
+            aria-label={`Result details for ${task}`}
+          >
+            <span className="group-data-[state=open]/result:hidden">Details</span>
+            <span className="hidden group-data-[state=open]/result:inline">Less</span>
             <ChevronDownIcon
               aria-hidden
-              className="size-3 transition-transform group-open:rotate-180 motion-reduce:transition-none"
+              className="transition-transform group-data-[state=open]/result:rotate-180 motion-reduce:transition-none"
             />
-          </span>
-        </span>
-        <span className="truncate text-[0.8125rem] font-medium text-foreground">{task}</span>
-        {update.summary && (
-          <span className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-            {update.summary}
-          </span>
-        )}
-      </summary>
-      <div className="mt-2 ml-3 flex max-w-2xl min-w-0 flex-col gap-2 border-l border-border pl-3">
-        <p className="text-[0.8125rem] font-medium [overflow-wrap:anywhere]">{update.title}</p>
-        <p className="text-[11px] text-muted-foreground">Worker-reported result</p>
-        <Markdown text={update.body} />
-        <CopyButton
-          text={update.body}
-          label="Copy report"
-          showLabel
-          className="self-start text-muted-foreground"
-        />
+          </Button>
+        </CollapsibleTrigger>
       </div>
-    </details>
+      <CollapsibleContent>
+        <div className="flex min-w-0 flex-col gap-3 border-t border-border/60 px-4 py-3 text-ui">
+          <Markdown text={result} />
+          <div className="flex min-w-0 flex-col gap-2">
+            <CopyButton
+              text={result}
+              label="Copy result"
+              showLabel
+              className="self-start text-muted-foreground"
+            />
+            <details className="group/evidence min-w-0 flex-1 text-muted-foreground">
+              <summary className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 rounded-md px-2 py-1 text-ui-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
+                Technical details
+                <ChevronDownIcon
+                  aria-hidden
+                  className="size-3 transition-transform group-open/evidence:rotate-180"
+                />
+              </summary>
+              <div className="mt-3 text-ui-xs">
+                <Markdown text={update.body} />
+              </div>
+            </details>
+          </div>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

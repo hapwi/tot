@@ -94,6 +94,25 @@ const task = (store: Store, id: string) => {
   return item;
 };
 
+test("only a delivered Tot summary accompanies its exact visible result card", t => {
+  const { store } = fixture(t);
+  const presented = (id: string) => workSummary(store, [], now, false, true).items.find(item => item.id === id)!;
+  const messageId = `tot-fact:${"c".repeat(40)}`;
+  const report = {
+    key: "result", event: { workId: "login", threadId: "login-thread", runId: "r2", update: { kind: "completed" } },
+    phase: "prepared", status: "completed", summary: "You can sign in again. The login check passed.",
+    fact: { phase: "visible", messageId, visibleAt: "2026-10-20T04:30:00Z" },
+  };
+  store.set("worker-report:result", report as never);
+  assert.equal(presented("login").resultSummaries, undefined, "unacknowledged prose is not delivered");
+  store.set("worker-report:result", { ...report, phase: "delivered" } as never);
+  assert.deepEqual(presented("login").resultSummaries, [{ messageId, summary: report.summary }]);
+  assert.equal(task(store, "login").resultSummaries, undefined, "UI prose is not repeated in the model's task inventory");
+  assert.equal(presented("fix").resultSummaries, undefined, "other tasks never borrow the summary");
+  store.set("worker-report:result", { ...report, phase: "delivered", status: "blocked" } as never);
+  assert.equal(presented("login").resultSummaries, undefined, "a current task blocker does not rewrite a historical successful result");
+});
+
 test("a stale delivery retry cannot keep assessed finished work in the task list", (t) => {
   const { store } = fixture(t);
   store.set("worker-wake:late-login", {

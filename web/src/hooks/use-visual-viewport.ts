@@ -25,14 +25,20 @@ export function useVisualViewport() {
       // clientHeight is the layout viewport. Safari can change innerHeight during
       // keyboard/resume transitions; it is not a second bound on the visual viewport.
       const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop);
-      root.toggleAttribute("data-keyboard", bounds.keyboard);
-      if (!bounds.keyboard) {
+      const focused = document.activeElement;
+      const editing =
+        focused?.tagName === "TEXTAREA" ||
+        focused?.tagName === "INPUT" ||
+        (focused instanceof HTMLElement && focused.isContentEditable);
+      const keyboard = bounds.keyboard && editing;
+      root.toggleAttribute("data-keyboard", Boolean(keyboard));
+      if (!keyboard) {
         // Clear Safari's leftover document focus scroll when returning to the resting shell.
         if (window.scrollY) window.scrollTo(0, 0);
-        // The installed PWA can clip a fixed shell extended by safe-area-inset-top. Keep the
-        // actual visible height at rest too; safe-area padding is already inside the composer.
-        if (mobile.matches) root.style.setProperty("--tot-viewport-height", `${bounds.height}px`);
-        else root.style.removeProperty("--tot-viewport-height");
+        // At rest, CSS owns the frame, including the standalone status-bar compensation.
+        // Safari can report a visual height that
+        // already excludes safe areas; using it here subtracts them again and lifts the composer.
+        root.style.removeProperty("--tot-viewport-height");
         root.style.removeProperty("--tot-viewport-top");
         return;
       }

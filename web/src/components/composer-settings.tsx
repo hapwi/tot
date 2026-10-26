@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { holdComposerPopup } from "@/lib/composer-overlay";
 import {
+  CheckIcon,
   GaugeIcon,
   RefreshCwIcon,
   SettingsIcon,
@@ -204,9 +205,9 @@ export function ComposerSettings({
         side="top"
         collisionPadding={8}
         aria-label="Composer settings"
-        className="w-72 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
+        className="w-72 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-x-hidden overflow-y-auto"
       >
-        <FieldGroup className="gap-3">
+        <FieldGroup className="min-w-0 gap-3">
           {options.map((option) => {
             const Icon = /effort|reason/i.test(`${option.id} ${option.label}`)
               ? GaugeIcon
@@ -227,7 +228,7 @@ export function ComposerSettings({
             ) : (
               <FieldSet
                 key={option.id}
-                className="gap-1"
+                className="min-w-0 gap-1"
                 disabled={optionsDisabled}
                 title={locked ?? undefined}
               >
@@ -239,7 +240,7 @@ export function ComposerSettings({
                 </FieldLegend>
                 <ToggleGroup
                   type="single"
-                  variant="outline"
+                  variant="selection"
                   size="sm"
                   value={String(values[option.id] ?? "")}
                   disabled={optionsDisabled}
@@ -258,6 +259,7 @@ export function ComposerSettings({
                       key={choice.id}
                       value={choice.id}
                       title={choice.description ?? undefined}
+                      className="min-w-0 px-1"
                     >
                       {choice.label}
                     </ToggleGroupItem>
@@ -269,7 +271,11 @@ export function ComposerSettings({
           {accessModes.length > 0 && (
             <>
               {options.length > 0 && <Separator />}
-              <FieldSet className="gap-1" disabled={optionsDisabled} title={locked ?? undefined}>
+              <FieldSet
+                className="min-w-0 gap-1"
+                disabled={optionsDisabled}
+                title={locked ?? undefined}
+              >
                 <FieldLegend variant="label">
                   <span className="flex items-center gap-2">
                     <ShieldCheckIcon className="size-4" />
@@ -278,6 +284,7 @@ export function ComposerSettings({
                 </FieldLegend>
                 <ToggleGroup
                   type="single"
+                  variant="selection"
                   orientation="vertical"
                   size="sm"
                   value={access ?? ""}
@@ -299,6 +306,7 @@ export function ComposerSettings({
                       >
                         {Icon && <Icon className="size-4" />}
                         {runtimeModeLabel(mode)}
+                        {access === mode && <CheckIcon className="ml-auto size-3.5" aria-hidden />}
                       </ToggleGroupItem>
                     );
                   })}

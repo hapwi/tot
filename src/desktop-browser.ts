@@ -90,7 +90,7 @@ export class DesktopBrowsers {
     const client = typeof id === "string" ? this.clients.get(id) : undefined;
     if (!client || (access && client.device !== device(access)))
       throw new Error(
-        "The requesting computer's Tot browser is not registered with this host. Reopen that Tot app; no other computer or regular T3 browser was used.",
+        "This computer's Tot browser is not registered with the host. Reopen Tot on this computer.",
       );
     return client;
   }
@@ -98,11 +98,11 @@ export class DesktopBrowsers {
     const client = this.client(id);
     if (!client.response || client.response.destroyed)
       throw new Error(
-        `Tot's browser on ${client.label} is disconnected. Keep its Tot app open; no other computer or regular T3 browser was used.`,
+        `Tot's browser on ${client.label} is disconnected. Keep Tot open on that computer.`,
       );
     if (!this.runtime || this.runtime.destroyed)
       throw new Error(
-        "Tot's backend browser channel is not connected on this host, so device tabs cannot be read or controlled. Restart Tot's backend; no other computer or regular T3 browser was used.",
+        "Tot's browser automation connection is unavailable. Reconnect Tot's backend to control device tabs.",
       );
     return client;
   }

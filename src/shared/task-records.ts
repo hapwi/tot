@@ -223,6 +223,8 @@ export interface WorkerReport {
   kind?: string;
   status?: string;
   text?: string;
+  /** Tot's user-facing account of this exact result, separate from generated report packaging. */
+  summary?: string;
   inputId?: string;
   messageId?: string;
   observedAt?: string;

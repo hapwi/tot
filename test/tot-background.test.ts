@@ -260,6 +260,23 @@ test("a newly assessed completion is delivered once even when the task's status 
   assert.ok(facts.every(text => text.startsWith("**Completed**")));
 });
 
+test("completion delivery uses Tot's saved explanation instead of report packaging", async t => {
+  const f = await fixture(t);
+  f.store.put("work", { ...f.original, status: "completed" });
+  f.background.coordinator.bindControl(f.control);
+  const reportKey = "worker-report:plain-result";
+  const summary = "The booking dialog opens smoothly now. First and repeat openings passed the browser check.";
+  f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
+  f.store.set(reportKey, { phase: "delivered", status: "completed", summary,
+    event: { workId: "task", runId: "finished", update: { kind: "completed" } } } as never);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  f.background.coordinator.onBackgroundResult!("control", "**Done**\n> Request: Fix the dialog\n\nInternal handoff packaging", "plain-result");
+  await f.background.flush();
+  await f.background.flush();
+  assert.deepEqual(facts, [summary]);
+});
+
 test("new blockers are visible once and duplicate recovery stays quiet across coordinator recreation", async t => {
   const f = await fixture(t);
   const facts: string[] = [];

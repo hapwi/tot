@@ -13,7 +13,6 @@ import {
   CameraIcon,
   MousePointer2Icon,
   CheckIcon,
-  CircleAlertIcon,
   ExternalLinkIcon,
   GlobeIcon,
   SearchIcon,
@@ -1017,14 +1016,12 @@ function OpenBrowser({
   tab,
   snapshot,
   error,
-  notice,
   run,
   onCapture,
 }: {
   tab: PreviewTab;
   snapshot: DesktopSnapshot | null;
   error: string | null;
-  notice?: string;
   run: DesktopRun;
   onCapture: (file: File) => void;
 }) {
@@ -1084,15 +1081,6 @@ function OpenBrowser({
         onToggleDeviceToolbar={toggleDeviceToolbar}
       />
       {tab.viewport && <DeviceToolbar viewport={viewport!} onChange={changeViewport} locked={aspectLocked} onLockChange={setAspectLocked} />}
-      {notice && (
-        <p
-          role="status"
-          className="flex shrink-0 items-center gap-2 border-b border-border/70 px-3 py-1.5 text-ui-xs text-muted-foreground"
-        >
-          <CircleAlertIcon className="size-3.5 shrink-0" />
-          <span className="min-w-0">{notice}</span>
-        </p>
-      )}
       {tab.origin === "tot" && (
         <p className="shrink-0 px-3 py-1 text-ui-xs text-muted-foreground">
           Opened by {prefs.nickname.trim() || "Tot"} · Manual browser
@@ -1260,7 +1248,6 @@ export function BrowserSurfaceView({
       tab={tab}
       snapshot={snapshot}
       error={error}
-      notice={snapshot?.browserError}
       run={run}
       onCapture={onCapture}
     />
