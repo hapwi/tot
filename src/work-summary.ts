@@ -196,6 +196,9 @@ function taskState({
     return { state: "working", label: "Working" };
   if (live.length) return { state: "queued", label: "Starting" };
   if (budgetWait) return { state: "budget-wait", label: "Waiting for budget reset" };
+  // Verified delivery stays delivered while its independent closeout is pending.
+  if (shipment && !shipment.partial && parts.every(part => part.state === "done"))
+    return { state: "shipped", label: shipment.version ? `Shipped in ${shipment.version}` : "Shipped" };
   if (cleanup)
     return {
       state: "blocked",
@@ -488,7 +491,7 @@ export function workSummary(
       state !== "held" &&
       (Boolean(directActivity || pausedChange) ||
         threads.some((worker) => ACTIVE_WORKER.has(worker.status)));
-    const blocker =
+    const blocker = FINISHED.has(state) ? null :
       cleanup?.reason ??
       blockedPart?.reason ??
       blockedPart?.blocker ??
@@ -532,6 +535,7 @@ export function workSummary(
               : ["blocked", "failed"].includes(state)
                 ? (cleanup?.reason ??
                   latestReport?.summary ??
+                  (blocker ? brief(humanText(blocker), 240) : null) ??
                   (state === "failed"
                     ? "The run failed before reporting a reason."
                     : "The worker stopped at a blocker without a readable summary."))
@@ -547,7 +551,7 @@ export function workSummary(
           : state === "held" && holds[0]
             ? "Waiting for you to resume it"
             : wakeBlocker
-              ? "Inspect the failed coordinator input or change its model; the worker result is saved"
+              ? "Reconcile the saved result with its original task; the worker job does not need to restart"
               : review
                 ? review.needs
                 : state === "blocked" && cleanup?.nextAction

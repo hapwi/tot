@@ -172,6 +172,7 @@ test("background results are delivered once without starting a foreground turn",
     return { messageId: fact.messageId };
   });
   f.background.coordinator.bindControl(f.control);
+  f.store.put("work", { ...f.original, status: "completed" });
   f.background.coordinator.onBackgroundResult!(
     "control",
     "The task status is now current.",
@@ -179,7 +180,7 @@ test("background results are delivered once without starting a foreground turn",
   );
   await f.background.flush();
   await f.background.flush();
-  assert.match(facts[0]!, /^\*\*Background update\*\* · project: Do authorized work\n\nThe task status is now current\./);
+  assert.match(facts[0]!, /^\*\*Update\*\* · project: Do authorized work\n\nThe task status is now current\./);
   assert.equal(facts.length, 1);
   assert.equal(f.main.session()?.activeRunId, undefined);
 });
@@ -190,6 +191,7 @@ test("background results label every task using its own project environment", as
   f.store.put("work", { ...f.original, id: "other", project_id: "tot-project", request: "Fix Tot chat" });
   const scope = f.store.get("chat-background-control:control")!;
   f.store.set("chat-background-control:control", { ...scope, workIds: ["task", "other"] });
+  f.store.put("work", { ...f.original, status: "completed" });
   f.store.set("workers:task", [{ environmentId: "legacy", projectId: "project", threadId: "old", runId: "old-run" }]);
   f.store.set("discovery", { projects: [{ id: "project", title: "Wrong current project" }, { id: "tot-project", title: "Tot" }] } as never);
   const slot = "env-abcdefghij";
@@ -202,7 +204,35 @@ test("background results label every task using its own project environment", as
   t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
   f.background.coordinator.onBackgroundResult!("control", "Both changes are ready.", "background-result:run");
   await f.background.flush();
-  assert.deepEqual(facts, ["**Background update** · Nicolette: Do authorized work; Tot: Fix Tot chat\n\nBoth changes are ready."]);
+  assert.deepEqual(facts, ["**Update** · Nicolette: Do authorized work; Tot: Fix Tot chat\n\nBoth changes are ready."]);
+});
+
+test("housekeeping without a durable outcome stays private regardless of its wording", async t => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  t.mock.method(f.main, "recordFact", async () => assert.fail("Housekeeping entered chat"));
+  f.store.put("work", { ...f.original, updated_at: "2026-10-26", activity: "Checked ownership again" });
+  f.background.coordinator.onBackgroundResult!("control", "I refreshed memory and checked the saved blockers again.", "background-result:no-change");
+  await f.background.flush();
+  assert.equal(f.store.get("chat-background-result:control")?.delivered, true);
+});
+
+test("new blockers are visible once and duplicate recovery stays quiet across coordinator recreation", async t => {
+  const f = await fixture(t);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  f.background.coordinator.bindControl(f.control);
+  f.store.put("work", { ...f.original, status: "blocked", error: "Needs deployment approval" });
+  f.background.coordinator.onBackgroundResult!("control", "The change is ready. Deployment needs your approval.", "background-result:approval");
+  await f.background.flush();
+  assert.equal(facts.length, 1);
+  const result = f.store.get("chat-background-result:control")!;
+  f.store.set("chat-background-result:control", { ...result, delivered: false });
+  const recovered = new BackgroundWork(f.main, f.directory, "http://127.0.0.1:4317", () => {});
+  t.after(() => recovered.coordinator.close());
+  await recovered.flush();
+  assert.equal(facts.length, 1);
+  assert.equal(f.store.get("chat-background-result:control")?.delivered, true);
 });
 
 test("dismissed no-change housekeeping stays out of the main conversation", async (t) => {

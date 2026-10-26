@@ -24,8 +24,12 @@ export function internalBackgroundItem(item: {
     (/(?:^|[_.:/-])tot_task_activity$/.test(item.toolName ?? "") && ["working", "idle"].includes(String(action))) ||
     (/(?:^|[_.:/-])tot_task_update$/.test(item.toolName ?? "") && ["no-change", "progress"].includes(String(kind)))
   );
+  const memoryBookkeeping = item.type === "dynamic_tool" && item.status === "completed" && (
+    /(?:^|[_.:/-])tot_remember$/.test(item.toolName ?? "") ||
+    (/(?:^|[_.:/-])tot_context$/.test(item.toolName ?? "") && kind === "memory")
+  );
   return (
-    requestBookkeeping || progressBookkeeping ||
+    requestBookkeeping || progressBookkeeping || memoryBookkeeping ||
     item.type === "subagent" ||
     (item.type === "user_message" &&
       item.createdBy === "agent" &&

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep provider compaction and routine memory bookkeeping quiet while preserving queue controls, real errors and approval requests. Publish background updates only for new durable outcomes, with bounded task labels and summaries; retain duplicate-suppression state across recovery.
+- Retrieve relevant durable decisions before unrelated profile entries consume the memory response budget. Keep facts, corrections, task ownership and searchable history in Tot's existing local database independently of provider compaction, with scoped retrieval and preserved source evidence.
+- Recognize exact saved checks inside native shell launchers, invalidate older verification-cache generations, and retry temporary evidence-read failures at a bounded interval. Publish handoff field limits before submission. Keep verified full shipments delivered while independent cleanup remains pending; preserve explicit holds and remaining scope.
+
+- Accept chat follow-ups into the native queue while context compacts, keeping the conversation and next draft available. Keep steering normal active work and wait for provider compaction before generating the queued reply.
+
 - Let paired Mac, desktop and phone clients register their own uploaded chat attachments and synchronize saved prompts under their existing chat permissions. Keep read-only devices unable to change drafts or attachments.
 - Clear the composer after saving a prompt with attachments, comparing the original local draft instead of server-assigned image IDs. Wait for pending uploads, preserve newer edits, and allow saving text while reconnecting.
 

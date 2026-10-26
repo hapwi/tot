@@ -9,7 +9,7 @@ import {
   nativeThread,
   nativeRun,
 } from "./fixtures/native-projection.ts";
-import type { ChatCommand } from "../src/chat/contracts.ts";
+import type { ChatCommand, ChatProjection } from "../src/chat/contracts.ts";
 
 function setup() {
   const values = new Map<string, string>();
@@ -82,7 +82,7 @@ test("bookkeeping events retain the conversation list inputs while advancing the
   f.session.close();
 });
 
-test("native dispatch always steers active work and preserves the exact custom model and options", () => {
+test("native dispatch steers available active work and preserves the exact custom model and options", () => {
   const thread = nativeThread("thread", {
     modelSelection: {
       instanceId: "custom-provider",
@@ -97,7 +97,7 @@ test("native dispatch always steers active work and preserves the exact custom m
     thread,
     text: "Keep the exact options",
     attachments: [],
-    activeRunId: "active",
+    projection: nativeProjection({ runs: [nativeRun("active", "thread", "running")] }),
   });
   const idle = chatMessageCommand({
     thread,
@@ -108,6 +108,75 @@ test("native dispatch always steers active work and preserves the exact custom m
   assert.deepEqual(steer.dispatchMode, { type: "steer_active", targetRunId: "active" });
   assert.deepEqual(idle.dispatchMode, { type: "start_immediately" });
   assert.notEqual(steer.commandId, idle.commandId);
+});
+
+function compactionProjection(status: "running" | "completed" = "running"): ChatProjection {
+  return nativeProjection({
+    runs: [nativeRun("active", "thread", "running")],
+    messages: [nativeMessage("user:active", { runId: "active" })],
+    turnItems: [{
+      id: "compaction", threadId: "thread", runId: "active", nodeId: null,
+      providerThreadId: null, providerTurnId: null, nativeItemRef: null,
+      parentItemId: null, ordinal: 2, status, title: "Compacting context",
+      startedAt: "2026-10-25T00:00:00Z", completedAt: null,
+      updatedAt: "2026-10-25T00:00:00Z", type: "compaction", driver: "codex",
+    }],
+  });
+}
+
+test("compaction accepts a queued follow-up without waiting for the refresh or clearing the next draft", async (t) => {
+  const f = setup();
+  t.after(() => f.session.close());
+  const projection = compactionProjection();
+  f.session.thread.receive({ kind: "snapshot", snapshotSequence: 2, projection });
+  f.session.thread.receive({ kind: "synchronized" });
+  const command = chatMessageCommand({
+    thread: projection.thread, projection,
+    text: "Keep this follow-up", attachments: [],
+  });
+  t.diagnostic(JSON.stringify({ stage: "dispatch-during-compaction", mode: command.dispatchMode.type }));
+  assert.deepEqual(command.dispatchMode, { type: "queue_after_active" });
+  const draft = { text: command.text, photoIds: [], taskId: "retained-task", context: "[]" };
+  let acknowledge!: () => void;
+  f.request(() => new Promise<void>((resolve) => { acknowledge = resolve; }));
+  const delivery = f.session.send(command, draft, {
+    onStaged: () => f.storage.setItem("next-draft", "New input during refresh"),
+  });
+  const saved = JSON.parse([...f.values.values()].find((value) => value.startsWith("{"))!);
+  assert.deepEqual(saved.command, command);
+  assert.deepEqual(saved.draft, draft);
+  f.session.thread.receive({
+    kind: "event", sequence: 3,
+    event: {
+      id: "queued-follow-up", type: "message.updated", threadId: "thread",
+      occurredAt: "2026-10-25T00:00:01Z",
+      payload: nativeMessage(command.messageId, { text: command.text }),
+    },
+  });
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.session.getState().status, "live");
+  assert.equal(f.session.getState().projection?.turnItems, projection.turnItems);
+  assert.equal(f.session.getState().projection?.runs[0].status, "running");
+  assert.equal(f.session.getState().accepted?.messageId, command.messageId);
+  assert.equal(f.storage.getItem("next-draft"), "New input during refresh");
+  assert.equal(f.calls.length, 1, "acceptance needs no retry or context rebuild");
+  acknowledge();
+  await delivery;
+  t.diagnostic(JSON.stringify({ stage: "accepted-before-compaction-finishes", dispatches: f.calls.length, status: f.session.getState().status }));
+});
+
+test("compaction dispatch guards only the active refresh and queues compact requests before their first event", () => {
+  const projection = compactionProjection();
+  const dispatch = (state: ChatProjection, text = "Follow-up") => chatMessageCommand({
+    thread: state.thread, projection: state, text, attachments: [],
+  }).dispatchMode;
+  assert.deepEqual(dispatch(compactionProjection("completed")), { type: "steer_active", targetRunId: "active" });
+  assert.deepEqual(dispatch({ ...projection, turnItems: projection.turnItems.map((item) => ({ ...item, runId: "older" })) }), { type: "steer_active", targetRunId: "active" });
+  assert.deepEqual(dispatch({ ...projection, runs: [] }), { type: "start_immediately" });
+  assert.deepEqual(dispatch({ ...projection, turnItems: [], messages: [nativeMessage("user:active", { text: " /COMPACT " })] }), { type: "queue_after_active" });
+  assert.deepEqual(dispatch({ ...projection, turnItems: [] }, "/compact"), { type: "queue_after_active" });
+  for (const status of ["preparing", "starting", "waiting"] as const)
+    assert.deepEqual(dispatch({ ...projection, turnItems: [], runs: [nativeRun("active", "thread", status)] }), { type: "queue_after_active" });
 });
 
 test("the pending command is saved before sending and survives an uncertain acknowledgement and reload", async () => {

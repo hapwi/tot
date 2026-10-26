@@ -20,6 +20,17 @@ export interface CheckProjection {
 }
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+// Codex records a launcher around the executed input. Recognize only a complete,
+// quoted shell argument; substring matches could mistake quoted prose for a check.
+function sameCommand(recorded: string, command: string) {
+  if (recorded.trim() === command.trim()) return true;
+  const shell = /^(?:(?:\/usr)?\/bin\/)?(?:sh|bash|zsh) -(?:l?c) (.+)$/s.exec(recorded.trim());
+  if (!shell) return false;
+  const single = "'" + command.replaceAll("'", "'\\''") + "'";
+  const double = '"' + command.replace(/[\\"$`]/g, value => "\\" + value) + '"';
+  return shell[1] === single || shell[1] === double;
+}
+
 /** Trusted public T3 projection only. No command is executed and no output enters the receipt. */
 export function recordCheckedHandoff(
   store: Store,
@@ -44,7 +55,7 @@ export function recordCheckedHandoff(
               item.runId === receipt.runId &&
               item.threadId === receipt.threadId &&
               typeof item.input === "string" &&
-              item.input.trim() === check.command,
+              sameCommand(item.input, check.command),
           )
           .sort((a, b) => Number(a.ordinal ?? 0) - Number(b.ordinal ?? 0))
       : [];
@@ -118,14 +129,15 @@ export class TaskCheckVerifier {
         environmentId,
     )?.slot;
     const auth = this.store.get(slot ? `worker-stream-auth:${slot}` : "worker-stream-auth");
-    return hash(JSON.stringify([environmentId, auth]));
+    return hash(JSON.stringify(["command-evidence-v2", environmentId, auth]));
   }
   async verifyHandoff(receipt: HandoffReceipt, projectId: string, workerStatus: string) {
     const identity = this.sourceIdentity(receipt.environmentId);
     const saved = handoffVerification(this.store, receipt.receiptId);
     if (
       saved?.sourceIdentity === identity &&
-      (saved.runStatus === "completed" || saved.workerStatus === workerStatus)
+      (saved.runStatus === "completed" || saved.workerStatus === workerStatus) &&
+      (saved.phase === "verified" || Date.now() - Date.parse(saved.verifiedAt) < 60000)
     )
       return saved;
     const pending = this.inflight.get(receipt.receiptId);

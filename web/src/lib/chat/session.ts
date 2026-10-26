@@ -41,8 +41,20 @@ export function chatMessageCommand(input: {
   thread: ChatProjection["thread"];
   text: string;
   attachments: MessageCommand["attachments"];
-  activeRunId?: string | null;
+  projection?: ChatProjection | null;
 }): MessageCommand {
+  const active = activeChatRun(input.projection ?? null);
+  const activeMessage = input.projection?.messages.find((message) => message.id === active?.userMessageId);
+  // Match T3's composer guard (MIT; vendor/tot-chat/LICENSE.upstream). Queue during
+  // compaction so acceptance does not depend on provider steering support.
+  const compactCommand = (message: { text: string; attachments: readonly unknown[] }) =>
+    message.attachments.length === 0 && message.text.trim().toLowerCase() === "/compact";
+  const queue = active && (
+    active.status !== "running" || compactCommand(input) ||
+    (activeMessage && compactCommand(activeMessage)) ||
+    input.projection?.turnItems.some((item) =>
+      item.runId === active.id && item.type === "compaction" && item.status === "running")
+  );
   return {
     type: "message.dispatch",
     commandId: crypto.randomUUID(),
@@ -53,9 +65,11 @@ export function chatMessageCommand(input: {
     createdBy: "user",
     creationSource: "web",
     modelSelection: input.thread.modelSelection,
-    dispatchMode: input.activeRunId
-      ? { type: "steer_active", targetRunId: input.activeRunId }
-      : { type: "start_immediately" },
+    dispatchMode: queue
+      ? { type: "queue_after_active" }
+      : active
+        ? { type: "steer_active", targetRunId: active.id }
+        : { type: "start_immediately" },
   };
 }
 

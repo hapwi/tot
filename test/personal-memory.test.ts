@@ -52,6 +52,23 @@ const fact = (key: string, value: string, extra = {}) => ({
   source: { kind: "user", reference: "user-1" },
   ...extra,
 });
+
+test("relevant durable decisions survive restart and a small budget crowded by newer preferences", t => {
+  const f = fixture(t);
+  rememberFact(f.store, fact("testing.command", "Use pnpm check for the project tests.", { projectId: "p", category: "decision" }));
+  for (let i = 0; i < 45; i++) rememberFact(f.store, fact(`unrelated.${i}`, "Unrelated preference ".repeat(20)));
+  f.store.put("messages", { id: "testing-note", project_id: WORKSPACE_ID, role: "user",
+    text: "Our testing command is pnpm check.", created_at: "2026-10-20" });
+  f.reopen();
+  const query = "What did we decide about the testing command?";
+  const profile = memoryProfile(f.store, { query, budget: 1000 });
+  assert.ok(JSON.stringify(profile).length <= 1000);
+  assert.ok(profile.facts.some(row => row.key === "testing.command"));
+  assert.doesNotMatch(JSON.stringify(profile), /Unrelated preference/);
+  const page = readMemory(f.store, { query, includeMatchedHistory: false, profileBudget: 1000 });
+  assert.deepEqual(page.results.map(row => row.id), ["testing-note"]);
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_facts").get()?.n, 46);
+});
 test("runtime context reads verified shipment identity from its actual receipt and source", (t) => {
   const { store } = fixture(t);
   const at = "2026-10-20T09:00:00Z";
