@@ -93,6 +93,7 @@ const writes: Record<string, string> = {
   "/api/photo/adopt": "chat:write",
   "/api/photo/discard": "chat:write",
   "/api/prompt-stash": "chat:write",
+  "/api/routines": "settings:write",
   "/api/preferences": "settings:write",
   "/api/selection": "settings:write",
   "/api/hapstack/check": "settings:write",

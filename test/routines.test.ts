@@ -122,11 +122,11 @@ test("daily and weekday schedules follow timezone changes and avoid repeated fal
   );
 });
 
-test("busy conversations wait, missed occurrences coalesce and accepted runs never repeat after restart", async (t) => {
+test("busy conversations wait within the fixed-time grace and accepted runs never repeat after restart", async (t) => {
   const f = fixture(t);
   f.create();
   f.ready(false);
-  f.now("2026-10-24T17:00:00Z");
+  f.now("2026-10-21T16:05:00Z");
   await f.scheduler.tick();
   assert.equal(f.calls.length, 0);
   assert.equal(f.scheduler.history().length, 1);
@@ -139,7 +139,7 @@ test("busy conversations wait, missed occurrences coalesce and accepted runs nev
   f.states.set(f.calls[0]!.id, "succeeded");
   await f.scheduler.tick();
   assert.equal(f.scheduler.view().routines[0]?.lastRunStatus, "succeeded");
-  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-25T16:00:00.000Z");
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-22T16:00:00.000Z");
 });
 
 test("uncertain acceptance is retained rather than dispatched again", async (t) => {
@@ -152,6 +152,55 @@ test("uncertain acceptance is retained rather than dispatched again", async (t) 
   await f.scheduler.tick();
   assert.equal(f.calls.length, 1);
   assert.equal(f.scheduler.history()[0]?.status, "unconfirmed");
+});
+
+test("like T3, stale fixed-time occurrences are recorded as skipped without a late dispatch", async (t) => {
+  const f = fixture(t);
+  f.create();
+  f.now("2026-10-24T17:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.scheduler.history()[0]?.status, "skipped");
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-25T16:00:00.000Z");
+  f.reopen();
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history().length, 1);
+});
+
+test("a fixed-time occurrence waiting for chat is skipped when its grace expires", async (t) => {
+  const f = fixture(t);
+  f.create();
+  f.ready(false);
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history()[0]?.status, "pending");
+  f.now("2026-10-21T16:11:00Z");
+  f.ready(true);
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.scheduler.history()[0]?.status, "skipped");
+});
+
+test("unchanged enable and title edits preserve cadence; intervals wait after completion", async (t) => {
+  const f = fixture(t);
+  const routine = f.scheduler.command(
+    { ...f.input, schedule: { type: "interval", everyMs: 60000 } },
+    "user-source",
+  ) as Routine;
+  f.now("2026-10-21T15:59:30Z");
+  f.scheduler.command({ action: "resume", id: routine.id }, "user-source");
+  f.scheduler.command(
+    { action: "update", id: routine.id, title: "Renamed overview" },
+    "user-source",
+  );
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-21T16:00:00.000Z");
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  f.now("2026-10-21T16:05:00Z");
+  f.states.set(f.calls[0]!.id, "succeeded");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-21T16:06:00.000Z");
 });
 
 test("pause, updates, resume and deletion are Tot-local and keep history", async (t) => {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Manage routines from chat with the existing Tot routine tools and from Settings with direct on/off controls and recent run history. Follow T3's ten-minute grace for missed fixed-time runs and wait a full interval after a run finishes. Repeated enable actions and title-only edits preserve cadence; accepted and uncertain runs retain their original receipts.
+
 - Keep provider compaction and routine memory bookkeeping quiet while preserving queue controls, real errors and approval requests. Publish background updates only for new durable outcomes, with bounded task labels and summaries; retain duplicate-suppression state across recovery.
 - Retrieve relevant durable decisions before unrelated profile entries consume the memory response budget. Keep facts, corrections, task ownership and searchable history in Tot's existing local database independently of provider compaction, with scoped retrieval and preserved source evidence.
 - Recognize exact saved checks inside native shell launchers, invalidate older verification-cache generations, and retry temporary evidence-read failures at a bounded interval. Publish handoff field limits before submission. Keep verified full shipments delivered while independent cleanup remains pending; preserve explicit holds and remaining scope.

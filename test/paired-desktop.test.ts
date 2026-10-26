@@ -125,26 +125,37 @@ test("direct remote desktop access requires an approved device cookie and revoca
     assert.equal((await call(changedProjects, { method: "POST", headers: auth })).status, 403);
     assert.equal((await call(`${changedProjects}/other`, { headers: auth })).status, 403);
     assert.equal((await call(`${base}/api/prompt-stash`, { headers: auth })).status, 200);
-    for (const path of ["/api/photo/adopt", "/api/prompt-stash"]) {
+    for (const path of ["/api/photo/adopt", "/api/prompt-stash", "/api/routines"]) {
       assert.equal((await call(`${base}${path}`, { method: "POST", headers: auth })).status, 200);
-      assert.equal((await call(`${base}${path}/other`, { method: "POST", headers: auth })).status, 403);
+      assert.equal(
+        (await call(`${base}${path}/other`, { method: "POST", headers: auth })).status,
+        403,
+      );
       assert.equal((await call(`${base}${path}`, { method: "DELETE", headers: auth })).status, 403);
     }
   }
   const readInvitation = pairing.approve({ origin: endpoint, access: "read" });
   const readPairing = await call(`${base}/pairing/exchange`, {
     method: "POST",
-    headers: { ...headers, "content-type": "application/json", "x-tot-instance": pairing.instanceId },
+    headers: {
+      ...headers,
+      "content-type": "application/json",
+      "x-tot-instance": pairing.instanceId,
+    },
     body: JSON.stringify({ code: readInvitation.code, deviceLabel: "Read-only fixture" }),
   });
   assert.equal(readPairing.status, 201);
   const reader = await readPairing.json();
   for (const auth of [
     { ...headers, Cookie: `tot-device=${reader.accessToken}` },
-    { ...headers, authorization: `Bearer ${reader.accessToken}`, "x-tot-instance": pairing.instanceId },
+    {
+      ...headers,
+      authorization: `Bearer ${reader.accessToken}`,
+      "x-tot-instance": pairing.instanceId,
+    },
   ]) {
     assert.equal((await call(`${base}/api/prompt-stash`, { headers: auth })).status, 200);
-    for (const path of ["/api/photo/adopt", "/api/prompt-stash"])
+    for (const path of ["/api/photo/adopt", "/api/prompt-stash", "/api/routines"])
       assert.equal((await call(`${base}${path}`, { method: "POST", headers: auth })).status, 403);
   }
   pairing.revoke(device.deviceId);

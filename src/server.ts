@@ -1,6 +1,10 @@
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { AppConnections } from "./app-connections.ts";
-import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
+import {
+  appSessions,
+  appConnectionGateway,
+  oauthCallbackPage,
+} from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity } from "./task-activity.ts";
@@ -188,7 +192,11 @@ const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
 chatProvider.nativeMcp.browsers = desktopBrowsers;
-const appConnections = new AppConnections({ store, sessions: () => appSessions(chatProvider), changed: () => notify(["connection"]) });
+const appConnections = new AppConnections({
+  store,
+  sessions: () => appSessions(chatProvider),
+  changed: () => notify(["connection"]),
+});
 chatProvider.appConnections = appConnections;
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 connections.provider = provider;
@@ -232,8 +240,15 @@ chatProvider.shipmentCleanup = shipmentCleanup;
 nativeProvider.taskLifecycle = taskLifecycle;
 chatProvider.taskLifecycle = taskLifecycle;
 Object.assign(backgroundWork.coordinator, {
-  engine, router: projectRouter, stream: workerStream, pendingInputs, checkVerifier: taskChecks,
-  shipmentSettlement, shipmentCleanup, taskLifecycle, routines,
+  engine,
+  router: projectRouter,
+  stream: workerStream,
+  pendingInputs,
+  checkVerifier: taskChecks,
+  shipmentSettlement,
+  shipmentCleanup,
+  taskLifecycle,
+  routines,
 });
 backgroundWork.coordinator.nativeMcp.browsers = desktopBrowsers;
 const providerHandoff = new ProviderHandoff(
@@ -325,7 +340,7 @@ stateFeed = new StateFeed(projector, (frame) => {
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
 async function refreshAgents() {
-  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), client => {
+  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), (client) => {
     if (client === t3) return workerStream.agentInventory();
     const slot = [...connections.remotes].find(([, value]) => value === client)?.[0];
     if (!slot) throw new Error("The worker inventory environment is unavailable.");
@@ -394,7 +409,12 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === "/oauth/apps/callback" && req.method === "GET") {
       const page = oauthCallbackPage();
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": `default-src 'none'; script-src 'nonce-${page.nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'` });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${page.nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      });
       res.end(page.html);
       return;
     }
@@ -469,10 +489,17 @@ const server = createServer(async (req, res) => {
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
     if (url.pathname.startsWith("/api/app-connections")) {
-      if (!deviceControls) return json(res, 403, { error: "Apps & connections requires full control access on this Tot device." });
+      if (!deviceControls)
+        return json(res, 403, {
+          error: "Apps & connections requires full control access on this Tot device.",
+        });
       res.setHeader("Cache-Control", "private, no-store");
       if (req.method === "GET" && url.pathname === "/api/app-connections")
-        return json(res, 200, await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`));
+        return json(
+          res,
+          200,
+          await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`),
+        );
     }
     if (url.pathname === "/api/desktop-browser" || url.pathname === "/api/desktop-browser/stream") {
       if (!deviceControls)
@@ -625,6 +652,17 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/prompt-stash")
         return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
       const input = await body(req);
+      if (url.pathname === "/api/routines") {
+        if (!["pause", "resume"].includes(String(input.action)) || typeof input.id !== "string")
+          return json(res, 400, {
+            error: "Choose a routine and pause or resume. Ask Tot to create or edit routines.",
+          });
+        return json(
+          res,
+          200,
+          routines.command(input, `device:${access.device?.deviceId ?? "local"}`),
+        );
+      }
       if (url.pathname === "/api/host-app-update") {
         if (input.action === "controller") {
           if (!hostControls)
@@ -775,15 +813,19 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/photo/adopt")
         return json(res, 200, await nativeWeb.adoptAttachment(req, input));
       if (url.pathname === "/api/connect")
-        throw new Error("Projects are owned by Tot. Add or import a project in Settings → Projects.");
+        throw new Error(
+          "Projects are owned by Tot. Add or import a project in Settings → Projects.",
+        );
       if (url.pathname === "/api/projects/add") {
-        if (!deviceControls) return json(res, 403, { error: "Adding a project requires control access." });
+        if (!deviceControls)
+          return json(res, 403, { error: "Adding a project requires control access." });
         const result = await projects.add(strings(input, ["workspaceRoot"], ["title"]));
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
       if (url.pathname === "/api/projects/import") {
-        if (!deviceControls) return json(res, 403, { error: "Importing projects requires control access." });
+        if (!deviceControls)
+          return json(res, 403, { error: "Importing projects requires control access." });
         const result = await projects.importProjects();
         store.set("tot-project-import-completed", result);
         notify(["discovery", "agents"]);
@@ -949,9 +991,15 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/catalog")
         return json(res, 200, await chatProvider.discover());
       if (url.pathname === "/api/chat/selection") {
-        const selected = await chatProvider.select(selectionInput({
-          ...input, runtimeMode: input.runtimeMode ?? chatProvider.session()?.selection.runtimeMode ?? store.get("chat-access-ceiling", "approval-required"),
-        }));
+        const selected = await chatProvider.select(
+          selectionInput({
+            ...input,
+            runtimeMode:
+              input.runtimeMode ??
+              chatProvider.session()?.selection.runtimeMode ??
+              store.get("chat-access-ceiling", "approval-required"),
+          }),
+        );
         if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {
           const prepared = await chatHandoff.prepare();
           await chatHandoff.activate({ epoch: prepared.epoch, resume: false });
@@ -976,25 +1024,73 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/pause")
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
       if (url.pathname === "/api/provider-plugins/action")
-        return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
+        return json(
+          res,
+          200,
+          await providerPlugins.change(input as ExtensionRequest, hostControls),
+        );
       if (url.pathname.startsWith("/api/app-connections/")) {
         const owner = access.device ? `device:${access.device.deviceId}` : "host";
         const redirect = `${requestOrigin ?? origin}/oauth/apps/callback`;
         if (url.pathname === "/api/app-connections/create")
-          return json(res, 201, appConnections.create({ presetId: typeof input.presetId === "string" ? input.presetId : undefined, name: typeof input.name === "string" ? input.name : undefined, url: typeof input.url === "string" ? input.url : undefined }));
+          return json(
+            res,
+            201,
+            appConnections.create({
+              presetId: typeof input.presetId === "string" ? input.presetId : undefined,
+              name: typeof input.name === "string" ? input.name : undefined,
+              url: typeof input.url === "string" ? input.url : undefined,
+            }),
+          );
         if (url.pathname === "/api/app-connections/connect") {
           const { id } = strings(input, ["id"]);
-          return json(res, 200, await appConnections.connect(id, { owner, redirect, clientId: typeof input.clientId === "string" ? input.clientId : undefined, clientSecret: typeof input.clientSecret === "string" ? input.clientSecret : undefined }));
+          return json(
+            res,
+            200,
+            await appConnections.connect(id, {
+              owner,
+              redirect,
+              clientId: typeof input.clientId === "string" ? input.clientId : undefined,
+              clientSecret: typeof input.clientSecret === "string" ? input.clientSecret : undefined,
+            }),
+          );
         }
         if (url.pathname === "/api/app-connections/disconnect")
           return json(res, 200, appConnections.disconnect(strings(input, ["id"]).id));
         if (url.pathname === "/api/app-connections/grant") {
-          const { id, environmentId, threadId, providerInstanceId } = strings(input, ["id", "environmentId", "threadId", "providerInstanceId"]);
-          if (typeof input.allowed !== "boolean") throw new Error("Choose whether to allow this agent session.");
-          return json(res, 200, await appConnections.grant(id, { environmentId, threadId, providerInstanceId }, input.allowed));
+          const { id, environmentId, threadId, providerInstanceId } = strings(input, [
+            "id",
+            "environmentId",
+            "threadId",
+            "providerInstanceId",
+          ]);
+          if (typeof input.allowed !== "boolean")
+            throw new Error("Choose whether to allow this agent session.");
+          return json(
+            res,
+            200,
+            await appConnections.grant(
+              id,
+              { environmentId, threadId, providerInstanceId },
+              input.allowed,
+            ),
+          );
         }
         if (url.pathname === "/api/app-connections/callback")
-          return json(res, 200, await appConnections.callback({ ...strings(input, ["state"]), code: typeof input.code === "string" ? input.code : undefined, error: typeof input.error === "string" ? input.error : undefined, iss: typeof input.iss === "string" ? input.iss : undefined }, owner, redirect));
+          return json(
+            res,
+            200,
+            await appConnections.callback(
+              {
+                ...strings(input, ["state"]),
+                code: typeof input.code === "string" ? input.code : undefined,
+                error: typeof input.error === "string" ? input.error : undefined,
+                iss: typeof input.iss === "string" ? input.iss : undefined,
+              },
+              owner,
+              redirect,
+            ),
+          );
       }
       if (url.pathname === "/api/providers/check")
         return json(res, 200, await providerMaintenance.check(input.automatic === true));
@@ -1328,16 +1424,21 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
     if (url.pathname === "/api/provider-plugins") {
       const instanceId = url.searchParams.get("instanceId") ?? "";
-      return json(res, 200, await providerPlugins.list(instanceId, url.searchParams.get("discover") === "1"));
+      return json(
+        res,
+        200,
+        await providerPlugins.list(instanceId, url.searchParams.get("discover") === "1"),
+      );
     }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
-    if (url.pathname === "/api/projects") return json(res, 200, {
-      ready: t3.connection()?.owner === "tot",
-      error: store.get("tot-project-error"),
-      projects: t3.connection()?.owner === "tot" ? t3.catalog()?.projects ?? [] : [],
-      importResult: store.get("tot-project-import-completed"),
-    });
+    if (url.pathname === "/api/projects")
+      return json(res, 200, {
+        ready: t3.connection()?.owner === "tot",
+        error: store.get("tot-project-error"),
+        projects: t3.connection()?.owner === "tot" ? (t3.catalog()?.projects ?? []) : [],
+        importResult: store.get("tot-project-import-completed"),
+      });
     if (url.pathname === "/api/runtime/workers") {
       const catalog = await t3.discover();
       return json(res, 200, { role: "worker", ...catalog });
@@ -1476,6 +1577,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
     if (url.pathname === "/api/routines") {
+      const history = url.searchParams.get("history");
+      if (history) return json(res, 200, routines.history(history));
       return json(res, 200, routines.view());
     }
     if (url.pathname === "/api/media") {
@@ -1554,7 +1657,10 @@ const server = createServer(async (req, res) => {
       if (!icon) return json(res, 404, { error: "No project icon available." });
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
       res.setHeader("content-type", icon.type);
-      res.setHeader("cache-control", version ? "private, max-age=31536000, immutable" : "private, no-cache");
+      res.setHeader(
+        "cache-control",
+        version ? "private, max-age=31536000, immutable" : "private, no-cache",
+      );
       res.setHeader("vary", "Origin, Authorization, Cookie");
       res.setHeader("etag", `"${icon.version}"`);
       if (req.headers["if-none-match"] === `"${icon.version}"`) {
@@ -1776,9 +1882,13 @@ const heartbeat = setInterval(() => {
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
 const recovery = setInterval(() => {
-  void projects.recover().catch(error => store.set("tot-project-error", errorMessage(error)));
-  void backgroundWork.initialize().catch(error => store.set("chat-background-error", errorMessage(error)));
-  void backgroundWork.flush().catch(error => store.set("chat-background-error", errorMessage(error)));
+  void projects.recover().catch((error) => store.set("tot-project-error", errorMessage(error)));
+  void backgroundWork
+    .initialize()
+    .catch((error) => store.set("chat-background-error", errorMessage(error)));
+  void backgroundWork
+    .flush()
+    .catch((error) => store.set("chat-background-error", errorMessage(error)));
   void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
   engine.recover();
   chatHandoff.recover();

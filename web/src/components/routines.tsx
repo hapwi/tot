@@ -4,6 +4,7 @@ import { ArrowLeftIcon, CalendarClockIcon, RefreshCwIcon } from "lucide-react";
 
 import {
   getJson,
+  post,
   relativeTime,
   type Project,
   type Routine,
@@ -69,6 +70,7 @@ const lastRun: Record<Routine["lastRunStatus"], string> = {
   succeeded: "Last run succeeded",
   failed: "Last run failed",
   cancelled: "Cancelled before starting",
+  skipped: "Missed scheduled time",
 };
 
 function RefreshButton({
@@ -88,7 +90,13 @@ function RefreshButton({
   );
 }
 
-function RoutineGroups({ data }: { data: RoutinesResponse }) {
+function RoutineGroups({
+  data,
+  onChange,
+}: {
+  data: RoutinesResponse;
+  onChange: () => Promise<void>;
+}) {
   if (!data.routines.length)
     return (
       <Empty className="rounded-2xl border bg-card">
@@ -107,7 +115,7 @@ function RoutineGroups({ data }: { data: RoutinesResponse }) {
   return (
     <ul className="divide-y rounded-xl border bg-card">
       {data.routines.map((task) => (
-        <RoutineRow key={task.id} task={task} timezone={task.timeZone} />
+        <RoutineRow key={task.id} task={task} timezone={task.timeZone} onChange={onChange} />
       ))}
     </ul>
   );
@@ -194,65 +202,140 @@ export function Routines({
             </div>
           )}
 
-          {data && <RoutineGroups data={data} />}
+          {data && <RoutineGroups data={data} onChange={() => load(true)} />}
         </div>
       </div>
     </div>
   );
 }
 
-function RoutineRow({ task, timezone }: { task: Routine; timezone: string }) {
+function RoutineRow({
+  task,
+  timezone,
+  onChange,
+}: {
+  task: Routine;
+  timezone: string;
+  onChange: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<import("../../../src/routines").RoutineRun[] | null>(null);
+  async function toggle() {
+    setBusy(true);
+    setError(null);
+    try {
+      await post("/api/routines", { id: task.id, action: task.enabled ? "pause" : "resume" });
+      await onChange();
+      if (history !== null) await readHistory();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The routine could not be changed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function readHistory() {
+    try {
+      setHistory(
+        await getJson<import("../../../src/routines").RoutineRun[]>(
+          `/api/routines?history=${encodeURIComponent(task.id)}`,
+        ),
+      );
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Run history could not be read.");
+    }
+  }
   const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
   return (
-    <li className="flex min-w-0 flex-col gap-1 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}
-        >
-          {task.title}
-        </span>
-        <span className="line-clamp-2 text-xs text-muted-foreground">{task.prompt}</span>
-        {task.lastError && <span className="text-xs text-destructive">{task.lastError}</span>}
-        <span className="text-xs text-muted-foreground">
-          {cadence(task.schedule, timezone)}
-          {next && !Number.isNaN(next.getTime()) && (
-            <>
-              {" "}
-              · Next{" "}
-              <time
-                dateTime={task.nextRunAt!}
-                title={next.toLocaleString([], { timeZone: task.timeZone })}
-              >
-                {next.toLocaleString([], {
-                  month: "short",
-                  day: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                  timeZone: task.timeZone,
-                  timeZoneName: "short",
-                })}
-              </time>
-            </>
-          )}
-        </span>
+    <li className="min-w-0 px-4 py-3">
+      <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span
+            className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}
+          >
+            {task.title}
+          </span>
+          <span className="line-clamp-2 text-xs text-muted-foreground">{task.prompt}</span>
+          {task.lastError && <span className="text-xs text-destructive">{task.lastError}</span>}
+          <span className="text-xs text-muted-foreground">
+            {cadence(task.schedule, timezone)}
+            {next && !Number.isNaN(next.getTime()) && (
+              <>
+                {" "}
+                · Next{" "}
+                <time
+                  dateTime={task.nextRunAt!}
+                  title={next.toLocaleString([], { timeZone: task.timeZone })}
+                >
+                  {next.toLocaleString([], {
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                    timeZone: task.timeZone,
+                    timeZoneName: "short",
+                  })}
+                </time>
+              </>
+            )}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 text-xs">
+          <span
+            className={cn(
+              task.lastRunStatus === "failed" ? "text-destructive" : "text-muted-foreground",
+            )}
+          >
+            {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            aria-pressed={task.enabled}
+            aria-label={`${task.enabled ? "Turn off" : "Turn on"} ${task.title}`}
+            onClick={() => void toggle()}
+            className={cn(
+              "rounded-full px-2 py-0.5 font-medium",
+              task.enabled ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
+            )}
+          >
+            {busy ? <Spinner /> : task.enabled ? "On" : "Off"}
+          </Button>
+        </div>
       </div>
-      <div className="flex shrink-0 items-center gap-3 text-xs">
-        <span
-          className={cn(
-            task.lastRunStatus === "failed" ? "text-destructive" : "text-muted-foreground",
-          )}
-        >
-          {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
-        </span>
-        <span
-          className={cn(
-            "rounded-full px-2 py-0.5 font-medium",
-            task.enabled ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
-          )}
-        >
-          {task.enabled ? "On" : "Paused"}
-        </span>
-      </div>
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      <details
+        className="mt-2 text-xs text-muted-foreground"
+        onToggle={(event) => {
+          if (event.currentTarget.open) void readHistory();
+        }}
+      >
+        <summary className="cursor-pointer">Recent runs</summary>
+        {history === null ? (
+          <p className="mt-2">Loading history…</p>
+        ) : history.length === 0 ? (
+          <p className="mt-2">No runs yet.</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {history.map((run) => (
+              <li key={run.id}>
+                <time dateTime={run.scheduledFor}>
+                  {new Date(run.scheduledFor).toLocaleString([], { timeZone: task.timeZone })}
+                </time>
+                {" · "}
+                {lastRun[run.status] ?? run.status}
+                {run.error && <p className="text-destructive">{run.error}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
     </li>
   );
 }
