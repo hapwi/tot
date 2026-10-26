@@ -275,7 +275,7 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
           event.stopPropagation();
         }}
         onDragStart={(event) => event.preventDefault()}
-        className="flex h-7 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex min-h-7 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {items.length > 0 && (
           <button

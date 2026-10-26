@@ -28,6 +28,7 @@ export async function stopAgent(
     environmentId,
   }: { threadId: string | null; runId: string | null; environmentId?: string },
   request = true,
+  assertCurrent = () => {},
 ) {
   if (!threadId || !runId) throw new Error("Choose a verified worker thread and run.");
   // Stopping works on an environment turned off for new work; the run keeps its own connection.
@@ -45,6 +46,7 @@ export async function stopAgent(
     throw new Error("Choose a project agent from the running list.");
   const run = data.recentRuns.find((run) => run.runId === runId);
   if (!run) throw new Error("The selected run could not be verified. Refresh its status.");
+  assertCurrent();
   if (request)
     store.set(`stopped-run:${runId}`, { requestedAt: new Date().toISOString(), threadId });
   const confirmed = await stopRun(store, t3, { threadId, runId }, request);
@@ -75,6 +77,7 @@ export async function resumeAgent(
   store: Store,
   primary: T3,
   { threadId, runId, environmentId }: { threadId: string; runId: string; environmentId?: string },
+  assertCurrent = () => {},
 ) {
   const key = `resume-run:${runId}` as const,
     saved = store.get(key);
@@ -128,6 +131,7 @@ export async function resumeAgent(
     (intent.credentialId && intent.credentialId !== t3.connection()?.credentialId)
   )
     throw new Error("Resume acceptance needs reconciliation after a connection change.");
+  assertCurrent();
   const accepted = await t3.call("t3_thread_send", {
     threadId,
     mode: "queue",
@@ -180,4 +184,55 @@ export async function resumeAgent(
     });
   });
   return accepted;
+}
+
+/** The assistant uses the same exact-run controls as the desktop, with fresh user authority. */
+export async function controlAgent(
+  store: Store,
+  primary: T3,
+  sourceWorkId: string,
+  input: { action: "pause" | "resume"; threadId: string; runId: string; environmentId?: string; evidence: string },
+  assertCurrent = () => {},
+) {
+  let source = store.all("work", "id=?", sourceWorkId)[0];
+  const current = store.get(`work-source:${sourceWorkId}`);
+  if (current?.backend === "tot-t3" && source?.run_id &&
+    store.get(`provider-input:${sourceWorkId}`)?.kind === "user" &&
+    typeof input.evidence === "string" && input.evidence.trim() && !source.request.includes(input.evidence)) {
+    const sibling = store.all("work", "run_id=?", source.run_id).find(work => {
+      const origin = store.get(`work-source:${work.id}`);
+      return work.request.includes(input.evidence) && store.get(`provider-input:${work.id}`)?.kind === "user" &&
+        !store.get(`stop:${work.id}`) && origin?.backend === "tot-t3" &&
+        origin.sessionId === current.sessionId && origin.epoch === current.epoch &&
+        origin.threadId === current.threadId && origin.environmentId === current.environmentId;
+    });
+    if (sibling) { source = sibling; sourceWorkId = sibling.id; }
+  }
+  if (
+    !["pause", "resume"].includes(input.action) ||
+    store.get(`provider-input:${sourceWorkId}`)?.kind !== "user" ||
+    store.get(`work-kind:${sourceWorkId}`)?.endsWith("control") ||
+    typeof input.evidence !== "string" || !input.evidence.trim() ||
+    !source?.request.includes(input.evidence)
+  ) throw new Error("Agent controls require the current user's instruction for this exact worker.");
+  const environmentId = input.environmentId ?? primary.connection()?.environmentId;
+  const resumed = input.action === "resume" ? store.get(`resume-run:${input.runId}`) : null;
+  const owned = store.all("work").some(work => store.get(`workers:${work.id}`, []).some(worker =>
+    worker.threadId === input.threadId && (worker.runId === input.runId ||
+      (resumed?.threadId === input.threadId && resumed.environmentId === environmentId &&
+        resumed.accepted?.runId === worker.runId)) &&
+    (worker.environmentId ?? primary.connection()?.environmentId) === environmentId));
+  if (!owned) throw new Error("Choose an exact Tot-owned worker thread, run and environment.");
+  if (input.action === "resume") {
+    const tasks = new Set(store.all("work").filter(work => store.get(`workers:${work.id}`, []).some(worker =>
+      worker.threadId === input.threadId && (worker.environmentId ?? primary.connection()?.environmentId) === environmentId))
+      .map(work => store.get(`work-goal:${work.id}`) ?? work.id));
+    if (store.get("ordered-work")?.items.some(item => item.workId &&
+      tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) && item.gate !== "continue"))
+      throw new Error("This task still has a manual hold or pending decision. Reconcile that exact task gate before resuming its worker.");
+  }
+  assertCurrent();
+  return input.action === "pause"
+    ? stopAgent(store, primary, { ...input, environmentId }, true, assertCurrent)
+    : resumeAgent(store, primary, { ...input, environmentId }, assertCurrent);
 }

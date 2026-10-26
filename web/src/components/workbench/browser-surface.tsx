@@ -1048,9 +1048,10 @@ function OpenBrowser({
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = !tab.loading && !tab.error && blankUrl(tab.url);
   const frozen = usePreviewBounds(host, tab.id, active && !blank);
+  const runForTab: DesktopRun = (fn) => run(fn, tab.id);
   const activateSurface = useEffectEvent(() => {
     if (active && snapshot?.activeTabId !== tab.id)
-      void run((api) => api.command({ type: "activate", tabId: tab.id }));
+      void runForTab((api) => api.command({ type: "activate", tabId: tab.id }));
   });
   // Select when the user changes surfaces, not on every automation snapshot.
   // Otherwise an agent opening another tab triggers a focus-command loop.
@@ -1058,9 +1059,9 @@ function OpenBrowser({
   useEffect(() => {
     if (!tab.loading && !tab.error) remember(tab.projectId, tab.url);
   }, [tab.url, tab.loading, tab.error, tab.projectId]);
-  const command = (input: PreviewCommand) => void run((api) => api.command(input));
+  const command = (input: PreviewCommand) => void runForTab((api) => api.command(input));
   const navigate = (url: string) => command({ type: "navigate", tabId: tab.id, url });
-  const changeViewport = (value: PreviewTab["viewport"]) => run((api) => api.command({ type: "viewport", tabId: tab.id, value: value ?? null }));
+  const changeViewport = (value: PreviewTab["viewport"]) => runForTab((api) => api.command({ type: "viewport", tabId: tab.id, value: value ?? null }));
   const toggleDeviceToolbar = () => {
     const width = Math.max(240, Math.min(MAX_VIEWPORT, available.width - 16));
     const height = Math.max(240, Math.min(MAX_VIEWPORT, available.height - 54, Math.floor(MAX_VIEWPORT_AREA / width)));
@@ -1071,7 +1072,7 @@ function OpenBrowser({
       <BrowserToolbar
         tab={tab}
         snapshot={snapshot}
-        run={run}
+        run={runForTab}
         command={command}
         onOpen={navigate}
         onCapture={onCapture}
