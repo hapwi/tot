@@ -11,6 +11,9 @@ export type ExtensionCapability = {
 };
 export type ProviderExtension = {
   id: string;
+  name?: string;
+  description?: string;
+  icon?: string;
   kind: ExtensionKind;
   scope: ExtensionScope;
   state: ExtensionState;

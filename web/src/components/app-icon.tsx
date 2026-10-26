@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { brandIcons } from "@/lib/brand-icons";
 import { cn } from "@/lib/utils";
 
@@ -10,11 +10,14 @@ export function AppIcon({
   icon,
   name,
   className,
+  source,
 }: {
   icon: string | null;
   name: string;
   className?: string;
+  source?: string | null;
 }) {
+  const [failed, setFailed] = useState<string | null>(null);
   const brand = icon ? brandIcons[icon] : undefined;
   return (
     <span
@@ -24,7 +27,17 @@ export function AppIcon({
         className,
       )}
     >
-      {brand ? (
+      {source && failed !== source ? (
+        <img
+          src={source}
+          alt=""
+          className="size-7 object-contain"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          crossOrigin="anonymous"
+          onError={() => setFailed(source)}
+        />
+      ) : brand ? (
         <svg
           viewBox="0 0 24 24"
           className="size-[55%] fill-(--brand-light) dark:fill-(--brand-dark)"

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Correct Grok’s flat catalog status parsing and expose owned-plugin management using native inspected state, keeping inherited plugins read-only and preserving new-install trust. Keep Muse installed packages visible alongside marketplace discovery.
+- Unify Apps & connections around provider-native catalogs using the compact Connections layout, automatic discovery, searchable available apps and a separate Installed section. Prefer native package names, descriptions and safe logos, retain supported native actions and review gates, and preserve installed entries when discovery fails. Keep existing shared connection data intact.
+- Remove duplicate decision/Answer cards from Provider settings. Keep real conversation approvals and repair controls, and move executable/install details into Configure.
+
+
 - Manage routines from chat with the existing Tot routine tools and from Settings with direct on/off controls and recent run history. Follow T3's ten-minute grace for missed fixed-time runs and wait a full interval after a run finishes. Repeated enable actions and title-only edits preserve cadence; accepted and uncertain runs retain their original receipts.
 
 - Keep provider compaction and routine memory bookkeeping quiet while preserving queue controls, real errors and approval requests. Publish background updates only for new durable outcomes, with bounded task labels and summaries; retain duplicate-suppression state across recovery.

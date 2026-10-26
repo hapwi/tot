@@ -44,3 +44,19 @@ test("a provider that lists Gmail shows it with its logo", () => {
     ["Gmail", "gmail", "Communication"],
   );
 });
+
+test("provider presentation is preferred and searched without inventing catalog entries", () => {
+  const app = describeApp(
+    {
+      ...entry("github@m"),
+      name: "Provider GitHub",
+      description: "Native repository search",
+      icon: "https://assets.example/github.png",
+    },
+    0,
+  );
+  assert.equal(app.name, "Provider GitHub");
+  assert.equal(app.description, "Native repository search");
+  assert.equal(app.nativeIcon, "https://assets.example/github.png");
+  assert.equal(filterApps([app], { query: "native repository", category: "all" }).length, 1);
+});

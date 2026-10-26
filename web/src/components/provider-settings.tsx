@@ -170,11 +170,7 @@ function ProviderItem({
       setError(fail(cause, "The update could not start."));
     }
   }
-  const versionLine = [
-    row.version ? versionLabel(row.version) : null,
-    signIn(row),
-    row.instanceId !== row.driver ? row.instanceId : null,
-  ]
+  const versionLine = [row.version ? versionLabel(row.version) : null, signIn(row)]
     .filter(Boolean)
     .join(" · ");
   return (
@@ -193,7 +189,9 @@ function ProviderItem({
           {row.auth === "unauthenticated" && row.enabled && row.installed && (
             <span className="block">Sign in with the provider’s own CLI on the Tot host.</span>
           )}
-          {row.message && row.status !== "ready" && <span className="block">{row.message}</span>}
+          {row.message && row.status !== "ready" && row.enabled && (
+            <span className="block">{row.message.replace("T3 Code settings", "Tot settings")}</span>
+          )}
           {outdated(row) && (
             <span className="block text-foreground">
               Update available: {versionLabel(row.latestVersion!)}
@@ -202,20 +200,11 @@ function ProviderItem({
               {row.incompatible && ". It is not compatible with this Tot Chat build yet."}
             </span>
           )}
-          {!outdated(row) && row.checkedAt && row.behindLatest === false && row.latestVersion && (
-            <span className="block">Up to date · checked {relativeTime(row.checkedAt)}</span>
-          )}
           {row.targetVersion && row.targetVersion !== row.version && (
             <span className="block">
               Compatibility recommendation: {versionLabel(row.targetVersion)}. This may be older
               than the latest release.
             </span>
-          )}
-          {row.config?.binaryPath && (
-            <span className="block break-all">Executable: {row.config.binaryPath}</span>
-          )}
-          {row.installationMethod && (
-            <span className="block">Installation: {row.installationMethod}</span>
           )}
           {running && (
             <span className="flex items-center gap-1.5">
@@ -291,6 +280,14 @@ function ProviderItem({
           </Button>
         </div>
         <CollapsibleContent className="flex flex-col gap-3 pt-2">
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>Instance: {row.instanceId}</p>
+            {row.config?.binaryPath && (
+              <p className="break-all">Executable: {row.config.binaryPath}</p>
+            )}
+            {row.installationMethod && <p>Installation: {row.installationMethod}</p>}
+            {row.checkedAt && <p>Last update check: {relativeTime(row.checkedAt)}</p>}
+          </div>
           <Fields row={row} report={report} local={local} />
           {removable &&
             (confirming ? (

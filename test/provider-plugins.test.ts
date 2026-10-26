@@ -409,3 +409,102 @@ test("native HOME and explicit OpenCode config targets are the scopes shown for 
   await oc.manager.change(await oc.request("install", "sample@1.0.0"), true);
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")).plugin, ["sample@1.0.0"]);
 });
+
+test("Grok flat catalog distinguishes available, owned and inherited plugins and verifies toggles", async (t) => {
+  const f = await pluginFixture("grok");
+  t.after(f.cleanup);
+  let enabled = true,
+    installed = true;
+  f.manager.host.run = async (command) => {
+    if (command.args.includes("--help")) return "--json --available --keep-data";
+    if (command.args[0] === "inspect")
+      return JSON.stringify({
+        plugins: [
+          ...(installed ? [{ name: "owned", path: "/fixture/owned", scope: "user", enabled }] : []),
+          { name: "inherited", path: "/claude/inherited", scope: "user", enabled: true },
+        ],
+      });
+    const action = command.args[1];
+    if (action === "list")
+      return JSON.stringify([
+        ...(installed
+          ? [
+              {
+                status: "installed",
+                name: "owned",
+                path: "/fixture/owned",
+                repo_key: "own-repo",
+                version: "1",
+              },
+            ]
+          : []),
+        ...(command.args.includes("--available")
+          ? [
+              {
+                status: "available",
+                name: "vercel",
+                marketplace: "xAI Official",
+                description: "Native Grok deployment tools",
+              },
+            ]
+          : []),
+      ]);
+    if (action === "disable") enabled = false;
+    if (action === "enable") enabled = true;
+    if (action === "uninstall") {
+      assert.deepEqual(command.args, ["plugin", "uninstall", "owned", "--keep-data"]);
+      installed = false;
+    }
+    return "";
+  };
+  const view = await f.manager.list("fixture", true);
+  assert.equal(view.entries.find((e) => e.id === "vercel@xAI Official")?.state, "available");
+  assert.deepEqual(view.entries.find((e) => e.id === "inherited")?.actions, []);
+  const request = {
+    instanceId: "fixture",
+    profileKey: view.profileKey,
+    kind: "plugin" as const,
+    id: "owned",
+    scope: "user" as const,
+    reviewed: true as const,
+  };
+  assert.equal(
+    (await f.manager.change({ ...request, action: "disable" }, true)).outcome,
+    "confirmed",
+  );
+  assert.equal(
+    (await f.manager.change({ ...request, action: "enable" }, true)).outcome,
+    "confirmed",
+  );
+  assert.equal(
+    (await f.manager.change({ ...request, action: "remove" }, true)).outcome,
+    "confirmed",
+  );
+  await assert.rejects(
+    f.manager.change({ ...request, id: "vercel@xAI Official", action: "install" }, true),
+    /trust step/,
+  );
+});
+
+test("Muse discovery retains installed packages beside available marketplace entries", async (t) => {
+  const f = await pluginFixture("muse");
+  t.after(f.cleanup);
+  f.setInstalled(true);
+  const native = f.manager.host.run!;
+  f.manager.host.run = async (command) =>
+    command.args.includes("--available") && !command.args.includes("--help")
+      ? JSON.stringify({
+          available: [
+            {
+              name: "another",
+              marketplace: "fixture",
+              status: "available",
+              description: "Native Muse app",
+            },
+          ],
+        })
+      : native(command);
+  const view = await f.manager.list("fixture", true);
+  assert.equal(view.entries.find((e) => e.id === "sample")?.state, "installed");
+  assert.equal(view.entries.find((e) => e.id === "another@fixture")?.state, "available");
+});
