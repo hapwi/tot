@@ -22,7 +22,7 @@ import {
   FilePenLineIcon,
   BrainIcon,
   WrenchIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { getJson, type Agent, type AgentThreadResponse, type ThreadItem } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {

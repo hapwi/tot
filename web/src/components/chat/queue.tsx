@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronUpIcon, XIcon } from "lucide-react";
+import { ChevronUpIcon, XIcon } from "@/components/icons";
 import { activeChatRun } from "@/lib/chat/session";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import type { ChatCommand } from "../../../../src/chat/contracts";

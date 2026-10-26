@@ -6,7 +6,7 @@ import {
   FolderIcon,
   GlobeIcon,
   PlusIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import type { Project } from "@/lib/api";
 import { isDirectAdd, runDirect, surfaces, workAreaEntryVisible, mobileWorkbenchQuery, type AddContext, type AddKey } from "@/lib/workbench";

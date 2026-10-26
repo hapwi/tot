@@ -21,7 +21,7 @@ import {
   MoreHorizontalIcon,
   RotateCwIcon,
   SquareIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { useStoreSelector } from "@/state/selectors";
 import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";

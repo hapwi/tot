@@ -1,5 +1,5 @@
 import { memo, useContext, useState, type ReactNode } from "react";
-import { ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
+import { ArrowUpRightIcon, ChevronDownIcon } from "@/components/icons";
 import { useDiscoveryProjects, useReleases, useStoreSelector, useWork } from "@/state/selectors";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";

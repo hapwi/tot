@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRightIcon, FolderCodeIcon, NotebookPenIcon, SearchIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, FolderCodeIcon, NotebookPenIcon, SearchIcon, XIcon } from "@/components/icons";
 
 import { terminalStatuses, type Agent, type Project, type Work } from "@/lib/api";
 import { markProjectIconBroken, useProjectIcon } from "@/lib/project-icons";

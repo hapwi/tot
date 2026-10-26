@@ -5,7 +5,7 @@ import {
   LayoutGridIcon,
   RefreshCwIcon,
   ServerCogIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { Button } from "@/components/ui/button";

@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ExternalLinkIcon, GitPullRequestIcon } from "lucide-react";
+import { ChevronDownIcon, ExternalLinkIcon, GitPullRequestIcon } from "@/components/icons";
 import type { PullRequest } from "@/lib/api";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Badge } from "@/components/ui/badge";

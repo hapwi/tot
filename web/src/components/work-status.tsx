@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertCircleIcon, HandIcon, RefreshCwIcon } from "lucide-react";
+import { AlertCircleIcon, HandIcon, RefreshCwIcon } from "@/components/icons";
 
 import { post, type Work } from "@/lib/api";
 import { Button } from "@/components/ui/button";

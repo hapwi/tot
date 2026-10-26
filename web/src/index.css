@@ -279,9 +279,9 @@
       )
     );
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
-    /* T3's root height: iOS standalone excludes the status bar from 100svh while drawing under it.
-       useVisualViewport overrides this only while the keyboard is open. */
-    --tot-viewport-height: calc(100svh + env(safe-area-inset-top, 0px));
+    /* Fixed shells must fit the visible frame. Safe-area padding belongs inside it, not in its
+       height. On mobile useVisualViewport supplies the actual resting and keyboard heights. */
+    --tot-viewport-height: 100dvh;
     /* Room the floating header keeps at the top of the viewport. */
     --tot-header-reserve: 4.75rem;
   }
@@ -352,8 +352,7 @@
   }
   /* Keep the same fixed containing block in browser and installed mode, including keyboard focus.
      An absolute shell moved by scrollY feeds Safari's focus scrolling back into its own position.
-     The resting height above retains T3's standalone status-bar extension without growing the
-     scrollable document. */
+     Safe-area clearance stays inside the measured frame without extending its bottom edge. */
   @media (display-mode: standalone) {
     @supports (-webkit-touch-callout: none) {
       :root {
@@ -794,14 +793,6 @@
   .tot-workbench[data-overlay] {
     box-shadow: 0 1px 0 var(--border);
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .tot-workbench {
-      animation: tot-bench-in 160ms cubic-bezier(0.2, 0, 0, 1);
-    }
-    .tot-workbench[data-overlay] {
-      animation-name: tot-bench-cover;
-    }
-  }
   .tot-tab {
     color: var(--muted-foreground);
   }
@@ -908,16 +899,6 @@
   }
 }
 
-@keyframes tot-bench-in {
-  from {
-    opacity: 0;
-  }
-}
-@keyframes tot-bench-cover {
-  from {
-    opacity: 0;
-  }
-}
 @keyframes tot-station-pulse {
   50% {
     box-shadow:

@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { GlobeIcon, MessageSquareTextIcon, Settings2Icon } from "lucide-react";
+import { GlobeIcon, MessageSquareTextIcon, Settings2Icon } from "@/components/icons";
 import { probe } from "@/lib/profile-probe";
 import { useClientVersion } from "@/hooks/use-client-version";
 import { useMediaQuery } from "@/hooks/use-media-query";

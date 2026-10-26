@@ -1,6 +1,6 @@
 // Adapted from T3 Code AgentElapsed and ProviderSubagentBar,
 // MIT, revision 13aa882c22d584de5388dfce3b3ca413387ba059. See vendor/t3/LICENSE.
-import { FolderIcon } from "lucide-react";
+import { FolderIcon } from "@/components/icons";
 import { terminalStatuses, type Project } from "@/lib/api";
 import { markProjectIconBroken, useProjectIcon } from "@/lib/project-icons";
 import { cn } from "@/lib/utils";

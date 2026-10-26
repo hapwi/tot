@@ -33,7 +33,7 @@ import {
 } from "@/lib/chat/reply-context";
 import { attachTaskReference, parseTaskReference, taskMessage } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
-import { ListChecksIcon, ReplyIcon, XIcon } from "lucide-react";
+import { ListChecksIcon, ReplyIcon, XIcon } from "@/components/icons";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import { isPasteAsTextShortcut } from "@/lib/text-paste";

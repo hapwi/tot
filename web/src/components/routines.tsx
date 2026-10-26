@@ -1,6 +1,6 @@
 // Tot owns these routines. Chat manages them; this surface shows their saved schedules and status.
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeftIcon, CalendarClockIcon, RefreshCwIcon } from "lucide-react";
+import { ArrowLeftIcon, CalendarClockIcon, RefreshCwIcon } from "@/components/icons";
 
 import {
   getJson,

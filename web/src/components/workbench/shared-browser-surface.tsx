@@ -5,7 +5,7 @@ import {
   CameraIcon,
   ExternalLinkIcon,
   RotateCwIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { SurfaceState } from "./surface-state";
 import { Address, BrowserMenu } from "./browser-surface";

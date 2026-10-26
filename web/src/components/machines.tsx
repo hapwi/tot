@@ -1,6 +1,6 @@
 import { readPairingLink } from "../../../desktop/pairing-link";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { MonitorIcon } from "lucide-react";
+import { MonitorIcon } from "@/components/icons";
 import {
   currentMachine,
   forgetMachine,

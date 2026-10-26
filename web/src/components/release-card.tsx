@@ -4,7 +4,7 @@ import {
   ExternalLinkIcon,
   PackageCheckIcon,
   ShieldCheckIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { useId, useState, type ReactNode } from "react";
 
 import { safeHref, type ReleaseEvent } from "@/lib/api";

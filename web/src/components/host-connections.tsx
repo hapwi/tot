@@ -7,7 +7,7 @@ import {
   RefreshCwIcon,
   ServerIcon,
   SmartphoneIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { post } from "@/lib/api";
 import { currentMachine, forgetMachine } from "@/lib/machines";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";

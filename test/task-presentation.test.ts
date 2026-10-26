@@ -7,6 +7,7 @@ import {
   taskVisible,
   taskWorking,
   taskStatus,
+  taskListStatus,
 } from "../web/src/lib/task-presentation.ts";
 import type { WorkSummaryItem } from "../web/src/lib/api.ts";
 
@@ -61,4 +62,12 @@ test("only actual finished tasks disappear after two minutes", () => {
 test("failure stays red while blocked work continues", () => {
   assert.equal(taskStatus({ ...task, state: "failed", blocked: true, isWorking: true }), "failed");
   assert.equal(taskStatus({ ...task, state: "working", blocked: true }), "blocked");
+});
+
+test("compact task labels distinguish actual review, input and provider gates", () => {
+  assert.equal(taskListStatus({ ...task, review: { kind: "device-check", needs: "Check the Mac" } }).label, "Waiting for review");
+  assert.equal(taskListStatus({ ...task, state: "needs-input" }).label, "Waiting for you");
+  assert.equal(taskListStatus({ ...task, state: "budget-wait" }).label, "Provider limit");
+  assert.equal(taskListStatus(task).label, "Blocked", "an actual blocker must not become a review badge");
+  assert.equal(taskListStatus({ ...task, state: "failed", label: "Failed", review: { kind: "review", needs: "Review" } }).label, "Failed");
 });

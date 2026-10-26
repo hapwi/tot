@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronRightIcon, CircleDotIcon } from "lucide-react";
+import { ChevronRightIcon, CircleDotIcon } from "@/components/icons";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Spinner } from "@/components/ui/spinner";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { ArrowLeft, GitBranch, RefreshCw } from "lucide-react";
+import { ArrowLeft, GitBranch, RefreshCw } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import type { ChangeTarget, ChangeScope } from "@/lib/workbench";
 import { workspaceQuery } from "@/lib/workbench";

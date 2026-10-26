@@ -1,7 +1,7 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
 import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { PauseIcon, PlayIcon } from "lucide-react";
+import { PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
 import { ProviderIcon } from "@/components/provider-icon";
@@ -31,7 +31,7 @@ const subscribeNothing = () => () => {};
 const noChat = () => null;
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
-export function BackgroundActivity() {
+export function BackgroundActivity({ appearance = "cards" }: { appearance?: "cards" | "thread" }) {
   const store = useTotStore();
   const navigation = useContext(LocalNavigationContext);
   const session = useDirectChat();
@@ -111,9 +111,28 @@ export function BackgroundActivity() {
       attention: mood === "waiting",
       detail: null,
     });
+  if (appearance === "thread") {
+    const row = rows.find((item) => item.id.startsWith("coordinator:"));
+    if (!row) return null;
+    return (
+      <div
+        className="mx-auto flex w-full max-w-[46rem] items-center gap-2 px-4 py-3 sm:px-6"
+        role="status"
+        aria-label={`${name}: ${row.label}`}
+      >
+        <Companion className="size-6 shrink-0" mood={mood} label={name} />
+        <span
+          className={cn("text-sm", row.attention ? "text-(--tot-waiting)" : "tot-activity-text")}
+          data-motion={row.spinning && animate ? "on" : "off"}
+        >
+          {row.label}
+        </span>
+      </div>
+    );
+  }
   return (
     <BackgroundActivityCards
-      rows={rows}
+      rows={rows.filter((row) => !row.id.startsWith("coordinator:"))}
       animate={animate}
       name={name}
       awaiting={awaiting}
@@ -134,6 +153,11 @@ export function BackgroundActivity() {
       }}
     />
   );
+}
+
+/** The main conversation status lives at the thread's end, separate from project controls. */
+export function TotWorkingIndicator() {
+  return <BackgroundActivity appearance="thread" />;
 }
 
 type AgentActions = {
@@ -243,7 +267,10 @@ function ActivityCard({
         }
         onPointerDown={preserveEditorFocus}
         onClick={() => void act(member)}
-        className={cn("flex w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50", inline ? "h-full" : "h-7")}
+        className={cn(
+          "flex w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+          inline ? "h-full" : "h-7",
+        )}
       >
         {pending === member.id ? (
           <Spinner className="size-3" />
@@ -308,15 +335,19 @@ function ActivityCard({
                   {label}
                 </span>
               </span>
-              {members.length > 1 && <span className="shrink-0 rounded bg-muted px-1 text-[10px] tabular-nums">{members.length}</span>}
+              {members.length > 1 && (
+                <span className="shrink-0 rounded bg-muted px-1 text-[10px] tabular-nums">
+                  {members.length}
+                </span>
+              )}
             </button>
           </PopoverTrigger>
-        {(row.project || row.agent) && (
+          {(row.project || row.agent) && (
             <PopoverContent
               side="top"
               align="start"
               className="max-h-64 max-w-[calc(100vw-2rem)] overflow-y-auto"
-            aria-label={`${row.project?.title ?? "Workspace"} threads`}
+              aria-label={`${row.project?.title ?? "Workspace"} threads`}
             >
               <ul className="flex flex-col gap-3">
                 {members.map((member) => (

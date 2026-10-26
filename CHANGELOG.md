@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Keep expanded work-area tabs and composer controls outside macOS drag regions, and remove the opacity restart that exposed the chat companion while expanding or restoring the panel.
+- Simplify compact task rows to their title, project and one status badge. Distinguish actual user-review/input gates from blockers, retaining full details and provider evidence outside the compact list.
+- Briefly confirm successful message and worker-report copies with a checkmark before restoring the copy icon.
+- Continue verified native research results against their exact retained original request when preparing a worker brief. Keep completed model turns separate from unfinished accepted work, and preserve stops, holds, addressed requests and session/project boundaries.
+
+- Fit the resting PWA shell to the actual visible viewport, keeping safe-area padding inside the frame so the composer controls stay above iPhone's bottom strip.
+- Show Tot's companion and shimmering working caption at the end of the conversation, without a status card beside the task controls. Keep project-worker cards and their controls there.
+- Simplify composer settings with compact option groups, a speedometer for reasoning, execution-access icons and a Hapstack logo switch. Remove the repeated model header and helper paragraphs while preserving saved options and access rules.
+- Use Hugeicons throughout the interface and annotation controls, retaining provider, project and app brand logos.
+
 - Keep the installed PWA chat in one fixed viewport while the iPhone keyboard opens and closes. Avoid adding document scroll to the shell's position, bound stale Safari pan offsets and re-read delayed keyboard geometry so the header and composer stay in the visible frame.
 
 - Keep elapsed time inside expanded agent details, show a count for grouped project workers and retain individual pause/resume controls. Single-worker chips keep their direct control.

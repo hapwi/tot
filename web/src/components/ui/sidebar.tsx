@@ -17,10 +17,7 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { PanelLeft, PanelLeftClose } from "lucide";
-import { MorphIcon } from "morphicons/react";
-
-import { usePreferences } from "@/components/preferences";
+import { PanelLeft, PanelLeftClose } from "@/components/icons";
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state";
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
@@ -299,8 +296,8 @@ function Sidebar({
 function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
   const { toggleSidebar, isMobile, open, openMobile, mobileTriggerContainer } = useSidebar();
   const expanded = isMobile ? openMobile : open;
-  const { animate } = usePreferences();
-  // Keep the morph mounted when the button moves into or out of the mobile sheet.
+  const Icon = expanded ? PanelLeftClose : PanelLeft;
+  // Keep the icon mounted when the button moves into or out of the mobile sheet.
   const [iconContainer] = React.useState(() => {
     const container = document.createElement("span");
     container.className = "contents";
@@ -345,14 +342,7 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       ) : (
         trigger
       )}
-      {createPortal(
-        <MorphIcon
-          className="size-4"
-          icon={expanded ? PanelLeftClose : PanelLeft}
-          reducedMotion={animate ? "user" : "always"}
-        />,
-        iconContainer,
-      )}
+      {createPortal(<Icon className="size-4" />, iconContainer)}
     </>
   );
 }

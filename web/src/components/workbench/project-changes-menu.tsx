@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { FileDiffIcon, RefreshCwIcon } from "lucide-react";
+import { FileDiffIcon, RefreshCwIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";

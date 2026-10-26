@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ComputerIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
+import { ComputerIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { ApiError, getJson, post } from "@/lib/api";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";

@@ -1,11 +1,11 @@
-import { LockIcon, LockOpenIcon, PenLineIcon, SparklesIcon, type LucideIcon } from "lucide-react";
+import { LockIcon, LockOpenIcon, PenLineIcon, SparklesIcon, type IconComponent } from "@/components/icons";
 
 // Labels and order from T3 Code (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2026 T3 Tools Inc.) apps/web/src/components/chat/runtimeModeConfig.ts at
 // 130f4a2457172eb62bfd53ae9f5fa16cae8be5d5, ordered from most supervised to most permissive.
 export const runtimeModeConfig: Record<
   string,
-  { label: string; description: string; icon: LucideIcon }
+  { label: string; description: string; icon: IconComponent }
 > = {
   "approval-required": {
     label: "Supervised",

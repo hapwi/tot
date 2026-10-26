@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckIcon, DownloadIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, TriangleAlertIcon, XIcon } from "@/components/icons";
 import { machineEpoch } from "@/lib/machines";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";

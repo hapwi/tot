@@ -1,4 +1,4 @@
-import { RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon } from "@/components/icons";
 
 import type { Project } from "@/lib/api";
 import type { ChangeTarget, ProjectSurface, ProjectView } from "@/lib/workbench";

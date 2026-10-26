@@ -8,7 +8,7 @@ import {
   useState,
   type ComponentProps,
 } from "react";
-import { CheckIcon, CopyIcon, WrapTextIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, WrapTextIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 
 export function MarkdownTable({

@@ -22,7 +22,7 @@ import {
   MessageSquareTextIcon,
   PanelRightCloseIcon,
   XIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import {
   activeSurface,

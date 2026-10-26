@@ -7,7 +7,7 @@ import {
   PlusIcon,
   Trash2Icon,
   TriangleAlertIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { relativeTime } from "@/lib/api";
 import { holdComposerPopup } from "@/lib/composer-overlay";
 import { apiFetch, machineStorageKey } from "@/lib/machines";

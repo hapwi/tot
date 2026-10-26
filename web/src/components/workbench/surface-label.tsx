@@ -7,7 +7,7 @@ import {
   PlusIcon,
   ListChecksIcon,
   MessageCircleIcon,
-} from "lucide-react";
+} from "@/components/icons";
 
 import { hasLiveExecution, isAgentExecuting } from "../../../../src/work-execution";
 import type { Surface } from "@/lib/workbench";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MessagesSquareIcon } from "lucide-react";
+import { MessagesSquareIcon } from "@/components/icons";
 import { post, type CoordinatorStatus, type TotChatSetup } from "@/lib/api";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";

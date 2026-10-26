@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDownIcon, GlobeIcon } from "lucide-react";
+import { ChevronDownIcon, GlobeIcon } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
 import { Button } from "@/components/ui/button";

@@ -26,6 +26,15 @@ export const macWindowChromeCss = `
 .tot-workbench[data-overlay] > [data-slot="workbench-header"] {
   height: ${HEADER_ROW_HEIGHT}px;
   padding-left: 84px;
+  -webkit-app-region: drag;
+}
+/* Electron 44 inherits app-region. Match T3's titlebar boundary: blank chrome can drag, but the
+   covering work area's tabs, overflow controls and composer toggle must receive pointer input. */
+.tot-workbench[data-overlay] > [data-slot="workbench-header"] > * {
+  -webkit-app-region: initial;
+}
+[data-slot="workbench-header"] :is(button, a, input, select, textarea, [role="tablist"], [tabindex]) {
+  -webkit-app-region: no-drag;
 }
 header.pointer-events-none {
   height: ${HEADER_ROW_HEIGHT}px;

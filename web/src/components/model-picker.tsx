@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, StarIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
 import { useMeta, useChatModelMeta } from "@/state/selectors";

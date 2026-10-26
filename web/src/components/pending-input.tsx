@@ -6,7 +6,7 @@ import {
   ChevronUpIcon,
   LoaderCircleIcon,
   XIcon,
-} from "lucide-react";
+} from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { getJson, post, type PendingInput } from "@/lib/api";
