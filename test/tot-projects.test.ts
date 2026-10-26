@@ -244,3 +244,21 @@ test("owned project discovery excludes Tot's private coordination workspace", as
     ["real-project"],
   );
 });
+
+test("project settings hide only the runtime workspace and scratch folder, preserving registrations", async () => {
+  const { settingsProjects } = await import("../src/projects.ts");
+  const rows = [
+    { id: "chat", title: "Tot Chat", workspaceRoot: "/tot/chat/workspace/" },
+    { id: "scratch", title: "No project", workspaceRoot: "/tot/chat/backend-data/scratch" },
+    { id: "real", title: "Tot Chat", workspaceRoot: "/projects/real" },
+  ];
+  assert.deepEqual(
+    settingsProjects(rows, {
+      workspace: "/tot/chat/workspace",
+      baseDir: "/tot/chat/backend-data",
+    }).map((p) => p.id),
+    ["real"],
+  );
+  assert.equal(rows.length, 3);
+  assert.equal(settingsProjects(rows, null), rows);
+});

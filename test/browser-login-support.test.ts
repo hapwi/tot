@@ -374,3 +374,31 @@ test("Linux preserves recognized desktop selection and restricts overrides to pr
   assert.equal(storageCapability("linux", "gnome_libsecret", false).status, "unavailable");
   assert.equal(storageCapability("linux", "kwallet6", true).status, "protected");
 });
+
+test("Zen profiles are discovered on Mac and Linux using the Firefox reader without importing cookies", async (t) => {
+  for (const [platform, path] of [
+    ["darwin", "Library/Application Support/zen"],
+    ["linux", ".config/zen"],
+    ["linux", ".zen"],
+    ["linux", ".var/app/app.zen_browser.zen/zen"],
+  ] as const) {
+    const home = await temporary(t),
+      root = join(home, path),
+      profile = join(root, "Profiles/default");
+    await mkdir(profile, { recursive: true });
+    await writeFile(
+      join(root, "profiles.ini"),
+      "[Profile0]\nName=Default (release)\nIsRelative=1\nPath=Profiles/default\n",
+    );
+    await writeFile(join(profile, "cookies.sqlite"), "synthetic discovery marker");
+    const sources = await discoverSources(home, platform, {});
+    const zen = sources.find((row) => row.name.startsWith("Zen"));
+    assert.equal(zen?.engine, "firefox");
+    assert.equal(zen?.profiles[0]?.name, "Default (release)");
+    assert.equal(JSON.stringify(publicSources(sources)).includes(home), false);
+    assert.equal(
+      await readFile(join(profile, "cookies.sqlite"), "utf8"),
+      "synthetic discovery marker",
+    );
+  }
+});
