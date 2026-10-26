@@ -23,6 +23,8 @@ const running = new Set(["preparing", "queued", "starting", "running", "waiting"
 
 export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[] = [], readInventory?: () => Promise<AgentInventory>) {
   const environmentId = t3.connection()?.environmentId ?? null;
+  const primaryEnvironment = t3.roles?.worker.connection()?.environmentId ??
+    store.get("connection")?.environmentId ?? environmentId;
   // Test doubles and older callers pass a bare client; the primary keys apply then.
   const discoveryKey = t3.discoveryKey ?? "discovery";
   const connectionKey = t3.connectionKey ?? "connection";
@@ -53,9 +55,15 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   const coordinators = new Set(
     store
       .all("coordinators")
+      .filter((c) => (store.get(`coordinator-environment:${c.id}`) ?? primaryEnvironment) === environmentId)
       .map((c) => c.thread_id)
       .filter(Boolean),
   );
+  // Native conversation/coordination roots establish lineage but are not worker agents.
+  for (const key of ["chat-current-session", "chat-background-session"] as const) {
+    const id = store.get(key), session = id && store.get(`chat-session:${id}`);
+    if (session && session.environmentId === environmentId) coordinators.add(session.threadId);
+  }
   const rows: AgentRow[] = [];
   const errors: { projectId: string; message: string }[] = [];
   const providers = store.get(discoveryKey)?.providers ?? [];
@@ -115,6 +123,8 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
     targets = new Map<string, NonNullable<ReturnType<typeof taskTarget>>>();
   for (const work of store.statement("SELECT id FROM work").all() as { id: string }[])
     for (const worker of store.get(`workers:${work.id}`, [])) {
+      if ((worker.environmentId ?? store.get(`work-worker-environment:${work.id}`) ??
+        store.get(`work-environment:${work.id}`) ?? primaryEnvironment) !== environmentId) continue;
       owned.add(worker.threadId);
       if (worker.environmentId === environmentId) {
         const target = taskTarget(store, worker.assignmentWorkId ?? work.id, worker.projectId);
@@ -153,7 +163,7 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   }
   const projectActivity = { environmentId, latestByProject: Object.fromEntries(latestByProject) };
   const activeRows = rows.filter(
-    (row) => !coordinators.has(row.threadId) && running.has(row.status),
+    (row) => owned.has(row.threadId) && !coordinators.has(row.threadId) && running.has(row.status),
   );
   // Thread timestamps change with every event. Read the run identity for an honest elapsed timer.
   for (let index = 0; !inventory && index < activeRows.length; index += 4) {
@@ -200,10 +210,9 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   }
   store.set("agent-run-starts", starts.slice(-256));
   // A stopped run can only be verified through the environment that ran it; legacy records are primary.
-  const primaryEnvironment = t3.roles?.worker.connection()?.environmentId ?? environmentId;
   const savedAgents = store
     .get("paused-agents", [])
-    .filter((saved) => (saved.environmentId ?? primaryEnvironment) === environmentId);
+    .filter((saved) => (saved.environmentId ?? primaryEnvironment) === environmentId && owned.has(saved.threadId));
   for (let index = 0; index < savedAgents.length; index += 4) {
     const batch = await Promise.all(
       savedAgents.slice(index, index + 4).map(async (saved) => {

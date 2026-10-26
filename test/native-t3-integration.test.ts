@@ -716,7 +716,7 @@ test("shared task release metadata supplies launch and agent labels without dupl
     second.agents.find((agent) => agent.threadId === "worker")?.targetVersion,
     "0.4.0-alpha.4",
   );
-  assert.equal(first.agents.find((agent) => agent.threadId === "other-worker")?.title, "Other fix");
+  assert.equal(first.agents.find((agent) => agent.threadId === "other-worker"), undefined);
   assert.equal(taskTarget(store, "user", "other"), null);
   assert.equal(versionedTitle(calls[0].title, "0.4.0-alpha.4"), calls[0].title);
   assert.equal(versionedTitle("Review 2.1.0-beta.2", "0.4.0-alpha.4"), "Review 2.1.0-beta.2");
