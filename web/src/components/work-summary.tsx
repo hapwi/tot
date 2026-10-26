@@ -152,8 +152,8 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 const attentionStates = new Set(["needs-input", "blocked", "budget-wait", "failed"]);
 
 /**
- * Two lines per task. The title and its exact status share the first; project, providers and one
- * reason, next step or progress snippet share a quiet second, each truncating on its own.
+ * Task titles and statuses wrap when needed. Project, providers and one reason, next step or
+ * progress snippet share a quiet secondary line.
  */
 function Row({ item }: { item: WorkSummaryItem }) {
   const done = finished(item);
@@ -185,16 +185,16 @@ function Row({ item }: { item: WorkSummaryItem }) {
       >
         <RowState item={item} />
         <span className="flex min-w-0 flex-col">
-          <span className="flex min-w-0 items-baseline gap-2">
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span
               className={cn(
-                "min-w-0 flex-1 truncate text-[0.8125rem] leading-5",
+                "min-w-0 flex-1 basis-40 text-[0.8125rem] leading-5 [overflow-wrap:anywhere]",
                 done ? "text-muted-foreground" : "text-foreground",
               )}
             >
               {item.title}
             </span>
-            <span className={cn("max-w-[45%] shrink-0 truncate leading-5", tone)}>
+            <span className={cn("max-w-full leading-5 [overflow-wrap:anywhere]", tone)}>
               {item.label}
             </span>
           </span>

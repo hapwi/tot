@@ -170,21 +170,21 @@ export function OutcomeCard({
             className="flex min-h-7 min-w-40 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             {project ? <ProjectFavicon project={project} className="size-4" /> : <StateMark state={outcome.state} className="size-3.5" />}
-            <span className="min-w-0 truncate text-[0.8125rem] text-foreground/80">
+            <span className="min-w-0 text-[0.8125rem] text-foreground/80 [overflow-wrap:anywhere]">
               {project && <span className="text-muted-foreground">{project.title} · </span>}
               {outcome.title}
             </span>
             <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none" />
           </button>
         </CollapsibleTrigger>
-        <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-[11px]">
+        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
           <span
-            className={cn("max-w-40 truncate rounded-full bg-muted/60 px-2 py-0.5 font-medium", tone[outcome.state] ?? "text-muted-foreground")}
+            className={cn("max-w-full rounded-full bg-muted/60 px-2 py-0.5 font-medium whitespace-normal [overflow-wrap:anywhere]", tone[outcome.state] ?? "text-muted-foreground")}
             title={[outcome.status, outcome.shipment].filter(Boolean).join(" · ")}
           >
             {outcome.status}
           </span>
-          {outcome.shipment && <span className="truncate text-muted-foreground">{outcome.shipment}</span>}
+          {outcome.shipment && <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{outcome.shipment}</span>}
         </span>
         {output && onOpenOutput ? <OutputButton output={output} onOpen={onOpenOutput} /> : onOpen && (
           <Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={`Open result for ${outcome.title}`} onClick={onOpen}>
