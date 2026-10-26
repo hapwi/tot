@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the installed PWA chat in one fixed viewport while the iPhone keyboard opens and closes. Avoid adding document scroll to the shell's position, bound stale Safari pan offsets and re-read delayed keyboard geometry so the header and composer stay in the visible frame.
+
 - Keep elapsed time inside expanded agent details, show a count for grouped project workers and retain individual pause/resume controls. Single-worker chips keep their direct control.
 - Keep one workbench panel when expanding or restoring it, use consistent header sizing, and position the floating composer with the app's zoom. Allow its hidden native view to initialize before revealing it.
 - Add T3-derived responsive viewport resize rails and corners with pointer capture, keyboard resizing, aspect lock and bounded dimensions.

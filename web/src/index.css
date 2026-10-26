@@ -350,12 +350,10 @@
     height: var(--tot-viewport-height);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  /* Installed iOS apps draw to the bottom of the screen but end the layout viewport a status-bar
-     height short, so a fixed shell is cut off there. At rest, extend the document as T3 does and
-     keep the shell in it. Keep that absolute containing block during keyboard focus too: switching
-     to fixed positioning can leave iOS's native caret in the old coordinate system. The document keeps
-     that height while the keyboard is open to avoid changing the document's scroll bounds as iOS
-     reveals the caret. */
+  /* Keep the same fixed containing block in browser and installed mode, including keyboard focus.
+     An absolute shell moved by scrollY feeds Safari's focus scrolling back into its own position.
+     The resting height above retains T3's standalone status-bar extension without growing the
+     scrollable document. */
   @media (display-mode: standalone) {
     @supports (-webkit-touch-callout: none) {
       :root {
@@ -363,14 +361,6 @@
            floating controls below that fade without changing the document/keyboard height. */
         --tot-status-bar-clearance: min(1.5rem, env(safe-area-inset-top, 0px));
       }
-    }
-    :root,
-    body {
-      min-height: calc(100svh + env(safe-area-inset-top, 0px));
-    }
-    .tot-viewport {
-      position: absolute;
-      top: var(--tot-viewport-page-top, var(--tot-viewport-top, 0px));
     }
   }
   .tot-conversation-start {
