@@ -25,14 +25,19 @@ export function DeviceToolbar({
   viewport,
   disabled = false,
   onChange,
+  locked: externalLocked,
+  onLockChange,
 }: {
   viewport: BrowserViewport;
   disabled?: boolean;
   onChange: (viewport: BrowserViewport | null) => Promise<void>;
+  locked?: boolean;
+  onLockChange?: (locked: boolean) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<{ width: string; height: string } | null>(null);
-  const [locked, setLocked] = useState(false);
+  const [localLocked, setLocked] = useState(false);
+  const locked = externalLocked ?? localLocked;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = draft ?? { width: String(viewport.width), height: String(viewport.height) };
@@ -160,7 +165,7 @@ export function DeviceToolbar({
           title="Lock aspect ratio"
           aria-pressed={locked}
           disabled={disabled || pending}
-          onClick={() => setLocked(!locked)}
+          onClick={() => onLockChange ? onLockChange(!locked) : setLocked(!locked)}
         >
           {locked ? <Link2Icon /> : <Unlink2Icon />}
         </Button>

@@ -37,6 +37,8 @@ export function isActivityItem(item: TurnItem): boolean {
 }
 
 function label(item: TurnItem): string {
+  if (item.type === "error")
+    return item.failure.code === "serverOverloaded" ? "Model at capacity" : item.failure.message;
   const title = item.title?.trim();
   if (title) return title;
   switch (item.type) {
@@ -60,8 +62,6 @@ function label(item: TurnItem): string {
       return item.questionAnswer ? "Answered questions" : "Input requested";
     case "subagent":
       return "Subagent";
-    case "error":
-      return item.failure.message;
     default:
       return item.type.replaceAll("_", " ");
   }
@@ -115,6 +115,7 @@ function Detail({ row }: { row: Row }) {
   const [output, setOutput] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
+    if (row.item.type === "error") return;
     let active = true;
     void session.thread.rpc
       .request("orchestration.getTurnItem", {
@@ -147,12 +148,18 @@ function Detail({ row }: { row: Row }) {
   }, [session, row.sourceThreadId, row.sourceItemId, row.item.type, row.item.status]);
   const item = full ?? row.item;
   const text =
+    item.type === "error" ? item.failure.message :
     "text" in item ? format(item.text) : item.type === "proposed_plan" ? item.markdown : "";
   const input = "input" in item ? format(item.input) : "";
   const result = output ?? ("output" in item ? format(item.output) : "");
   return (
     <div className="min-w-0 py-2 text-foreground">
       {text && <Markdown text={text} />}{" "}
+      {item.type === "error" && <p className="mt-1 text-xs text-muted-foreground">
+        {item.failure.code ? `Code: ${item.failure.code} · ` : ""}Type: {item.failure.class}
+        {"resetAt" in item.failure && typeof item.failure.resetAt === "string" &&
+          Number.isFinite(Date.parse(item.failure.resetAt)) && ` · Resets ${new Date(item.failure.resetAt).toLocaleString()}`}
+      </p>}
       {input && (
         <pre className="max-h-56 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-words">
           {input}
@@ -193,7 +200,7 @@ function Entry({ row }: { row: Row }) {
     <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3 shrink-0 group-open:rotate-90" />
-        <span className="shrink-0">{label(item)}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label(item)}</span>
         {command && (
           <span className="min-w-0 truncate font-mono text-muted-foreground/70">{command}</span>
         )}
