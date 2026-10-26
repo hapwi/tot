@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Queue ordinary chat follow-ups behind the active reply using the native T3 queue instead of automatically steering every new message into the current provider turn. Keep queued messages editable and retain Steer now for intentional corrections.
+
 - Stop treating overlapping chat messages as unfinished assignments that need a second model turn to verify their replies. Keep explicit retained work, accepted tasks, project workers and native child results durable, and retire queued legacy chat-only cleanup checks after their original turn completes.
 
 - Scope the agent indicator and worker inventory to Tot-owned threads and their descendants in the exact environment. Exclude unrelated regular T3 Code work and private conversation/coordinator roots, while retaining tracked legacy Tot workers.

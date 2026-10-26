@@ -82,7 +82,7 @@ test("bookkeeping events retain the conversation list inputs while advancing the
   f.session.close();
 });
 
-test("native dispatch steers available active work and preserves the exact custom model and options", () => {
+test("native follow-ups queue without interrupting active work and preserve the exact model and options", () => {
   const thread = nativeThread("thread", {
     modelSelection: {
       instanceId: "custom-provider",
@@ -93,7 +93,7 @@ test("native dispatch steers available active work and preserves the exact custo
       ],
     },
   });
-  const steer = chatMessageCommand({
+  const queued = chatMessageCommand({
     thread,
     text: "Keep the exact options",
     attachments: [],
@@ -104,10 +104,36 @@ test("native dispatch steers available active work and preserves the exact custo
     text: "Next",
     attachments: [],
   });
-  assert.equal(steer.modelSelection, thread.modelSelection);
-  assert.deepEqual(steer.dispatchMode, { type: "steer_active", targetRunId: "active" });
+  assert.equal(queued.modelSelection, thread.modelSelection);
+  assert.deepEqual(queued.dispatchMode, { type: "queue_after_active" });
   assert.deepEqual(idle.dispatchMode, { type: "start_immediately" });
-  assert.notEqual(steer.commandId, idle.commandId);
+  assert.notEqual(queued.commandId, idle.commandId);
+});
+
+test("two quick follow-ups retain both accepted messages without steering or resending the active reply", async () => {
+  const f = setup();
+  let sequence = 2;
+  const projection = nativeProjection({ runs: [nativeRun("active", "thread", "running")] });
+  f.session.thread.receive({ kind: "snapshot", snapshotSequence: sequence++, projection });
+  f.session.thread.receive({ kind: "synchronized" });
+  const messages = [...projection.messages], runs = [...projection.runs];
+  for (const text of ["hi", "are you fixed?"]) {
+    const command = chatMessageCommand({ thread: projection.thread, projection, text, attachments: [] });
+    await f.session.send(command);
+    const runId = `queued-${messages.length}`;
+    messages.push(nativeMessage(command.messageId, { role: "user", text, runId }));
+    runs.push(nativeRun(runId, "thread", "queued", { userMessageId: command.messageId }));
+    f.session.thread.receive({ kind: "snapshot", snapshotSequence: sequence++, projection: { ...projection, messages: [...messages], runs: [...runs] } });
+    f.session.thread.receive({ kind: "synchronized" });
+    assert.equal(f.session.getState().pending, null);
+  }
+  const sent = f.calls.map(call => call.input as MessageCommand);
+  assert.deepEqual(sent.map(command => [command.text, command.dispatchMode.type]),
+    [["hi", "queue_after_active"], ["are you fixed?", "queue_after_active"]]);
+  assert.equal(new Set(sent.map(command => command.messageId)).size, 2);
+  assert.equal(f.session.getState().projection?.runs[0].status, "running");
+  assert.equal(f.session.getState().projection?.runs.filter(run => run.status === "queued").length, 2);
+  f.session.close();
 });
 
 function compactionProjection(status: "running" | "completed" = "running"): ChatProjection {
@@ -165,13 +191,13 @@ test("compaction accepts a queued follow-up without waiting for the refresh or c
   t.diagnostic(JSON.stringify({ stage: "accepted-before-compaction-finishes", dispatches: f.calls.length, status: f.session.getState().status }));
 });
 
-test("compaction dispatch guards only the active refresh and queues compact requests before their first event", () => {
+test("native follow-ups stay queued during and after compaction while the active turn remains busy", () => {
   const projection = compactionProjection();
   const dispatch = (state: ChatProjection, text = "Follow-up") => chatMessageCommand({
     thread: state.thread, projection: state, text, attachments: [],
   }).dispatchMode;
-  assert.deepEqual(dispatch(compactionProjection("completed")), { type: "steer_active", targetRunId: "active" });
-  assert.deepEqual(dispatch({ ...projection, turnItems: projection.turnItems.map((item) => ({ ...item, runId: "older" })) }), { type: "steer_active", targetRunId: "active" });
+  assert.deepEqual(dispatch(compactionProjection("completed")), { type: "queue_after_active" });
+  assert.deepEqual(dispatch({ ...projection, turnItems: projection.turnItems.map((item) => ({ ...item, runId: "older" })) }), { type: "queue_after_active" });
   assert.deepEqual(dispatch({ ...projection, runs: [] }), { type: "start_immediately" });
   assert.deepEqual(dispatch({ ...projection, turnItems: [], messages: [nativeMessage("user:active", { text: " /COMPACT " })] }), { type: "queue_after_active" });
   assert.deepEqual(dispatch({ ...projection, turnItems: [] }, "/compact"), { type: "queue_after_active" });
