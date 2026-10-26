@@ -1,8 +1,10 @@
-export function visualViewportBounds(layoutHeight: number, height: number, offsetTop: number, documentScroll = 0) {
-  // height and offsetTop already describe the same visual viewport. Subtracting
-  // the pan from its height a second time collapses the app during keyboard focus.
+export function visualViewportBounds(layoutHeight: number, height: number, offsetTop: number) {
+  // The shell is fixed in layout-viewport coordinates, not document coordinates. Adding scrollY
+  // here makes Safari's focus scroll move the app again, putting the composer below the keyboard.
+  // During keyboard animation Safari can also report an offset from the previous geometry.
+  const top = Math.min(Math.max(0, offsetTop), Math.max(0, layoutHeight - height));
   return {
-    top: Math.max(0, offsetTop + documentScroll),
+    top,
     height: Math.max(0, height),
     keyboard: layoutHeight - height > 120,
   };
