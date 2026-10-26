@@ -482,6 +482,8 @@ export class DesktopBrowsers {
         // or action has run yet; replaced channels and explicit tab targets still fail.
         if (
           !tab.closed ||
+          !tab.localTabId ||
+          (name === "preview_open" && !reused) ||
           this.tabs.has(desktopBrowserKey(tab)) ||
           args.tabId !== undefined ||
           !["preview_open", "preview_status"].includes(name) ||
