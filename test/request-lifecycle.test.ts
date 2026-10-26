@@ -8,7 +8,7 @@ import { Engine } from "../src/engine.ts";
 import { T3 } from "../src/t3.ts";
 import type { T3ToolName, T3ToolOutput } from "../src/shared/t3-contracts.ts";
 import { agents, workerReferences } from "../src/agents.ts";
-import { resumeAgent } from "../src/job-control.ts";
+import { controlAgent, resumeAgent } from "../src/job-control.ts";
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-requests-"));
@@ -690,12 +690,25 @@ test("explicit continuation preserves work identity/thread and deduplicates resu
   assert.ok(stoppedRun);
   await f.engine.stop(id, stoppedRun);
   f.reopen();
-  const result = await resumeAgent(f.store, f.t3, { threadId: "worker-a", runId: "worker-run" });
+  f.store.put("work", { ...f.engine.work(id), request: "Resume this task and remove the demos." });
+  f.store.set(`provider-input:${id}`, { kind: "user" } as never);
+  const control = { action: "resume" as const, threadId: "worker-a", runId: "worker-run",
+    evidence: "Resume this task and remove the demos." };
+  await assert.rejects(controlAgent(f.store, f.t3, id, { ...control, evidence: "unrelated" }), /current user/);
+  await assert.rejects(controlAgent(f.store, f.t3, id, { ...control, environmentId: "other" }), /Tot-owned/);
+  await assert.rejects(controlAgent(f.store, f.t3, id, control, () => { throw Error("Source changed"); }), /Source changed/);
+  const priorPlan = f.store.get("ordered-work");
+  f.store.set("ordered-work", { version: 1, items: [{ id: "hold", workId: id, gate: "deferred" }] } as never);
+  await assert.rejects(controlAgent(f.store, f.t3, id, control), /manual hold/);
+  f.store.set("ordered-work", priorPlan);
+  const result = await controlAgent(f.store, f.t3, id, control);
   assert.equal(f.engine.work(id).status, "waiting_for_workers");
   assert.equal(f.store.get(`workers:${id}`, [])[0].runId, result.runId);
   assert.equal(f.store.get(`workers:${id}`, [])[0].threadId, "worker-a");
   f.reopen();
-  await resumeAgent(f.store, f.t3, { threadId: "worker-a", runId: "worker-run" });
+  await controlAgent(f.store, f.t3, id, control);
+  f.store.set(`provider-input:${id}`, { kind: "notification" } as never);
+  await assert.rejects(controlAgent(f.store, f.t3, id, control), /current user/);
   assert.equal(
     f.calls.filter(
       (call) =>

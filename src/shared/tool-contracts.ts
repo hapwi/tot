@@ -233,6 +233,7 @@ type ChatRecord20 = {
   review?: { kind: "device" | "decision" | "user-test"; needs: string } | null;
 };
 export type TotToolArguments = {
+  tot_agent_control: { action: "pause" | "resume"; threadId: string; runId: string; environmentId?: string; evidence: string };
   tot_routine: ChatRecord0;
   tot_tasks: { query?: string; projectId?: string; offset?: number; includeHistory?: boolean };
   tot_task_activity: ChatRecord1;

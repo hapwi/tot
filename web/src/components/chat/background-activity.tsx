@@ -228,7 +228,7 @@ function ActivityCard({
       setPending(null);
     }
   };
-  const control = (member: BackgroundActivityItem) =>
+  const control = (member: BackgroundActivityItem, inline = false) =>
     member.agent &&
     onAgentAction && (
       <button
@@ -243,7 +243,7 @@ function ActivityCard({
         }
         onPointerDown={preserveEditorFocus}
         onClick={() => void act(member)}
-        className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 [@media(pointer:coarse)]:size-10"
+        className={cn("flex w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50", inline ? "h-full" : "h-7")}
       >
         {pending === member.id ? (
           <Spinner className="size-3" />
@@ -256,13 +256,13 @@ function ActivityCard({
     );
   return (
     <li className="flex shrink-0 list-none flex-col items-start gap-1">
-      <div className="inline-flex items-center rounded-lg border border-border bg-card">
+      <div className="inline-flex h-7 min-w-0 items-center rounded-lg border border-border bg-card">
         <Popover>
           <PopoverTrigger asChild>
             <button
               type="button"
               disabled={!row.project && !row.agent}
-              className="tot-activity-card relative inline-flex h-7 min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
+              className="tot-activity-card relative inline-flex h-full min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
               data-motion={animate ? "on" : "off"}
               title={members
                 .map((member) =>
@@ -361,7 +361,7 @@ function ActivityCard({
             </PopoverContent>
           )}
         </Popover>
-        {members.length === 1 && control(row)}
+        {members.length === 1 && control(row, true)}
       </div>
       {error && (
         <p role="alert" className="max-w-72 text-xs text-destructive">

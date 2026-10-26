@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep late closed-tab command errors attached to their original browser tab, refresh the native inventory to confirm closure, and retain genuine failures without replaying actions.
+
+- Give Tot the desktop’s exact-worker pause/resume controls in chat, using a genuine current user instruction and preserving unrelated holds and approvals. Resume keeps the same thread and edits and reconciles retries without duplicate work.
+
+- Keep composer activity in one row with matching card heights and fully visible borders and pause/resume controls.
+
 - Move project-agent pause/resume controls and live elapsed time into chat's inline project activity. Keep paused workers available to continue in the same thread, remove the top-right agent popover, and omit redundant project prefixes from activity titles without changing saved thread names.
 
 - Restore host-side Files, Changes and Changelog for Tot projects imported from a disabled local T3 registration of the same folder. Keep genuinely remote or conflicting checkouts blocked. Recover browser status and new open requests when the same desktop confirms a previously known saved page disappeared after restart, without replaying navigation or actions.

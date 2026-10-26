@@ -72,6 +72,12 @@ const focusSchema = schema(
 const tools = [
   ...routineTools,
   {
+    name: "tot_agent_control",
+    description: "Pause or resume one exact Tot-owned project worker through the same controls as the desktop. Use current genuine user instructions as evidence. Resume when the user asks to continue that worker's task, including an actionable follow-up that requires continuing it; do not ask for the same permission again. Status questions, worker notifications and background housekeeping do not authorize resumption. Read the exact current thread/run first. Preserve unrelated task holds and pending approvals. Resume retains the thread and edits and deduplicates uncertain retries; it never claims completion or changes provider limits.",
+    inputSchema: schema({ action: { enum: ["pause", "resume"] }, threadId: string, runId: string,
+      environmentId: string, evidence: string }, ["action", "threadId", "runId", "evidence"]),
+  },
+  {
     name: "tot_tasks",
     description:
       "Read Tot's tasks with outcomes, linked PR states and recorded commits. includeHistory:true includes older finished tasks for a full chat review; page all nextOffset values. Unknown merge/commit information stays unknown. Read Tot's actual Tasks bar, including matching running, blocked, paused and recent finished tasks. Visible task-bar rows come first; visibleInTaskBar distinguishes history. Search matches displayed status and blockers too. For screenshot references, inspect unfiltered visible rows before guessing a title or calling them stale. Use exact task IDs and page with offset to find existing work. This is read-only and never resumes or completes anything. Page with offset; task IDs remain canonical across workers and follow-ups.",

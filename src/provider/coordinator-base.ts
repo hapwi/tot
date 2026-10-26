@@ -14,6 +14,7 @@ import {
 } from "../shipment-closeout.ts";
 import { workerEnvironment } from "../connections.ts";
 import { updateTaskActivity } from "../task-activity.ts";
+import { controlAgent } from "../job-control.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { PendingInput } from "../../web/src/lib/api.ts";
 import type { T3ToolInput } from "../shared/t3-contracts.ts";
@@ -376,6 +377,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         })),
         nextOffset: offset + 6 < matches.length ? offset + 6 : null,
       };
+    }
+    if (name === "tot_agent_control") {
+      const authority = this.source(binding);
+      await authority.verify();
+      const result = await controlAgent(this.store, this.worker, binding.sourceWorkId ?? binding.workId,
+        args, () => authority.assertCurrent());
+      this.notify(["agents", "work"]);
+      return result;
     }
     if (name === "tot_task_activity")
       return updateTaskActivity(this.store, this.worker, binding, args);
