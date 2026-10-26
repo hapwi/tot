@@ -166,7 +166,7 @@ function syncComposerOverlay() {
   const visible=composerRequested && !annotationPicking && !connectionScreen?.visible;
   if (visible) {
     const size=window.getContentSize();
-    composerView.setBounds(previewBounds(composerRect,size));
+    composerView.setBounds(previewBounds(composerRect,size,window.webContents.getZoomFactor()));
     window.contentView.addChildView(composerView);
   }
   composerView.setVisible(visible);
@@ -179,8 +179,11 @@ async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:
   composerRequested=input.visible;
   composerRect=input.bounds;
   if (!composerView) {
-    const overlay=new WebContentsView({webPreferences:{preload:join(directory,"preload.cjs"),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true}});
+    // The hidden overlay must paint and acknowledge its first composer before it is revealed.
+    const overlay=new WebContentsView({webPreferences:{preload:join(directory,"preload.cjs"),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,backgroundThrottling:false}});
     composerView=overlay;overlay.setBackgroundColor("#00000000");overlay.setVisible(false);
+    const zoom=window.webContents.getZoomFactor(), size=window.getContentSize();
+    overlay.setBounds({x:0,y:0,width:Math.min(size[0],Math.round(760*zoom)),height:Math.min(size[1],Math.round(500*zoom))});
     window.contentView.addChildView(overlay);
     overlay.webContents.setWindowOpenHandler(()=>({action:"deny"}));
     overlay.webContents.on("will-navigate",(event,url)=>{if(new URL(url).origin!==origin)event.preventDefault();});
@@ -203,6 +206,8 @@ async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:
     overlay.webContents.once("destroyed",()=>{annotationQueue.delete(overlayId);if(composerView===overlay)composerView=null;});
     await overlay.webContents.loadURL(`${origin}/?tot-composer-overlay=1`);
   }
+  if (composerView && !composerView.webContents.isDestroyed())
+    composerView.webContents.setZoomFactor(window.webContents.getZoomFactor());
   syncComposerOverlay();
   if (input.focus && composerRequested && !annotationPicking && composerView && !composerView.webContents.isDestroyed())
     composerView.webContents.focus();

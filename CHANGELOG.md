@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Keep elapsed time inside expanded agent details, show a count for grouped project workers and retain individual pause/resume controls. Single-worker chips keep their direct control.
+- Keep one workbench panel when expanding or restoring it, use consistent header sizing, and position the floating composer with the app's zoom. Allow its hidden native view to initialize before revealing it.
+- Add T3-derived responsive viewport resize rails and corners with pointer capture, keyboard resizing, aspect lock and bounded dimensions.
+- Deliver a conversational result for newly completed Tot-owned worker runs instead of treating the compact worker card as completion delivery. Deduplicate completion messages by their exact report, including follow-ups on an already completed task.
+- Show the provider's actual failure message and code, including model-capacity errors, instead of repeating a generic Provider error label.
+
 - Keep late closed-tab command errors attached to their original browser tab, refresh the native inventory to confirm closure, and retain genuine failures without replaying actions.
 
 - Give Tot the desktop’s exact-worker pause/resume controls in chat, using a genuine current user instruction and preserving unrelated holds and approvals. Resume keeps the same thread and edits and reconciles retries without duplicate work.

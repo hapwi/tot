@@ -75,7 +75,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 41);
+  assert.equal(policy.version, 42);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [

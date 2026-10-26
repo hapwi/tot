@@ -237,6 +237,29 @@ test("housekeeping without a durable outcome stays private regardless of its wor
   assert.equal(f.store.get("chat-background-result:control")?.delivered, true);
 });
 
+test("a newly assessed completion is delivered once even when the task's status was already completed", async t => {
+  const f = await fixture(t);
+  f.store.put("work", { ...f.original, status: "completed" });
+  f.background.coordinator.bindControl(f.control);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  for (const run of ["first", "follow-up"]) {
+    const reportKey = `worker-report:${run}` as const;
+    f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
+    f.store.set(reportKey, { phase: "delivered", status: "completed",
+      event: { workId: "task", runId: run, update: { kind: "completed" } } } as never);
+    f.background.coordinator.onBackgroundResult!("control", `Finished ${run} changes; focused checks passed.`, `result:${run}`);
+    await f.background.flush();
+    const result = f.store.get("chat-background-result:control")!;
+    f.store.set("chat-background-result:control", { ...result, delivered: false });
+    await f.background.flush();
+    // Start the next independent result with its own message identity.
+    f.store.set("chat-background-result:control", null);
+  }
+  assert.equal(facts.length, 2);
+  assert.ok(facts.every(text => text.startsWith("**Completed**")));
+});
+
 test("new blockers are visible once and duplicate recovery stays quiet across coordinator recreation", async t => {
   const f = await fixture(t);
   const facts: string[] = [];

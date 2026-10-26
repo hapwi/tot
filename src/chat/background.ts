@@ -153,9 +153,14 @@ export class BackgroundWork {
         const visibleKey = (id: string) => `chat-background-visible:${JSON.stringify([scope.parentSessionId, scope.parentEpoch, id])}` as const;
         const attention = report && [report.status, report.event?.update?.kind]
           .some(value => ["blocked", "failed", "needs-input", "pending-input"].includes(value ?? ""));
+        const completedReport = report?.event.update.kind === "completed" &&
+          ["completed", "local-review"].includes(report.status ?? "");
+        const deliveredOutcome = (id: string) => completedReport && report.event.workId === id
+          ? `${outcomes[id]}:${reportKey}` : outcomes[id];
         const changed = scope.workIds.filter(id =>
-          (scope.outcomes?.[id] !== outcomes[id] || (attention && report.event.workId === id)) &&
-          this.main.store.get(visibleKey(id)) !== outcomes[id]);
+          (scope.outcomes?.[id] !== outcomes[id] || (attention && report.event.workId === id) ||
+            (completedReport && report.event.workId === id)) &&
+          this.main.store.get(visibleKey(id)) !== deliveredOutcome(id));
         if (!changed.length) {
           this.main.store.set(key, { ...result, delivered: true });
           continue;
@@ -166,10 +171,11 @@ export class BackgroundWork {
         });
         if (changed.length > 2) subjects.push(`${changed.length - 2} more tasks`);
         const summary = result.text.trim();
-        const text = `**Update** · ${subjects.join("; ")}\n\n${summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary}`;
+        const heading = completedReport ? report.status === "completed" ? "Completed" : "Ready to review" : "Update";
+        const text = `**${heading}** · ${subjects.join("; ")}\n\n${summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary}`;
         const recorded = await this.main.recordFact({ ...result, text, attempt: 1 });
         if (recorded) this.main.store.transaction(() => {
-          for (const id of changed) this.main.store.set(visibleKey(id), outcomes[id]!);
+          for (const id of changed) this.main.store.set(visibleKey(id), deliveredOutcome(id)!);
           this.main.store.set(key, { ...result, delivered: true });
         });
       }

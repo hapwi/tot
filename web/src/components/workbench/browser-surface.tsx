@@ -61,6 +61,7 @@ import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./brow
 import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-context";
 import { SharedBrowserView } from "./shared-browser-surface";
 import { DeviceToolbar } from "./device-toolbar";
+import { ViewportResizeHandles } from "./viewport-resize-handles";
 import { fitViewport, MAX_VIEWPORT, MAX_VIEWPORT_AREA } from "../../../../desktop/browser-viewport";
 
 import {
@@ -1043,7 +1044,11 @@ function OpenBrowser({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const layout = tab.viewport ? fitViewport(tab.viewport, available.width - 16, available.height - 16) : null;
+  const [dragViewport, setDragViewport] = useState<PreviewTab["viewport"]>(null);
+  const [aspectLocked, setAspectLocked] = useState(false);
+  const viewport = tab.viewport ? dragViewport ?? tab.viewport : null;
+  const viewportSpace = { width: Math.max(1, available.width - 36), height: Math.max(1, available.height - 36) };
+  const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
   const { prefs } = usePreferences();
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = !tab.loading && !tab.error && blankUrl(tab.url);
@@ -1078,7 +1083,7 @@ function OpenBrowser({
         onCapture={onCapture}
         onToggleDeviceToolbar={toggleDeviceToolbar}
       />
-      {tab.viewport && <DeviceToolbar viewport={tab.viewport} onChange={changeViewport} />}
+      {tab.viewport && <DeviceToolbar viewport={viewport!} onChange={changeViewport} locked={aspectLocked} onLockChange={setAspectLocked} />}
       {notice && (
         <p
           role="status"
@@ -1101,7 +1106,8 @@ function OpenBrowser({
           onRetry={() => command({ type: "reload", tabId: tab.id })}
         />
       )}
-      <div ref={viewportArea} className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-2" : ""}`}>
+      <div ref={viewportArea} className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-[18px]" : ""}`}>
+      <div className={layout ? "relative shrink-0" : "flex min-h-0 flex-1"}>
       <div
         ref={host}
         className={`relative flex min-h-0 flex-col bg-background ${layout ? "shrink-0 shadow-sm ring-1 ring-border/70" : "flex-1"}`}
@@ -1116,6 +1122,9 @@ function OpenBrowser({
             className="pointer-events-none absolute inset-0 h-full w-full"
           />
         )}
+      </div>
+      {layout && tab.viewport && <ViewportResizeHandles viewport={tab.viewport} scale={layout.scale}
+        available={viewportSpace} locked={aspectLocked} onPreview={setDragViewport} onChange={changeViewport} />}
       </div>
       </div>
     </section>

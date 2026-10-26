@@ -210,7 +210,7 @@ function ActivityCard({
   awaiting: boolean;
   mood?: CompanionMood;
 } & AgentActions) {
-  const label = members.length > 1 ? `${row.label} · ${members.length}` : row.label;
+  const label = row.label;
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef<string | null>(null);
   const [error, setError] = useState("");
@@ -308,13 +308,7 @@ function ActivityCard({
                   {label}
                 </span>
               </span>
-              {members.length === 1 && row.startedAt && (
-                <AgentElapsed
-                  status={row.status ?? "running"}
-                  startedAt={row.startedAt}
-                  completedAt={row.completedAt}
-                />
-              )}
+              {members.length > 1 && <span className="shrink-0 rounded bg-muted px-1 text-[10px] tabular-nums">{members.length}</span>}
             </button>
           </PopoverTrigger>
         {(row.project || row.agent) && (

@@ -234,6 +234,9 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
 
 /** A native receipt can settle transport only after this exact visible result was assessed. */
 export function acknowledgeVisibleResult(store: Store, key: `worker-report:${string}`) {
+  // Tot's compact worker card is evidence, not its conversational completion reply.
+  // Keep the report pending for the private coordinator to assess and deliver once.
+  if (store.get("connection")?.owner === "tot") return false;
   const report = store.get(key);
   if (!report || ["delivered", "dismissed"].includes(report.phase)) return false;
   const { event, terminal, fact } = report;

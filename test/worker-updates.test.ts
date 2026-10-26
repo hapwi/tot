@@ -2689,6 +2689,14 @@ test("a no-change assessment acknowledges an exact visible result silently and d
   assert.equal(f.deliveries.length, 1);
 });
 
+test("a Tot worker card does not replace a conversational completion reply", async (t) => {
+  const f = await completedControl(t, [workerMessage("The exact source handoff.")]);
+  f.store.set("connection", { ...f.store.get("connection")!, owner: "tot" });
+  await assert.rejects(f.chat.tool("chat", "tot_task_update", { kind: "no-change" }), /visibly reported/);
+  const key = f.deliveries[0].events[0].reportKey!;
+  assert.notEqual(f.store.get(key)?.phase, "dismissed");
+});
+
 test("idle worker targets are cached and accepted-run and environment changes invalidate them", (t) => {
   const { store, stream } = fixture(t);
   const reads = t.mock.method(store, "all");

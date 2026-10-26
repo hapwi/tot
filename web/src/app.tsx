@@ -939,31 +939,17 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               replyTo={replyTo}
               onClearReply={clearReply}
             />
-            {overlay && current && (
-              <WorkbenchPanel
-                state={bench}
-                dispatch={dispatch}
-                overlay
-                narrow={narrow}
-                composerInset={composerInset}
-                composerReserved={composerReserved}
-                composerHidden={composerCollapsed}
-                onToggleComposer={toggleComposer}
-                add={add}
-                renderSurface={surfaceBody}
-                onCloseSurface={closeSurface}
-                onReturnToComposer={returnToComposer}
-              />
-            )}
           </div>
-          {!overlay && current && (
+          {current && (
             <WorkbenchPanel
               state={bench}
               dispatch={dispatch}
-              overlay={false}
+              overlay={overlay}
               narrow={narrow}
               composerInset={composerInset}
-              composerHidden={false}
+              composerReserved={composerReserved}
+              composerHidden={composerCollapsed}
+              onToggleComposer={overlay ? toggleComposer : undefined}
               add={add}
               renderSurface={surfaceBody}
               onCloseSurface={closeSurface}
