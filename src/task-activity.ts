@@ -1,3 +1,4 @@
+import { taskAcceptanceScope, taskHasLiveWorker, userTaskAcceptance } from "./task-acceptance.ts";
 import {
   taskChangeCurrent,
   taskChangeActivity,
@@ -72,6 +73,8 @@ const directBasis = (item: { id: string; revision: number }) => hash([item.id, i
  * claim, honored only for the exact scope revision it was made against and never for held scope.
  */
 export function directTaskDone(store: ReadStore, taskId: string) {
+  const accepted = userTaskAcceptance(store, taskId);
+  if (accepted) return true;
   const item = store.get("ordered-work")?.items.find((item) => `ordered:${item.id}` === taskId);
   const receipt = store.get(`task-activity:${taskId}`);
   return Boolean(
@@ -90,7 +93,7 @@ function target(store: ReadStore, taskId: string) {
       basis: hash(item),
       held: item.gate !== "continue",
       resumable: item.gate === "deferred",
-      finished: directTaskDone(store, taskId),
+      finished: directTaskDone(store, taskId) || Boolean(userTaskAcceptance(store, taskId)),
     };
   }
   const work = workById(store, taskId);
@@ -116,9 +119,9 @@ function target(store: ReadStore, taskId: string) {
       !rows.some((row) => store.get(`stop:${row.id}`)) &&
       gates.some((item) => item.gate === "deferred") &&
       gates.every((item) => ["continue", "deferred"].includes(item.gate)),
-    finished: ["done", "shipped", "superseded"].includes(
-      taskLifecycle(store, taskId)?.status ?? "",
-    ),
+    finished:
+      Boolean(userTaskAcceptance(store, taskId)) ||
+      ["done", "shipped", "superseded"].includes(taskLifecycle(store, taskId)?.status ?? ""),
   };
 }
 export function taskActivity(store: ReadStore, taskId: string) {
@@ -183,6 +186,7 @@ export async function updateTaskActivity(
       revision: current?.revision ?? 0,
       activity: taskActivity(store, input.taskId),
       title: store.get(`task-title:${input.taskId}`),
+      userAcceptance: userTaskAcceptance(store, input.taskId),
     };
   const sourceWorkId = binding.sourceWorkId ?? binding.workId;
   const source = workById(store, sourceWorkId);
@@ -228,6 +232,14 @@ export async function updateTaskActivity(
     throw new Error(
       "Resume only this manually held task with explicit current user instructions. Stops, decisions and cancelled scope retain their own controls.",
     );
+  if (["accept", "reopen"].includes(input.action)) {
+    if (store.get(`provider-input:${sourceWorkId}`)?.kind !== "user")
+      throw new Error("Task acceptance needs a genuine current user message.");
+    if (input.action === "accept" && taskHasLiveWorker(store, input.taskId))
+      throw new Error(
+        "This task still has an active worker. Acceptance never stops or hides running work.",
+      );
+  }
   const pauseBasis = input.action === "amend" ? taskPauseBasis(store, input.taskId) : null;
   if (
     input.action === "amend" &&
@@ -286,7 +298,11 @@ export async function updateTaskActivity(
       throw new Error("That worker is not an accepted continuation in this task's project.");
     actor = { ...candidate, runId: worker.runId ?? "", projectId: worker.projectId };
   }
-  if (!["working", "idle", "rename", "done", "resume", "amend"].includes(input.action))
+  if (
+    !["working", "idle", "rename", "done", "resume", "amend", "accept", "reopen"].includes(
+      input.action,
+    )
+  )
     throw new Error("Unknown task activity action.");
   if (
     input.action === "rename" &&
@@ -312,7 +328,7 @@ export async function updateTaskActivity(
     state:
       input.action === "amend"
         ? "working"
-        : input.action === "resume"
+        : input.action === "resume" || input.action === "accept" || input.action === "reopen"
           ? "idle"
           : input.action === "rename"
             ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
@@ -328,6 +344,18 @@ export async function updateTaskActivity(
     recordedAt: new Date().toISOString(),
   };
   store.transaction(() => {
+    if (input.action === "accept")
+      store.set(`task-user-acceptance:${input.taskId}`, {
+        taskId: input.taskId,
+        scopeBasis: taskAcceptanceScope(store, input.taskId),
+        source: "conversation",
+        sourceWorkId,
+        runId: binding.coordinatorRunId,
+        evidence: input.evidence!,
+        reason: input.reason!,
+        recordedAt: receipt.recordedAt,
+      });
+    if (input.action === "reopen") store.set(`task-user-acceptance:${input.taskId}`, null);
     if (input.action === "amend") {
       store.set(`task-change:${sourceWorkId}`, {
         taskId: input.taskId,
@@ -412,4 +440,54 @@ export function taskControlActivity(store: ReadStore, taskId: string): boolean {
       !store.get(`stop:${proof.workId}`)
     );
   });
+}
+
+/** Explicit host-owner acceptance is task bookkeeping, never a synthetic conversation message. */
+export function acceptTaskFromHost(store: Store, input: TotToolArguments["tot_task_activity"]) {
+  if (
+    !["accept", "reopen"].includes(input.action ?? "") ||
+    !/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestId ?? "") ||
+    !input.evidence?.trim() ||
+    input.evidence.length > 2000 ||
+    !input.reason?.trim() ||
+    input.reason.length > 1000
+  )
+    throw new Error(
+      "Choose one task with a stable request id, explicit user acceptance and a bounded reason.",
+    );
+  target(store, input.taskId);
+  const key = `task-host-acceptance:${input.requestId}`;
+  const fingerprint = hash(input),
+    prior = store.get<{ fingerprint: string; receipt: unknown }>(key);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint)
+      throw new Error("This acceptance request id has different content.");
+    return prior.receipt;
+  }
+  if (input.action === "accept" && taskHasLiveWorker(store, input.taskId))
+    throw new Error("This task still has an active worker.");
+  const receipt = {
+    taskId: input.taskId,
+    status: input.action === "accept" ? "accepted" : "reopened",
+    recordedAt: new Date().toISOString(),
+  };
+  store.transaction(() => {
+    store.set(
+      `task-user-acceptance:${input.taskId}`,
+      input.action === "accept"
+        ? {
+            taskId: input.taskId,
+            scopeBasis: taskAcceptanceScope(store, input.taskId),
+            source: "host-user",
+            sourceWorkId: null,
+            runId: null,
+            evidence: input.evidence!,
+            reason: input.reason!,
+            recordedAt: receipt.recordedAt,
+          }
+        : null,
+    );
+    store.set(key, { fingerprint, receipt });
+  });
+  return receipt;
 }

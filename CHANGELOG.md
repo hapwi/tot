@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Accept a user’s confirmation that a task is fixed or satisfactory without another worker-proof verification job. Remove accepted tasks from the active bar immediately, retain their history and reopen them for new scope or explicit corrections without fabricating merge/shipment evidence.
+- Support complete paginated task reviews in chat with outcomes, status explanations, linked PR states and observed head/merge commits, including older completed tasks.
+- Settle idle Tot-owned project and private threads after accepted completion or retained private results, using native snapshot guards. Keep history, active work, pending decisions, holds and keep-active controls; skip shared threads still serving unfinished tasks and avoid polling acknowledged settlements.
+
+
 - Keep full task titles, delivery statuses and shipment labels readable in compact chat results and the task list by wrapping them instead of cutting them off.
 
 

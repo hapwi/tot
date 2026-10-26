@@ -1,3 +1,4 @@
+import { userTaskAcceptance } from "./task-acceptance.ts";
 import type { OrderedContinuationEvent } from "./shared/task-records.ts";
 import { retryWake } from "./autonomous-coordination.ts";
 import { createHash } from "node:crypto";
@@ -231,6 +232,8 @@ export function updateOrderedWork(
 }
 
 function assessed(store: ReadStore, item: OrderedItem) {
+  const taskId = item.workId ? store.get(`work-goal:${item.workId}`) ?? item.workId : `ordered:${item.id}`;
+  if (userTaskAcceptance(store, taskId)) return item.completion !== "shipment";
   // Direct Tot work has no worker to assess; its recorded completion holds for this exact revision.
   if (!item.workId)
     return item.completion !== "shipment" && directTaskDone(store, `ordered:${item.id}`);

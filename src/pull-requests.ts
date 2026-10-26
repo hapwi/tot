@@ -64,6 +64,8 @@ export function githubSnapshot(value: unknown): Partial<PullRequest> {
     isDraft: typeof value.isDraft === "boolean" ? value.isDraft : null,
     headBranch: typeof value.headRefName === "string" ? value.headRefName : null,
     baseBranch: typeof value.baseRefName === "string" ? value.baseRefName : null,
+    headCommit: typeof value.headRefOid === "string" && /^[a-f0-9]{40}$/.test(value.headRefOid) ? value.headRefOid : null,
+    mergeCommit: isRecord(value.mergeCommit) && typeof value.mergeCommit.oid === "string" && /^[a-f0-9]{40}$/.test(value.mergeCommit.oid) ? value.mergeCommit.oid : null,
     checks: checks
       ? {
           total: checks.length,
@@ -266,7 +268,7 @@ export async function syncPullRequests(
                       "--repo",
                       pr.repository,
                       "--json",
-                      "title,state,isDraft,headRefName,baseRefName,statusCheckRollup,reviewDecision,mergeStateStatus,url",
+                      "title,state,isDraft,headRefName,headRefOid,mergeCommit,baseRefName,statusCheckRollup,reviewDecision,mergeStateStatus,url",
                     ],
                     { timeout: 10000, maxBuffer: 500000 },
                   )

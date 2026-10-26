@@ -1,3 +1,4 @@
+import { userTaskAcceptance } from "./task-acceptance.ts";
 import { taskChangeActivity } from "./task-change.ts";
 import { taskActivity, taskControlActivity, directTaskDone } from "./task-activity.ts";
 import { focusedTracks, taskWakes } from "./autonomous-coordination.ts";
@@ -247,6 +248,7 @@ export function workSummary(
   source: ReadStore,
   pendingInputs: PendingInput[] = [],
   now = Date.now(),
+  includeHistory = false,
 ) {
   const store = lifecycleSnapshot(source);
   const discovery = store.get("discovery"),
@@ -581,7 +583,7 @@ export function workSummary(
         !FINISHED.has(state) &&
         (bound.some((entry: { gate: string }) => entry.gate !== "deferred") || cleanup);
     if (
-      !ALWAYS.has(state) &&
+      !includeHistory && !ALWAYS.has(state) &&
       !openScope &&
       !(age < (ATTENTION.has(state) ? ATTENTION_MS : RECENT_MS))
     )
@@ -700,6 +702,9 @@ export function workSummary(
           title: plain(card.title ?? ""),
           state: card.state ?? null,
           isDraft: Boolean(card.isDraft),
+          headCommit: card.headCommit ?? null,
+          mergeCommit: card.mergeCommit ?? null,
+          checkedAt: card.checkedAt ?? null,
           checks: card.checks ?? null,
           live: card.source === "github_live",
           associations: card.associations ?? [],
@@ -731,7 +736,7 @@ export function workSummary(
     const completion = directTaskDone(store, `ordered:${entry.id}`)
       ? store.get(`task-activity:ordered:${entry.id}`)!
       : null;
-    if (completion && now - Date.parse(completion.recordedAt) >= RECENT_MS) continue;
+    if (!includeHistory && completion && now - Date.parse(completion.recordedAt) >= RECENT_MS) continue;
     items.push({
       id: `ordered:${entry.id}`,
       title: store.get(`task-title:ordered:${entry.id}`)?.title ?? plain(entry.title),
@@ -775,6 +780,13 @@ export function workSummary(
       remaining: [],
     });
   }
+  for (const item of items) {
+    const accepted = userTaskAcceptance(store,item.id);
+    if (!accepted) continue;
+    Object.assign(item, {state:"done",label:"Accepted by you",isWorking:false,blocked:false,
+      userAcceptedAt:accepted.recordedAt,finishedAt:accepted.recordedAt,updatedAt:accepted.recordedAt,
+      result:accepted.reason,reason:null,next:null,activity:null,remaining:[],review:null});
+  }
   const open = items
     .filter((item) => !FINISHED.has(item.state))
     .sort(
@@ -782,8 +794,8 @@ export function workSummary(
         ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.updatedAt.localeCompare(a.updatedAt),
     );
   const finished = items
-    .filter((item) => FINISHED.has(item.state))
+    .filter((item) => FINISHED.has(item.state) && (includeHistory || now - Date.parse(item.finishedAt ?? item.updatedAt) < RECENT_MS))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, RECENT_FINISHED);
+    .slice(0, includeHistory ? undefined : RECENT_FINISHED);
   return { items: [...open, ...finished] };
 }

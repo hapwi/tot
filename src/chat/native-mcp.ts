@@ -50,6 +50,7 @@ type ChildReceipt = {
   parentRunId?: string;
   result?: unknown;
   projectionResult?: string;
+  resultRetainedAt?: string;
   accepted?: boolean;
 };
 
@@ -558,7 +559,7 @@ export class NativeMcp {
       value.hasPendingChildRuns === false &&
       value.hasPendingQuestion === false
     )
-      this.chat.store.set(`chat-child-receipt:${taskId}`, { ...receipt, result });
+      this.chat.store.set(`chat-child-receipt:${taskId}`, { ...receipt, result, resultRetainedAt: new Date().toISOString() });
     return { ...result, structuredContent: { ...value, sourceWorkId: receipt.sourceWorkId } };
   }
   async call(

@@ -524,6 +524,8 @@ export interface Settings {
   [key: `task-resumption:${string}`]: TaskResumption;
   [key: `task-identity:${string}`]: TaskIdentity;
   [key: `task-change:${string}`]: TaskChange;
+  [key: `chat-thread-settlement:${string}`]: import("../chat/thread-settlement.ts").ThreadSettlementReceipt;
+  [key: `task-user-acceptance:${string}`]: import("../task-acceptance.ts").UserTaskAcceptance;
   [key: `task-activity:${string}`]: TaskActivityReceipt;
   [key: `task-title:${string}`]: {
     title: string;

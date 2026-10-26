@@ -4,7 +4,7 @@ export const DONE_RETENTION_MS = 2 * 60_000;
 export const taskFinished = (item: WorkSummaryItem) =>
   !item.isWorking && !item.blocked && (item.state === "done" || item.state === "shipped");
 export const taskVisible = (item: WorkSummaryItem, now: number) =>
-  !taskFinished(item) || now - Date.parse(item.finishedAt ?? item.updatedAt) < DONE_RETENTION_MS;
+  !taskFinished(item) || (!item.userAcceptedAt && now - Date.parse(item.finishedAt ?? item.updatedAt) < DONE_RETENTION_MS);
 export const taskMatches = (
   item: Pick<
     WorkSummaryItem,
