@@ -693,7 +693,7 @@ export function DirectComposer({
             rows={1}
             maxLength={30000}
             placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
-            className="max-h-[min(13rem,32dvh)] min-h-10 px-4 pt-3 pb-1 text-base leading-relaxed md:text-sm"
+            className="max-h-[min(13rem,32dvh)] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed"
             onKeyDown={(event) => {
               if (
                 isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))
