@@ -50,6 +50,12 @@ jobs:
           test/chat-source-recovery.test.ts
           test/chat-live.test.ts
           test/background-activity.test.ts
+          test/chat-stop-gate.test.ts
+          test/desktop-startup.test.ts
+          test/desktop-host-startup.test.ts
+          test/setting-queue.test.ts
+          test/native-overlay-barrier.test.ts
+          test/native-input-link.test.ts
           test/hapstack-runtime.test.ts
           test/harness-performance.test.ts
           test/worker-result-read.test.ts

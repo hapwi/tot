@@ -157,7 +157,9 @@ export function serviceConnection({
     while (Date.now() < deadline) {
       const state = await probe(remaining());
       if (state === "ready") return;
-      if (state === "absent" && !requested && local) {
+      // An explicitly installed host has an idempotent start operation. Do not make
+      // cold-start recovery depend on a particular fetch error shape or timeout.
+      if (!requested && local && (state === "absent" || Boolean(startLocal))) {
         requested = true;
         try {
           if (startLocal) await startLocal();

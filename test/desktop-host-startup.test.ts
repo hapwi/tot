@@ -63,3 +63,24 @@ test("host-start failures never fall back to installation and missing receipts r
   );
   assert.equal(calls, 1);
 });
+
+for (const failure of ["opaque network failure", "slow starting host"])
+  test(`a known installed host is started without depending on refusal encoding: ${failure}`, async t => {
+    let starts = 0;
+    const service = serviceConnection({
+      origin: "http://127.0.0.1:4317", manageLocal: true, timeoutMs: 300, retryMs: 1,
+      fetchService: async () => {
+        if (!starts) {
+          if (failure === "opaque network failure") throw Error("Network unavailable");
+          return new Response("Starting", { status: 503 });
+        }
+        return Response.json({ preview: "desktop-only", authorizedProjectIds: [] });
+      },
+      startLocal: async () => { starts++; },
+    });
+    t.after(() => service.close());
+    await service.connect();
+    assert.equal(starts, 1);
+    await service.connect();
+    assert.equal(starts, 1, "an already-ready host is left running");
+  });

@@ -36,6 +36,8 @@ import {
   ExternalLinkIcon as ExternalLinkIconData,
   File as FileData,
   FileDiffIcon as FileDiffIconData,
+  PlusMinusIcon as PlusMinusIconData,
+  FastForwardIcon as FastForwardIconData,
   FilePenLineIcon as FilePenLineIconData,
   FileTextIcon as FileTextIconData,
   FlagIcon as FlagIconData,
@@ -177,6 +179,8 @@ export const DownloadIcon = /* @__PURE__ */ icon(DownloadIconData, "DownloadIcon
 export const ExternalLink = /* @__PURE__ */ icon(ExternalLinkData, "ExternalLink");
 export const ExternalLinkIcon = /* @__PURE__ */ icon(ExternalLinkIconData, "ExternalLinkIcon");
 export const File = /* @__PURE__ */ icon(FileData, "File");
+export const PlusMinusIcon = /* @__PURE__ */ icon(PlusMinusIconData, "PlusMinusIcon");
+export const FastForwardIcon = /* @__PURE__ */ icon(FastForwardIconData, "FastForwardIcon");
 export const FileDiffIcon = /* @__PURE__ */ icon(FileDiffIconData, "FileDiffIcon");
 export const FilePenLineIcon = /* @__PURE__ */ icon(FilePenLineIconData, "FilePenLineIcon");
 export const FileTextIcon = /* @__PURE__ */ icon(FileTextIconData, "FileTextIcon");

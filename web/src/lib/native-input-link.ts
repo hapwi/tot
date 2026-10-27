@@ -43,10 +43,8 @@ export function nativeInputReference(
   return { id: data.messageId, environmentId: session.environmentId, threadId: session.threadId };
 }
 
-/** The message is already sent: a failed link offers a link-only retry, or the owning assignment when another window holds it. */
-export type NativeInputLinkFailure =
-  | { input: NativeInputReference; retry: true; detail: string }
-  | { input: NativeInputReference; retry: false; workId: string };
+/** Link-only transport failures may retry quietly; another window owning a link is not a send failure. */
+export type NativeInputLinkFailure = { input: NativeInputReference; retry: true; detail: string };
 
 export async function linkNativeInput(
   input: NativeInputReference,
@@ -56,13 +54,12 @@ export async function linkNativeInput(
   },
 ): Promise<NativeInputLinkFailure | null> {
   try {
-    const result = (await dependencies.post("/api/chat/input-client", {
+    await dependencies.post("/api/chat/input-client", {
       ...input,
       clientToken: await dependencies.clientToken(),
-    })) as { associated?: boolean; workId?: string } | undefined;
-    return result?.associated === false && typeof result.workId === "string"
-      ? { input, retry: false, workId: result.workId }
-      : null;
+    });
+    // A retained work-area owner is transport provenance, not a task for the user to open.
+    return null;
   } catch (error) {
     return {
       input,

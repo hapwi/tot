@@ -493,12 +493,14 @@
   body {
     touch-action: pan-x pan-y;
   }
-  /* iOS focus zoom applies to all editable controls, including search and settings. */
-  input,
-  textarea,
-  select,
-  [contenteditable="true"] {
-    font-size: 16px !important;
+  /* Only iOS needs the 16px focus-zoom guard; coarse desktop pointers do not. */
+  @supports (-webkit-touch-callout: none) {
+    input,
+    textarea,
+    select,
+    [contenteditable="true"] {
+      font-size: 16px !important;
+    }
   }
 }
 
@@ -970,4 +972,15 @@
 @keyframes tot-outcome-reveal {
   from { opacity: 0.7; }
   to { opacity: 1; }
+}
+
+/* Native browser/composer views sit above web content. Present each opening overlay only once
+   the replacement frame and native bounds agree, with its animation still at its first frame. */
+html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role="menu"],
+  [role="listbox"], [role="tooltip"], [data-radix-popper-content-wrapper],
+  [data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"],
+  [data-slot="sheet-content"], [data-slot="dialog-content"]) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  animation-play-state: paused !important;
 }

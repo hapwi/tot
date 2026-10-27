@@ -161,16 +161,12 @@ test("a window whose work-area registration lapsed (iOS suspension) still links 
   const linkFromNewer = { ...dependencies, clientToken: async () => newer };
   assert.equal(await linkNativeInput(input, linkFromNewer), null);
   window.expiresAt = Date.now() - 1;
-  const stranger = await linkNativeInput(input, linkFromNewer);
-  assert.ok(stranger && !stranger.retry);
-  assert.deepEqual(
-    { retry: stranger.retry, workId: stranger.workId },
-    { retry: false, workId: messageId },
-  );
+  assert.equal(await linkNativeInput(input, linkFromNewer), null,
+    "retained window ownership is not a message failure or a task link");
   assert.equal(store.get(`work-client:${messageId}`)?.clientId, window.clientId);
 });
 
-test("linkage partial success offers a link-only retry with the same accepted message identity", async () => {
+test("linkage transport failure permits a quiet link-only retry with the same accepted message identity", async () => {
   const input = {
     id: "cc98707b-c13f-4dbd-8491-a953d04bddcd",
     environmentId: "native",

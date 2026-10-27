@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { FileDiffIcon, RefreshCwIcon } from "@/components/icons";
+import { PlusMinusIcon, RefreshCwIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";
@@ -75,7 +75,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="floating" size="floating" aria-label="Project changes">
-          <FileDiffIcon />
+          <PlusMinusIcon />
         </Button>
       </PopoverTrigger>
       <PopoverContent

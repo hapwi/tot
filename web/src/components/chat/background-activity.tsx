@@ -84,31 +84,10 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
     : undefined;
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  if (coordinator && local && !run) Object.assign(coordinator, { label: "Waiting for response" });
-  if (awaiting) {
-    if (coordinator)
-      Object.assign(coordinator, {
-        label: "Needs you",
-        spinning: false,
-        attention: true,
-      });
-  }
-  // The main header is covered while the work area is open. Keep Tot visible for an actual
-  // decision or one brief finish there too; idle adds no extra card.
-  if (
-    !rows.some((row) => row.id.startsWith("coordinator:")) &&
-    (mood === "waiting" || mood === "settled")
-  )
-    rows.unshift({
-      id: `coordinator:${session?.thread.threadId ?? "tot"}`,
-      title: name,
-      driver: null,
-      model: null,
-      label: mood === "waiting" ? "Needs you" : "All set",
-      spinning: false,
-      attention: mood === "waiting",
-      detail: null,
-    });
+  if (coordinator && local && !run) Object.assign(coordinator, { label: `${name} is working` });
+  // The answer itself replaces the caption. Gates have their own controls, and a completed
+  // turn needs no extra status row after the reply.
+  if (appearance === "thread" && ((!run && !local) || awaiting || latest?.type === "assistant_message")) return null;
   if (appearance === "thread") {
     const row = rows.find((item) => item.id.startsWith("coordinator:"));
     if (!row) return null;
