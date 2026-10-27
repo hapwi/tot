@@ -5,6 +5,7 @@
 - Start a known installed local host during desktop recovery without depending on one connection-error shape. Simplify composer settings into compact rows, show selections immediately, serialize quick changes, and avoid provider rediscovery on every click.
 - Present dialogs, menus, selects, tooltips and popovers together after native browser and floating-composer bounds are ready, instead of exposing part of an overlay during capture or resize.
 - Hide Tot's thread activity caption once an answer starts or finishes; show only working or thinking before it. Match desktop composer text to the thread while retaining iOS focus-zoom protection. Use plus/minus for Changes, fast-forward for Auto access, and a speed dial for Service tier.
+- Keep work-area window associations out of the conversation. An accepted message belonging to a retained window no longer creates an “earlier Tot window” banner or an invalid Open task action; retry temporary link failures quietly without resending the message.
 - Keep task bookkeeping in Tot's conversation and scoped private coordinator instead of sending status changes to project workers. Allow exact-result assessments of retained tasks without execution ownership transfer. An explicit user instruction can override any displayed task status or restore automatic status, independently of worker evidence, holds and stops; retain actual execution, approvals and verification receipts.
 - Use “Tot is working” (or the saved personal name) instead of “Waiting for model” while a reply is getting started.
 

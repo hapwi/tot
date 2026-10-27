@@ -9,7 +9,7 @@ import { closeWorkSummary } from "@/state/ui-store";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { post, type Photo, type TaskReference } from "@/lib/api";
 import { LocalNavigationContext } from "@/lib/local-navigation";
-import { linkNativeInput, type NativeInputLinkFailure } from "@/lib/native-input-link";
+import { linkNativeInput } from "@/lib/native-input-link";
 import { totClientToken } from "@/lib/work-area-client";
 import { chatDraftKeys, nativeDraftPhotos, type NativeDraftPhoto } from "@/lib/chat/draft";
 import {
@@ -63,8 +63,6 @@ export function DirectComposer({
   const state = useDirectChatState();
   const shell = useTotStore();
   const navigation = useContext(LocalNavigationContext);
-  const [linkFailure, setLinkFailure] = useState<NativeInputLinkFailure | null>(null);
-  const linked = useRef<string | null>(null);
   const { prefs } = usePreferences();
   const keys = chatDraftKeys(session.environmentId, session.thread.threadId);
   keys.task = machineStorageKey(keys.task);
@@ -211,19 +209,25 @@ export function DirectComposer({
       attachRef.current = null;
     };
   }, [attachRef, attach]);
-  async function associate(commandId: string) {
-    const failure = await linkNativeInput(
-      { id: commandId, threadId: session.thread.threadId, environmentId: session.environmentId },
-      { clientToken: totClientToken, post },
-    );
-    setLinkFailure(failure);
-  }
   useEffect(() => {
     const accepted = state.accepted;
-    if (!accepted || linked.current === accepted.messageId) return;
-    linked.current = accepted.messageId;
-    void associate(accepted.messageId);
-  }, [state.accepted, session]);
+    if (!accepted) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retries = 0;
+    const associate = async () => {
+      const failure = await linkNativeInput(
+        { id: accepted.messageId, threadId: session.thread.threadId, environmentId: session.environmentId },
+        { clientToken: totClientToken, post },
+      );
+      // Linking never resends chat. Brief connection failures recover without inventing a task
+      // or interrupting a conversation whose message was already accepted.
+      if (!disposed && failure && retries < 3)
+        timer = setTimeout(() => void associate(), [1000, 3000, 10000][retries++]);
+    };
+    void associate();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [state.accepted?.messageId, session]);
   useEffect(() => {
     if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping]);
@@ -493,31 +497,6 @@ export function DirectComposer({
         <p role="status" className="mb-2 text-xs text-muted-foreground">
           {session.draftImportWarning}
         </p>
-      )}
-      {linkFailure && (
-        <div
-          role="status"
-          className="mb-2 flex items-center justify-between gap-3 rounded-xl border bg-background p-3 text-xs"
-        >
-          <span>
-            Message sent.{" "}
-            {linkFailure.retry
-              ? "Its work-area link needs another attempt."
-              : "Its task belongs to an earlier Tot window."}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              linkFailure.retry
-                ? void associate(linkFailure.input.id)
-                : navigation?.work(linkFailure.workId)
-            }
-          >
-            {linkFailure.retry ? "Retry link" : "Open task"}
-          </Button>
-        </div>
       )}
       {state.pending?.phase === "unconfirmed" && (
         <div

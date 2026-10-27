@@ -993,7 +993,7 @@ function WorkSurface({
   if (!work)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">
-        This assignment is no longer in {name}’s records.
+        Open a task from Tasks to see its details.
       </p>
     );
   return (
