@@ -76,11 +76,6 @@ export const UserMessageRow = memo(function UserMessageRow({
               Uploading attachments…
             </span>
           )}
-          {phase === "unconfirmed" && (
-            <span role="status" className="mt-1 block text-xs text-muted-foreground">
-              Acceptance unconfirmed
-            </span>
-          )}
         </BubbleContent>
       </Bubble>
       {visibleText && (

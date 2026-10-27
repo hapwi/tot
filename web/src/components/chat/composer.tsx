@@ -40,6 +40,8 @@ import { isPasteAsTextShortcut } from "@/lib/text-paste";
 import { PastedTextViewer } from "@/components/pasted-text-viewer";
 import type { DraftPhoto } from "@/components/composer-attachments";
 import { useStableCallback } from "@/hooks/use-stable-callback";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { composerEnterSubmits } from "@/lib/composer-key";
 import {
   BrowserReferences,
   browserReferences,
@@ -64,6 +66,7 @@ export function DirectComposer({
   const shell = useTotStore();
   const navigation = useContext(LocalNavigationContext);
   const { prefs } = usePreferences();
+  const mobile = useMediaQuery("(pointer: coarse)");
   const keys = chatDraftKeys(session.environmentId, session.thread.threadId);
   keys.task = machineStorageKey(keys.task);
   const contextKey = machineStorageKey(keys.context);
@@ -127,6 +130,7 @@ export function DirectComposer({
     return () => window.removeEventListener(REPLY_EVENT, receive);
   }, [contextKey, session, editorRef]);
   const [busy, setBusy] = useState(false);
+  const [retryingSend, setRetryingSend] = useState(false);
   const locked = useRef(false);
   const [stopping, setStopping] = useState<string | null>(null);
   const [viewing, setViewing] = useState<DraftPhoto | null>(null);
@@ -382,12 +386,52 @@ export function DirectComposer({
       // exact message to the composer without discarding anything typed since.
       if (submitted && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pending)
         restoreRejected(sent);
-      report(error);
+      if (!(error instanceof ChatAcceptanceUnknown)) report(error);
     } finally {
       if (!submitted) {
         sendStarted.current = false;
         setBusy(false);
       }
+    }
+  }
+  async function retrySend() {
+    const pending = session.getState().pending;
+    if (!pending || retryingSend) return;
+    setRetryingSend(true);
+    try {
+      await session.retryPending();
+    } catch (error) {
+      if (!(error instanceof ChatAcceptanceUnknown)) {
+        if (!session.getState().pending) {
+          const message = taskMessage(pending.command.text);
+          let records = pending.command.context?.records ?? [];
+          try {
+            const saved = JSON.parse(pending.draft?.context ?? "null");
+            if (Array.isArray(saved)) records = saved;
+          } catch {
+            /* The command still retains its original context. */
+          }
+          restoreRejected({
+            draft: pending.draft?.text ?? message.text,
+            task: message.reference,
+            records,
+            photos: nativeDraftPhotos(
+              {
+                files: pending.command.attachments.map((item, index) => ({
+                  ...item,
+                  id: pending.draft?.photoIds[index] ?? item.id,
+                  attachmentId: item.id,
+                  environmentId: session.environmentId,
+                })),
+              },
+              session.environmentId,
+            ).map((photo) => ({ ...photo, photo })),
+          });
+        }
+        report(error);
+      }
+    } finally {
+      setRetryingSend(false);
     }
   }
   async function stash() {
@@ -504,14 +548,15 @@ export function DirectComposer({
           className="mb-2 flex items-center justify-between gap-3 rounded-xl border bg-background p-3 text-xs"
         >
           <span>
-            Message acceptance is unconfirmed. Your message is saved and will not be sent again.
+            Connection interrupted. Your message is saved.
           </span>
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void session.reconcile().catch(report)}
+            disabled={retryingSend || state.status !== "live"}
+            onClick={() => void retrySend()}
           >
-            Check status
+            {retryingSend ? "Checking…" : state.status !== "live" ? "Reconnecting…" : "Retry send"}
           </Button>
         </div>
       )}
@@ -691,6 +736,7 @@ export function DirectComposer({
             onChange={(event) => update(event.target.value)}
             onBlur={flushDraft}
             rows={1}
+            enterKeyHint={mobile ? "enter" : "send"}
             maxLength={30000}
             placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
             className="max-h-[min(13rem,32dvh)] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed"
@@ -699,12 +745,7 @@ export function DirectComposer({
                 isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))
               )
                 pasteAsTextUntil.current = Date.now() + 1000;
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
-              ) {
+              if (composerEnterSubmits(event.nativeEvent, mobile)) {
                 event.preventDefault();
                 void send();
               }

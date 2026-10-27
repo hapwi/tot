@@ -56,6 +56,9 @@ jobs:
           test/setting-queue.test.ts
           test/native-overlay-barrier.test.ts
           test/native-input-link.test.ts
+          test/chat-direct-session.test.ts
+          test/chat-direct-thread.test.ts
+          test/composer-key.test.ts
           test/hapstack-runtime.test.ts
           test/harness-performance.test.ts
           test/worker-result-read.test.ts

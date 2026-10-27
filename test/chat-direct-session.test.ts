@@ -266,6 +266,137 @@ test("reconciliation reads the saved message identity without redispatching it",
   fixture.session.close();
 });
 
+test("an absent message stays saved quietly; explicit retry retains its original command and attachments", async () => {
+  const f = setup();
+  const command = {
+    ...f.command(),
+    attachments: [
+      {
+        type: "file" as const,
+        id: "uploaded",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 12,
+      },
+    ],
+  };
+  f.request(async () => {
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.send(command));
+  f.request(async (tag) =>
+    tag === "orchestration.getThreadProjection" ? nativeProjection() : { sequence: 3 },
+  );
+  assert.equal(await f.session.reconcile(), false);
+  assert.equal(f.session.getState().pending?.phase, "unconfirmed");
+  assert.equal(f.calls.filter((call) => call.tag === "orchestration.dispatchCommand").length, 1);
+  await Promise.all([f.session.retryPending(), f.session.retryPending()]);
+  const sends = f.calls.filter((call) => call.tag === "orchestration.dispatchCommand");
+  assert.equal(sends.length, 2, "concurrent retry clicks must share the original send");
+  assert.deepEqual(
+    sends[1].input,
+    command,
+    "no new message, command, model, attachment or steering identity",
+  );
+  assert.equal(f.session.getState().pending?.phase, "accepted");
+  f.session.close();
+});
+
+test("retry checks streamed visible messages too and does not resend an already delivered input", async () => {
+  const f = setup(),
+    command = f.command();
+  f.request(async () => {
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.send(command));
+  f.request(async () =>
+    nativeProjection({
+      visibleTurnItems: [
+        {
+          sourceThreadId: "thread",
+          sourceItemId: "item",
+          visibility: "local",
+          item: {
+            id: "item",
+            type: "user_message",
+            messageId: command.messageId,
+            text: command.text,
+            threadId: "thread",
+            runId: null,
+            nodeId: null,
+            ordinal: 1,
+            status: "completed",
+            createdAt: "2026-10-26",
+            updatedAt: "2026-10-26",
+            attachments: [],
+            inputIntent: "normal",
+          },
+        },
+      ],
+    }),
+  );
+  await f.session.retryPending();
+  assert.equal(f.calls.filter((call) => call.tag === "orchestration.dispatchCommand").length, 1);
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.session.getState().accepted?.messageId, command.messageId);
+  f.session.close();
+});
+
+test("a failed delivery check never resends; a second lost acknowledgement retains the same receipt", async () => {
+  const f = setup(),
+    command = f.command();
+  f.request(async () => {
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.send(command));
+  f.request(async () => {
+    throw new Error("Disconnected");
+  });
+  await assert.rejects(f.session.retryPending(), /Disconnected/);
+  assert.equal(f.calls.filter((call) => call.tag === "orchestration.dispatchCommand").length, 1);
+  f.request(async (tag) => {
+    if (tag === "orchestration.getThreadProjection") return nativeProjection();
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.retryPending(), ChatAcceptanceUnknown);
+  assert.equal(f.session.getState().pending?.phase, "unconfirmed");
+  assert.deepEqual(JSON.parse([...f.values.values()][0]).command, command);
+  f.session.close();
+});
+
+test("a late delivery check cannot clear a newer pending message", async () => {
+  const f = setup(),
+    first = f.command();
+  f.request(async () => {
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.send(first));
+  let complete!: (value: ChatProjection) => void;
+  f.request(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  const check = f.session.reconcile();
+  f.session.thread.receive({
+    kind: "snapshot",
+    snapshotSequence: 3,
+    projection: nativeProjection({ messages: [nativeMessage(first.messageId)] }),
+  });
+  f.session.thread.receive({ kind: "synchronized" });
+  const next = f.command();
+  f.request(async () => {
+    throw new ChatAcceptanceUnknown();
+  });
+  await assert.rejects(f.session.send(next));
+  complete(nativeProjection({ messages: [nativeMessage(first.messageId)] }));
+  await check;
+  assert.equal(f.session.getState().pending?.command.commandId, next.commandId);
+  assert.equal(JSON.parse([...f.values.values()][0]).command.commandId, next.commandId);
+  f.session.close();
+});
+
 test("a definitive rejection retains no false accepted receipt and permits a corrected command", async () => {
   const fixture = setup();
   fixture.request(async () => {

@@ -19,6 +19,8 @@ import { post, type ReplyScope, type Photo } from "@/lib/api";
 import { useComposerGate, useMeta, useChatModelMeta, useStoreSelector } from "@/state/selectors";
 import { useTotStore } from "@/state/tot-store";
 import { useStableCallback } from "@/hooks/use-stable-callback";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { composerEnterSubmits } from "@/lib/composer-key";
 import { cn } from "@/lib/utils";
 import {
   InputGroup,
@@ -783,6 +785,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   probe("Composer", "composer");
   const store = useTotStore();
   const gate = useComposerGate();
+  const mobile = useMediaQuery("(pointer: coarse)");
   const { blocked } = gate;
   const ref = useRef<HTMLTextAreaElement>(null);
   useImperativeHandle(forwardedRef, () => ref.current!, []);
@@ -918,12 +921,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (isPasteAsTextShortcut(event.nativeEvent, macPlatform))
       pasteAsTextUntil.current = Date.now() + 1000;
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing &&
-      event.nativeEvent.keyCode !== 229
-    ) {
+    if (composerEnterSubmits(event.nativeEvent, mobile)) {
       event.preventDefault();
       void submit();
     }
@@ -1011,6 +1009,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           id="composer"
           ref={ref}
           value={draft}
+          enterKeyHint={mobile ? "enter" : "send"}
           aria-describedby={notice ? "composer-notice" : undefined}
           onChange={(e) => update(e.target.value)}
           onKeyDown={onKeyDown}
