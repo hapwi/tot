@@ -83,6 +83,7 @@ export class ChatSession {
   private listeners = new Set<() => void>();
   private state: ChatSessionState;
   private release: () => void;
+  private closed = false;
 
   constructor(environmentId: string, threadId: string, rpc: ChatRpc, storage: Storage) {
     this.environmentId = environmentId;
@@ -228,16 +229,23 @@ export class ChatSession {
 
   async reconcile() {
     const pending = this.state.pending;
-    if (!pending || pending.phase === "uploading") return;
+    if (this.closed || !pending || pending.phase === "uploading") return false;
     const projection = await this.thread.rpc.request("orchestration.getThreadProjection", {
       threadId: this.thread.threadId,
     });
+    if (this.closed) return false;
     if (projection.thread.id !== this.thread.threadId)
       throw new Error("The conversation identity changed.");
-    if (!projection.messages.some((message) => message.id === pending.command.messageId))
-      throw new Error(
-        "Acceptance is still unconfirmed. Your message and its original identifier are saved; nothing was sent again.",
-      );
+    if (
+      !projection.messages.some((message) => message.id === pending.command.messageId) &&
+      !projection.visibleTurnItems.some(
+        ({ item }) => item.type === "user_message" && item.messageId === pending.command.messageId,
+      )
+    )
+      return false;
+    // A streamed confirmation may already have cleared this receipt and enabled a newer send.
+    if (this.state.pending?.command.commandId !== pending.command.commandId)
+      return this.state.accepted?.messageId === pending.command.messageId;
     this.storage.removeItem(this.key);
     this.set({
       ...this.state,
@@ -250,9 +258,50 @@ export class ChatSession {
           : item,
       ),
     });
+    return true;
+  }
+
+  /** Explicit user retry only: replay the original IDs against the native command receipt. */
+  async retryPending() {
+    const pending = this.state.pending;
+    if (this.closed || !pending || pending.phase !== "unconfirmed") return;
+    if (this.thread.getState().status !== "live")
+      throw new Error("Wait for Tot to reconnect before sending.");
+    if (await this.reconcile()) return;
+    if (
+      this.closed ||
+      this.state.pending?.command.commandId !== pending.command.commandId ||
+      this.state.pending.phase !== "unconfirmed"
+    )
+      return;
+    this.save({ ...pending, phase: "sending" });
+    try {
+      await this.thread.dispatch(pending.command);
+      if (this.closed) return;
+      if (this.state.pending?.command.commandId === pending.command.commandId) {
+        this.save({ ...pending, phase: "accepted" });
+        this.set({ ...this.state, accepted: pending.command, acceptedDraft: pending.draft });
+      }
+    } catch (error) {
+      if (this.closed) return;
+      if (this.state.accepted?.messageId === pending.command.messageId) return;
+      if (error instanceof ChatAcceptanceUnknown) this.save({ ...pending, phase: "unconfirmed" });
+      else {
+        this.storage.removeItem(this.key);
+        this.set({
+          ...this.state,
+          pending: null,
+          optimistic: this.state.optimistic.filter(
+            (item) => item.command.messageId !== pending.command.messageId,
+          ),
+        });
+      }
+      throw error;
+    }
   }
 
   close() {
+    this.closed = true;
     this.thread.stop();
     this.thread.rpc.close();
     this.release();

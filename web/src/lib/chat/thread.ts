@@ -1,7 +1,7 @@
 import type { ChatCommand, ChatThreadEvent } from "../../../../src/chat/contracts.ts";
 import { applyOrchestrationV2ProjectionEvent, type Projection } from "./projection.ts";
 import { mergeOlderHistoryIntoProjection } from "./history.ts";
-import { ChatRpc } from "./rpc.ts";
+import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
 
 export type ChatThreadState = {
   projection: Projection | null;
@@ -25,6 +25,7 @@ export class ChatThreadStore {
   private generation = 0;
   private failures = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private synchronizationTimer: ReturnType<typeof setTimeout> | undefined;
   private stream: { cancel: () => void } | undefined;
 
   readonly threadId: string;
@@ -53,6 +54,7 @@ export class ChatThreadStore {
     const state = this.state;
     if (item.kind === "synchronized") {
       if (!state.projection) throw new Error("Tot synchronized without its conversation snapshot.");
+      clearTimeout(this.synchronizationTimer);
       this.failures = 0;
       this.set({ ...state, status: "live", error: null });
       return;
@@ -144,6 +146,7 @@ export class ChatThreadStore {
     if (!this.active) return;
     this.generation++;
     clearTimeout(this.timer);
+    clearTimeout(this.synchronizationTimer);
     this.stream?.cancel();
     this.rpc.reset();
     this.connect();
@@ -160,6 +163,7 @@ export class ChatThreadStore {
     if (!this.active) return;
     this.generation++;
     clearTimeout(this.timer);
+    clearTimeout(this.synchronizationTimer);
     this.stream?.cancel();
     this.rpc.reset();
     this.set({ ...this.state, status: "disconnected", error: "You are offline. Waiting for the network to return." });
@@ -168,6 +172,12 @@ export class ChatThreadStore {
   private connect() {
     if (!this.active) return;
     const generation = ++this.generation;
+    clearTimeout(this.synchronizationTimer);
+    // A PWA can retain an OPEN socket that never delivers its snapshot/replay after sleep.
+    // Streaming requests have no RPC deadline, so bound synchronization separately.
+    this.synchronizationTimer = setTimeout(() => {
+      if (this.active && generation === this.generation) this.reconnect();
+    }, 15000);
     this.set({
       ...this.state,
       status: this.state.projection ? "synchronizing" : "connecting",
@@ -195,6 +205,7 @@ export class ChatThreadStore {
 
   private disconnected(generation: number, error: Error) {
     if (!this.active || generation !== this.generation) return;
+    clearTimeout(this.synchronizationTimer);
     this.set({ ...this.state, status: "disconnected", error: error.message });
     this.timer = setTimeout(
       () => this.connect(),
@@ -207,7 +218,14 @@ export class ChatThreadStore {
       return Promise.reject(new Error("Wait for Tot to reconnect before sending."));
     if (command.threadId !== this.threadId)
       return Promise.reject(new Error("The command belongs to another conversation."));
-    return this.rpc.request("orchestration.dispatchCommand", command, { mutation: true });
+    return this.rpc
+      .request("orchestration.dispatchCommand", command, { mutation: true })
+      .catch((error) => {
+        // Retire the stalled transport and observe the saved command on a fresh subscription.
+        // Reconnecting never replays a mutation.
+        if (error instanceof ChatAcceptanceUnknown) this.reconnect();
+        throw error;
+      });
   }
 
   prependHistory(
@@ -231,6 +249,7 @@ export class ChatThreadStore {
     this.active = false;
     this.generation++;
     clearTimeout(this.timer);
+    clearTimeout(this.synchronizationTimer);
     this.stream?.cancel();
     this.stream = undefined;
   }

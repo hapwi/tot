@@ -93,6 +93,62 @@ test("a foreground liveness timeout replaces a frozen socket while retaining the
   store.close();
 });
 
+test("a PWA stream that opens but never synchronizes gets a new connection without replaying commands", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  store.start();
+  await tick();
+  sockets[0].receive({ _tag: "Chunk", requestId: sockets[0].sent[0].id, values: [snapshot(42)] });
+  const projection = store.getState().projection;
+  t.mock.timers.tick(15000);
+  await tick();
+  assert.equal(sockets.length, 2);
+  assert.equal(sockets[0].readyState, 3);
+  assert.equal(store.getState().projection, projection);
+  assert.equal((sockets[1].sent[0].payload as { afterSequence: number }).afterSequence, 42);
+  sockets[1].receive({
+    _tag: "Chunk",
+    requestId: sockets[1].sent[0].id,
+    values: [{ kind: "synchronized" }],
+  });
+  t.mock.timers.tick(15000);
+  await tick();
+  assert.equal(sockets.length, 2, "a synchronized conversation must not restart on a timer");
+  assert.equal(
+    sockets
+      .flatMap((socket) => socket.sent)
+      .filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    0,
+  );
+  store.close();
+});
+
+test("a timed-out mutation retires the stalled stream instead of leaving the PWA falsely live", async () => {
+  const { rpc, sockets } = connection(5);
+  const store = new ChatThreadStore("thread", rpc);
+  store.start();
+  await tick();
+  sockets[0].receive({
+    _tag: "Chunk",
+    requestId: sockets[0].sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
+  await assert.rejects(
+    store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }),
+    ChatAcceptanceUnknown,
+  );
+  await tick();
+  assert.equal(sockets[0].readyState, 3);
+  assert.equal(sockets.length, 2);
+  assert.equal(store.getState().status, "synchronizing");
+  assert.equal(
+    sockets[1].sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    0,
+  );
+  store.close();
+});
+
 test("snapshot and replay use one native subscription and cancel it on stop", async () => {
   const { rpc, sockets, tickets } = connection();
   const store = new ChatThreadStore("thread", rpc);
