@@ -1,4 +1,4 @@
-import { LockIcon, LockOpenIcon, PenLineIcon, SparklesIcon, type IconComponent } from "@/components/icons";
+import { LockIcon, LockOpenIcon, PenLineIcon, FastForwardIcon, type IconComponent } from "@/components/icons";
 
 // Labels and order from T3 Code (https://github.com/pingdotgg/t3code, MIT License,
 // Copyright (c) 2026 T3 Tools Inc.) apps/web/src/components/chat/runtimeModeConfig.ts at
@@ -20,7 +20,7 @@ export const runtimeModeConfig: Record<
   auto: {
     label: "Auto",
     description: "Supported providers approve routine actions; others still ask.",
-    icon: SparklesIcon,
+    icon: FastForwardIcon,
   },
   "full-access": {
     label: "Full access",

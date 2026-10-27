@@ -241,7 +241,7 @@ test("the main conversation and each background job keep independent activity ca
     agents: [],
     coordinator: { ...coordinator, latest: { type: "assistant_message" } },
   });
-  assert.equal(afterOutput[0]!.label, quiet[0]!.label);
+  assert.deepEqual(afterOutput, [], "the answer replaces the working caption");
   assert.deepEqual(backgroundActivity({ ...input, coordinator }).map((row) => row.id), [
     "coordinator:parent-run",
     "child:child",
@@ -324,7 +324,7 @@ test("foreground activity reports observed provider work instead of guessing fro
   assert.equal(coordinatorActivityCaption(), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "running" }), "Thinking");
   assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "completed" }), "Tot is working");
-  assert.equal(coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }), "Using tools");
-  assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Preparing context");
-  assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Responding");
+  assert.equal(coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }), "Tot is working");
+  assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Tot is working");
+  assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Tot is working");
 });

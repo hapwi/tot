@@ -294,7 +294,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.blockingPending().length
     )
       throw new Error("Finish the current Tot Chat turn and decisions before changing its model.");
-    const catalog = await this.discover();
+    const cached = this.store.get("chat-catalog");
+    const fresh = cached && cached.environmentId === session?.environmentId &&
+      Date.now() - Date.parse(cached.checkedAt) < 60_000 &&
+      cached.providers.some(provider => provider.enabled && provider.instanceId === input.providerId &&
+        provider.models.some(model => model.slug === input.modelId));
+    // Composer choices already come from this advertised catalog. Native commands
+    // validate again; avoid rediscovering providers for every option click.
+    const catalog = fresh ? cached : await this.discover();
     const provider = catalog.providers.find((provider) => provider.instanceId === input.providerId);
     const model = provider?.models.find((model) => model.slug === input.modelId);
     if (!provider?.enabled || !model)

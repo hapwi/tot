@@ -77,13 +77,9 @@ export function activityCaption(input: {
 
 /** Intent is not evidence that the provider has begun inspecting or working. */
 export function coordinatorActivityCaption(latest?: { type: string; status?: string }, name = "Tot") {
-  if (!latest || !["running", "in_progress"].includes(latest.status ?? "")) return `${name.trim() || "Tot"} is working`;
-  if (latest.type === "compaction") return "Preparing context";
-  if (latest.type === "reasoning") return "Thinking";
-  if (latest.type === "assistant_message") return "Responding";
-  if (latest.type === "command_execution") return "Running command";
-  if (["dynamic_tool", "mcp_tool_call", "web_search", "file_search"].includes(latest.type)) return "Using tools";
-  return "Working";
+  if (latest?.type === "reasoning" && ["running", "in_progress"].includes(latest.status ?? ""))
+    return "Thinking";
+  return `${name.trim() || "Tot"} is working`;
 }
 
 function presentation(status: string, title: string, connected: boolean, needsAnswer = false) {
@@ -203,7 +199,7 @@ export function backgroundActivity(input: {
   }
   // The main conversation and its independent workers can execute at the same time.
   const coordinator = input.coordinator;
-  if (coordinator && active.has(coordinator.status)) {
+  if (coordinator && active.has(coordinator.status) && coordinator.latest?.type !== "assistant_message") {
     rows.unshift({
       id: `coordinator:${coordinator.id}`,
       title: coordinator.title,

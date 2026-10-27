@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { machineStorageKey } from "@/lib/machines";
 import { hasCapability } from "@/lib/workbench-bridge";
 import { useDesktop } from "@/state/desktop-store";
-import { useOverlayOpen } from "@/hooks/use-desktop-preview";
+import { useNativeOverlaySurface, useOverlayOpen } from "@/hooks/use-desktop-preview";
 
 export const isComposerOverlay = () =>
   typeof location !== "undefined" &&
@@ -234,6 +234,7 @@ export function useComposerOverlayHost(
   }, [active, areaId]);
 
   const native = owner === "native" && active;
+  const overlaySurface = useNativeOverlaySurface(native);
   const lease = claim.lease;
   // Shown only once the overlay has rendered the composer for this claim.
   const shown = native && peer.lease === lease && peer.active && peer.height > 0;
@@ -258,6 +259,7 @@ export function useComposerOverlayHost(
   // except to hide a view that answered from before this window loaded.
   // Keyboard focus moves to the overlay only on an explicit request, never on a resize.
   const sent = useRef("");
+  const placement = useRef<{ key: string; ready: Promise<boolean> } | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
   const focusHandled = useRef(0);
   useEffect(() => {
@@ -270,7 +272,9 @@ export function useComposerOverlayHost(
     const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
     // A popup waits for its room: confirm once the shell has applied the bounds that include it.
     const seq = peer.expanded ? peer.seq : 0;
+    const reveal = menuOpen ? overlaySurface.current?.ticket() : undefined;
     const confirm = () => {
+      if (!visible) reveal?.();
       if (seq <= acked.current) return;
       acked.current = seq;
       channel.current?.postMessage({
@@ -280,7 +284,9 @@ export function useComposerOverlayHost(
       } satisfies HostMessage);
     };
     if (sent.current === key && !focus) {
-      confirm();
+      if (placement.current?.key === key)
+        void placement.current.ready.then(applied => { if (applied) confirm(); });
+      else confirm();
       return;
     }
     sent.current = key;
@@ -288,11 +294,16 @@ export function useComposerOverlayHost(
       focusHandled.current = focusRequest;
       channel.current?.postMessage({ type: "focus" } satisfies HostMessage);
     }
-    void bridge.setComposerOverlay({ visible, bounds, ...(focus && { focus }) }).then(confirm, () => {
+    const ready = bridge.setComposerOverlay({ visible, bounds, ...(focus && { focus }) }).then(() => {
+      confirm();
+      return true;
+    }, () => {
       if (sent.current === key) sent.current = "";
       // The view could not be shown or placed: give this claim back to the docked composer.
       if (visible) setFailedLease(lease);
+      return false;
     });
+    placement.current = { key, ready };
   }, [bridge, active, native, shown, peer, area, width, menuOpen, focusRequest, lease]);
   useEffect(
     () => () => {
@@ -425,6 +436,7 @@ export function useComposerOverlayGuest({
   const handlers = useRef({ onAttach, onInsert, onFocus });
   handlers.current = { onAttach, onInsert, onFocus };
   const menuOpen = useOverlayOpen();
+  const expansionSurface = useNativeOverlaySurface(state.active);
   const report = useRef(() => {});
   report.current = () => {
     const element = dock.current;
@@ -437,6 +449,14 @@ export function useComposerOverlayGuest({
       seq: popups.seq,
     } satisfies GuestMessage);
   };
+
+  useEffect(() => {
+    if (!menuOpen || !state.active) return;
+    const reveal = expansionSurface.current?.ticket() ?? (() => {});
+    const seq = ++popups.seq;
+    report.current();
+    void confirmed(seq).then(settled).then(reveal);
+  }, [menuOpen, state.active, expansionSurface]);
 
   useEffect(() => {
     const port = openChannel();

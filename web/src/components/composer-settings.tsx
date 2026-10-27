@@ -1,18 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { holdComposerPopup } from "@/lib/composer-overlay";
 import {
-  CheckIcon,
   GaugeIcon,
+  BrainIcon,
   RefreshCwIcon,
   SettingsIcon,
   ShieldCheckIcon,
-  ZapIcon,
 } from "@/components/icons";
 
 import { post, type ModelOption, type ModelOptionValues } from "@/lib/api";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useSettingQueue } from "@/hooks/use-setting-queue";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Separator } from "@/components/ui/separator";
@@ -124,60 +132,58 @@ export function ComposerSettings({
     !coordinator && selection ? allowedRuntimeModes(provider?.runtimeModes, ceiling) : [];
   const access = selection?.runtimeMode ?? ceiling;
   const options = coordinator ? [] : (model?.options ?? []);
-  const values = selectionValues(options, selection?.options);
+  const selectionKey = JSON.stringify([
+    state.instanceId,
+    selection?.providerId,
+    selection?.modelId,
+  ]);
+  const chosen = useSettingQueue(selectionKey, {
+    options: selectionValues(options, selection?.options),
+    runtimeMode: selection?.runtimeMode ?? ceiling,
+  });
+  const workflow = useSettingQueue(`${state.instanceId}:hapstack`, saved.hapstack);
+  const values = chosen.value.options;
+  const accessValue = chosen.value.runtimeMode ?? access;
+  const saving = chosen.pending > 0 || workflow.pending > 0;
 
-  async function setOption(id: string, value: string | boolean) {
+  function setChoice(next: typeof chosen.value, message: string) {
     if (!selection) return;
-    setBusy(id);
-    try {
-      await post(
-        state.coordinator?.backend === "tot-t3" ? "/api/chat/selection" : "/api/selection",
-        {
-          providerId: selection.providerId,
-          modelId: selection.modelId,
-          options: { ...values, [id]: value },
-        },
-      );
-      onChanged();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Could not change the model setting.");
-    } finally {
-      setBusy(null);
-    }
+    void chosen.queue.write(
+      next,
+      async (value) => {
+        await post(
+          state.coordinator?.backend === "tot-t3" ? "/api/chat/selection" : "/api/selection",
+          { providerId: selection.providerId, modelId: selection.modelId, ...value },
+        );
+        onChanged();
+      },
+      (error) => onError(error instanceof Error ? error.message : message),
+    );
   }
-
-  async function setAccess(runtimeMode: string) {
-    if (!selection) return;
-    setBusy("runtimeMode");
-    try {
-      await post(
-        state.coordinator?.backend === "tot-t3" ? "/api/chat/selection" : "/api/selection",
-        {
-          providerId: selection.providerId,
-          modelId: selection.modelId,
-          options: values,
-          runtimeMode,
-        },
-      );
-      onChanged();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Could not change execution access.");
-    } finally {
-      setBusy(null);
-    }
+  function setOption(id: string, value: string | boolean) {
+    const current = chosen.queue.getSnapshot().value;
+    setChoice(
+      { ...current, options: { ...current.options, [id]: value } },
+      "Could not change the model setting.",
+    );
   }
-
-  // Sends the saved preferences, never an unsaved preview from the settings dialog.
-  async function setHapstack(hapstack: boolean) {
-    setBusy("hapstack");
-    try {
-      await post("/api/preferences", { ...saved, hapstack });
-      onChanged();
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Hapstack setting was not saved.");
-    } finally {
-      setBusy(null);
-    }
+  function setAccess(runtimeMode: string) {
+    setChoice(
+      { ...chosen.queue.getSnapshot().value, runtimeMode },
+      "Could not change execution access.",
+    );
+  }
+  function setHapstack(hapstack: boolean) {
+    // Save the actual preferences, never an unsaved appearance preview.
+    void workflow.queue.write(
+      hapstack,
+      async (value) => {
+        await post("/api/preferences", { ...saved, hapstack: value });
+        onChanged();
+      },
+      (error) =>
+        onError(error instanceof Error ? error.message : "Hapstack setting was not saved."),
+    );
   }
 
   async function reconcile() {
@@ -205,133 +211,156 @@ export function ComposerSettings({
         side="top"
         collisionPadding={8}
         aria-label="Composer settings"
-        className="w-72 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-x-hidden overflow-y-auto"
+        className="w-80 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-x-hidden overflow-y-auto"
       >
-        <FieldGroup className="min-w-0 gap-3">
+        <FieldGroup className="min-w-0 gap-4">
           {options.map((option) => {
             const Icon = /effort|reason/i.test(`${option.id} ${option.label}`)
-              ? GaugeIcon
-              : ZapIcon;
-            return option.type === "boolean" ? (
-              <Field key={option.id} orientation="horizontal" data-disabled={optionsDisabled}>
-                <FieldLabel htmlFor={`composer-option-${option.id}`}>
+              ? BrainIcon
+              : GaugeIcon;
+            const id = `composer-option-${option.id}`;
+            return (
+              <Field
+                key={option.id}
+                orientation="horizontal"
+                data-disabled={optionsDisabled}
+                title={locked ?? undefined}
+              >
+                <FieldLabel htmlFor={id}>
                   <Icon />
                   {option.label}
                 </FieldLabel>
-                <Switch
-                  id={`composer-option-${option.id}`}
-                  checked={values[option.id] === true}
-                  disabled={optionsDisabled}
-                  onCheckedChange={(value) => void setOption(option.id, value)}
-                />
-              </Field>
-            ) : (
-              <FieldSet
-                key={option.id}
-                className="min-w-0 gap-1"
-                disabled={optionsDisabled}
-                title={locked ?? undefined}
-              >
-                <FieldLegend variant="label">
-                  <span className="flex items-center gap-2">
-                    <Icon className="size-4" />
-                    {option.label}
-                  </span>
-                </FieldLegend>
-                <ToggleGroup
-                  type="single"
-                  variant="selection"
-                  size="sm"
-                  value={String(values[option.id] ?? "")}
-                  disabled={optionsDisabled}
-                  aria-label={option.label}
-                  onValueChange={(value) => {
-                    if (value) void setOption(option.id, value);
-                  }}
-                  className={
-                    option.options.length > 4
-                      ? "grid w-full grid-cols-3"
-                      : "grid w-full grid-cols-2"
-                  }
-                >
-                  {option.options.map((choice) => (
-                    <ToggleGroupItem
-                      key={choice.id}
-                      value={choice.id}
-                      title={choice.description ?? undefined}
-                      className="min-w-0 px-1"
+                {option.type === "boolean" ? (
+                  <Switch
+                    id={id}
+                    checked={values[option.id] === true}
+                    disabled={optionsDisabled}
+                    onCheckedChange={(value) => setOption(option.id, value)}
+                  />
+                ) : option.options.length <= 2 ? (
+                  <ToggleGroup
+                    type="single"
+                    variant="selection"
+                    size="sm"
+                    value={String(values[option.id] ?? "")}
+                    disabled={optionsDisabled}
+                    aria-label={option.label}
+                    className="shrink-0"
+                    onValueChange={(value) => {
+                      if (value) setOption(option.id, value);
+                    }}
+                  >
+                    {option.options.map((choice) => (
+                      <ToggleGroupItem
+                        key={choice.id}
+                        value={choice.id}
+                        title={choice.description ?? undefined}
+                      >
+                        {choice.label}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                ) : (
+                  <Select
+                    value={String(values[option.id] ?? "")}
+                    disabled={optionsDisabled}
+                    onValueChange={(value) => setOption(option.id, value)}
+                  >
+                    <SelectTrigger
+                      id={id}
+                      size="sm"
+                      aria-label={option.label}
+                      className="w-36 shrink-0"
                     >
-                      {choice.label}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              </FieldSet>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {option.options.map((choice) => (
+                          <SelectItem
+                            key={choice.id}
+                            value={choice.id}
+                            title={choice.description ?? undefined}
+                          >
+                            {choice.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                )}
+              </Field>
             );
           })}
           {accessModes.length > 0 && (
             <>
               {options.length > 0 && <Separator />}
-              <FieldSet
-                className="min-w-0 gap-1"
-                disabled={optionsDisabled}
+              <Field
+                orientation="horizontal"
+                data-disabled={optionsDisabled}
                 title={locked ?? undefined}
               >
-                <FieldLegend variant="label">
-                  <span className="flex items-center gap-2">
-                    <ShieldCheckIcon className="size-4" />
-                    Execution access
-                  </span>
-                </FieldLegend>
-                <ToggleGroup
-                  type="single"
-                  variant="selection"
-                  orientation="vertical"
-                  size="sm"
-                  value={access ?? ""}
+                <FieldLabel htmlFor="composer-access">
+                  <ShieldCheckIcon />
+                  Access
+                </FieldLabel>
+                <Select
+                  value={accessValue ?? ""}
                   disabled={optionsDisabled}
-                  aria-label="Execution access"
-                  className="w-full items-stretch"
-                  onValueChange={(mode) => {
-                    if (mode) void setAccess(mode);
-                  }}
+                  onValueChange={setAccess}
                 >
-                  {accessModes.map((mode) => {
-                    const Icon = runtimeModeConfig[mode]?.icon;
-                    return (
-                      <ToggleGroupItem
-                        key={mode}
-                        value={mode}
-                        className="justify-start gap-2"
-                        title={runtimeModeConfig[mode]?.description}
-                      >
-                        {Icon && <Icon className="size-4" />}
-                        {runtimeModeLabel(mode)}
-                        {access === mode && <CheckIcon className="ml-auto size-3.5" aria-hidden />}
-                      </ToggleGroupItem>
-                    );
-                  })}
-                </ToggleGroup>
-              </FieldSet>
+                  <SelectTrigger
+                    id="composer-access"
+                    size="sm"
+                    aria-label="Execution access"
+                    className="w-36 shrink-0"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {accessModes.map((mode) => {
+                        const Icon = runtimeModeConfig[mode]?.icon;
+                        return (
+                          <SelectItem
+                            key={mode}
+                            value={mode}
+                            title={runtimeModeConfig[mode]?.description}
+                          >
+                            {Icon && <Icon />}
+                            {runtimeModeLabel(mode)}
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
             </>
           )}
           <Separator />
           <Field orientation="horizontal" data-disabled={busy !== null}>
             <FieldLabel htmlFor="composer-hapstack">
-              <img src="/assets/brands/hapstack.png" alt="" className="size-6 object-contain" />
+              <img src="/assets/brands/hapstack.png" alt="" className="size-5 object-contain" />
               Hapstack
             </FieldLabel>
             <Switch
               id="composer-hapstack"
-              checked={saved.hapstack}
+              checked={workflow.value}
               disabled={busy !== null}
-              onCheckedChange={(checked) => void setHapstack(checked)}
+              onCheckedChange={setHapstack}
             />
           </Field>
+          {saving && (
+            <p role="status" className="text-ui-xs text-muted-foreground">
+              Saving changes…
+            </p>
+          )}
           {canReconcile && (
             <Button
               variant="ghost"
               size="sm"
-              disabled={busy !== null}
+              disabled={busy !== null || saving}
               onClick={() => void reconcile()}
             >
               <RefreshCwIcon />

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
+
 import { useDesktop } from "@/state/desktop-store";
 
 /** The shared desktop shell state and its command runner. */
@@ -10,7 +12,8 @@ const OVERLAYS = [
   "[role=alertdialog]",
   "[role=menu]",
   "[role=listbox]",
-  "[data-radix-popper-content-wrapper]:not(:has([role=tooltip]))",
+  "[role=tooltip]",
+  "[data-radix-popper-content-wrapper]",
   "[data-slot=sheet-content]",
   "[data-slot=dialog-content]",
 ].join(",");
@@ -36,12 +39,19 @@ export function useOverlayOpen(enabled = true) {
     let frame = 0;
     const check = () => {
       frame = 0;
-      setOpen(overlayPresent());
+      const next = overlayPresent();
+      nativeOverlayBarrier.setOpen(next);
+      setOpen(next);
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(check);
     };
-    const observer = new MutationObserver(schedule);
+    // Mutation observers run before paint: hide the entire opening overlay immediately.
+    const observer = new MutationObserver(records => {
+      // Streaming text alone cannot open or close a portal.
+      if (records.some(record => record.type === "attributes" ||
+        [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element))) check();
+    });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -87,7 +97,9 @@ export function usePreviewBounds(
   const documentHidden = useDocumentHidden();
   const shown = active && !documentHidden;
   const sent = useRef(new Map<string, string>());
+  const pendingBounds = useRef(new Map<string, Promise<boolean>>());
   const generation = useRef(0);
+  const surface = useNativeOverlaySurface(Boolean(bridge && tabId && shown));
   const [frozen, setFrozen] = useState<string | null>(null);
 
   useEffect(() => {
@@ -97,15 +109,21 @@ export function usePreviewBounds(
     const id = tabId;
     const push = (visible: boolean, bounds = NO_BOUNDS) => {
       const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
-      if (sent.current.get(id) === key) return Promise.resolve(false);
+      if (sent.current.get(id) === key)
+        return pendingBounds.current.get(id) ?? Promise.resolve(false);
       sent.current.set(id, key);
-      return bridge.setPreviewBounds({ tabId: id, visible, bounds }).then(
+      const pending = bridge.setPreviewBounds({ tabId: id, visible, bounds }).then(
         () => true,
         () => {
           if (sent.current.get(id) === key) sent.current.delete(id);
           return false;
         },
       );
+      pendingBounds.current.set(id, pending);
+      void pending.finally(() => {
+        if (pendingBounds.current.get(id) === pending) pendingBounds.current.delete(id);
+      });
+      return pending;
     };
     const hide = () => push(false);
     const release = () => {
@@ -122,30 +140,11 @@ export function usePreviewBounds(
       return;
     }
     if (overlay) {
-      // Native pages paint above DOM menus. Start the add menu's fade only once the frozen
-      // replacement is painted and the guest is hidden, rather than playing it behind the page.
-      const menuAnimations = Array.from(
-        document.querySelectorAll('[data-tot-workbench-menu][data-state="open"]'),
-      )
-        .flatMap((menu) => menu.getAnimations())
-        .filter(
-          (animation) =>
-            animation instanceof CSSAnimation &&
-            animation.animationName === "tot-workbench-menu-in" &&
-            animation.playState === "running",
-        );
-      for (const animation of menuAnimations) {
-        animation.pause();
-        animation.currentTime = 0;
-      }
-      const resumeMenu = () => {
-        for (const animation of menuAnimations)
-          if (animation.playState === "paused") animation.play();
-      };
+      const reveal = surface.current?.ticket() ?? (() => {});
       const uncover = async () => {
         if (disposed) return;
         await hide();
-        if (!disposed) resumeMenu();
+        if (!disposed) reveal();
       };
       void bridge
         .capturePreview({ tabId: id })
@@ -164,7 +163,6 @@ export function usePreviewBounds(
         })
         .catch(() => void uncover());
       return () => {
-        resumeMenu();
         release();
       };
     }
@@ -244,4 +242,19 @@ export function usePreviewBounds(
     };
   }, [bridge, tabId, shown, overlay, host]);
   return frozen;
+}
+
+/** Register a visible native layer before an opening overlay needs its acknowledgment. */
+export function useNativeOverlaySurface(enabled: boolean) {
+  const surface = useRef<ReturnType<typeof nativeOverlayBarrier.register> | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const registered = nativeOverlayBarrier.register();
+    surface.current = registered;
+    return () => {
+      registered.dispose();
+      if (surface.current === registered) surface.current = null;
+    };
+  }, [enabled]);
+  return surface;
 }

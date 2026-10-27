@@ -1041,7 +1041,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           maxLength={MAX_DRAFT}
           rows={1}
           data-tot-composer-editor=""
-          className="max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-base leading-relaxed placeholder:text-muted-foreground/80 md:text-sm"
+          className="max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed placeholder:text-muted-foreground/80"
         />
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar

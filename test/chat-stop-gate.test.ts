@@ -262,3 +262,29 @@ test("an uncertain model switch retains the exact command for idempotent reconci
   assert.equal(f.chat.session()?.selection.modelId, "next");
   assert.equal(f.store.get("chat-pending-selection:session"), null);
 });
+
+test("composer option clicks reuse a fresh same-environment catalog without provider rediscovery", async t => {
+  const f = fixture(t);
+  f.store.set("chat-catalog", { environmentId: "tot", checkedAt: new Date().toISOString(),
+    sourceError: null, hostSetupNotice: null, providers: [{ instanceId: "provider", enabled: true,
+      models: [{ slug: "old", capabilities: { optionDescriptors: [
+        { id: "effort", type: "select", options: [{ id: "high" }, { id: "low" }] },
+      ] } }] }] } as never);
+  t.mock.method(f.chat, "discover", async () => assert.fail("Option clicks rediscovered the provider"));
+  await f.chat.select({ providerId: "provider", modelId: "old", options: { effort: "low" } });
+  assert.equal(f.store.get("chat-selection")?.options?.effort, "low");
+  await assert.rejects(f.chat.select({ providerId: "provider", modelId: "old", options: { effort: "invented" } }), /exact Tot Chat model catalog/);
+  assert.equal(f.store.get("chat-selection")?.options?.effort, "low");
+});
+
+for (const invalid of ["expired", "other environment"])
+  test(`composer choices refresh a catalog from ${invalid}`, async t => {
+    const f = fixture(t);
+    const catalog = { environmentId: "tot", checkedAt: new Date().toISOString(), sourceError: null,
+      hostSetupNotice: null, providers: [{ instanceId: "provider", enabled: true, models: [{ slug: "old" }] }] };
+    f.store.set("chat-catalog", { ...catalog,
+      ...(invalid === "expired" ? { checkedAt: "2026-01-01" } : { environmentId: "foreign" }) } as never);
+    const discover = t.mock.method(f.chat, "discover", async () => catalog);
+    await f.chat.select({ providerId: "provider", modelId: "old", options: {} });
+    assert.equal(discover.mock.callCount(), 1);
+  });
