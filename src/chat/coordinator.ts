@@ -2774,7 +2774,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const original = this.store.get(`work-source:${workId}`),
           event = this.store.get(`worker-control:${sourceWorkId}`);
         const accepted = this.store.get(`provider-input:${workId}`),
-          currentInput = this.store.get(`provider-input:${sourceWorkId}`);
+          activeInput = session.activeInputId
+            ? this.store.get(`provider-input:${session.activeInputId}`) : null;
+        // Background controls use worker:<event hash> input IDs, not their control work ID.
+        // Resolve the current receipt through the exact live session and verify its owner.
+        const currentInput = activeInput?.workId === sourceWorkId && activeInput.sessionId === session.id
+          ? activeInput : null;
         const sameTurnRequest =
           accepted?.nativeClient &&
           currentInput?.nativeClient &&

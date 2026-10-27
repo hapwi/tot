@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Scope private execution-worker instructions by the bound application thread, including children sharing Tot's internal workspace. Codex and Claude children receive a small direct-execution role instead of the coordinator's delegation policy; shared workspace hints no longer label every child a coordinator.
+- Resolve background task-completion authority through the exact active input receipt, whose event ID differs from its control task ID. Verified read-only inspections can finish assessment and leave Checking without acquiring execution ownership or bypassing holds, stops, user review or shipment gates.
 - Backport concise T3 tool descriptions and replace duplicated generic orchestration instructions with Tot-specific routing. Shorten Tot's largest tool descriptions and repeated worker namespace guidance while preserving schemas, handlers, ownership and permission checks.
 - Bound model-facing catalogs with short searchable lists and concise option IDs/values, preserving inherited selections and the full composer/discovery catalog. Inherited delegation skips catalog discovery; private host/research children and related project-worker steering have explicit separate routes.
 - Route authorized SSH and host checks through Tot’s private shell-capable children instead of treating the main chat’s missing shell tool as an application-wide blocker. Reuse known SSH aliases or inspect the host configuration without changing access or inventing credentials.
