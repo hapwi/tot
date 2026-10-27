@@ -32,6 +32,7 @@ jobs:
           test/coordinator-policy.test.ts
           test/coordinator-dispatcher.test.ts
           test/project-routing.test.ts
+          test/native-worker-continuation.test.ts
           test/tot-projects.test.ts
           test/worker-handoff.test.ts
           test/request-lifecycle.test.ts

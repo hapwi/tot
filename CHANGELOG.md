@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep project tasks attached to their existing worker when a late background-command or subagent notification starts another native run. Verify the backend's continuation metadata automatically instead of rejecting a related follow-up as moved ownership. Preserve an in-flight operation's original input receipt when another message arrives in the same coordinator run, along with stops, task boundaries and unrelated-run protection.
+
 - Let Tot and its private setup workers create or register an authorized project at its exact host folder and refresh the project list, without requiring a browser session. Restore project-list and Add project requests to Tot's own authenticated handlers. Keep project execution, permissions and stops on their existing paths.
 
 - Scope private execution-worker instructions by the bound application thread, including children sharing Tot's internal workspace. Codex and Claude children receive a small direct-execution role instead of the coordinator's delegation policy; shared workspace hints no longer label every child a coordinator.

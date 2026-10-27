@@ -28,6 +28,7 @@ import {
   workerReportUrl,
 } from "./worker-capability.ts";
 import { localWorkerConnection } from "./provider/host-source.ts";
+import { nativeWorkerContinuation } from "./native-worker-continuation.ts";
 
 export function workspaceBinding(value: unknown): WorkspaceBinding {
   if (!isRecord(value)) throw new Error("Provide an explicit native workspaceStrategy.");
@@ -165,6 +166,8 @@ export async function continuedOwner(
     !owner.runId
   )
     return null;
+  const notification = await nativeWorkerContinuation(store, t3, work, owner, data);
+  if (notification) return notification;
   const binding = owner.routingReceipt?.startsWith("project-route:")
     ? store.get(owner.routingReceipt as `project-route:${string}`)
     : null;
