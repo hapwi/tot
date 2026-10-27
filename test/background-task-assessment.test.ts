@@ -22,7 +22,7 @@ function fixture(t: test.TestContext) {
   store.set("chat-session:main", { backend: "tot-t3", id: "main", epoch: "epoch", environmentId: "env",
     threadId: "main", state: "idle", selection, createdAt: "2026-10-26", updatedAt: "2026-10-26" });
   store.set("chat-session:private", { backend: "tot-t3", id: "private", epoch: "private-epoch", environmentId: "env",
-    threadId: "private", state: "running", activeInputId: "control", activeRunId: "private-run", selection,
+    threadId: "private", state: "running", activeInputId: "worker:notification", activeRunId: "private-run", selection,
     createdAt: "2026-10-26", updatedAt: "2026-10-26" });
   const row = { project_id: "project", coordinator_id: "tot", prompt: "", request: "Fix booking",
     status: "blocked", run_id: "old-run", created_at: "2026-10-26", updated_at: "2026-10-26" };
@@ -35,7 +35,7 @@ function fixture(t: test.TestContext) {
     kind: "user", status: "completed", nativeClient: true, runId: "old-run", createdAt: "2026-10-26" });
   store.set("work-source:control", { backend: "tot-t3", sessionId: "private", epoch: "private-epoch", lane: "background",
     environmentId: "env", threadId: "private", runId: "private-run", messageId: "notification" });
-  store.set("provider-input:control", { id: "control", workId: "control", sessionId: "private", phase: "accepted",
+  store.set("provider-input:worker:notification", { id: "worker:notification", workId: "control", sessionId: "private", phase: "accepted",
     kind: "tool-result", runId: "private-run", createdAt: "2026-10-26" });
   store.set("work-kind:control", "request-control");
   store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["followup"] });
@@ -88,7 +88,18 @@ test("Tot privately moves its retained task to review without acquiring project 
   assert.ok(f.calls.length > 0);
 });
 
-for (const invalid of ["scope", "epoch", "hold", "stop", "results", "changed-scope", "changed-worker", "release"])
+test("a completed read-only inspection leaves Checking after private assessment with a real background input ID", async t => {
+  const f = fixture(t);
+  f.store.db.prepare("UPDATE work SET status='waiting_for_workers' WHERE id='task'").run();
+  const { review: _review, ...args } = f.args;
+  await f.chat.tool("private", "tot_outcome", args);
+  assert.equal(f.chat.work("task").status, "completed");
+  assert.equal(workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")?.state, "done");
+  assert.equal(f.chat.work("control").status, "running");
+  assert.throws(() => f.chat.source(f.execution), /ownership transfer/);
+});
+
+for (const invalid of ["scope", "epoch", "hold", "stop", "results", "changed-scope", "changed-worker", "release", "input-owner", "input-session", "input-run"])
   test(`private task assessment preserves ${invalid} boundaries`, async t => {
     const f = fixture(t);
     if (invalid === "scope") f.store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["other"] });
@@ -101,6 +112,11 @@ for (const invalid of ["scope", "epoch", "hold", "stop", "results", "changed-sco
     if (invalid === "changed-worker") f.afterRead(() => f.store.set("workers:task",
       [{ ...f.store.get("workers:task")![0], runId: "another-run" }]));
     if (invalid === "release") f.store.set("release-required:task", true);
+    if (invalid.startsWith("input-")) {
+      const key = "provider-input:worker:notification";
+      const field = invalid === "input-owner" ? "workId" : invalid === "input-session" ? "sessionId" : "runId";
+      f.store.set(key, { ...f.store.get(key)!, [field]: "unrelated" });
+    }
     await assert.rejects(f.chat.tool("private", "tot_outcome", f.args));
     assert.equal(f.store.get("provider-outcome:task"), null);
     assert.equal(f.chat.work("task").status, "blocked");
@@ -190,7 +206,7 @@ test("Tot's own conversation can override a stopped task without acquiring its e
 test("task status controls do not need a completed assignment's execution ownership", async t => {
   const f = fixture(t);
   const input = overrideRequest(f);
-  f.store.set("provider-input:control", { ...f.store.get("provider-input:control")!, assignmentWorkId: "task" });
+  f.store.set("provider-input:worker:notification", { ...f.store.get("provider-input:worker:notification")!, assignmentWorkId: "task" });
   f.store.db.prepare("UPDATE work SET status='completed' WHERE id='task'").run();
   assert.throws(() => f.chat.source(f.execution), /ownership transfer/);
   await f.chat.tool("private", "tot_tasks", {});
