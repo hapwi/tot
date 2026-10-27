@@ -8,6 +8,8 @@ import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
+import { backendCatalogArgs } from "./compact-catalog.ts";
+import { coordinatorTool } from "./tool-routing.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { browserOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
@@ -140,7 +142,7 @@ export class NativeMcp {
   }
   /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the plain catalog. */
   async advertised(claims: unknown) {
-    return (await this.catalog(claims)).map(withFreshCatalog).map(withSpecialist);
+    return (await this.catalog(claims)).map(coordinatorTool).map(withFreshCatalog).map(withSpecialist);
   }
   /** Local generation checks survive async gaps; this closure is never cached across calls. */
   invocationGuard(claims: unknown) {
@@ -621,7 +623,8 @@ export class NativeMcp {
     if (name === CATALOG_TOOL)
       return this.catalogs.read(
         `native:${isRecord(claims) ? `${claims.environmentId}:${claims.mcpCredentialId}` : ""}`,
-        binding.coordinatorRunId, forwarded, freshCatalog, () => invoke(operation, forwarded),
+        binding.coordinatorRunId, forwarded, freshCatalog, async () => invoke(operation,
+          backendCatalogArgs(forwarded, (await this.tools(claims)).find(tool => tool.name === operation))),
       );
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");

@@ -68,6 +68,7 @@ import { publicChatActivity } from "./activity.ts";
 import { LiveThread } from "./live.ts";
 import { WorkerMcp } from "./worker-mcp.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
+import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
 import { supportsAppConnections } from "./app-connection-gateway.ts";
 import { stopOrderedWork } from "../ordered-work.ts";
@@ -2994,11 +2995,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               : [
                   ...(await this.workerMcp.tools())
                     .filter((tool) => !isNativeUiTool(tool.name))
-                    .map((tool) => ({
-                      ...tool,
-                      name: `worker_${tool.name}`,
-                      description: `Tot-owned project execution. Project threads are separate from Tot's main conversation and internal research threads. References to other project tools use the worker_ namespace. ${tool.description ?? ""}`,
-                    })),
+                    .map(projectTool),
                   requestTool,
                   ...coordinatorTools.filter(
                     (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),

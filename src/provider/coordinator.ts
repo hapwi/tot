@@ -73,14 +73,14 @@ const tools = [
   ...routineTools,
   {
     name: "tot_agent_control",
-    description: "Pause or resume one exact Tot-owned project worker through the same controls as the desktop. Use current genuine user instructions as evidence. Resume when the user asks to continue that worker's task, including an actionable follow-up that requires continuing it; do not ask for the same permission again. Status questions, worker notifications and background housekeeping do not authorize resumption. Read the exact current thread/run first. Preserve unrelated task holds and pending approvals. Resume retains the thread and edits and deduplicates uncertain retries; it never claims completion or changes provider limits.",
+    description: "Pause/resume one exact project worker. Read current thread/run first; supply exact current user evidence. An actionable request to continue authorizes resume; status questions or notifications do not. Preserve task holds and approvals. Idempotent; never claims completion or changes provider limits.",
     inputSchema: schema({ action: { enum: ["pause", "resume"] }, threadId: string, runId: string,
       environmentId: string, evidence: string }, ["action", "threadId", "runId", "evidence"]),
   },
   {
     name: "tot_tasks",
     description:
-      "Read Tot's tasks with outcomes, linked PR states and recorded commits. includeHistory:true includes older finished tasks for a full chat review; page all nextOffset values. Unknown merge/commit information stays unknown. Read Tot's actual Tasks bar, including matching running, blocked, paused and recent finished tasks. Visible task-bar rows come first; visibleInTaskBar distinguishes history. Search matches displayed status and blockers too. For screenshot references, inspect unfiltered visible rows before guessing a title or calling them stale. Use exact task IDs and page with offset to find existing work. This is read-only and never resumes or completes anything. Page with offset; task IDs remain canonical across workers and follow-ups.",
+      "Read Tot's Tasks bar and canonical task IDs, outcomes, PRs and recorded commits. For screenshot references inspect unfiltered visible rows first. includeHistory:true includes finished history; follow nextOffset. Unknown delivery stays unknown. Read-only; never resumes or completes work.",
     inputSchema: schema({
       query: string,
       projectId: string,
@@ -91,7 +91,7 @@ const tools = [
   {
     name: "tot_task_activity",
     description:
-      "Read or reconcile one canonical task. For an explicit user status override, use override-status with status (ready-to-test means in review), exact evidence, reason and revision from statusOverride (0 if absent). This changes only the displayed task status and needs no worker ownership or result proof; never send it to a project thread. clear-status restores automatic status. A scoped private coordinator may apply the genuine user instruction with userWorkId from its delegated scope. Overrides do not run, resume or stop workers, approve actions, or create verification/release receipts. accept records the user’s explicit confirmation that this task’s whole outcome is fixed or satisfactory, using their exact current words as evidence. It closes the todo without worker terminal-item proofs, removes it from the active Tasks bar, and retains history. Never infers merged/shipped, stops a worker, answers approvals or changes another task. Use reopen for a new user correction; it retains holds/stops. Do not treat praise of one part or an unrelated message as acceptance of the whole task. Explicit working/idle activity is bound to this exact verified coordinator turn, independently of worker acceptance. With workerThreadId, working instead follows that live accepted worker thread: use it when one worker is advancing several tasks. The association owns nothing, transfers no ownership and ends when the worker stops being live. Select the exact task being worked on, never every queued task. Read first for revision. amend authorizes only changeScope from the current genuine request on this existing paused task; it keeps the pause, shows temporary activity and does not resume the broader task. After reporting the change, ask whether to continue or leave paused; keep paused by default. Use a scoped contributor if the old worker cannot continue safely. resume releases only this task’s manual hold using explicit current user instructions, without changing workers, stops or completion. It requires no old terminal result: then record working for Tot or associate the current workerThreadId. Do not supersede the task just to replace a worker. Rename uses a concise outcome title and preserves the original request/history. done records that you finished an unbound direct-work item from tot_followthrough, with a reason naming what you verified; it holds for that exact scope revision, idle reopens it, and worker tasks or shipments never complete this way. Changes require exact current user evidence. Holds, stops, completed scopes and stale sources stay protected.",
+      "Manage one canonical task; read first for revision. working/idle tracks this Tot turn, or an accepted live workerThreadId; association transfers no ownership. override-status sets any displayed status from exact current user evidence; clear-status restores inferred status. Neither changes execution, approvals or delivery. accept requires the user's explicit whole-outcome confirmation; closes the todo, not workers or shipment gates. reopen preserves holds. amend authorizes only changeScope on a paused task, retains its pause, then asks whether to resume; default paused. resume releases only this task's manual hold with current user evidence, not worker stops. done requires verified direct-work completion; never completes worker tasks or shipments. Rename preserves request/history. Preserve unrelated scopes, holds, stops and stale-source protection.",
     inputSchema: schema(
       {
         taskId: string,
@@ -112,7 +112,7 @@ const tools = [
   {
     name: "tot_wake",
     description:
-      "Persist a one-off wake for unfinished work. With threadId and runId it belongs to that exact accepted worker run. Without them the task itself owns it through the verified current Tot Chat session, so it needs no worker and survives restart. Absolute at includes an offset; timeZone is an IANA zone. identity dedupes retries. A wake continues existing authority only; manual holds, stops, pending decisions, prerequisites and shipment gates remain. No recurring schedule is created. Read current wakes by omitting at.",
+      "Read wakes, or persist one one-off continuation by setting at (offset required) and timeZone (IANA). With threadId/runId, bind the exact accepted run; otherwise bind this task/session. identity dedupes. Existing authority only; retain holds, stops, questions, dependencies and shipment gates. Recurring work uses tot_routine.",
     inputSchema: schema(
       {
         workId: string,
@@ -131,7 +131,7 @@ const tools = [
   {
     name: "tot_attach_proof",
     description:
-      "Share requested deliverables and useful visual evidence from an accepted worker's result as native attachments. Keep routine handoff documents and bookkeeping internal. Text and logs belong here only when requested or necessary to the user's outcome. Supported: PNG, JPEG, WebP, GIF, MP4, WebM, MOV, PDF, text and logs. Name the exact task and result (threadId, runId, itemId). paths are 1 to 4 absolute files inside that worker's checkout or authorized project (images 10 MiB, other files 50 MiB). prUrl is shown only for a pull request already linked with tot_task_pr. Never wrap an image in HTML or a custom card. This records evidence only and grants no merge, shipping or external-action authority.",
+      "Attach requested deliverables or useful evidence from an accepted worker result: exact taskId/threadId/runId/itemId and 1–4 absolute authorized-checkout paths. Images ≤10 MiB; other supported media/documents/logs ≤50 MiB. Routine handoffs stay internal. prUrl must already be linked by tot_task_pr. Native attachments only; no HTML wrapper. Evidence grants no merge/shipping authority.",
     inputSchema: schema(
       {
         taskId: string,
@@ -150,7 +150,7 @@ const tools = [
   {
     name: "tot_attach_image",
     description:
-      "Show images you made yourself, such as a generated teaser or mockup, in this chat as normal native assistant attachments. paths are 1 to 4 absolute PNG, JPEG, WebP or GIF files inside your own neutral Tot workspace, up to 10 MiB each. This belongs to no task, worker or pull request and is never worker proof; use tot_attach_proof for an accepted worker's result. Never wrap an image in HTML or a custom card, and never upload it as a user message. Posting the same bytes and caption again is recorded once.",
+      "Show self-created PNG/JPEG/WebP/GIF images as native assistant attachments: 1–4 absolute paths in Tot's neutral workspace, ≤10 MiB each. No task or worker proof; use tot_attach_proof for worker results. Never HTML-wrap or upload as a user message. Identical bytes/caption dedupe.",
     inputSchema: schema(
       { paths: { type: "array", items: string, minItems: 1, maxItems: 4 }, caption: string },
       ["paths"],
@@ -159,7 +159,7 @@ const tools = [
   {
     name: "tot_task_pr",
     description:
-      "Associate a pull request with exactly one canonical task so that task, and only that task, wakes when its checks or review change. Tot Chat's thread is shared by every task, so a link on it never says whose pull request it is. link also records the pull request on Tot Chat's own thread through T3. A pull request shared by several tasks needs one link per task. unlink removes only that task's link. read lists the links and the pull requests still unassigned. Observation only: never authority to merge, ship or take an external action.",
+      "Link/unlink one PR to one canonical task; read lists links and unassigned PRs. Shared PRs need one link per task. Task links drive that task's notifications; the shared chat thread alone cannot establish ownership. link also links on Tot Chat's native thread. Observation grants no merge, shipping or external-action authority.",
     inputSchema: schema(
       {
         action: { enum: ["link", "unlink", "read"] },
@@ -172,7 +172,7 @@ const tools = [
   {
     name: "tot_lifecycle",
     description:
-      "Reconcile task scope durably without rewriting old outcomes. Native Tot completion verification returns a durable queued receipt immediately. Do not poll it; a queued result is unfinished. Other scope changes retain exact current user authority. complete closes verified assessed delivery, or a blocked cleanup task whose assigned cleanup receipts have verified complete inventories, using exact terminal items without rewriting its earlier assessment. Never implies user-test acceptance. supersede transfers every obsolete or remaining contribution to canonical accepted owners, retaining exact result/history links. assign-cleanup keeps verified release cleanup with one accepted owner. If that owner advanced, supply its exact latest completed result in results; its original accepted completed run remains immutable. bind-hold links an existing deferred plan item to its verified original owner/project without resuming it. authorize-resume verifies the exact usage-limited provider/run and persists a one-off continuation wake when no manual hold/stop remains; otherwise it retains the exact native-control blocker. Requires current exact user words as evidence. Inspect exact terminal results first. Holds, stops, pending questions, unfinished parts and required shipments block closure.",
+      "Reconcile exact task scope with current user evidence and terminal results. complete queues verified completion; queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes.",
     inputSchema: schema(
       {
         action: {
@@ -215,7 +215,7 @@ const tools = [
   {
     name: "tot_task_update",
     description:
-      "Prepare one concise project/task/status update for the current worker event. Use review for recommendations, input for actual questions, result for assessed outcomes, progress for useful milestones. The summary is one to three plain sentences for the user, without ids, status codes or links; the returned text adds state and a contextual request recap. requestDescription explains what the user meant, including screenshot symptoms and earlier context; do not copy vague user wording or invent details. Worker navigation belongs in Tot's Agents controls; do not append a worker URL. Output its returned text once, unchanged, and report each task separately. Acceptance or a finished turn is not visible delivery.",
+      "Compose one concise plain-language update for the current worker event. kind: review=recommendation, input=question, result=assessed outcome, progress=useful milestone. summary: 1–3 sentences without IDs/status codes/links. requestDescription explains the requested outcome and relevant screenshot/context, not vague quoted words. Return its text once unchanged; keep tasks separate. Finished turns and acceptance are not delivery.",
     inputSchema: schema(
       {
         kind: { enum: ["review", "input", "result", "progress", "no-change"] },
@@ -235,7 +235,7 @@ const tools = [
   {
     name: "tot_followthrough",
     description:
-      "Read a compact unfinished task index by default; use taskId for one full item, including finished history. For one pause, cancellation or gate change, send taskId, gate, version and exact user evidence without items. Do not page or resend the whole plan for one task. Use items only to replace or reorder the plan, retaining every existing id including finished history; first read full items with offset 0 and follow nextOffset. Save first/then scope and every priority, cancellation, stop or check-before-start change using exact current user words. Deferred entries are not goals until a worker accepts them. Retain all existing ids; use cancelled instead of deleting. gate continue means already authorized; check/stopped means ask once when prerequisites are verified; deferred stays held. completion shipment requires a verified release receipt. Never use worker notifications as new authority.",
+      "Read the compact unfinished index, or one full taskId (including history). Change one gate using taskId/gate/version and exact current user evidence; never resend the whole plan for one change. items replaces/reorders the plan only after paging all items; retain every ID and cancel rather than delete. Save ordered/deferred scope, priorities and stops. continue is authorized; check/stopped asks once after prerequisites; deferred stays held. Shipment completion needs a verified receipt. Worker notifications grant no authority.",
     inputSchema: schema({
       taskId: string,
       gate: { enum: ["continue", "check", "stopped", "deferred", "cancelled"] },
@@ -322,7 +322,7 @@ const tools = [
   {
     name: "tot_cleanup",
     description:
-      "Queue bounded background reconciliation of the closing gate for an exact shipment or failed recording attempt of the current accepted assignment. Pass its release/closeout ID; it is durable even when tot_record_shipment rejected tracking. For a release assigned to another task the user selected in this message, pass that task as workId with exact current user evidence; this audits it without a new owner worker. Optionally register exact accepted implementation owners included in that shipment. Returns delivery recording, thread settlement, durable candidate worktree and separate local/remote branch outcomes, blockers and next actions. Finish independent checks even if another is blocked. This audits native bindings and local files; it cannot remove managed trees while T3 lacks a scoped guarded lifecycle. Shipment and settlement never establish cleanup success. A queued receipt is unfinished. Acknowledge briefly and return to the conversation; do not loop waiting for cleanup.",
+      "Queue background closeout for an exact shipment or failed recording attempt; pass its release/closeout ID. For another user-selected task pass workId and exact user evidence. May register included accepted implementation owners. Returns delivery recording, thread settlement, worktree and separate local/remote branch outcomes, blockers and next actions. Finish independent checks. Audits bindings/files but cannot remove managed trees without T3's scoped guarded lifecycle. Shipment/settlement is not cleanup success. Queued is unfinished; acknowledge and end the turn, never poll.",
     inputSchema: schema(
       {
         releaseId: string,
@@ -360,7 +360,7 @@ const tools = [
   {
     name: "tot_prepare_brief",
     description:
-      "Prepare a new project assignment from related accepted feedbackIds and projectId. Returns a briefId: pass it to worker_t3_thread_launch without copying the brief. For related follow-ups, use worker_t3_thread_send with the existing threadId and concise changed instruction; no new brief is needed. Include only outcome, missing context, constraints and criteria; project workers read their own repository instructions. Supply targetVersion only from accepted release scope. Does not dispatch. peerHandoff selects the original terminal and inspected peer run/message/sender identities without adopting them as acceptance or granting new scope.",
+      "Prepare a new project assignment from accepted feedbackIds and projectId; pass returned briefId to worker_t3_thread_launch without copying its text. Related corrections go to the existing worker_t3_thread_send with only changed instructions. Include outcome, missing context, constraints and criteria; workers read repository rules. targetVersion requires accepted release scope. Does not dispatch. peerHandoff preserves exact inspected source identities and grants no new authority.",
     inputSchema: schema(
       {
         peerHandoff: schema(
@@ -552,7 +552,7 @@ const tools = [
   {
     name: "tot_worker_activity",
     description:
-      "Read an accepted worker through T3 thread-read. Default scope run keeps exact accepted-run evidence. Use scope thread with recent true to inspect the same worker thread after a model/provider switch or later user continuation. The accepted runId remains the ownership anchor; returned latest/active run IDs and item run IDs describe current activity. A default read returns only content added since this run last read the same worker, or an unchanged note; pass replay:true to read from the start again, e.g. after context loss. Paginate with afterPosition; read truncated items with itemId and textOffset. Private reasoning is excluded.",
+      "Read accepted worker evidence; private reasoning excluded. Default scope run preserves the accepted runId anchor and returns only new content or unchanged. replay:true restores content after context loss. scope thread with recent:true reads current activity after model switches or later continuation; latest/active IDs do not transfer ownership. Page afterPosition; read truncated items with itemId/textOffset.",
     inputSchema: schema(
       {
         workId: string,
@@ -571,7 +571,7 @@ const tools = [
   {
     name: "tot_outcome",
     description:
-      "Tot owns task assessment; use this in Tot's conversation or its scoped private coordinator, never ask a project worker to change Tot's task UI. Completion needs exact accepted successful terminal evidence. To reconcile a retained task, supply workId and results with each exact accepted run and complete assistant item. This verifies completion without transferring execution ownership. Default to completed delivery for routine work reviewed through live feedback. Set review only for a genuine unresolved device check, user test or decision, specifying what is needed. Report delivery, user acceptance, shipment and cleanup stay distinct.",
+      "Assess Tot's task in this conversation or scoped private coordinator, never through project-worker bookkeeping. Completion needs exact accepted successful terminal evidence. For retained tasks pass workId and results with each exact accepted run and complete assistant item; no execution transfer. Default to completed delivery for routine work reviewed through live feedback. review is only for a genuine unresolved device/user test or decision, with what is needed. Delivery, acceptance, shipment and cleanup remain distinct.",
     inputSchema: schema(
       {
         status: { enum: ["completed", "blocked", "failed"] },

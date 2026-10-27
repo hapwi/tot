@@ -73,6 +73,7 @@ import { assertOrderedContinuation, bindOrderedContinuation } from "../ordered-w
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import { isT3RoutineTool } from "../routines.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
+import { backendCatalogArgs } from "./compact-catalog.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
@@ -738,7 +739,13 @@ export class WorkerMcp {
           binding.coordinatorRunId,
           args,
           freshCatalog,
-          () => worker.rpc("tools/call", { name, arguments: args }),
+          async () => {
+            const connection = worker.connection();
+            const cached = this.catalog?.identity === hash([connection?.environmentId, connection?.credentialId]);
+            const tools = args.search && !cached ? (await worker.rpc("tools/list", {}, 10000)).tools : this.catalog?.tools;
+            return worker.rpc("tools/call", { name, arguments: backendCatalogArgs(args,
+              tools?.find(tool => tool.name === name)) });
+          },
         );
       const result = await worker.rpc("tools/call", { name, arguments: args });
       if (name === "list_thread_pull_requests")
