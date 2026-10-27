@@ -102,13 +102,16 @@ function fixture(t: test.TestContext) {
   const secret = "fixture-only-signing-key";
   const secretFile = join(directory, "gateway-secret");
   writeFileSync(secretFile, secret);
-  t.mock.method(chat.rpc, "runtime", () => ({ environmentId: "native", secretFile }));
+  t.mock.method(chat.rpc, "runtime", () => ({ environmentId: "native", secretFile, workspace: directory }));
   const names = [
     "orchestrator_capabilities",
     "delegate_task",
     "task_status",
     "task_cancel",
     "t3_thread_launch",
+    "t3_project_create",
+    "t3_project_delete",
+    "t3_project_update",
     "preview_open",
     "request_secret",
     "t3_thread_send",
@@ -118,7 +121,7 @@ function fixture(t: test.TestContext) {
     "schedule_task",
   ];
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
-  const catalog = { revision: "v1", fail: false };
+  const catalog = { revision: "v1", fail: false, projectFail: false };
   t.mock.method(chat.nativeMcp, "client", () => ({
     rpc: async (method, input, timeout) => {
       if (method === "tools/list")
@@ -134,6 +137,10 @@ function fixture(t: test.TestContext) {
           })),
         };
       nativeCalls.push({ ...(input as { name: string; arguments: unknown }), timeout });
+      if ((input as { name: string }).name === "t3_project_create")
+        return catalog.projectFail
+          ? { isError: true, content: [{ type: "text", text: "Native project permission denied" }] }
+          : { structuredContent: { id: "created-project", ...(input as { arguments: object }).arguments }, content: [] };
       if ((input as { name: string }).name === "orchestrator_capabilities")
         return catalog.fail
           ? { isError: true, content: [{ type: "text", text: "T3 unavailable" }] }
@@ -204,6 +211,100 @@ function fixture(t: test.TestContext) {
   };
   return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls, catalog };
 }
+
+function projectFixture(t: test.TestContext) {
+  const f = fixture(t);
+  f.store.set("connection", { owner: "tot", environmentId: "native" });
+  const discovery = t.mock.method(f.chat.worker, "discover", async () => {
+    f.store.set("discovery", { environmentId: "native", projects: [{
+      id: "created-project", title: "Matt", workspaceRoot: "/projects/matt-0003",
+    }] });
+    return f.store.get("discovery");
+  });
+  return { ...f, discovery, args: { title: "Matt", workspaceRoot: "/projects/matt-0003",
+    createWorkspaceRootIfMissing: true } };
+}
+
+test("project registration is advertised and uses the signed native path, then refreshes Tot's list", async t => {
+  const f = projectFixture(t);
+  const tools = (await f.invoke()).result.tools;
+  const create = tools.find((tool: { name: string }) => tool.name === "t3_project_create");
+  assert.ok(create);
+  assert.ok(create.inputSchema.required.includes("workspaceRoot"));
+  assert.match(create.description, /not browser-only HTTP/);
+  for (const name of ["t3_project_delete", "t3_project_update", "worker_t3_project_create"])
+    assert.ok(!tools.some((tool: { name: string }) => tool.name === name));
+  const changed = t.mock.method(f.chat, "notify", () => {});
+  const result = (await f.invoke("t3_project_create", f.args)).result;
+  assert.equal(result.structuredContent.id, "created-project");
+  assert.equal(result.structuredContent.workspaceRoot, f.args.workspaceRoot);
+  assert.deepEqual(f.nativeCalls.map(call => ({ name: call.name, arguments: call.arguments })),
+    [{ name: "t3_project_create", arguments: f.args }]);
+  assert.equal(f.workerCalls.length, 0);
+  assert.equal(f.discovery.mock.callCount(), 1);
+  assert.equal(f.store.get("discovery")?.projects[0]?.id, "created-project");
+  assert.deepEqual(changed.mock.calls.at(-1)?.arguments, [["discovery", "agents"]]);
+});
+
+test("project registration requires an explicit host folder and preserves environment and stop boundaries", async t => {
+  const f = projectFixture(t);
+  for (const workspaceRoot of [undefined, "relative/matt", f.chat.rpc.runtime().workspace]) {
+    assert.equal((await f.invoke("t3_project_create", { ...f.args, workspaceRoot })).result.isError, true);
+  }
+  f.store.set("connection", { owner: "tot", environmentId: "other" });
+  assert.equal((await f.invoke("t3_project_create", f.args)).result.isError, true);
+  f.store.set("connection", { owner: "tot", environmentId: "native" });
+  f.store.set("stop:input", { requestedAt: "2026-10-27" });
+  assert.equal((await f.invoke("t3_project_create", f.args)).result.isError, true);
+  assert.equal(f.nativeCalls.length, 0);
+  assert.equal(f.discovery.mock.callCount(), 0);
+});
+
+test("project registration retains backend permission errors without refreshing or retrying", async t => {
+  const f = projectFixture(t);
+  f.catalog.projectFail = true;
+  const result = (await f.invoke("t3_project_create", f.args)).result;
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /permission denied/);
+  assert.equal(f.nativeCalls.length, 1);
+  assert.equal(f.discovery.mock.callCount(), 0);
+});
+
+test("project registration success survives a list refresh outage without another create", async t => {
+  const f = projectFixture(t);
+  t.mock.method(f.chat.worker, "discover", async () => { throw Error("Offline"); });
+  const result = (await f.invoke("t3_project_create", f.args)).result;
+  assert.ok(!result.isError);
+  assert.equal(result.structuredContent.id, "created-project");
+  assert.match(result.content.at(-1).text, /registered.*do not create it again/);
+  assert.equal(f.nativeCalls.length, 1);
+});
+
+test("private setup children register projects without a browser session, retaining exact child authority", async t => {
+  const f = projectFixture(t);
+  const child = nativeProjection({
+    thread: nativeThread("child", { lineage: { parentThreadId: "thread",
+      relationshipToParent: "subagent", rootThreadId: "thread" } }),
+    runs: [nativeRun("child-run", "child", "running", { providerThreadId: "child-provider" })],
+    providerThreads: [{ id: "child-provider", providerInstanceId: "grok",
+      providerSessionId: "grok-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set("child", child);
+  const claims = { threadId: "child", providerInstanceId: "grok", runtimeProviderSessionId: "grok-session" };
+  f.store.set("desktop-browser-thread:child", { binding: "unresolved" });
+  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "t3_project_create"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name.startsWith("worker_")));
+  assert.equal((await f.invoke("t3_project_create", f.args, claims)).result.structuredContent.id, "created-project");
+  assert.equal(f.discovery.mock.callCount(), 1);
+  assert.ok(!(await f.invoke("orchestrator_capabilities", {}, claims)).result.isError,
+    "non-browser tools must not require a browser device either");
+  assert.equal((await f.invoke("t3_project_create", f.args, { ...claims,
+    runtimeProviderSessionId: "wrong" })).result.isError, true);
+  f.store.set("stopped-run:child-run", { requestedAt: "2026-10-27" });
+  assert.equal((await f.invoke("t3_project_create", f.args, claims)).result.isError, true);
+  assert.equal(f.nativeCalls.length, 2);
+});
 
 test("shared connections use the exact main conversation gateway and preserve native tools", async (t) => {
   const f = fixture(t);

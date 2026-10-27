@@ -7,8 +7,16 @@ import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
 import { Connections } from "../src/connections.ts";
 import { TotProjects, assertExternalProjectIdle } from "../src/projects.ts";
+import { isNativeRequest } from "../src/chat/web-client.ts";
 import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { DiscoveryRecord } from "../src/shared/settings.ts";
+
+test("Tot project-list and registration routes reach its own authenticated handlers", () => {
+  for (const path of ["/api/projects", "/api/projects/add", "/api/projects/import"])
+    assert.equal(isNativeRequest(path), false, path);
+  for (const path of ["/ws", "/api/projects/mutate", "/api/projects/snapshot", "/api/auth/session"])
+    assert.equal(isNativeRequest(path), true, path);
+});
 
 async function fixture(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "tot-projects-"));

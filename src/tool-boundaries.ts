@@ -6,6 +6,7 @@ const parentTools = new Set([
   "task_cancel",
   "request_secret",
   "t3_thread_send",
+  "t3_project_create",
 ]);
 const projectTools = new Set([
   "t3_thread_launch",
@@ -16,7 +17,7 @@ const projectTools = new Set([
   "unwatch_pull_request",
 ]);
 
-/** Native research stays in Tot. Project mutations use the contract and lifecycle boundaries. */
+/** Native setup can register folders; project execution retains its contract/lifecycle boundaries. */
 export const nativeToolAllowed = (name: string) =>
   readTool(name) || parentTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name);
 export const projectToolAllowed = (name: string) => readTool(name) || projectTools.has(name);

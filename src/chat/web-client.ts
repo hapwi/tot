@@ -15,10 +15,11 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
 export const isNativeRequest = (path: string) =>
-  path === "/ws" ||
+  !["/api/projects", "/api/projects/add", "/api/projects/import"].includes(path) &&
+  (path === "/ws" ||
   /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(
     path,
-  );
+  ));
 
 // An authenticated transport boundary, not a second chat protocol. HTTP, WebSocket,
 // sessions, uploads, commands and streamed events are handled unchanged by T3.
