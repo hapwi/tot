@@ -75,7 +75,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 44);
+  assert.equal(policy.version, 45);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
@@ -104,6 +104,9 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /readable prose/,
     /Synthesize what changed/,
     /mode async and stable clientRequestId/,
+    /For authorized host\/SSH checks, use delegate_task mode async with a shell-capable child; no project needed/,
+    /Missing foreground shell is not a blocker/,
+    /Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access/,
     /background work stays pending across later messages/,
     /one user-facing assistant/,
     /Do not create or name specialist profiles/,
