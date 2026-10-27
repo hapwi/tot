@@ -9,7 +9,9 @@ import { isRecord } from "../shared/json.ts";
 import { T3 } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
-import { coordinatorTool } from "./tool-routing.ts";
+import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
+import { isAbsolute } from "node:path";
+import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { browserOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
@@ -137,7 +139,7 @@ export class NativeMcp {
   /** Backend tools as the provider sees them: browser operations use Tot browser names. */
   async catalog(claims: unknown) {
     return totBrowserTools(
-      (await this.tools(claims)).filter((tool) => nativeToolAllowed(tool.name)),
+      (await this.tools(claims)).filter((tool) => nativeToolAllowed(tool.name)).map(projectRegistrationTool),
     );
   }
   /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the plain catalog. */
@@ -361,8 +363,10 @@ export class NativeMcp {
       throw new Error("A native child can continue only its own accepted research children.");
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
+    if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
     const route = this.childBrowserRoute(projection);
-    const browserId = this.browserClient(route);
+    const browserId = operation === BROWSER_ACT || browserOperation(operation)
+      ? this.browserClient(route) : null;
     const invoke = (tool: string, input: Record<string, unknown>) =>
       this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
     if (operation === BROWSER_ACT) {
@@ -383,6 +387,45 @@ export class NativeMcp {
         ? await this.browsers.call(browserId, projection.thread.id, operation, args, invoke)
         : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
     );
+  }
+  private async registerProject(claims: unknown, args: Record<string, unknown>, assertCurrent: () => void) {
+    if (typeof args.workspaceRoot !== "string" || !isAbsolute(args.workspaceRoot))
+      throw new Error("Give the exact absolute project folder on the Tot host as workspaceRoot.");
+    const runtime = this.chat.rpc.runtime();
+    const connection = this.chat.worker.connection();
+    if (connection?.owner !== "tot" || connection.environmentId !== runtime.environmentId)
+      throw new Error("Tot-owned project registration is not ready on this host.");
+    const workspaceRoot = await realpath(args.workspaceRoot).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return args.workspaceRoot as string;
+      throw error;
+    });
+    if (workspaceRoot === await realpath(runtime.workspace))
+      throw new Error("Tot's private conversation workspace cannot be a project.");
+    assertCurrent();
+    if (this.chat.worker.connection()?.environmentId !== connection.environmentId ||
+      this.chat.worker.connection()?.owner !== "tot")
+      throw new Error("The Tot project environment changed before registration.");
+    const result = await this.client(claims).rpc("tools/call", {
+      name: "t3_project_create", arguments: args,
+    }, nativeTimeout(args));
+    assertCurrent();
+    if (result.isError) return result;
+    // Registration has already succeeded. A discovery outage must not invite another create.
+    try {
+      if (this.chat.worker.connection()?.environmentId !== connection.environmentId ||
+        this.chat.worker.connection()?.owner !== "tot")
+        throw new Error("The project list's environment changed.");
+      await this.chat.worker.discover();
+    } catch {
+      return {
+        ...result,
+        content: [...(result.content ?? []), { type: "text", text:
+          "Project registered. The project list refresh is pending; refresh discovery, do not create it again." }],
+      };
+    }
+    assertCurrent();
+    this.chat.notify(["discovery", "agents"]);
+    return result;
   }
   observeChild(child: ChatSubagent, sourceWorkId: string) {
     const session = this.chat.requireSession();
@@ -609,6 +652,7 @@ export class NativeMcp {
         "Tot Code does not advertise this native tool for the current provider session.",
       );
     assertCurrent();
+    if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);

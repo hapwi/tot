@@ -1,5 +1,22 @@
 import type { McpTool } from "../shared/worker-mcp.ts";
 
+/** Project setup must use the requested host folder, never the backend's default directory. */
+export function projectRegistrationTool(tool: McpTool): McpTool {
+  if (tool.name !== "t3_project_create") return tool;
+  return {
+    ...tool,
+    description:
+      "Register an authorized project in Tot's project list at its exact absolute host workspaceRoot. Set createWorkspaceRootIfMissing:true to create that folder. Reuse an existing registration; never omit the path or guess a different folder. Use this tool, not browser-only HTTP endpoints. Implementation then uses Tot's bound project worker.",
+    inputSchema: {
+      ...tool.inputSchema,
+      required: [...new Set([
+        ...(Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []),
+        "workspaceRoot",
+      ])],
+    },
+  };
+}
+
 /** Tot's coordinator has no shell. Its native child and project-worker routes are distinct. */
 export function coordinatorTool(tool: McpTool): McpTool {
   if (tool.name === "delegate_task")
