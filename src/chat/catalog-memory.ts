@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
 import { harnessTiming } from "./harness-performance.ts";
+import { compactCatalog } from "./compact-catalog.ts";
 
 // Provider and model catalogs are large and rarely change inside one coordinator run. A repeat
 // call that returns exactly what this run already received answers with a small marker instead.
@@ -11,7 +12,7 @@ export const CATALOG_TOOL = "orchestrator_capabilities";
 const freshProperty = {
   type: "boolean",
   description:
-    "Return the complete catalog even when this run already received identical data. Set it after context was compacted or reset, or when the earlier catalog is no longer visible.",
+    "Refresh or restore a catalog lost from context. Keeps the same search filter.",
 };
 
 /** Declares the recovery flag so schema validation accepts it; it is stripped before the call. */
@@ -21,8 +22,9 @@ export function withFreshCatalog(tool: McpTool): McpTool {
   return {
     ...tool,
     description:
-      `${tool.description ?? ""} Successful reads are cached for 10 seconds within the same run and credential scope. Repeats return an unchanged marker; pass fresh:true to refresh stale data or recover after context loss.`.trim(),
-    inputSchema: { type: "object", ...tool.inputSchema, properties: { ...properties, fresh: freshProperty } },
+      "List delegation providers, modes and model options. Large catalogs show a short list; search finds any model. Inherited settings need no lookup. Repeats return an unchanged marker; fresh:true refreshes or restores lost context.",
+    inputSchema: { type: "object", ...tool.inputSchema, properties: { ...properties,
+      search: properties.search ?? { type: "string", maxLength: 200, description: "Find models by name or ID." }, fresh: freshProperty } },
   };
 }
 
@@ -41,7 +43,7 @@ export class CatalogMemory {
     let result: McpResult;
     if (!fresh && cached && this.now() < cached.expires) result = cached.result;
     else {
-      try { result = await harnessTiming("catalog_fetch", load); }
+      try { result = compactCatalog(await harnessTiming("catalog_fetch", load), args); }
       catch (error) { this.cached.delete(key); throw error; }
       if (result.isError) this.cached.delete(key);
       else {
@@ -92,7 +94,7 @@ export class CatalogMemory {
     const marker = {
       unchanged: true,
       digest,
-      note: "This run already received this exact catalog. Reuse it; call again with fresh:true for the full catalog if it is no longer in context.",
+      note: "Reuse this query's catalog. fresh:true restores it after context loss; search finds omitted models.",
     };
     return { structuredContent: marker, content: [{ type: "text", text: JSON.stringify(marker) }] };
   }

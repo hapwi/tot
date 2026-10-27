@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Backport concise T3 tool descriptions and replace duplicated generic orchestration instructions with Tot-specific routing. Shorten Tot's largest tool descriptions and repeated worker namespace guidance while preserving schemas, handlers, ownership and permission checks.
+- Bound model-facing catalogs with short searchable lists and concise option IDs/values, preserving inherited selections and the full composer/discovery catalog. Inherited delegation skips catalog discovery; private host/research children and related project-worker steering have explicit separate routes.
 - Route authorized SSH and host checks through Tot’s private shell-capable children instead of treating the main chat’s missing shell tool as an application-wide blocker. Reuse known SSH aliases or inspect the host configuration without changing access or inventing credentials.
 
 - Make mobile Return insert a new line in both composers; send only from the send button. Recover stalled PWA conversation synchronization and uncertain-send transports, replace duplicate acceptance warnings with one saved-message notice, and allow an explicit retry using the original command and message IDs after checking delivery.

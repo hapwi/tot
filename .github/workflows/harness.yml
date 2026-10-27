@@ -56,6 +56,8 @@ jobs:
           test/setting-queue.test.ts
           test/native-overlay-barrier.test.ts
           test/native-input-link.test.ts
+          test/catalog-cache.test.ts
+          test/compact-tool-context.test.ts
           test/chat-direct-session.test.ts
           test/chat-direct-thread.test.ts
           test/composer-key.test.ts
