@@ -26,6 +26,7 @@ import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
+import { WorkingIndicator } from "./working-indicator";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -87,24 +88,17 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
   if (coordinator && local && !run) Object.assign(coordinator, { label: `${name} is working` });
   // The answer itself replaces the caption. Gates have their own controls, and a completed
   // turn needs no extra status row after the reply.
-  if (appearance === "thread" && ((!run && !local) || awaiting || latest?.type === "assistant_message")) return null;
   if (appearance === "thread") {
     const row = rows.find((item) => item.id.startsWith("coordinator:"));
-    if (!row) return null;
     return (
-      <div
-        className="mx-auto flex w-full max-w-[46rem] items-center gap-2 px-4 py-3 sm:px-6"
-        role="status"
-        aria-label={`${name}: ${row.label}`}
-      >
-        <Companion className="size-6 shrink-0" mood={mood} label={name} />
-        <span
-          className={cn("text-sm", row.attention ? "text-(--tot-waiting)" : "tot-activity-text")}
-          data-motion={row.spinning && animate ? "on" : "off"}
-        >
-          {row.label}
-        </span>
-      </div>
+      <WorkingIndicator
+        visible={Boolean(row && (run || local) && !awaiting && latest?.type !== "assistant_message")}
+        name={name}
+        label={row?.label ?? `${name} is working`}
+        attention={row?.attention ?? false}
+        animate={animate}
+        mood={mood}
+      />
     );
   }
   return (
