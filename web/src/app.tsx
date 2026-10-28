@@ -1059,23 +1059,30 @@ function ShellHeader({
       )}
     >
       <h1 className="sr-only">Conversation with {name}</h1>
+      {/* Phones: one full-width fade under the whole header, so scrolled text slips cleanly beneath it. */}
+      <span
+        aria-hidden
+        className="absolute inset-x-0 -top-[var(--tot-safe-top)] -z-10 h-[calc(100%+var(--tot-safe-top)+1.25rem)] bg-linear-to-b from-background from-55% to-transparent sm:hidden"
+      />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
         aria-hidden
         className={cn(
-          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 flex-col items-center",
+          // Phones lack room for a centered companion beside the controls, so it sits at the leading edge.
+          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 flex-col items-center max-sm:top-1 max-sm:left-1 max-sm:translate-x-0 max-sm:flex-row max-sm:gap-1.5",
           showWelcome && "invisible",
         )}
       >
-        <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)]" />
+        <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)] max-sm:hidden" />
         <HeaderCompanion working={working} />
-        <span className="-mt-0.5 text-sm font-bold tracking-tight">{name}</span>
+        <span className="-mt-0.5 text-sm font-bold tracking-tight max-sm:mt-0">{name}</span>
       </div>
-      <div className="ml-auto flex items-center gap-1">
-        <SettingsButton onOpen={onOpenSettings} />
+      {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
+      <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
         {!disconnected && <TasksMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
+        <SettingsButton onOpen={onOpenSettings} />
         {!disconnected && !bench.open && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -1106,7 +1113,7 @@ function ShellHeader({
 
 /** Its own component, so mood timers re-render only the companion. */
 function HeaderCompanion({ working }: { working: boolean }) {
-  return <Companion className="size-16" mood={useCompanionMood(working)} />;
+  return <Companion className="size-16 max-sm:size-10" mood={useCompanionMood(working)} />;
 }
 
 function ShellStage({

@@ -1,5 +1,12 @@
 import { useRef, useState } from "react";
-import { CircleArrowDownIcon, RotateCwIcon } from "@/components/icons";
+import {
+  ArrowDownIcon,
+  ArrowRightIcon,
+  CircleArrowDownIcon,
+  PackageCheckIcon,
+  RotateCwIcon,
+  TriangleAlertIcon,
+} from "@/components/icons";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import { updateStep, useDesktopUpdates, type UpdateStep } from "@/hooks/use-desktop-updates";
 import { Button } from "@/components/ui/button";
@@ -39,10 +46,34 @@ export function updateTitle(state: UpdateState, step: UpdateStep) {
   return "Update available";
 }
 
+const tones = {
+  info: "bg-primary/12 text-primary",
+  done: "bg-(--tot-settled)/12 text-(--tot-settled)",
+  error: "bg-destructive/12 text-destructive",
+};
+
+function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
+  const tone = state.phase === "error" ? "error" : step === "install" ? "done" : "info";
+  return (
+    <span
+      aria-hidden
+      className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg", tones[tone])}
+    >
+      {state.phase === "error" ? (
+        <TriangleAlertIcon className="size-4" />
+      ) : step === "downloading" ? (
+        <Spinner role="presentation" className="size-4 motion-reduce:animate-none" />
+      ) : step === "install" ? (
+        <PackageCheckIcon className="size-4" />
+      ) : (
+        <CircleArrowDownIcon className="size-4" />
+      )}
+    </span>
+  );
+}
+
 /** Plain text only: notes come from the release and are bounded and stripped before they reach here. */
 export function UpdateDetails({ state, step }: { state: UpdateState; step: UpdateStep }) {
-  const manual = state.mode !== "automatic";
-  const version = state.version ? `v${state.version}` : null;
   const progress = Math.round(state.progress ?? 0);
   const releases = state.releases ?? [{ version: state.version ?? "", notes: state.notes }];
   const transferring = ["downloading", "downloading-changes"].includes(
@@ -52,80 +83,93 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
     <section
       aria-busy={step === "downloading" || undefined}
       aria-label="Tot update"
-      className="flex min-w-0 flex-col gap-2 text-left"
+      className="flex min-w-0 flex-col gap-3 text-left"
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="text-sm font-medium">{updateTitle(state, step)}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">Alpha</span>
-        </div>
-        {version && (
-          <div className="text-base leading-tight font-semibold break-all tabular-nums">
-            {version}
+      <div className="flex min-w-0 items-start gap-2.5">
+        <StatusIcon state={state} step={step} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-semibold">{updateTitle(state, step)}</span>
+            <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+              Alpha
+            </span>
           </div>
-        )}
-        <div className="text-xs break-all text-muted-foreground tabular-nums">
-          Installed v{state.currentVersion}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs text-muted-foreground tabular-nums">
+            <span className="break-all">v{state.currentVersion}</span>
+            {state.version && (
+              <>
+                <ArrowRightIcon aria-label="to" className="size-3 shrink-0 opacity-60" />
+                <span className="font-medium break-all text-foreground">v{state.version}</span>
+              </>
+            )}
+          </div>
         </div>
       </div>
-      {step === "downloading" && !transferring && (
-        <div className="flex h-4 items-center gap-2 text-xs text-muted-foreground" role="status">
-          <Spinner aria-hidden role="presentation" className="size-3 motion-reduce:animate-none" />
-          <span>{updateTitle(state, step)}…</span>
-        </div>
-      )}
-      {step === "downloading" && transferring && (
-        <div className="flex items-center gap-2">
+      {step === "downloading" && (
+        <div className="flex flex-col gap-1.5" role="status">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>{updateTitle(state, step)}…</span>
+            {transferring && <span className="tabular-nums">{progress}%</span>}
+          </div>
           <div
-            role="progressbar"
-            aria-label={updateTitle(state, step)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progress}
-            className="h-1 flex-1 overflow-hidden rounded-full bg-muted"
+            role={transferring ? "progressbar" : undefined}
+            aria-label={transferring ? updateTitle(state, step) : undefined}
+            aria-valuemin={transferring ? 0 : undefined}
+            aria-valuemax={transferring ? 100 : undefined}
+            aria-valuenow={transferring ? progress : undefined}
+            className="h-1.5 overflow-hidden rounded-full bg-muted"
           >
             <div
-              className="h-full rounded-full bg-primary transition-[width] motion-reduce:transition-none"
-              style={{ width: `${progress}%` }}
+              className={cn(
+                "h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
+                !transferring && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
+              )}
+              style={transferring ? { width: `${progress}%` } : undefined}
             />
           </div>
-          <span className="text-xs text-muted-foreground tabular-nums">{progress}%</span>
         </div>
       )}
       {state.phase === "error" && state.error && (
-        <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs break-words text-destructive">
+        <p className="rounded-lg border border-destructive/20 bg-destructive/8 px-2.5 py-2 text-xs leading-snug break-words text-destructive">
           {state.error}
         </p>
       )}
-      {releases.map((release) => (
-        <div key={release.version} className="flex flex-col gap-1">
-          <div className="text-xs font-medium">
-            {release.version ? `What’s new in v${release.version}` : "What’s new"}
-          </div>
-          {!release.notes && (
-            <p className="text-xs text-muted-foreground">Release notes unavailable.</p>
-          )}
-          <ul className="list-disc space-y-1 pl-4 text-xs leading-snug break-words text-muted-foreground marker:text-muted-foreground/60">
-            {release.notes?.items.map((item, index) => (
-              <li key={index}>{item}</li>
-            ))}
-          </ul>
-          {release.notes && release.notes.more > 0 && (
-            <div className="text-xs text-muted-foreground">
-              +{release.notes.more} more in the release notes.
+      <div className="flex flex-col gap-3 rounded-lg bg-muted/50 p-3">
+        {releases.map((release) => (
+          <div key={release.version} className="flex flex-col gap-1.5">
+            <div className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+              {release.version ? `What’s new in v${release.version}` : "What’s new"}
             </div>
-          )}
-        </div>
-      ))}
-      <p className="text-xs text-muted-foreground">
-        {manual
-          ? `${state.manualReason ?? "This build is installed manually."} Remote hosts update separately.`
-          : step === "install"
-            ? "Restarting reopens Tot. Remote hosts stay unchanged."
-            : "Remote hosts update separately."}
-      </p>
+            {!release.notes && (
+              <p className="text-xs text-muted-foreground">Release notes unavailable.</p>
+            )}
+            <ul className="flex flex-col gap-1.5 text-xs leading-snug break-words text-foreground/85">
+              {release.notes?.items.map((item, index) => (
+                <li key={index} className="flex gap-2">
+                  <span
+                    aria-hidden
+                    className="mt-[0.45em] size-1 shrink-0 rounded-full bg-muted-foreground/60"
+                  />
+                  <span className="min-w-0">{item}</span>
+                </li>
+              ))}
+            </ul>
+            {release.notes && release.notes.more > 0 && (
+              <div className="text-xs text-muted-foreground">
+                +{release.notes.more} more in the release notes
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
     </section>
   );
+}
+
+/** The footnote under the action, only when pressing it does something worth knowing first. */
+export function updateNote(state: UpdateState, step: UpdateStep) {
+  if (state.mode !== "automatic") return state.manualReason ?? "This build is installed manually.";
+  return step === "install" ? "Tot reopens after restarting." : null;
 }
 
 function ProgressRing({ percent }: { percent: number }) {
@@ -307,7 +351,6 @@ export function DesktopUpdateButton({
             act();
           }}
           data-update-trigger
-          className="relative"
         >
           {step === "downloading" ? (
             ["downloading", "downloading-changes"].includes(
@@ -320,17 +363,10 @@ export function DesktopUpdateButton({
           ) : hostBusy || (!step && providersBusy) ? (
             <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
           ) : step === "install" ? (
-            <RotateCwIcon />
+            <RotateCwIcon className="text-primary" />
           ) : (
-            <CircleArrowDownIcon />
+            <ArrowDownIcon className="text-primary" />
           )}
-          <span
-            aria-hidden
-            className={cn(
-              "absolute top-0.5 right-0.5 size-1.5 rounded-full bg-primary",
-              working && "hidden",
-            )}
-          />
         </Button>
       </PopoverAnchor>
       <PopoverContent
@@ -350,13 +386,23 @@ export function DesktopUpdateButton({
       >
         <div className="flex min-w-0 flex-col gap-3 divide-y divide-border/60 [&>*:not(:first-child)]:pt-3">
           {state && step && (
-            <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex min-w-0 flex-col gap-3">
               <UpdateDetails state={state} step={step} />
               {error && <p className="text-xs break-words text-destructive">{error}</p>}
               {step !== "downloading" && (
-                <Button size="sm" className="hidden pointer-coarse:inline-flex" onClick={act}>
-                  {labels[step]}
+                <Button
+                  size="sm"
+                  variant={state.phase === "error" ? "outline" : "default"}
+                  className="w-full"
+                  onClick={act}
+                >
+                  {state.phase === "error" ? "Try again" : labels[step]}
                 </Button>
+              )}
+              {updateNote(state, step) && (
+                <p className="-mt-1 text-center text-[11px] text-muted-foreground">
+                  {updateNote(state, step)}
+                </p>
               )}
             </div>
           )}

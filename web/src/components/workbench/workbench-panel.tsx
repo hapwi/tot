@@ -251,65 +251,68 @@ export function WorkbenchPanel({
         />
         <AddSurfaceMenu context={add} />
         <span className="min-w-0 flex-1" />
-        {overlay && onToggleComposer && (
+        {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
+        <div className="flex items-center gap-1.5 self-start pt-2.5">
+          {overlay && onToggleComposer && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="floating"
+                  size="floating"
+                  aria-label={composerHidden ? "Show composer" : "Hide composer"}
+                  aria-controls="tot-composer-dock"
+                  aria-expanded={!composerHidden}
+                  onClick={onToggleComposer}
+                >
+                  <MessageSquareTextIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{composerHidden ? "Show composer" : "Hide composer"}</TooltipContent>
+            </Tooltip>
+          )}
+          {!narrow && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="floating"
+                  size="floating"
+                  aria-label={
+                    state.maximized
+                      ? "Restore beside the conversation"
+                      : "Expand over the conversation"
+                  }
+                  aria-pressed={state.maximized}
+                  onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
+                >
+                  {state.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{state.maximized ? "Restore" : "Expand"}</TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label={composerHidden ? "Show composer" : "Hide composer"}
-                aria-controls="tot-composer-dock"
-                aria-expanded={!composerHidden}
-                onClick={onToggleComposer}
+                variant="floating"
+                size="floating"
+                aria-label="Hide work area"
+                aria-keyshortcuts="Control+B Meta+B"
+                onClick={() => {
+                  dispatch({ type: "hide" });
+                  onReturnToComposer();
+                }}
               >
-                <MessageSquareTextIcon />
+                <PanelRightCloseIcon />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{composerHidden ? "Show composer" : "Hide composer"}</TooltipContent>
+            <TooltipContent>
+              Hide work area{" "}
+              <kbd className="ml-1 font-sans opacity-70">
+                {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
+              </kbd>
+            </TooltipContent>
           </Tooltip>
-        )}
-        {!narrow && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label={
-                  state.maximized
-                    ? "Restore beside the conversation"
-                    : "Expand over the conversation"
-                }
-                aria-pressed={state.maximized}
-                onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
-              >
-                {state.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{state.maximized ? "Restore" : "Expand"}</TooltipContent>
-          </Tooltip>
-        )}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              aria-label="Hide work area"
-              aria-keyshortcuts="Control+B Meta+B"
-              onClick={() => {
-                dispatch({ type: "hide" });
-                onReturnToComposer();
-              }}
-            >
-              <PanelRightCloseIcon />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            Hide work area{" "}
-            <kbd className="ml-1 font-sans opacity-70">
-              {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
-            </kbd>
-          </TooltipContent>
-        </Tooltip>
+        </div>
       </div>
       {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
           it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
