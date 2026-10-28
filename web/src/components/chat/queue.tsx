@@ -3,7 +3,7 @@ import { ChevronUpIcon, XIcon } from "@/components/icons";
 import { activeChatRun } from "@/lib/chat/session";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import type { ChatCommand } from "../../../../src/chat/contracts";
-import { taskMessage, attachTaskReference } from "@/lib/task-context";
+import { taskMessage, attachTaskReferences } from "@/lib/task-context";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useDirectChat, useDirectChatState } from "./chat-context";
@@ -90,7 +90,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
                       ...base(),
                       type: "queued-run.edit",
                       runId: run.id,
-                      text: attachTaskReference(text, taskMessage(message?.text ?? "").reference),
+                      text: attachTaskReferences(text, taskMessage(message?.text ?? "").references),
                     })
                   }
                 >

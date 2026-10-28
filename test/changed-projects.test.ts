@@ -11,7 +11,7 @@ test("project inventory distinguishes changes, non-Git folders and unavailable f
   const root = await mkdtemp(join(tmpdir(), "tot-changes-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const projects = [];
-  for (const name of ["changed", "clean", "non-git", ".t3/scratch"]) {
+  for (const name of ["changed", "clean", "non-git", ".t3/scratch", "chat/backend-data/scratch"]) {
     const workspaceRoot = join(root, name);
     await mkdir(workspaceRoot, { recursive: true });
     projects.push({ id: name, title: name, workspaceRoot });
@@ -51,5 +51,5 @@ test("project inventory distinguishes changes, non-Git folders and unavailable f
     result.unavailable.map((project) => project.projectId),
     ["missing"],
   );
-  assert.doesNotMatch(JSON.stringify(result), /Command failed|git -C|GIT_DISCOVERY|\.t3\/scratch/);
+  assert.doesNotMatch(JSON.stringify(result), /Command failed|git -C|GIT_DISCOVERY|\/scratch/);
 });

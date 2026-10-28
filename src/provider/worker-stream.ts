@@ -47,6 +47,7 @@ import { retainUnassessedAssignment } from "../coordinator-source.ts";
 import {
   acknowledgeCoveredHandoff,
   acknowledgeSeenProgress,
+  acknowledgeAnsweredInChat,
   acknowledgeSupersededResult,
   acknowledgeVisibleResult,
   reconcileTaskReports,
@@ -1577,6 +1578,7 @@ export class WorkerStream {
       )
         continue;
       if (
+        acknowledgeAnsweredInChat(this.store, wake.event.reportKey) ||
         acknowledgeVisibleResult(this.store, wake.event.reportKey) ||
         acknowledgeSupersededResult(this.store, wake.event.reportKey) ||
         (input.status === "completed" &&

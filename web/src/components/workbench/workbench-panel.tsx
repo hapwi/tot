@@ -294,7 +294,7 @@ export function WorkbenchPanel({
               variant="outline"
               size="icon-sm"
               aria-label="Hide work area"
-              aria-keyshortcuts="Control+J Meta+J"
+              aria-keyshortcuts="Control+B Meta+B"
               onClick={() => {
                 dispatch({ type: "hide" });
                 onReturnToComposer();
@@ -306,7 +306,7 @@ export function WorkbenchPanel({
           <TooltipContent>
             Hide work area{" "}
             <kbd className="ml-1 font-sans opacity-70">
-              {/mac/i.test(navigator.platform) ? "⌘J" : "Ctrl+J"}
+              {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
             </kbd>
           </TooltipContent>
         </Tooltip>

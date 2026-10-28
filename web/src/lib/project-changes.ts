@@ -9,7 +9,7 @@ export type ProjectChanges = {
     deletions: number;
     truncated: boolean;
   }[];
-  unavailable: { title: string; error: string }[];
+  unavailable: { projectId?: string; title: string; error: string }[];
   nonGit?: { projectId: string; title: string }[];
   truncated: boolean;
 };

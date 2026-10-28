@@ -1,6 +1,10 @@
 import type { TaskReference } from "./api.ts";
 
 const suffix = /\s*<tot-task-reference>([^<]{1,16000})<\/tot-task-reference>\s*$/;
+// Several attached tasks travel as one list; a single task keeps the original tag.
+const listSuffix = /\s*<tot-task-references>([^<]{1,64000})<\/tot-task-references>\s*$/;
+/** At most this many tasks ride on one message. */
+export const MAX_TASK_REFERENCES = 5;
 const contextLink =
   /(?:Regarding\s+)?\[([^\]\n]+)\]\(t3-context:\/\/v1\/tot-task\/tot-task_([^\s)]+)\)/;
 
@@ -32,7 +36,28 @@ export function parseTaskReference(value: unknown): TaskReference | null {
   };
 }
 
-export function taskMessage(text: string) {
+export function taskMessage(text: string): {
+  text: string;
+  /** The one attached task; null when none or several are attached. */
+  reference: TaskReference | null;
+  references: TaskReference[];
+} {
+  const list = listSuffix.exec(text);
+  if (list?.[1]) {
+    let references: TaskReference[] = [];
+    try {
+      const values: unknown = JSON.parse(list[1]);
+      references = Array.isArray(values)
+        ? values.map(parseTaskReference).filter((item): item is TaskReference => item !== null)
+        : [];
+    } catch {
+      /* Keep invalid context visible rather than guess its targets. */
+    }
+    if (references.length) {
+      const rest = text.slice(0, list.index).trimEnd();
+      return { text: rest, reference: references.length === 1 ? references[0]! : null, references };
+    }
+  }
   let reference: TaskReference | null = null;
   const match = suffix.exec(text);
   if (match?.[1]) {
@@ -48,7 +73,7 @@ export function taskMessage(text: string) {
     reference ??= parseTaskReference({ taskId: decodeTaskId(link[2]), title: link[1] });
     if (reference) text = text.replace(link[0], "").trim();
   }
-  return { text, reference };
+  return { text, reference, references: reference ? [reference] : [] };
 }
 
 function decodeTaskId(value: string) {
@@ -60,9 +85,16 @@ function decodeTaskId(value: string) {
 }
 
 export function attachTaskReference(text: string, reference: TaskReference | null) {
-  return reference
-    ? `${taskMessage(text).text}\n\n<tot-task-reference>${JSON.stringify(reference).replaceAll("<", "\\u003c")}</tot-task-reference>`
-    : text;
+  return attachTaskReferences(text, reference ? [reference] : []);
+}
+
+export function attachTaskReferences(text: string, references: readonly TaskReference[]) {
+  if (!references.length) return text;
+  const json = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
+  const body = taskMessage(text).text;
+  return references.length === 1
+    ? `${body}\n\n<tot-task-reference>${json(references[0])}</tot-task-reference>`
+    : `${body}\n\n<tot-task-references>${json(references.slice(0, MAX_TASK_REFERENCES))}</tot-task-references>`;
 }
 
 const legacyReportLead =

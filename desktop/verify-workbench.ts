@@ -245,7 +245,7 @@ export async function verifyWorkbench({
   assert.equal(await js(`document.querySelectorAll('[data-slot="composer-image"]').length`), 1);
   await capture("installed-draft-reply-image.png");
   const settings = await js<{ x: number; y: number }>(
-    `(()=>{const r=document.querySelector('[aria-label="Composer settings"]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`,
+    `(()=>{const r=document.querySelector('[aria-label="Run settings"]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`,
   );
   window.webContents.sendInputEvent({
     type: "mouseDown",

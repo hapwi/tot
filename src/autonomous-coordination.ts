@@ -834,6 +834,10 @@ export function retryWake(
 }
 
 export function taskReference(store: Store, text: string): { text: string; taskId: string | null } {
+  // Several attached tasks inform Tot through the message itself; none of them becomes the one
+  // routed task, because a message about several tasks cannot continue a single task's owner.
+  const list = text.match(/\s*<tot-task-references>([^\n]{1,64000})<\/tot-task-references>\s*$/);
+  if (list) return { text: text.slice(0, list.index).trimEnd(), taskId: null };
   const suffix = text.match(/\s*<tot-task-reference>([^\n]{1,4000})<\/tot-task-reference>\s*$/);
   let selected: unknown;
   if (suffix) {

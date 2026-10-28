@@ -3,6 +3,8 @@ import { plainSummary } from "../outcomes.ts";
 export type WorkerUpdate = {
   title: string;
   failed: boolean;
+  /** The run ended on a one-line statement of intent ("I'll trace…") without reporting a result. */
+  unreported: boolean;
   summary: string | null;
   result: string;
   body: string;
@@ -71,12 +73,22 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
   // The typed handoff is coordination evidence, not the result the user asked for. Prefer the
   // final answer and retain its links and limitations; exact handoffs stay in the worker record.
   const handoff = body.lastIndexOf("\n\n**Handoff**\n");
-  const result = (handoff < 0 ? body : body.slice(0, handoff)).replace(/^>[ \t]?/gm, "").trim();
+  // A report that is only a handoff keeps its text, without the section heading as its first word.
+  const result = (handoff < 0 ? body : body.slice(0, handoff))
+    .replace(/^>[ \t]?/gm, "")
+    .replace(/^\s*\*\*Handoff\*\*\n/, "")
+    .trim();
   const notes = /_Reported by the worker\.\s*([^\n]*?)_\s*$/.exec(match[3]!)?.[1]?.trim();
   const visible = handoff >= 0 && notes ? `${result}\n\n_${notes}_` : result;
+  const unreported =
+    !failed &&
+    result.length < 200 &&
+    !result.includes("\n") &&
+    /^(?:I['’]ll|I will|I['’]m going to|I am going to|Let me|Going to|Now I['’]ll|First,? I['’]ll)\b/i.test(result);
   return {
     title: subject || (failed ? "Worker problem" : "Worker result"),
     failed,
+    unreported,
     summary: outcomeSummary(result),
     result: visible,
     body,

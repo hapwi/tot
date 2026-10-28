@@ -1,3 +1,5 @@
+> Historical coordination record. Tot now owns `backend/`; the vendor chat source and patches referenced below were retired. Current `AGENTS.md` governs development and validation.
+
 # Parallel implementation checkpoint
 
 This checkpoint preserves interrupted source. It is not a working release and must not be installed or shipped. Alpha.7 and PR #9 remain the last verified shipment. Original checkpoints `83dca30ab3e39b1c7fe7198fc06819758f05a120` and `ddb400d5` remain preserved.
