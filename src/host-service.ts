@@ -5,17 +5,26 @@ import { homedir } from "node:os";
 const exec = promisify(execFile);
 const options = { timeout: 15000, maxBuffer: 65536 };
 export type TotService = "tot-local.service" | "tot-chat.service";
-export const serviceLabel = (unit: TotService) =>
-  unit === "tot-local.service" ? "com.hapwi.tot-host" : "com.hapwi.tot-chat";
+/** TOT_INSTANCE=dev runs a development Tot beside the installed one, with its own service names. */
+export function totInstance(value = process.env.TOT_INSTANCE) {
+  if (!value) return "";
+  if (!/^[a-z0-9]{1,16}$/.test(value))
+    throw new Error("TOT_INSTANCE must be 1-16 lowercase letters or digits.");
+  return value;
+}
+export const serviceName = (unit: string, instance = totInstance()) =>
+  instance ? unit.replace(/^tot-/, `tot-${instance}-`) : unit;
+export const serviceLabel = (unit: TotService, instance = totInstance()) =>
+  `${unit === "tot-local.service" ? "com.hapwi.tot-host" : "com.hapwi.tot-chat"}${instance ? `.${instance}` : ""}`;
 export const serviceFile = (unit: TotService, platform = process.platform, home = homedir()) =>
   platform === "darwin"
     ? join(home, "Library/LaunchAgents", `${serviceLabel(unit)}.plist`)
-    : join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "systemd/user", unit);
+    : join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "systemd/user", serviceName(unit));
 const target = (unit: TotService) => `gui/${process.getuid!()}/${serviceLabel(unit)}`;
 export async function serviceStatus(unit: TotService) {
   if (process.platform !== "darwin")
     return (
-      await exec("systemctl", ["--user", "show", unit, "-p", "ActiveState", "--value"], options)
+      await exec("systemctl", ["--user", "show", serviceName(unit), "-p", "ActiveState", "--value"], options)
     ).stdout.trim();
   try {
     const text = (await exec("launchctl", ["print", target(unit)], options)).stdout;
@@ -33,7 +42,7 @@ export async function serviceStatus(unit: TotService) {
 }
 export async function serviceStart(unit: TotService) {
   if (process.platform !== "darwin") {
-    await exec("systemctl", ["--user", "start", unit], options);
+    await exec("systemctl", ["--user", "start", serviceName(unit)], options);
     return;
   }
   if ((await serviceStatus(unit)) === "active") return;
@@ -48,7 +57,7 @@ export async function serviceStart(unit: TotService) {
 export async function serviceStop(unit: TotService) {
   if (process.platform !== "darwin") {
     try {
-      await exec("systemctl", ["--user", "stop", unit], options);
+      await exec("systemctl", ["--user", "stop", serviceName(unit)], options);
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || Number(error.code) !== 5)
         throw error;
