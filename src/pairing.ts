@@ -8,7 +8,7 @@ import type {
 import { isRecord } from "./shared/json.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, createConnection } from "node:net";
-import { chmodSync, type PathOrFileDescriptor, writeFileSync } from "node:fs";
+import { chmodSync, type PathOrFileDescriptor, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerResponse, IncomingMessage } from "node:http";
 
@@ -546,6 +546,14 @@ export class Pairing {
       });
     });
     const path = join(directory, "pairing.sock");
+    // A crashed host leaves its socket file behind. Remove it only when nothing answers on it.
+    const live = await new Promise<boolean>((resolve) => {
+      const probe = createConnection(path);
+      probe.once("connect", () => (probe.destroy(), resolve(true)));
+      probe.once("error", () => resolve(false));
+    });
+    if (live) throw new Error("Another Tot host is already using this data folder.");
+    rmSync(path, { force: true });
     await new Promise<void>((resolve, reject) => {
       this.controlServer!.once("error", reject);
       this.controlServer!.listen(path, resolve);

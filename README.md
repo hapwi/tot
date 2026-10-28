@@ -131,6 +131,10 @@ npm run desktop:build:mac # Apple Silicon client packaging
 
 These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `npm run dev` runs Vite; `npm run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
 
+### Behavior evals
+
+`node evals/dev.ts setup` builds a disposable dev Tot (instance `dev`, ports 4417–4419, data in `~/.local/share/tot-dev`) with two small projects and snapshots it. It needs a clean checkout whose `npm run chat:build` artifact matches `HEAD`. `node evals/run.ts [scenario ...]` restores that snapshot before each scenario, sends messages the way the composer does, and checks what Tot actually did. Scenarios live in `evals/scenarios.ts`. Runs make real model calls with your configured provider.
+
 The [environment example](.env.example) lists optional settings. `TOT_PORT` defaults to `4317`. `TOT_DATA_DIR` defaults to `$XDG_DATA_HOME/tot` or `~/.local/share/tot` and contains private conversation and authorization state. Keep it outside source control and shared artifacts. Keep logins and pairing credentials out of chat.
 
 Local use does not require a hosted frontend. [Optional hosted-interface setup](docs/hosted-setup.md) describes a static client connected to an existing private Tot host. Remote access needs the configured private HTTPS origin, scoped client access and reachable callback addresses. A remote regular-T3 connection supports worker orchestration, but its reported checkout paths do not establish local file access.

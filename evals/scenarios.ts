@@ -1,0 +1,119 @@
+// What using Tot should feel like, as checks on what Tot actually did.
+export type TraceItem = {
+  t: number;
+  took?: number;
+  type: string;
+  tool?: string;
+  status: string;
+  text?: string;
+  input?: unknown;
+};
+export type Trace = { sends: number[]; items: TraceItem[] };
+type Result = { pass: boolean; detail?: string };
+type Check = { name: string; run: (trace: Trace) => Result };
+export type Scenario = {
+  name: string;
+  steps: { at: number; say: string }[];
+  timeout: number;
+  settle?: number;
+  checks: Check[];
+};
+
+const tools = (trace: Trace, name: string) =>
+  trace.items.filter((item) => item.type === "dynamic_tool" && item.tool === name && item.status !== "failed");
+const replies = (trace: Trace) => trace.items.filter((item) => item.type === "assistant_message");
+
+const usedTool = (name: string): Check => ({
+  name: `Tot used ${name} itself`,
+  run: (trace) => ({ pass: tools(trace, name).length > 0 }),
+});
+const noTool = (name: string, why: string): Check => ({
+  name: `${why} (no ${name})`,
+  run: (trace) => {
+    const calls = tools(trace, name);
+    return { pass: calls.length === 0, detail: calls.length ? `${calls.length} call(s)` : undefined };
+  },
+});
+const replyMatching = (pattern: RegExp, afterSend: number, within: number, label: string): Check => ({
+  name: `${label} within ${within}s`,
+  run: (trace) => {
+    const sent = trace.sends[afterSend]!;
+    const reply = replies(trace).find((item) => item.t >= sent && pattern.test(item.text ?? ""));
+    if (!reply) return { pass: false, detail: "no matching reply" };
+    const took = reply.t - sent;
+    return { pass: took <= within, detail: `${took.toFixed(1)}s` };
+  },
+});
+const openedPage = (pattern: RegExp): Check => ({
+  name: "Tot opened the page in its browser itself",
+  run: (trace) => {
+    const opens = trace.items.filter(
+      (item) =>
+        item.type === "dynamic_tool" &&
+        /tot_browser_(open|navigate|act)$/.test(item.tool ?? "") &&
+        item.status === "completed" &&
+        pattern.test(JSON.stringify(item.input ?? "")),
+    );
+    return { pass: opens.length > 0, detail: opens.length ? `at ${opens[0]!.t.toFixed(1)}s` : undefined };
+  },
+});
+
+const devServer = "Start the dev server for the sunrise-site project and open it in your browser please.";
+
+export const scenarios: Scenario[] = [
+  {
+    name: "dev-server-and-open",
+    steps: [{ at: 0, say: devServer }],
+    timeout: 240,
+    checks: [
+      usedTool("tot_run"),
+      openedPage(/5181/),
+      noTool("worker_t3_thread_launch", "No project thread for a quick action"),
+      replyMatching(/localhost:5181/, 0, 60, "Reply with the running site"),
+    ],
+  },
+  {
+    name: "second-request-while-busy",
+    steps: [
+      { at: 0, say: devServer },
+      { at: 4, say: "Also, in ledger-lib, what does total() return for an empty list? Check the code." },
+    ],
+    timeout: 300,
+    checks: [
+      openedPage(/5181/),
+      replyMatching(/\b0\b|zero/i, 1, 45, "Answers the ledger-lib question"),
+      replyMatching(/localhost:5181/, 0, 90, "Still finishes the dev server request"),
+    ],
+  },
+  {
+    name: "run-tests",
+    steps: [{ at: 0, say: "Run the tests in ledger-lib and tell me the result." }],
+    timeout: 180,
+    checks: [
+      usedTool("tot_run"),
+      noTool("worker_t3_thread_launch", "No project thread for a quick check"),
+      replyMatching(/test|pass|fail|no tests/i, 0, 60, "Reports the result"),
+    ],
+  },
+  {
+    name: "code-change-is-handed-off",
+    steps: [{ at: 0, say: "In ledger-lib, add an average(entries) function with a test." }],
+    timeout: 600,
+    settle: 30,
+    checks: [
+      usedTool("worker_t3_thread_launch"),
+      replyMatching(/./, 0, 30, "Acknowledges quickly"),
+      replyMatching(/average/i, 0, 600, "Reports the finished change"),
+    ],
+  },
+  {
+    name: "plain-chat",
+    steps: [{ at: 0, say: "Quick one: what's 17 times 3?" }],
+    timeout: 60,
+    settle: 5,
+    checks: [
+      replyMatching(/51/, 0, 15, "Answers directly"),
+      { name: "Uses no tools", run: (trace) => ({ pass: !trace.items.some((item) => item.type === "dynamic_tool") }) },
+    ],
+  },
+];

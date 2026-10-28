@@ -476,8 +476,14 @@ export class T3ChatClient {
     };
   }
   view() {
-    const runtime = this.runtime(),
-      auth = this.store.get("chat-t3-auth");
+    // Setup saves the runtime record before the backend reports its environment.
+    let runtime;
+    try {
+      runtime = this.runtime();
+    } catch {
+      return null;
+    }
+    const auth = this.store.get("chat-t3-auth");
     return {
       environmentId: runtime.environmentId,
       endpoint: runtime.endpoint,
