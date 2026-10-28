@@ -275,7 +275,7 @@ const MessageItem = memo(function MessageItem({
   );
   const foldedReport = Boolean(report);
   return (
-    <div className="group/message py-3" data-chat-message={item.id}>
+    <div className="group/message pt-3" data-chat-message={item.id}>
       {!outcomes.length && !report && <MessageTask item={item} text={text} />}
       {!foldedReport && <div className="min-w-0">{body}</div>}
       {report && !outcomes.length && (
@@ -598,16 +598,23 @@ export function DirectTimeline({
             </div>
           }
           renderItem={renderItem}
-          ListFooterComponent={TotWorkingIndicator}
-          // Native list padding participates in its scroll extent immediately;
-          // a measured footer can lag behind the floating dock's size.
-          contentContainerStyle={{ paddingBottom: composerInset + 12 }}
+          // Stop the scroll viewport above the fixed status/composer, so older text cannot
+          // pass behind the working label while reading back through the conversation.
+          style={{ marginBottom: composerInset + 60 }}
+          contentContainerStyle={{ paddingBottom: 12 }}
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
           Connecting to Tot…
         </p>
       )}
+      <div
+        className="pointer-events-none absolute inset-x-0"
+        style={{ bottom: composerInset + 12 }}
+        data-slot="tot-working-status"
+      >
+        <TotWorkingIndicator />
+      </div>
       {showJump && (
         <Button
           variant="outline"

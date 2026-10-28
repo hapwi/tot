@@ -32,7 +32,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   const visibleText = stripReplyLink(taskMessage(text).text);
   return (
     <div
-      className="group/message flex flex-col items-end py-3"
+      className="group/message flex flex-col items-end pt-3"
       data-chat-message={item?.id ?? messageId}
       data-user-message-id={messageId}
     >

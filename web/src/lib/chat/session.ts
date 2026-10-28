@@ -68,6 +68,8 @@ export function chatMessageCommand(input: {
     createdBy: "user",
     creationSource: "web",
     modelSelection: input.thread.modelSelection,
+    // T3's native auto intent resolves the current run even while the client history lags.
+    ...(!queue && !compactCommand(input) ? { deliveryIntent: "auto" as const } : {}),
     dispatchMode: queue
       ? { type: "queue_after_active" }
       : active
@@ -183,6 +185,22 @@ export class ChatSession {
     this.show(pending);
   }
 
+  private acknowledge(command: MessageCommand, draft?: PendingMessage["draft"]) {
+    // The native receipt confirms delivery; waiting for history would keep follow-ups locked.
+    // A streamed confirmation may already have released this send and allowed a newer one.
+    if (this.closed || this.state.pending?.command.commandId !== command.commandId) return;
+    this.storage.removeItem(this.key);
+    this.set({
+      ...this.state,
+      pending: null,
+      accepted: command,
+      acceptedDraft: draft,
+      optimistic: this.state.optimistic.map((item) =>
+        item.command.messageId === command.messageId ? { ...item, phase: "accepted" } : item,
+      ),
+    });
+  }
+
   async send(
     command: MessageCommand,
     draft?: PendingMessage["draft"],
@@ -207,10 +225,9 @@ export class ChatSession {
       options.onStaged?.();
       dispatched = true;
       await this.thread.dispatch(command);
-      if (this.getState().pending?.command.commandId === command.commandId)
-        this.save({ command, phase: "accepted", draft });
-      this.set({ ...this.state, accepted: command, acceptedDraft: draft });
+      this.acknowledge(command, draft);
     } catch (error) {
+      if (dispatched && this.state.pending?.command.commandId !== command.commandId) return;
       if (this.state.accepted?.messageId === command.messageId) return;
       if (dispatched && error instanceof ChatAcceptanceUnknown)
         this.save({ command, phase: "unconfirmed", draft });
@@ -281,12 +298,10 @@ export class ChatSession {
     try {
       await this.thread.dispatch(pending.command);
       if (this.closed) return;
-      if (this.state.pending?.command.commandId === pending.command.commandId) {
-        this.save({ ...pending, phase: "accepted" });
-        this.set({ ...this.state, accepted: pending.command, acceptedDraft: pending.draft });
-      }
+      this.acknowledge(pending.command, pending.draft);
     } catch (error) {
       if (this.closed) return;
+      if (this.state.pending?.command.commandId !== pending.command.commandId) return;
       if (this.state.accepted?.messageId === pending.command.messageId) return;
       if (error instanceof ChatAcceptanceUnknown) this.save({ ...pending, phase: "unconfirmed" });
       else {
