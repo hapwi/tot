@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Toggle the work area with ⌘B (Ctrl+B), including while typing in the composer or the floating desktop composer. ⌘J still works outside text fields.
+
 - Attach several tasks to one message: picking another task adds it beside the others instead of replacing it, each with its own remove button, up to five. One task still continues that task's owner; several inform Tot without binding the message to one task.
 
 - Redesign the composer's settings popover as Run settings: reasoning and service tier are segmented choices, access modes are labeled rows with what each allows, and Hapstack sits under Workflow. Replying to a result card no longer adds a duplicate task chip beside the reply; the task stays attached.
