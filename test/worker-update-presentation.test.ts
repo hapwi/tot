@@ -9,7 +9,7 @@ test("only server fact identities with the generated report format become compac
   assert.equal(workerUpdate("ordinary-message", text), null);
   assert.equal(workerUpdate(id, "A regular reply"), null);
   assert.deepEqual(workerUpdate(id, text), {
-    title: "Tot: Tot test thread", failed: false, summary: "This test thread is ready.", result: "This test thread is ready.", body: "> This test thread is ready.",
+    title: "Tot: Tot test thread", failed: false, unreported: false, summary: "This test thread is ready.", result: "This test thread is ready.", body: "> This test thread is ready.",
   });
 });
 
@@ -75,4 +75,10 @@ test("a report that is only a handoff shows its text without the section heading
   const update = workerUpdate(id, text.replace("This test thread is ready.", "**Handoff**\n> Implemented locally. Drafts now stage before upload."))!;
   assert.equal(update.summary, "Implemented locally. Drafts now stage before upload.");
   assert.doesNotMatch(update.result, /^\*\*Handoff\*\*/);
+});
+
+test("a completed run that only announced its next step is shown as unreported", () => {
+  const update = workerUpdate(id, text.replace("This test thread is ready.", "I’ll trace the indicator from the UI back"))!;
+  assert.equal(update.unreported, true);
+  assert.equal(workerUpdate(id, text)!.unreported, false);
 });

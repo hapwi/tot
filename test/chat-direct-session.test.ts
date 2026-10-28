@@ -451,7 +451,7 @@ test("acknowledged optimism cannot be overwritten before its native message arri
   restored.close();
 });
 
-test("a message is visible synchronously; response activity starts at acceptance and ends with its run", async () => {
+test("a message is visible synchronously; response activity starts when it is sent and ends with its run", async () => {
   const f = setup();
   const command = f.command();
   let acknowledge!: () => void;
@@ -465,8 +465,8 @@ test("a message is visible synchronously; response activity starts at acceptance
   );
   const sent = f.session.send(command);
   assert.equal(f.session.getState().optimistic[0].command.messageId, command.messageId);
-  assert.equal(chatWorking(f.session.getState()), false);
-  assert.equal(observed.at(-1), false, "a pending send does not claim Tot is working");
+  assert.equal(chatWorking(f.session.getState()), true);
+  assert.equal(observed.at(-1), true, "a sent message shows Tot working before acceptance returns");
   acknowledge();
   await sent;
   assert.equal(chatWorking(f.session.getState()), true, "acknowledged input waits for its response");
@@ -563,7 +563,7 @@ test("uploading stages the long message and local image before upload or accepta
   finishUpload({ attachments: [attachment] });
   await new Promise<void>((resolve) => queueMicrotask(resolve));
   assert.equal(f.session.getState().pending?.phase, "sending");
-  assert.equal(chatWorking(f.session.getState()), false);
+  assert.equal(chatWorking(f.session.getState()), true, "a dispatched message shows Tot working");
   assert.equal(f.session.getState().accepted, null);
   assert.equal(staged, 1);
   assert.equal(f.values.size, 1);

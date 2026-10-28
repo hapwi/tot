@@ -1,6 +1,7 @@
 import {
   ChevronDownIcon,
   CircleCheckIcon,
+  CircleDashedIcon,
   CircleXIcon,
   PaperclipIcon,
   ReplyIcon,
@@ -56,10 +57,21 @@ export function WorkerUpdateCard({
   actions?: ReactNode;
 }) {
   const { project, task } = splitWorkerTitle(update.title);
-  const Icon = update.failed ? CircleXIcon : CircleCheckIcon;
+  const unreported = !narrative && update.unreported;
+  const Icon = update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;
   const result = narrative || update.result;
-  const summary = narrative ? plainSummary(narrative) : update.summary;
-  const tone = update.failed ? "text-destructive" : "text-(--tot-settled)";
+  const summary = unreported
+    ? `The worker stopped before reporting a result. Its last note: “${update.result}”`
+    : narrative
+      ? plainSummary(narrative)
+      : update.summary;
+  // Details earn their place only when they hold more than the summary already shows.
+  const hasDetails = !unreported && result.trim() !== (summary ?? "").trim();
+  const tone = update.failed
+    ? "text-destructive"
+    : unreported
+      ? "text-muted-foreground"
+      : "text-(--tot-settled)";
   return (
     <Collapsible
       data-slot="worker-update"
@@ -74,10 +86,12 @@ export function WorkerUpdateCard({
                 {task}
               </h3>
               <span className={`shrink-0 text-ui-2xs font-medium ${tone}`}>
-                {update.failed ? "Needs attention" : "Finished"}
+                {update.failed ? "Needs attention" : unreported ? "No result" : "Finished"}
               </span>
             </div>
-            {project && <span className="truncate text-ui-xs text-muted-foreground">{project}</span>}
+            {project && (
+              <span className="truncate text-ui-xs text-muted-foreground">{project}</span>
+            )}
             {summary && (
               <p className="line-clamp-3 pt-0.5 text-ui leading-relaxed text-foreground/80 [overflow-wrap:anywhere]">
                 {summary}
@@ -99,21 +113,23 @@ export function WorkerUpdateCard({
           Reply
         </Button>
         {actions}
-        <CollapsibleTrigger asChild>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="ml-auto text-muted-foreground hover:text-foreground"
-            data-result-details
-            aria-label={`Result details for ${task}`}
-          >
-            Details
-            <ChevronDownIcon
-              aria-hidden
-              className="transition-transform duration-200 group-data-[state=open]/result:rotate-180 motion-reduce:transition-none"
-            />
-          </Button>
-        </CollapsibleTrigger>
+        {hasDetails && (
+          <CollapsibleTrigger asChild>
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto text-muted-foreground hover:text-foreground"
+              data-result-details
+              aria-label={`Result details for ${task}`}
+            >
+              Details
+              <ChevronDownIcon
+                aria-hidden
+                className="transition-transform duration-200 group-data-[state=open]/result:rotate-180 motion-reduce:transition-none"
+              />
+            </Button>
+          </CollapsibleTrigger>
+        )}
       </div>
       {/* Height follows Radix's measured content, so opening grows smoothly instead of snapping. */}
       <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">

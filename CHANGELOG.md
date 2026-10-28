@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show Tot working as soon as a message is dispatched instead of after the host's acceptance round trip; attachment uploads keep their own progress. Label a worker run that ended on a one-line statement of intent as “No result” rather than “Finished”, and hide Details when it would only repeat the summary.
+
 - Move Tasks to a header button beside Changes, with an open count and a dot when something needs you. The panel groups Tot's list into Needs you, Working, To review and Up next, with finished work behind one row, so opening it no longer pushes the composer controls up. Project activity chips above the composer gain live status dots, readable text and a structured thread list. Changes no longer counts “No project” scratch folders as skipped, and its redundant footer is gone.
 
 - Fix rows and buttons turning see-through on hover in dark mode by giving the dark muted, secondary and accent fills solid tones. Tidy the Saved prompts and Project changes popovers with aligned headers, clear hover rows and divided footers, and replace the Changes popover's “not included” disclosure with a chevron row listing each skipped project and why. Rebuild the finished-work card around one title line, a short summary without the leaked “Handoff” heading, and details that open smoothly instead of jumping.
