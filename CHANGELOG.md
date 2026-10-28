@@ -3,6 +3,9 @@
 ## Unreleased
 
 
+- Answer questions that arrive alongside change requests. Tot separates them, answers what it already knows, sends project questions to the worker, and relays each answer as soon as it is available while implementation continues, instead of replying only that it started work. Answers flag where current behavior differs from what you assumed and keep current, in-progress and verified changes distinct.
+
+
 - Stop finished tasks sticking at “Checking result” after Tot has answered them in chat. Tot's chat answer now settles the worker report, so the background coordinator is not woken again for the same result, and until Tot records an outcome the task shows “Waiting for review”. No outcome is invented, and the conversation is never delayed for this bookkeeping.
 
 - Toggle the work area with ⌘B (Ctrl+B), including while typing in the composer or the floating desktop composer. ⌘J still works outside text fields.
@@ -17,6 +20,7 @@
 
 - Fix rows and buttons turning see-through on hover in dark mode by giving the dark muted, secondary and accent fills solid tones. Tidy the Saved prompts and Project changes popovers with aligned headers, clear hover rows and divided footers, and replace the Changes popover's “not included” disclosure with a chevron row listing each skipped project and why. Rebuild the finished-work card around one title line, a short summary without the leaked “Handoff” heading, and details that open smoothly instead of jumping.
 - Own the chat engine as editable `backend/` source with T3's MIT attribution. Build, native checks and fixtures use it directly, preserving installed artifact fields and immutable runtime packaging. Retire the vendor archive and patch chain; retain compact advertised schemas and restore remote-environment and ACP tool guidance.
+
 
 
 
