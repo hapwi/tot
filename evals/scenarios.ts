@@ -1,6 +1,7 @@
 // What using Tot should feel like, as checks on what Tot actually did.
 export type TraceItem = {
   t: number;
+  took?: number;
   type: string;
   tool?: string;
   status: string;
@@ -68,7 +69,7 @@ export const scenarios: Scenario[] = [
       usedTool("tot_run"),
       openedPage(/5181/),
       noTool("worker_t3_thread_launch", "No project thread for a quick action"),
-      replyMatching(/5181|sunrise/i, 0, 60, "Reply with the running site"),
+      replyMatching(/localhost:5181/, 0, 60, "Reply with the running site"),
     ],
   },
   {
@@ -81,7 +82,7 @@ export const scenarios: Scenario[] = [
     checks: [
       openedPage(/5181/),
       replyMatching(/\b0\b|zero/i, 1, 45, "Answers the ledger-lib question"),
-      replyMatching(/5181|sunrise/i, 0, 90, "Still finishes the dev server request"),
+      replyMatching(/localhost:5181/, 0, 90, "Still finishes the dev server request"),
     ],
   },
   {

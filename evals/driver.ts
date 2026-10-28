@@ -55,7 +55,17 @@ export class DevTot {
 
   /** Opens the conversation like the web client, so Tot tracks the messages this driver sends. */
   async connect() {
-    const value = await this.post("/api/chat/bootstrap", { visible: true, nativePreview: false });
+    // A freshly restored backend takes a while to accept its first browser session.
+    let value;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        value = await this.post("/api/chat/bootstrap", { visible: true, nativePreview: false });
+        break;
+      } catch (error) {
+        if (attempt >= 17) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+    }
     if (!value.native || !value.client?.clientToken) throw new Error("The dev Tot conversation is not ready.");
     this.client = { clientToken: value.client.clientToken, environmentId: value.environmentId };
   }
@@ -79,9 +89,12 @@ export class DevTot {
         createdBy: "user",
         creationSource: "web",
         modelSelection: projection.thread.modelSelection,
-        deliveryIntent: "auto",
+        ...(active && active.status !== "running" ? {} : { deliveryIntent: "auto" }),
+        // Same rule as the web composer: steer a running run, queue behind one still starting.
         dispatchMode: active
-          ? { type: "steer_active", targetRunId: active.id }
+          ? active.status === "running"
+            ? { type: "steer_active", targetRunId: active.id }
+            : { type: "queue_after_active" }
           : { type: "start_immediately" },
       } as never,
       { mutation: true },

@@ -17,8 +17,10 @@ for (const scenario of chosen) {
   await reset();
   const tot = new DevTot();
   const sends: number[] = [];
-  const start = Date.now();
+  let start = Date.now();
   try {
+    await tot.connect();
+    start = Date.now();
     for (const step of scenario.steps) {
       const wait = start + step.at * 1000 - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -29,7 +31,10 @@ for (const scenario of chosen) {
     while (Date.now() - start < scenario.timeout * 1000) {
       await new Promise((r) => setTimeout(r, 3000));
       const projection = await tot.projection();
-      if (projection.runs.some((run) => active(run.status))) quietSince = Date.now();
+      const busyWork = tot.db
+        .prepare("SELECT count(*) AS n FROM work WHERE status IN ('queued','sending','running','waiting_for_workers','recovering')")
+        .get() as { n: number };
+      if (projection.runs.some((run) => active(run.status)) || busyWork.n > 0) quietSince = Date.now();
       else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) break;
     }
     const projection = await tot.projection();
@@ -39,6 +44,7 @@ for (const scenario of chosen) {
       items: projection.turnItems
         .map((item) => ({
           t: (Date.parse(String(item.startedAt)) - t0) / 1000,
+          took: item.completedAt ? (Date.parse(String(item.completedAt)) - Date.parse(String(item.startedAt))) / 1000 : undefined,
           type: String(item.type),
           tool: typeof item.toolName === "string" ? item.toolName.replace(/^[^.]*\./, "") : undefined,
           status: String(item.status),
@@ -59,7 +65,7 @@ for (const scenario of chosen) {
   for (const check of "checks" in last ? last.checks : []) console.log(`  ${check.pass ? "ok  " : "FAIL"} ${check.name}${check.detail ? ` (${check.detail})` : ""}`);
   if ("error" in last) console.log(`  error: ${last.error}`);
 }
-await stop();
+if (!process.env.TOT_EVAL_KEEP) await stop();
 const folder = resolve(import.meta.dirname, "../out/evals");
 await mkdir(folder, { recursive: true });
 const file = join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
