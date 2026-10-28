@@ -1,6 +1,11 @@
+import {
+  backendDirectory,
+  backendSourceFiles,
+  backendSourceHash,
+  backendUpstream,
+} from "./backend-source.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   readFileSync,
@@ -10,31 +15,27 @@ import {
   lstatSync,
   readlinkSync,
   writeFileSync,
+  copyFileSync,
 } from "node:fs";
-import { resolve, join, relative } from "node:path";
+import { resolve, join, relative, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = resolve(import.meta.dirname, "..");
 export function prepareConnectBackend(directory: string, after: boolean, dependencies?: string) {
-  const vendor = join(root, "vendor/tot-chat");
-  const pin = JSON.parse(readFileSync(join(vendor, "SOURCE.json"), "utf8"));
-  const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-  assert.equal(sha(readFileSync(join(vendor, pin.archive))), pin.sha256);
-  const patches = readdirSync(join(vendor, "patches"))
-    .filter((name) => name.endsWith(".patch") && (after || name < "0022-"))
-    .sort();
-  const identity = sha(
-    Buffer.concat([
-      readFileSync(join(vendor, pin.archive)),
-      ...patches.map((name) => readFileSync(join(vendor, "patches", name))),
-    ]),
+  const baseline = process.env.BENCH_BACKEND_BASELINE;
+  assert.ok(
+    after || baseline,
+    "Set BENCH_BACKEND_BASELINE to an explicit pre-optimization backend source tree; historical measurements must not compare current sources to themselves.",
   );
+  const source = after ? backendDirectory : resolve(baseline!);
+  const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const identity = backendSourceHash(source);
   const marker = join(directory, "connect-source.json");
   if (existsSync(marker)) {
     assert.equal(
       JSON.parse(readFileSync(marker, "utf8")).identity,
       identity,
-      "Use a fresh BENCH_DIR after changing backend patches",
+      "Use a fresh BENCH_DIR after changing backend sources",
     );
     return directory;
   }
@@ -43,16 +44,10 @@ export function prepareConnectBackend(directory: string, after: boolean, depende
     `Preserve existing staging directory ${directory}; use a fresh BENCH_DIR`,
   );
   mkdirSync(directory, { recursive: true });
-  execFileSync("tar", ["-xzf", join(vendor, pin.archive), "-C", directory]);
-  for (const name of patches)
-    execFileSync("patch", ["--batch", "--fuzz=0", "-p1", "-d", directory], {
-      input: readFileSync(join(vendor, "patches", name)),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-  writeFileSync(
-    join(directory, "apps/server/src/totConversationPolicy.ts"),
-    readFileSync(join(root, "src/shared/persistent-conversation.ts")),
-  );
+  for (const path of backendSourceFiles(source)) {
+    mkdirSync(dirname(join(directory, path)), { recursive: true });
+    copyFileSync(join(source, path), join(directory, path));
+  }
   if (dependencies) {
     assert.equal(
       sha(readFileSync(join(dependencies, "pnpm-lock.yaml"))),
@@ -91,8 +86,8 @@ export function prepareConnectBackend(directory: string, after: boolean, depende
     JSON.stringify(
       {
         identity,
-        upstream: pin.commit,
-        patches,
+        upstream: backendUpstream.commit,
+        source: relative(root, source),
         dependencies: dependencies ? relative(root, dependencies) : null,
       },
       null,

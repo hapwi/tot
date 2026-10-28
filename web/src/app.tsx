@@ -11,7 +11,7 @@ import {
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
-import { WorkSummary } from "@/components/work-summary";
+import { TasksMenu, WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
@@ -305,7 +305,7 @@ function useShellShortcuts(
   composerRef: RefObject<HTMLTextAreaElement | null>,
   open: (surface: Surface) => void,
 ) {
-  // Mod+J shows or hides the work area, wherever focus is.
+  // Mod+B (and the older Mod+J) shows or hides the work area.
   useEffect(() => {
     const shortcut = (event: Event) => {
       if ((event as CustomEvent).detail === "work-area.toggle") {
@@ -320,13 +320,13 @@ function useShellShortcuts(
       const key = event.key.toLowerCase();
       if (event.altKey || !(event.metaKey || event.ctrlKey)) return;
       const now = benchRef.current;
-      if (key === "j" && !event.shiftKey) {
-        if (
-          (event.target as HTMLElement | null)?.closest(
-            'input, textarea, select, [contenteditable="true"]',
-          )
-        )
-          return;
+      // Mod+B toggles the work area from anywhere, including while typing; Mod+J does so outside fields.
+      const typing = Boolean(
+        (event.target as HTMLElement | null)?.closest(
+          'input, textarea, select, [contenteditable="true"]',
+        ),
+      );
+      if (((key === "j" && !typing) || key === "b") && !event.shiftKey) {
         event.preventDefault();
         if (now.open) {
           dispatch({ type: "hide" });
@@ -1074,6 +1074,7 @@ function ShellHeader({
       <div className="ml-auto flex items-center gap-1">
         <SettingsButton onOpen={onOpenSettings} />
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
+        {!disconnected && <TasksMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && !bench.open && (
           <Tooltip>
@@ -1085,12 +1086,17 @@ function ShellHeader({
                 aria-label="Show work area"
                 aria-controls="workbench"
                 aria-expanded={false}
-                aria-keyshortcuts="Control+J Meta+J"
+                aria-keyshortcuts="Control+B Meta+B"
               >
                 <PanelRightOpenIcon />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Show work area</TooltipContent>
+            <TooltipContent>
+              Show work area{" "}
+              <kbd className="ml-1 font-sans opacity-70">
+                {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
+              </kbd>
+            </TooltipContent>
           </Tooltip>
         )}
       </div>

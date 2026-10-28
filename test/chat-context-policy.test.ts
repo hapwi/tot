@@ -30,12 +30,7 @@ test("native runtime carries Tot policy once while workspace files remain a smal
     assert.match(hint, /permissions, stops and approval gates/);
   }
   await mkdir(join(directory, "apps/server/src"), { recursive: true });
-  for (const patch of (await readdir("vendor/tot-chat/patches")).filter(x => x.endsWith(".patch")).sort()) {
-    const sections = (await readFile(join("vendor/tot-chat/patches", patch), "utf8")).split(/(?=^--- (?:a\/|\/dev\/null))/m);
-    const scoped = sections.filter(section => section.includes("+++ b/apps/server/src/totChat.ts\n")).join("");
-    if (!scoped) continue;
-    execFileSync("patch", ["--batch", "--forward", "-p1"], { cwd: directory, input: scoped, stdio: ["pipe", "pipe", "pipe"] });
-  }
+  await writeFile(join(directory, "apps/server/src/totChat.ts"), await readFile("backend/apps/server/src/totChat.ts", "utf8"));
   const path = join(directory, "apps/server/src/totChat.ts");
   const helper = (await readFile(path, "utf8")).replace('import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";', `const totChatApplicationInstructions = () => ${JSON.stringify(policy)};`);
   await writeFile(path, helper);
@@ -59,15 +54,7 @@ test("native runtime carries Tot policy once while workspace files remain a smal
 });
 
 
-test("the coordinator-only native execution override applies to the exact pinned Codex adapter", async t => {
-  const directory = await mkdtemp(join(tmpdir(), "tot-coordinator-adapter-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+test("the coordinator-only native execution override applies to the Codex adapter", async () => {
   const relative = "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts";
-  execFileSync("tar", ["-xzf", "vendor/tot-chat/upstream-source.tar.gz", "-C", directory, relative]);
-  for (const patch of (await readdir("vendor/tot-chat/patches")).filter(x => x.endsWith(".patch")).sort()) {
-    const sections = (await readFile(join("vendor/tot-chat/patches", patch), "utf8")).split(/(?=^--- (?:a\/|\/dev\/null))/m);
-    const scoped = sections.filter(section => section.includes(`+++ b/${relative}\n`)).join("");
-    if (scoped) execFileSync("patch", ["--batch", "--forward", "-p1"], { cwd: directory, input: scoped, stdio: ["pipe", "pipe", "pipe"] });
-  }
-  assert.match(await readFile(join(directory, relative), "utf8"), /\.\.\.totChatCoordinatorConfig\(mcpSession\?\.threadId\)/);
+  assert.match(await readFile(join("backend", relative), "utf8"), /\.\.\.totChatCoordinatorConfig\(mcpSession\?\.threadId\)/);
 });

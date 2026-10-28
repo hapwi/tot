@@ -1,3 +1,5 @@
+> Backend source follow-up: Tot now owns and builds `backend/` directly. Its T3 lineage and MIT attribution remain in `backend/UPSTREAM.json` and `backend/LICENSE`. Archive-and-patch descriptions below record the earlier client migration, not the current build process. `t3-tot-checker` is read-only reference material.
+
 # Tot-owned chat client
 
 Status: implementation authorized by the user on 2026-10-21; direct client and packaging cutover implemented in source. Installation, activation and release remain separate actions under the repository's authority rules.
@@ -32,7 +34,7 @@ The second application adds a separate boot and render path. Source inspection e
 
 ## Source to reuse
 
-Use the matching pinned revision `16918b57d6754d6f145e9b6367c825aa31a740da` from `vendor/tot-chat/SOURCE.json` first. The adjacent upstream checkout may explain newer techniques, but its HEAD is not the contract for Tot's current backend.
+Use the matching pinned revision `16918b57d6754d6f145e9b6367c825aa31a740da` from `backend/UPSTREAM.json` first. The adjacent upstream checkout may explain newer techniques, but its HEAD is not the contract for Tot's current backend.
 
 Port focused, editable modules into Tot's source, retaining provenance and license notices:
 

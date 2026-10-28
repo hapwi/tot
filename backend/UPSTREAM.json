@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/pingdotgg/t3code",
+  "commit": "16918b57d6754d6f145e9b6367c825aa31a740da",
+  "archiveSha256": "51c2540e488574cc7f8f0f69ac0e49cd443fe55a72d8ad018f4ea228f89f5f56",
+  "license": "MIT",
+  "note": "Historical Oct 18, 2026 source lineage. Tot owns and builds backend/ directly; this metadata is not an archive or patch build input."
+}

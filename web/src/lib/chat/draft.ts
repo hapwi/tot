@@ -66,8 +66,11 @@ function copyFramedDraft(
   if (!existing && typeof draft.prompt === "string") {
     const prompt = taskMessage(draft.prompt);
     storage.setItem(keys.text, prompt.text);
-    if (prompt.reference && !storage.getItem(keys.task))
-      storage.setItem(keys.task, JSON.stringify(prompt.reference));
+    if (prompt.references.length && !storage.getItem(keys.task))
+      storage.setItem(
+        keys.task,
+        JSON.stringify(prompt.references.length === 1 ? prompt.references[0] : prompt.references),
+      );
   }
   if (!storage.getItem(keys.photos) && photos.length)
     storage.setItem(keys.photos, JSON.stringify(photos));

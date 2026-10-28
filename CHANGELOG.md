@@ -2,7 +2,23 @@
 
 ## Unreleased
 
+
 - Stop finished tasks sticking at “Checking result” after Tot has answered them in chat. Tot's chat answer now settles the worker report, so the background coordinator is not woken again for the same result, and until Tot records an outcome the task shows “Waiting for review”. No outcome is invented, and the conversation is never delayed for this bookkeeping.
+
+- Toggle the work area with ⌘B (Ctrl+B), including while typing in the composer or the floating desktop composer. ⌘J still works outside text fields.
+
+- Attach several tasks to one message: picking another task adds it beside the others instead of replacing it, each with its own remove button, up to five. One task still continues that task's owner; several inform Tot without binding the message to one task.
+
+- Redesign the composer's settings popover as Run settings: reasoning and service tier are segmented choices, access modes are labeled rows with what each allows, and Hapstack sits under Workflow. Replying to a result card no longer adds a duplicate task chip beside the reply; the task stays attached.
+
+- Show Tot working as soon as a message is dispatched instead of after the host's acceptance round trip; attachment uploads keep their own progress. Label a worker run that ended on a one-line statement of intent as “No result” rather than “Finished”, and hide Details when it would only repeat the summary.
+
+- Move Tasks to a header button beside Changes, with an open count and a dot when something needs you. The panel groups Tot's list into Needs you, Working, To review and Up next, with finished work behind one row, so opening it no longer pushes the composer controls up. Project activity chips above the composer gain live status dots, readable text and a structured thread list. Changes no longer counts “No project” scratch folders as skipped, and its redundant footer is gone.
+
+- Fix rows and buttons turning see-through on hover in dark mode by giving the dark muted, secondary and accent fills solid tones. Tidy the Saved prompts and Project changes popovers with aligned headers, clear hover rows and divided footers, and replace the Changes popover's “not included” disclosure with a chevron row listing each skipped project and why. Rebuild the finished-work card around one title line, a short summary without the leaked “Handoff” heading, and details that open smoothly instead of jumping.
+- Own the chat engine as editable `backend/` source with T3's MIT attribution. Build, native checks and fixtures use it directly, preserving installed artifact fields and immutable runtime packaging. Retire the vendor archive and patch chain; retain compact advertised schemas and restore remote-environment and ACP tool guidance.
+
+
 
 - Bring Tot's look in line with T3's design overhaul across the app: a near-white zinc canvas in light, a true black canvas with lifted cards and composer in dark, stronger text contrast, a tighter 0.5rem radius, a lighter composer shadow, and system type with Inter as the fallback in place of Geist. Sent messages, inline code and bold text now stand out more clearly, and badges and status chips are rounded rectangles instead of pills. Desktop connection and service screens and the app's launch colors use the same palette.
 

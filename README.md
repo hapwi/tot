@@ -129,7 +129,7 @@ npm run desktop:build # Linux client packaging
 npm run desktop:build:mac # Apple Silicon client packaging
 ```
 
-These are source-development commands, not a complete installer. The pinned backend build also invokes pnpm, `tar`, and `patch`. `npm run dev` runs Vite; `npm run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
+These are source-development commands, not a complete installer. The backend build uses `backend/` directly and invokes pnpm with the frozen lockfile. `npm run dev` runs Vite; `npm run dev:server` watches the Node service. The separate `chat:web:build` and `chat:web:activate` scripts in older guides are absent from this checkout. Installed-host updates and conversation handoffs retain their guarded activation boundaries. These operations do not update regular T3 Code.
 
 The [environment example](.env.example) lists optional settings. `TOT_PORT` defaults to `4317`. `TOT_DATA_DIR` defaults to `$XDG_DATA_HOME/tot` or `~/.local/share/tot` and contains private conversation and authorization state. Keep it outside source control and shared artifacts. Keep logins and pairing credentials out of chat.
 
@@ -137,6 +137,6 @@ Local use does not require a hosted frontend. [Optional hosted-interface setup](
 
 </details>
 
-The pinned T3 source retains its [MIT license](vendor/tot-chat/LICENSE.upstream). The bundled Hapstack guidance retains its [MIT license](vendor/hapstack/LICENSE). These attributions do not establish a license for the Tot application.
+The T3-derived backend source retains its [MIT license](backend/LICENSE). The bundled Hapstack guidance retains its [MIT license](vendor/hapstack/LICENSE). These attributions do not establish a license for the Tot application.
 
 See [CHANGELOG.md](CHANGELOG.md) for version history and [image provenance](docs/images/README.md) for the fictional demo walkthrough.

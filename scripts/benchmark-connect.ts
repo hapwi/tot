@@ -855,7 +855,10 @@ try {
       [
         "src/state-feed.ts",
         "web/src/lib/chat/thread.ts",
-        "vendor/tot-chat/patches/0022-connect-thread-performance.patch",
+        "backend/apps/server/src/orchestration-v2/ProjectionStore.ts",
+        "backend/apps/server/src/orchestration-v2/threadHistoryPaging.ts",
+        "backend/apps/server/src/orchestration-v2/ThreadStream.ts",
+        "backend/apps/server/src/ws.ts",
         "scripts/benchmark-connect.ts",
         "scripts/prepare-connect-benchmark.ts",
       ].map(async (path) => [path, hash(await readFile(join(root, path)))]),
