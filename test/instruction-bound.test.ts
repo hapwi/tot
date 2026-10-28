@@ -109,7 +109,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Synthesize what changed/,
     /mode async and stable clientRequestId/,
     /For authorized host\/SSH checks, use delegate_task mode async with a shell-capable child; no project needed/,
-    /Missing foreground shell is not a blocker/,
+    /tot_run runs commands in a project folder/,
     /Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access/,
     /background work stays pending across later messages/,
     /one user-facing assistant/,

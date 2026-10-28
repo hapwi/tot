@@ -69,6 +69,7 @@ import { updateTaskStatus } from "../task-status.ts";
 import { prepareTaskReport } from "../task-reports.ts";
 import type { Store } from "../store.ts";
 import type { RoutineScheduler } from "../routines.ts";
+import type { Processes } from "../processes.ts";
 const hash = (value: unknown) =>
   createHash("sha256")
     .update(typeof value === "string" || Buffer.isBuffer(value) ? value : JSON.stringify(value))
@@ -87,6 +88,7 @@ export type SourceAuthority = { assertCurrent: () => void; verify: () => Promise
 export abstract class CoordinatorBase<S extends ProviderSession> {
   checkVerifier?: TaskCheckVerifier;
   routines?: RoutineScheduler;
+  processes?: Processes;
   store: Store;
   worker: T3;
   dataDir: string;
@@ -298,6 +300,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         authority.assertCurrent();
       }
       return this.routines.command(rawArgs, work.id);
+    }
+    if (rawName === "tot_run" || rawName === "tot_process") {
+      if (!this.processes) throw new Error("Running commands is unavailable on this host.");
+      if (rawName === "tot_process") return this.processes.command(rawArgs);
+      const project = this.worker
+        .catalog()
+        ?.projects.find((project) => project.id === rawArgs.projectId);
+      if (!project?.workspaceRoot)
+        throw new Error("Pick a project from worker_t3_project_list.");
+      return this.processes.run({
+        projectId: project.id,
+        cwd: project.workspaceRoot,
+        command: String(rawArgs.command ?? ""),
+        waitFor: typeof rawArgs.waitFor === "string" ? rawArgs.waitFor : undefined,
+        waitSeconds: typeof rawArgs.waitSeconds === "number" ? rawArgs.waitSeconds : undefined,
+      });
     }
     if (name === "tot_task_update") {
       const proof = this.store.get(`worker-control:${work.id}`);

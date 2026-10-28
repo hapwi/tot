@@ -21,6 +21,7 @@ import type { ThreadStartParams } from "./generated/v2/ThreadStartParams.ts";
 
 import { version } from "../version.ts";
 import { routineTools } from "../routines.ts";
+import { processTools } from "../processes.ts";
 
 import { rememberStoppedAgent } from "../job-control.ts";
 import { stopRun } from "../run-stop.ts";
@@ -71,6 +72,7 @@ const focusSchema = schema(
 );
 const tools = [
   ...routineTools,
+  ...processTools,
   {
     name: "tot_agent_control",
     description: "Pause/resume one exact project worker. Read current thread/run first; supply exact current user evidence. An actionable request to continue authorizes resume; status questions or notifications do not. Preserve task holds and approvals. Idempotent; never claims completion or changes provider limits.",

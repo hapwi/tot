@@ -76,6 +76,7 @@ import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler } from "./routines.ts";
+import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow } from "./thread-window.ts";
 import { projectIcon } from "./project-icons.ts";
@@ -184,6 +185,7 @@ const providerPlugins = new ProviderPlugins({
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
+chatProvider.processes = new Processes(store, dataDir);
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
