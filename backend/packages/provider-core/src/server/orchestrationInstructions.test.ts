@@ -10,13 +10,18 @@ import {
 describe("T3 orchestration provider instructions", () => {
   it("distinguishes delegated subagents from ordinary top-level threads", () => {
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "Use `delegate_task`");
-    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "ordinary top-level T3 conversations");
-    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "Never use them merely");
-    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "cross-provider");
-    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "call `delegate_task` again");
     assert.include(
       T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-      "Do not use `t3_thread_send` on `childThreadId`",
+      "make new top-level threads, only when the user asks",
+    );
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "never mean one");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "another provider");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`t3_environment_links`");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "`t3_environment_link` with a `hint`");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "a new `delegate_task`");
+    assert.include(
+      T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+      "never `t3_thread_interrupt` on a `childThreadId`",
     );
   });
 
@@ -58,8 +63,10 @@ describe("T3 orchestration provider instructions", () => {
     });
 
     assert.include(injected, "T3 Code interaction mode: Default");
-    assert.include(injected, "T3 Code collaborative browser");
+    assert.include(injected, "## T3 Code browser");
     assert.include(injected, "T3 Code orchestration");
+    assert.include(injected, "acp-mcp-call orchestrator_capabilities");
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "ACP fallback");
     assert.include(injected, "<user_request>\nInspect the repository.\n</user_request>");
   });
 
@@ -84,7 +91,7 @@ describe("T3 orchestration provider instructions", () => {
       state: { interactionMode: "default", hasT3Mcp: false },
     });
     assert.include(withoutMcp, "T3 Code interaction mode: Default");
-    assert.notInclude(withoutMcp, "T3 Code collaborative browser");
+    assert.notInclude(withoutMcp, "## T3 Code browser");
     assert.notInclude(withoutMcp, "T3 Code orchestration");
   });
 });

@@ -1,5 +1,6 @@
+import { backendDirectory, backendUpstream } from "./backend-source.ts";
 import { readFileSync, writeFileSync } from "node:fs";
-import { resolve, basename } from "node:path";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 
@@ -7,12 +8,7 @@ import { createSchemaTypes, type JsonSchema } from "./schema-types.ts";
 type Document = { schema: JsonSchema; definitions: Record<string, JsonSchema> };
 type RpcSchema = { success?: unknown };
 type Rpc = { payloadSchema: unknown; successSchema: RpcSchema };
-const prepared = resolve(process.argv[2] ?? "");
-const pin = JSON.parse(
-  readFileSync(new URL("../vendor/tot-chat/SOURCE.json", import.meta.url), "utf8"),
-) as { commit: string };
-if (!basename(prepared).startsWith(pin.commit + "-"))
-  throw new Error("Pass a prepared Tot Chat source directory at the recorded upstream commit.");
+const prepared = backendDirectory;
 const source = resolve(prepared, "packages/contracts/src/rpc.ts");
 const contracts = (await import(pathToFileURL(source).href)) as {
   WsRpcGroup: { requests: Map<string, Rpc> };
@@ -65,5 +61,5 @@ const entries = methods.map((method, index) => {
 const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
 writeFileSync(
   "src/shared/chat-contracts.ts",
-  `// Generated from pinned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.\n// Upstream ${pin.commit}; RPC source SHA256 ${digest}.\nimport type {JsonValue} from './json.ts';\n${shapes.join("\n")}\n${declarations.join("\n")}\nexport type ChatMethods = {${entries.join(";\n")}};\n`,
+  `// Generated from owned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.\n// Upstream ${backendUpstream.commit}; RPC source SHA256 ${digest}.\nimport type {JsonValue} from './json.ts';\n${shapes.join("\n")}\n${declarations.join("\n")}\nexport type ChatMethods = {${entries.join(";\n")}};\n`,
 );

@@ -1,4 +1,4 @@
-// Runs in the pinned native backend staging tree, never a live Tot conversation.
+// Runs in the owned backend with isolated test services, never a live Tot conversation.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";

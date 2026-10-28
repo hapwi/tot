@@ -13,10 +13,13 @@ shell. The regular T3 Code app remains the user's project environment, reached
 through its supported MCP connection. Neither instance borrows the other's
 thread IDs or server authorization.
 
-Backend and web source are pinned together at
-`16918b57d6754d6f145e9b6367c825aa31a740da` in
-`vendor/tot-chat/SOURCE.json`. The archives, patches and resulting immutable
-packages have recorded digests. No source upgrade is part of this correction.
+Tot now owns the engine as editable files in `backend/`, derived from T3 commit
+`16918b57d6754d6f145e9b6367c825aa31a740da` with Tot's changes applied once.
+`backend/UPSTREAM.json` records that lineage and `backend/LICENSE` retains MIT
+attribution. Builds consume these files directly; the former vendor archive and
+patches have been retired. Runtime artifact field names remain compatible with
+installed readers; the former patch digest now identifies the backend source tree.
+The local `t3-tot-checker` checkout is a read-only reference, never a build input.
 
 ## Source trace
 

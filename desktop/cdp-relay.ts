@@ -1,5 +1,5 @@
 // Adapted from T3 Code CdpRelay.ts at c58d558e10e3fb238afc62746a857c6bfa764296.
-// Copyright T3 Code contributors. MIT; see ../vendor/tot-chat/LICENSE.upstream.
+// Copyright T3 Code contributors. MIT; see ../backend/LICENSE.
 /**
  * Electron allows one debugger client per webContents, so the relay shares the
  * attach the preview manager already holds.

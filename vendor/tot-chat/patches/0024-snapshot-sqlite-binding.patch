@@ -1,6 +1,0 @@
-diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
---- a/apps/server/src/orchestration-v2/ProjectionStore.ts
-+++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
-@@ -3173,1 +3173,1 @@
--            WHERE (thread_id = ${threadId} AND (status = 'active' OR (${process.env.TOT_CHAT_GATEWAY_URL !== undefined} AND status = 'not_loaded')))
-+            WHERE (thread_id = ${threadId} AND (status = 'active' OR (${process.env.TOT_CHAT_GATEWAY_URL !== undefined ? 1 : 0} AND status = 'not_loaded')))

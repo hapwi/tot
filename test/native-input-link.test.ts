@@ -4,7 +4,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFile, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { Pairing } from "../src/pairing.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
@@ -161,8 +160,11 @@ test("a window whose work-area registration lapsed (iOS suspension) still links 
   const linkFromNewer = { ...dependencies, clientToken: async () => newer };
   assert.equal(await linkNativeInput(input, linkFromNewer), null);
   window.expiresAt = Date.now() - 1;
-  assert.equal(await linkNativeInput(input, linkFromNewer), null,
-    "retained window ownership is not a message failure or a task link");
+  assert.equal(
+    await linkNativeInput(input, linkFromNewer),
+    null,
+    "retained window ownership is not a message failure or a task link",
+  );
   assert.equal(store.get(`work-client:${messageId}`)?.clientId, window.clientId);
 });
 
@@ -197,14 +199,9 @@ test("linkage transport failure permits a quiet link-only retry with the same ac
 });
 
 test("Tot overrides a saved Queue default before T3 resolves dispatch, retaining its compaction and explicit queue rules", async (t) => {
-  const pin = JSON.parse(
-    await readFile(new URL("../vendor/tot-chat/SOURCE.json", import.meta.url), "utf8"),
-  );
-  const archive = new URL(`../vendor/tot-chat/${pin.archive}`, import.meta.url);
-  const source = execFileSync(
-    "tar",
-    ["-xOf", archive.pathname, "packages/client-runtime/src/state/composerDispatch.ts"],
-    { encoding: "utf8" },
+  const source = await readFile(
+    new URL("../backend/packages/client-runtime/src/state/composerDispatch.ts", import.meta.url),
+    "utf8",
   );
   const directory = await mkdtemp(join(tmpdir(), "tot-native-dispatch-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -294,7 +294,7 @@ it.effect.each([
           tabId: alternateTabId,
           threadId,
         });
-        expect(event.request.input).toEqual({});
+        expect(event.request.input).toEqual({ captureImage: requests <= 6 && images });
         return broker.respond({
           clientId: "mcp-image-option-client",
           connectionId: event.connectionId,
@@ -420,7 +420,7 @@ it.effect("saves the snapshot PNG on request and reports its path", () =>
       const snapshot = yield* callSnapshot({ save: true, includeImage: true });
 
       expect(snapshot.isError).toBe(false);
-      expect(inputs).toEqual([{}]);
+      expect(inputs).toEqual([{ captureImage: true }]);
       expect(snapshot.content.map((content) => content.type)).toContain("image");
       const structured = snapshot.structuredContent as { readonly screenshotPath?: string };
       const screenshotPath = structured.screenshotPath;
@@ -670,7 +670,7 @@ it.effect("bounds page text made of wide characters before dropping locators", (
       expect(parsed.visibleText).toMatch(/^界+…$/);
       expect(parsed.interactiveElements).toHaveLength(20);
       expect(notice?.type === "text" ? notice.text : "").toContain(
-        "visibleText after 4000 characters",
+        `visibleText kept ${parsed.visibleText.length - 1} of 9000 characters`,
       );
     }),
   ).pipe(Effect.provide(layerTest)),
@@ -934,10 +934,9 @@ it.effect("registers annotated tools and preserves authenticated request context
           Effect.provideService(McpSchema.McpServerClient, client),
         );
       expect(evaluated.isError).toBe(false);
-      expect(evaluated.structuredContent).toEqual({ value: ["Connect", "Continue"], toolIcon });
+      expect(evaluated.structuredContent).toEqual({ value: ["Connect", "Continue"] });
       const evaluatedText = evaluated.content[0];
       expect(evaluatedText?.type === "text" ? decodeJsonText(evaluatedText.text) : null).toEqual({
-        toolIcon,
         value: ["Connect", "Continue"],
       });
 
@@ -949,6 +948,7 @@ it.effect("registers annotated tools and preserves authenticated request context
         { name: "preview_wait_for", arguments: { text: "Example" } },
       ];
       for (const request of actionRequests) {
+        const previousRequests = routedRequests.length;
         const result = yield* server
           .callTool(request)
           .pipe(
@@ -957,7 +957,8 @@ it.effect("registers annotated tools and preserves authenticated request context
           );
         expect(result.isError).toBe(false);
         expect(result.structuredContent).toEqual({ toolIcon });
-        expect(routedRequests.at(-1)?.operation).toBe("status");
+        expect(routedRequests).toHaveLength(previousRequests + 1);
+        expect(routedRequests.at(-1)?.operation).toBe(request.name.replace("preview_", ""));
         const text = result.content[0];
         expect(text?.type === "text" ? decodeJsonText(text.text) : null).toEqual({ toolIcon });
       }

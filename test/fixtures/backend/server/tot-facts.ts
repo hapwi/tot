@@ -533,10 +533,7 @@ it.layer(layerTest)("Tot facts", (it) => {
         full.runs.map((run) => run.id),
         [runId],
       );
-      assert.strictEqual(
-        full.turnItems.filter((item) => item.type === "user_message").length,
-        0,
-      );
+      assert.strictEqual(full.turnItems.filter((item) => item.type === "user_message").length, 0);
     }),
   );
 });
