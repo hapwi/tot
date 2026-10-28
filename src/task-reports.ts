@@ -435,6 +435,45 @@ export function acknowledgeSeenProgress(store: Store, key: `worker-report:${stri
   return true;
 }
 
+/**
+ * Tot answered a finished run in chat without the task_update packaging. That visible answer is the
+ * delivery: settle the exact report and its wake so the background coordinator is not woken again
+ * for the same result. The task's assessed outcome is untouched; until Tot records one, the task
+ * waits for the user's review rather than looking like it is still being checked.
+ */
+export function acknowledgeAnsweredResult(
+  store: Store,
+  key: `worker-report:${string}`,
+  summary: string,
+) {
+  const report = store.get(key);
+  if (
+    !report ||
+    ["delivered", "dismissed"].includes(report.phase) ||
+    report.event.update.kind !== "completed"
+  )
+    return false;
+  store.set(key, {
+    ...report,
+    phase: "dismissed",
+    ...(summary && !report.summary ? { summary } : {}),
+    acknowledgement: { kind: "answered-result", acknowledgedAt: new Date().toISOString() },
+  });
+  const wake = typeof report.key === "string" ? store.get<unknown>(report.key) : null;
+  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
+  return true;
+}
+
+/** A report whose finished run Tot already answered in chat, recorded by the background relay. */
+export function acknowledgeAnsweredInChat(store: Store, key: `worker-report:${string}`) {
+  const answered = store.db
+    .prepare(
+      "SELECT 1 FROM settings WHERE key GLOB 'chat-background-visible:*' AND value = ? LIMIT 1",
+    )
+    .get(JSON.stringify(key));
+  return Boolean(answered) && acknowledgeAnsweredResult(store, key, "");
+}
+
 const reconciled = new WeakMap<Store, number>();
 
 export function reconcileTaskReports(store: Store) {

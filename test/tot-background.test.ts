@@ -293,7 +293,9 @@ test("Tot answers after a finished card even when the task gate and assessment s
   await f.background.flush();
   await f.background.flush();
   assert.deepEqual(facts, [summary], "the conversational reply is separate from the card");
-  assert.equal(f.store.get(reportKey)?.phase, "pending", "delivery does not invent an assessment");
+  // Tot's chat answer settles the report so it is not re-sent, but never records an outcome.
+  assert.equal(f.store.get(reportKey)?.acknowledgement?.kind, "answered-result");
+  assert.equal(f.store.get("provider-outcome:task") ?? null, null, "delivery does not invent an assessment");
   assert.equal(f.store.all("work", "id=?", "task")[0]?.status, "blocked");
   assert.equal(f.main.session()?.activeRunId, undefined, "no foreground model turn is needed");
 

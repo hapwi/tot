@@ -4,6 +4,7 @@ import { automationPaused } from "./automation-pause.ts";
 import type { ChatCommand } from "./contracts.ts";
 import { taskSubject } from "../worker-facts.ts";
 import { backgroundOutcomes } from "./background-outcomes.ts";
+import { acknowledgeAnsweredResult } from "../task-reports.ts";
 
 /** One private coordination thread, independently scheduled from the user's conversation. */
 export class BackgroundWork {
@@ -194,6 +195,9 @@ export class BackgroundWork {
           for (const id of changed) this.main.store.set(visibleKey(id), deliveredOutcome(id)!);
           if (resultVisibleKey && changed.includes(report!.event.workId))
             this.main.store.set(resultVisibleKey, reportKey!);
+          // Tot's answer to a finished run is now in chat; stop re-waking it for the same result.
+          if (exactFinishedRun && !completedReport && reportKey?.startsWith("worker-report:"))
+            acknowledgeAnsweredResult(this.main.store, reportKey as `worker-report:${string}`, visible);
           this.main.store.set(key, { ...result, delivered: true });
         });
       }
