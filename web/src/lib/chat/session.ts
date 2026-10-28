@@ -45,7 +45,7 @@ export function chatMessageCommand(input: {
 }): MessageCommand {
   const active = activeChatRun(input.projection ?? null);
   const activeMessage = input.projection?.messages.find((message) => message.id === active?.userMessageId);
-  // Match T3's composer guard (MIT; vendor/tot-chat/LICENSE.upstream). Queue during
+  // Match T3's composer guard (MIT; backend/LICENSE). Queue during
   // compaction so acceptance does not depend on provider steering support.
   const compactCommand = (message: { text: string; attachments: readonly unknown[] }) =>
     message.attachments.length === 0 && message.text.trim().toLowerCase() === "/compact";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { persistentConversationError } from "../src/shared/persistent-conversation.ts";
+import { persistentConversationError } from "../backend/apps/server/src/totConversationPolicy.ts";
 
 test("browser creation is rejected at the RPC boundary", () => {
   for (const method of [

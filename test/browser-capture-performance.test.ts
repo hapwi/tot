@@ -1,35 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import * as crypto from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// Exercise patched source without installing upstream dependencies or launching a browser.
+// Exercise Tot's backend source without installing upstream dependencies or launching a browser.
 // CDP/Playwright and the Effect service boundary are controlled doubles; the capture,
 // masking, ref lifecycle, pointer reporter, action recorder and MCP formatter are real code.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const vendor = path.join(root, "vendor/tot-chat");
-const pin = JSON.parse(readFileSync(path.join(vendor, "SOURCE.json"), "utf8"));
-assert.equal(pin.commit, "16918b57d6754d6f145e9b6367c825aa31a740da");
-assert.equal(crypto.createHash("sha256").update(readFileSync(path.join(vendor, pin.archive))).digest("hex"), pin.sha256);
+const backend = path.join(root, "backend");
 mkdirSync(path.join(root, "out"), { recursive: true });
 const staging = mkdtempSync(path.join(root, "out/browser-capture-test-"));
 execFileSync("git", ["check-ignore", staging], { cwd: root });
-execFileSync("tar", ["-xzf", path.join(vendor, pin.archive), "-C", staging]);
-const patches = readdirSync(path.join(vendor, "patches")).filter((name) => name.endsWith(".patch") && name <= "0019-browser-low-latency.patch").sort();
-assert.ok(patches.includes("0017-device-local-browser.patch"));
-assert.ok(patches.includes("0018-single-identity-context.patch"));
-assert.ok(patches.includes("0019-browser-low-latency.patch"));
-for (const name of patches) {
-  execFileSync("patch", ["--batch", "--fuzz=0", "-p1", "-d", staging], {
-    input: readFileSync(path.join(vendor, "patches", name)),
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-}
-const source = (name: string) => readFileSync(path.join(staging, name), "utf8");
+const source = (name: string) => readFileSync(path.join(backend, name), "utf8");
 const pageSource = source("apps/server/src/preview/ServerBrowserPage.ts");
 const browserSource = source("apps/server/src/preview/ServerBrowser.ts");
 const handlerSource = source("apps/server/src/mcp/toolkits/preview/handlers.ts");

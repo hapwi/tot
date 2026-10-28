@@ -30,7 +30,7 @@ These are the precise upstream changes relevant to the chart's loading mechanism
 
 `src/state-feed.ts` clears `threadActivity` only in native shell snapshots and work upserts. The native conversation already obtains these rows through the thread stream. Assignment rows, recent activity, held goals, worker identities, pending input, card anchors and removal IDs remain present. The projection does not mutate stored rows. Legacy responses and full `/api/work/:id` reads retain the original activity.
 
-`vendor/tot-chat/patches/0022-connect-thread-performance.patch` adapts #24589 to the existing `16918b57d6754d6f145e9b6367c825aa31a740da` pin. It changes `ProjectionStore.ts`, `threadHistoryPaging.ts`, `ThreadStream.ts` and the legacy projection handler in `ws.ts`. It preserves the exported cursor limit and excludes newer workflow-message and todo-list changes absent from this pin. The optional `payloadBudgetExceeded` output is no longer computed. The upstream MIT license remains in `vendor/tot-chat/LICENSE.upstream`.
+The implementation now in `backend/` (formerly patch 0022) adapts #24589 to the existing `16918b57d6754d6f145e9b6367c825aa31a740da` pin. It changes `ProjectionStore.ts`, `threadHistoryPaging.ts`, `ThreadStream.ts` and the legacy projection handler in `ws.ts`. It preserves the exported cursor limit and excludes newer workflow-message and todo-list changes absent from this pin. The optional `payloadBudgetExceeded` output is no longer computed. The upstream MIT license remains in `backend/LICENSE`.
 
 The backend already negotiated WebSocket compression, and Tot already negotiated gzip for complete HTTP responses. Those are used on both sides. No compression was added to device/browser streaming sockets. No database migration, backend pin change, dependency upgrade or event-storage change is part of this work.
 
@@ -95,7 +95,9 @@ Both final runs report zero errors. The receive/restore ranges overlap, and the 
 
 ## Rerun
 
-Use Node 24 and the existing Tot dependencies. This worktree temporarily linked `node_modules` to the normal Tot checkout's existing dependencies. If dependencies are absent here, recreate that read-only dependency link before rerunning, or run from a checkout that already has them. Set `BENCH_DEPS_SOURCE` to an already prepared backend source directory with installed frozen dependencies and the same `pnpm-lock.yaml` as the vendor archive. This task reused the existing `16918b57d6754d6f145e9b6367c825aa31a740da-51472085f4dd27c8` source under the normal Tot checkout's `out/tot-chat-source/`, read-only. No dependency installation is performed by these commands.
+Current preparation copies the owned `backend/` tree for the after side. Set `BENCH_BACKEND_BASELINE` to an explicit pre-optimization backend source tree for the before side; the retired vendor archive and patch sequence are no longer build inputs. Existing results JSON retains historical path/digest labels as measurement evidence.
+
+Use Node 24 and the existing Tot dependencies. This worktree temporarily linked `node_modules` to the normal Tot checkout's existing dependencies. If dependencies are absent here, recreate that read-only dependency link before rerunning, or run from a checkout that already has them. Set `BENCH_DEPS_SOURCE` to an already prepared backend source directory with installed frozen dependencies and the same `pnpm-lock.yaml` as `backend/`. This task reused the existing `16918b57d6754d6f145e9b6367c825aa31a740da-51472085f4dd27c8` source under the normal Tot checkout's `out/tot-chat-source/`, read-only. No dependency installation is performed by these commands.
 
 From this checkout, use a fresh output directory if the backend patches changed.
 

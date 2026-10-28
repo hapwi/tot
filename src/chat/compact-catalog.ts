@@ -1,7 +1,7 @@
 import type { McpResult, McpTool } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
 
-// Adapted from T3's OrchestratorMcpService (MIT; vendor/tot-chat/LICENSE.upstream).
+// Adapted from T3's OrchestratorMcpService (MIT; backend/LICENSE).
 // This is model-facing presentation only: backend discovery and dispatch retain the full catalog.
 const fullCatalog = new Set(["codex", "claudeAgent", "muse", "grok"]);
 const limit = 8;

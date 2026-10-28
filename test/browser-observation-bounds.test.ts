@@ -1,27 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const vendor = path.join(root, "vendor/tot-chat");
-const pin = JSON.parse(readFileSync(path.join(vendor, "SOURCE.json"), "utf8"));
-const patchNames = readdirSync(path.join(vendor, "patches"))
-  .filter((name) => name.endsWith(".patch") && name <= "0021-native-snapshot-surface.patch")
-  .sort();
-const patchedFiles = [
-  ...new Set(
-    patchNames.flatMap((name) =>
-      readFileSync(path.join(vendor, "patches", name), "utf8")
-        .split("\n")
-        .flatMap((line) => (line.startsWith("+++ b/") ? [line.slice(6)] : [])),
-    ),
-  ),
-];
+const backend = path.join(root, "backend");
 
 const compile = (text: string, names: string, bindings: Record<string, unknown> = {}) => {
   const js = stripTypeScriptTypes(text, { mode: "strip" })
@@ -32,30 +18,10 @@ const compile = (text: string, names: string, bindings: Record<string, unknown> 
   );
 };
 
-test("patch 0020 reports original omission and literal confirm scope", async (t) => {
-  assert.equal(pin.commit, "16918b57d6754d6f145e9b6367c825aa31a740da");
-  assert.ok(patchNames.includes("0019-browser-low-latency.patch"));
-  assert.ok(patchNames.includes("0020-browser-observation-bounds.patch"));
-  assert.equal(
-    crypto.createHash("sha256").update(readFileSync(path.join(vendor, pin.archive))).digest("hex"),
-    pin.sha256,
-  );
-  const staging = mkdtempSync(path.join(root, "out/browser-observation-"));
-  t.after(() => rmSync(staging, { recursive: true, force: true }));
-  const listed = execFileSync("tar", ["-tzf", path.join(vendor, pin.archive)], {
-    encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024,
-  });
-  const present = patchedFiles.filter((file) => listed.includes(`${file}\n`) || listed.startsWith(file));
-  execFileSync("tar", ["-xzf", path.join(vendor, pin.archive), "-C", staging, ...present]);
-  for (const name of patchNames) {
-    execFileSync("patch", ["--batch", "--fuzz=0", "-p1", "-d", staging], {
-      input: readFileSync(path.join(vendor, "patches", name)),
-    });
-  }
-  const pageSource = readFileSync(path.join(staging, "apps/server/src/preview/ServerBrowserPage.ts"), "utf8");
-  const httpSource = readFileSync(path.join(staging, "apps/server/src/mcp/McpHttpServer.ts"), "utf8");
-  const contract = readFileSync(path.join(staging, "packages/contracts/src/previewAutomation.ts"), "utf8");
+test("browser observation reports original omission and literal confirm scope", async () => {
+  const pageSource = readFileSync(path.join(backend, "apps/server/src/preview/ServerBrowserPage.ts"), "utf8");
+  const httpSource = readFileSync(path.join(backend, "apps/server/src/mcp/McpHttpServer.ts"), "utf8");
+  const contract = readFileSync(path.join(backend, "packages/contracts/src/previewAutomation.ts"), "utf8");
   assert.match(contract, /sourceLengths:/);
   assert.match(contract, /not-found-in-scanned-text/);
   const pageApi = compile(pageSource, "snapshot", {
