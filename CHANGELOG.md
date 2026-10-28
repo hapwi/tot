@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the floating header buttons clearer surfaces, borders and depth. Keep Tot's working indicator in a stable reserved row so it does not shift the conversation or restart its animation when another message is sent.
+
 
 - Answer questions that arrive alongside change requests. Tot separates them, answers what it already knows, sends project questions to the worker, and relays each answer as soon as it is available while implementation continues, instead of replying only that it started work. Answers flag where current behavior differs from what you assumed and keep current, in-progress and verified changes distinct.
 
