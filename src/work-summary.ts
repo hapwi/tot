@@ -168,6 +168,7 @@ function taskState({
   rows,
   shipment,
   report,
+  answered = false,
   ordered,
   parts,
   lifecycle,
@@ -175,6 +176,8 @@ function taskState({
   review,
   budgetWait,
 }: {
+  /** Tot already answered a finished worker run in chat without recording its outcome. */
+  answered?: boolean;
   live: string[];
   questions: boolean;
   stopped: boolean;
@@ -225,7 +228,9 @@ function taskState({
     };
   if (latest?.status === "failed") return { state: "failed", label: "Failed" };
   if (owners.some((row) => row.outcome?.status !== "completed"))
-    return { state: "checking", label: "Checking result" };
+    return answered
+      ? { state: "ready-to-test", label: "Waiting for review" }
+      : { state: "checking", label: "Checking result" };
   if (parts.some((part: { state: string }) => part.state !== "done"))
     return { state: "partial", label: "Partly done" };
   // A worker finishing, a PR merging, the user's test and a verified shipment are separate events.
@@ -279,6 +284,15 @@ export function workSummary(
     .all()
     .map((row) => JSON.parse(String(row.value)) as WorkerWake);
   const reports = new Map<string, ReportSummary>();
+  // Finished runs Tot answered in chat; their task waits on the user rather than on checking.
+  const answeredWork = new Set(
+    store.db
+      .prepare(
+        "SELECT json_extract(value,'$.event.workId') AS workId FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.acknowledgement.kind')='answered-result'",
+      )
+      .all()
+      .map((row) => String(row.workId)),
+  );
   const resultSummaries = new Map<string, { messageId: string; summary: string }[]>();
   // Coordinator chat runs that spoke about a work: its own accepted run, delivered reports and
   // control inputs aimed at it. A reply in any of them belongs to that task.
@@ -477,6 +491,7 @@ export function workSummary(
       ordered: bound,
       shipment: shipped[0],
       report: latestReport,
+      answered: group.rows.some((row) => answeredWork.has(row.id)),
       parts: goal?.parts ?? [],
       lifecycle,
       cleanup,
