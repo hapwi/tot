@@ -99,7 +99,7 @@ function RoutineGroups({
 }) {
   if (!data.routines.length)
     return (
-      <Empty className="rounded-2xl border bg-card">
+      <Empty className="rounded-xl border bg-card">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <CalendarClockIcon />
@@ -297,7 +297,7 @@ function RoutineRow({
             aria-label={`${task.enabled ? "Turn off" : "Turn on"} ${task.title}`}
             onClick={() => void toggle()}
             className={cn(
-              "rounded-full px-2 py-0.5 font-medium",
+              "rounded-md px-2 py-0.5 font-medium",
               task.enabled ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
             )}
           >

@@ -98,7 +98,7 @@ function AttentionChip({ summary }: { summary: AgentsSummary }) {
       onClick={() => {
         if (summary.questionKey) requestQuestionFocus(summary.questionKey);
       }}
-      className="relative z-10 flex h-6 shrink-0 items-center gap-1 rounded-full bg-(--tot-waiting)/15 px-2 text-xs font-medium text-(--tot-waiting) outline-none hover:bg-(--tot-waiting)/25 focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="relative z-10 flex h-6 shrink-0 items-center gap-1 rounded-md bg-(--tot-waiting)/15 px-2 text-xs font-medium text-(--tot-waiting) outline-none hover:bg-(--tot-waiting)/25 focus-visible:ring-2 focus-visible:ring-ring/60"
     >
       <MessageCircleQuestionIcon aria-hidden className="size-3" />
       {label}

@@ -101,7 +101,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
               {version}
             </span>
             <span
-              className="inline-flex items-center gap-1 rounded-full bg-primary/12 px-2 text-xs leading-5 font-medium text-primary"
+              className="inline-flex items-center gap-1 rounded-md bg-primary/12 px-2 text-xs leading-5 font-medium text-primary"
               title={verified ? verifiedDetail : undefined}
             >
               {verified ? (

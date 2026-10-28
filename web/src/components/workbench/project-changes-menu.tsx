@@ -86,7 +86,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
         <div className="flex items-center gap-2 pr-0.5 pl-2">
           <span className="text-ui font-medium">Project changes</span>
           {data && data.items.length > 0 && (
-            <span className="rounded-full bg-muted px-1.5 text-ui-2xs font-medium text-muted-foreground tabular-nums">
+            <span className="rounded-sm bg-muted px-1.5 text-ui-2xs font-medium text-muted-foreground tabular-nums">
               {data.items.length}
             </span>
           )}

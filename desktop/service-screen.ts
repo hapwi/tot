@@ -16,7 +16,7 @@ export function createServiceScreen(window: BrowserWindow, options: {
     preload: join(directory, "service-screen-preload.cjs"),
     contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
   } });
-  view.setBackgroundColor("#141517");
+  view.setBackgroundColor("#000000");
   view.setVisible(false);
   const page = pathToFileURL(join(directory, "service-screen.html")).href;
   const channel = `tot:service-screen:${view.webContents.id}`;

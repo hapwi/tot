@@ -57,7 +57,7 @@ for (const [theme, systemDark, dark] of [
 ] as const) {
   test(`first paint respects ${theme} with system dark ${systemDark}`, () => {
     const result = boot(JSON.stringify({ theme, color: "violet" }), systemDark);
-    const background = dark ? "#18191c" : "#f7f9fc";
+    const background = dark ? "#000000" : "#fcfcfc";
     assert.equal(result.root.style.backgroundColor, background);
     assert.equal(result.root.style.colorScheme, dark ? "dark" : "light");
     assert.equal(result.classes.dark, dark);
@@ -76,7 +76,7 @@ test("invalid or unavailable saved preferences still paint the system theme", ()
     [null, true],
     ["null", false],
   ] as const) {
-    assert.equal(boot(saved, true, unavailable).root.style.backgroundColor, "#18191c");
-    assert.equal(boot(saved, false, unavailable).root.style.backgroundColor, "#f7f9fc");
+    assert.equal(boot(saved, true, unavailable).root.style.backgroundColor, "#000000");
+    assert.equal(boot(saved, false, unavailable).root.style.backgroundColor, "#fcfcfc");
   }
 });

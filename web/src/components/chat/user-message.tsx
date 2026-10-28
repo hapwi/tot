@@ -38,7 +38,7 @@ export const UserMessageRow = memo(function UserMessageRow({
     >
       <MessageTask item={item} text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
-        <BubbleContent className="rounded-3xl bg-muted px-4 py-3">
+        <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">
           {visibleText && (
             <Markdown
               text={visibleText}

@@ -373,10 +373,10 @@ export function AppsConnections({
                     aria-pressed={filter.category === chip.value}
                     onClick={() => setFilter({ ...filter, category: chip.value })}
                     className={cn(
-                      "h-7 rounded-full px-3 text-xs font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
+                      "h-7 rounded-md px-3 text-xs font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
                       filter.category === chip.value
                         ? "bg-foreground text-background"
-                        : "bg-muted/70 text-muted-foreground hover:text-foreground",
+                        : "bg-muted text-muted-foreground hover:bg-accent hover:text-foreground",
                     )}
                   >
                     {chip.label}

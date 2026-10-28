@@ -11,7 +11,7 @@
     (look.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.classList.toggle("dark", dark);
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
-  document.documentElement.style.backgroundColor = dark ? "#18191c" : "#f7f9fc";
+  document.documentElement.style.backgroundColor = dark ? "#000000" : "#fcfcfc";
   // Kept in step with src/shared/companion.ts by test/companion-contract.test.ts.
   const colors = "blue sky teal green violet plum rose coral orange amber silver graphite".split(
     " ",
@@ -34,7 +34,7 @@
   document.head.append(preload);
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
     meta.removeAttribute("media");
-    meta.setAttribute("content", dark ? "#18191c" : "#f7f9fc");
+    meta.setAttribute("content", dark ? "#000000" : "#fcfcfc");
   });
   document
     .querySelector('link[rel="manifest"]')
