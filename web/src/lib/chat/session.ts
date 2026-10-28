@@ -7,6 +7,7 @@ export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
   command: MessageCommand;
   phase: "uploading" | "sending" | "unconfirmed" | "accepted";
+  submittedAt?: string;
   localAttachments?: readonly Photo[];
   draft?: { text: string; photoIds: string[]; taskId?: string; context?: string };
 };
@@ -109,6 +110,7 @@ export class ChatSession {
         pending = {
           command: saved.command,
           draft: saved.draft,
+          submittedAt: typeof saved.submittedAt === "string" ? saved.submittedAt : undefined,
           phase: saved.phase === "accepted" ? "accepted" : "unconfirmed",
         };
     } catch {
@@ -180,6 +182,12 @@ export class ChatSession {
   }
 
   private save(pending: PendingMessage) {
+    pending = {
+      ...pending,
+      submittedAt: pending.submittedAt ?? this.state.optimistic.find(
+        (item) => item.command.messageId === pending.command.messageId,
+      )?.submittedAt ?? new Date().toISOString(),
+    };
     // Persist before dispatch: a storage failure must not leave an untraceable send.
     this.storage.setItem(this.key, JSON.stringify(pending));
     this.show(pending);

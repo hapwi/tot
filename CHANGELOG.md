@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep back-to-back messages ahead of replies while native history catches up. Show Stop immediately after dispatch, retaining an early stop request until its run is available.
+
 - Keep Tot's working status anchored above the composer as messages arrive, and tighten the space below message copy controls.
 - Re-enable follow-up sending when the backend acknowledges a message, without waiting for the streamed history to catch up. Uncertain delivery still requires reconciliation.
 

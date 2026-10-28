@@ -256,7 +256,7 @@ function ComposerSendButton({
   label: string;
 }) {
   const startingEmpty = starting && !stopAction && !canSend;
-  const pending = sending || stopping;
+  const pending = stopping || (sending && !stopAction);
   const actionLabel = stopping
     ? "Stopping current work"
     : startingEmpty
