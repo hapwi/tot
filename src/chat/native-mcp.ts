@@ -260,7 +260,12 @@ export class NativeMcp {
   private browserRoute(sourceWorkId: string): BrowserRoute {
     const saved = this.chat.store.get<{ browserClientId?: string }>(`work-client:${sourceWorkId}`);
     const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
-    if (!live && !saved) return { binding: "unresolved" };
+    if (!live && !saved) {
+      // A worker-result turn has no client of its own; it finishes the original request,
+      // so it shows pages on the computer that request came from.
+      const original = this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
+      return original && original !== sourceWorkId ? this.browserRoute(original) : { binding: "unresolved" };
+    }
     const id = live ? (live.browserClientId ?? saved?.browserClientId) : saved?.browserClientId;
     if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
     if (typeof id === "string" && id) return { binding: "device", clientId: id };

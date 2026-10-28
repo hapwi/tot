@@ -39,7 +39,7 @@ export function projectTool(tool: McpTool): McpTool {
     tool.name === "t3_thread_send"
       ? "Steer or continue the existing accepted project worker. Use mode:'auto', its exact threadId and only the changed instruction; no new brief or conversation dump. Retains task ownership and permission gates. New independent work uses tot_prepare_brief then worker_t3_thread_launch."
       : tool.name === "t3_thread_launch"
-        ? "Start an accepted project assignment. Pass projectId and the briefId from tot_prepare_brief; do not copy the brief. Inherit settings unless the user selects a target. Related follow-ups use worker_t3_thread_send; private research/host checks use delegate_task."
+        ? "Start an accepted project assignment. Pass projectId and the briefId from tot_prepare_brief; do not copy the brief. Inherit settings unless the user selects a target. Related follow-ups use worker_t3_thread_send; private research/host checks use delegate_task. If the user wants something done after the change (open the page, run a command), pass it as then; Tot gives it back to you with the result."
         : `Project tool. ${tool.description ?? ""}`;
   return { ...tool, name: `worker_${tool.name}`, description };
 }

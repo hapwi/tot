@@ -120,7 +120,15 @@ export function withPreparedBrief(tool: McpTool): McpTool {
     description: `${tool.description ?? ""} For new assignments pass briefId from tot_prepare_brief instead of message. Related follow-ups need only the existing threadId and a short message; auto steers a running thread or continues an idle one.`,
     inputSchema: {
       ...tool.inputSchema,
-      properties: { ...tool.inputSchema.properties, briefId: { type: "string", pattern: "^[a-f0-9]{64}$" } },
+      properties: {
+        ...tool.inputSchema.properties,
+        briefId: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        then: {
+          type: "string",
+          maxLength: 500,
+          description: "What you will do yourself once this worker finishes, such as opening its page with tot_browser_open. Tot hands this back to you with the result.",
+        },
+      },
       required: Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required.filter(key => key !== "message") : [],
       anyOf: [{ required: ["message"] }, { required: ["briefId"] }],
     },
@@ -301,6 +309,9 @@ export class WorkerMcp {
     if (!(await this.tools()).some((tool) => tool.name === name))
       throw new Error("This tool is not advertised by the connected T3 instance.");
     const args: Record<string, unknown> = { ...input };
+    // Tot keeps the user's remaining steps; the worker never sees them.
+    const then = typeof args.then === "string" ? args.then.trim().slice(0, 500) : "";
+    delete args.then;
     if (name === "t3_thread_list") args.includeSubagents ??= false;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(args);
     if (name === "t3_project_list") {
@@ -783,6 +794,12 @@ export class WorkerMcp {
         const workId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
         store.transaction(() => {
           store.set(key, { ...store.get(key), phase: "accepted", accepted, result });
+          if (then)
+            store.set(`task-then:${store.get(`work-goal:${workId}`) ?? workId}`, {
+              then,
+              sourceWorkId,
+              recordedAt: new Date().toISOString(),
+            });
           const workers = store.get(`workers:${workId}`, []);
           const previous = workers.find((item) => item.threadId === accepted.threadId);
           store.set(`workers:${workId}`, [

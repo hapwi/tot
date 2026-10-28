@@ -478,6 +478,7 @@ export interface Settings {
   [key: `message-task:${string}`]: { taskId: string; goalWorkId: string };
   /** The user's questions tracked with a task until Tot answers them. */
   [key: `task-questions:${string}`]: { questions: string[]; sourceWorkId: string; recordedAt: string };
+  [key: `task-then:${string}`]: { then: string; sourceWorkId: string; recordedAt: string };
   [key: `native-mcp:${string}`]: NativeMcpReceipt;
   [key: `native-mcp-pending:${string}`]: `native-mcp:${string}`;
   "work-area-actions": WorkAreaRecord[];

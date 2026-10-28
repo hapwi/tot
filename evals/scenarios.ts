@@ -1,5 +1,6 @@
 // What using Tot should feel like, as checks on what Tot actually did.
 export type TraceItem = {
+  lane: string;
   t: number;
   took?: number;
   type: string;
@@ -104,6 +105,31 @@ export const scenarios: Scenario[] = [
       usedTool("worker_t3_thread_launch"),
       replyMatching(/./, 0, 30, "Acknowledges quickly"),
       replyMatching(/Run completed|Implemented|added `?average/i, 0, 600, "Reports the finished change"),
+    ],
+  },
+  {
+    name: "change-then-open",
+    steps: [
+      {
+        at: 0,
+        say: "In sunrise-site, change the page heading to 'Good morning'. When that's done, start the dev server and open it in your browser.",
+      },
+    ],
+    timeout: 600,
+    settle: 30,
+    checks: [
+      usedTool("worker_t3_thread_launch"),
+      {
+        name: "Tot opened the page after the change finished",
+        run: (trace) => {
+          const finished = trace.items.find((item) => item.type === "assistant_message" && /Run completed/.test(item.text ?? ""));
+          const open = trace.items.find(
+            (item) => item.type === "dynamic_tool" && /tot_browser_(open|navigate)$/.test(item.tool ?? "") && item.status === "completed",
+          );
+          if (!open) return { pass: false, detail: "page never opened" };
+          return { pass: !finished || open.t >= finished.t - 60, detail: `opened at ${open.t.toFixed(1)}s in ${open.lane}` };
+        },
+      },
     ],
   },
   {

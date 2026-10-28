@@ -704,7 +704,28 @@ export class WorkerStream {
   wake() {
     return (this.waking ??= this.flush().finally(() => {
       this.waking = null;
+      this.scheduleRetry();
     }));
+  }
+  private retryTimer: NodeJS.Timeout | null = null;
+  /**
+   * A result parked while Tot was busy has no new event to wake it. Check again at its retry
+   * time, or soon after Tot goes idle, while any result is still pending.
+   */
+  private scheduleRetry() {
+    if (this.closed || this.retryTimer) return;
+    const row = this.store.db
+      .prepare(
+        "SELECT min(coalesce(json_extract(value,'$.nextAttemptAt'),'')) AS due FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
+      )
+      .get() as { due: string | null } | undefined;
+    if (row?.due === null || row?.due === undefined) return;
+    const delay = Math.min(30000, Math.max(3000, (Date.parse(row.due) || 0) - Date.now()));
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.wake();
+    }, delay);
+    this.retryTimer.unref();
   }
   // The worker's own final message for this exact run, validated once and saved with its report so
   // retries and restarts deliver the same facts without rereading the worker thread.
@@ -1711,7 +1732,16 @@ export class WorkerStream {
         continue;
       }
       const source = this.store.get(`work-source:${work.id}`);
-      if (!source || source.sessionId !== session.id || source.epoch !== session.epoch) continue;
+      // A result whose first delivery found Tot busy was already handed to the background session.
+      // Its retry belongs to that same current background session, not the main one.
+      const handedToBackground =
+        source?.lane === "background" &&
+        source.sessionId === this.store.get("chat-background-session");
+      if (
+        !source ||
+        (!handedToBackground && (source.sessionId !== session.id || source.epoch !== session.epoch))
+      )
+        continue;
       if (
         coordinator.session()?.state !== "idle" ||
         automationPaused(this.store, coordinator.session()) ||
@@ -1775,6 +1805,7 @@ export class WorkerStream {
   }
   close() {
     this.closed = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     for (const socket of this.sockets.values()) socket.close();
     this.sockets.clear();
   }
