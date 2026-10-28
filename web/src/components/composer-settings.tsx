@@ -193,7 +193,6 @@ export function ComposerSettings({
   }
 
   const optionsDisabled = Boolean(locked) || busy !== null;
-  const section = "px-3 pt-2.5 pb-1 text-ui-2xs font-medium tracking-wide text-muted-foreground uppercase";
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
@@ -219,8 +218,7 @@ export function ComposerSettings({
           </p>
         )}
         {options.length > 0 && (
-          <section aria-label="Model" className="pb-2.5">
-            <h3 className={section}>Model</h3>
+          <section aria-label="Model" className="py-2.5">
             <div className="flex flex-col gap-2 px-3">
               {options.map((option) => {
                 const id = `composer-option-${option.id}`;
@@ -299,7 +297,7 @@ export function ComposerSettings({
         )}
         {accessModes.length > 0 && (
           <section aria-label="Access" className={cn("pb-1", options.length > 0 && "border-t border-border")}>
-            <h3 className={section}>Access</h3>
+            <h3 className="px-3 pt-2.5 pb-1 text-ui-xs text-muted-foreground">Access</h3>
             <RadioGroupPrimitive.Root
               value={accessValue ?? ""}
               disabled={optionsDisabled}
@@ -340,8 +338,7 @@ export function ComposerSettings({
             </RadioGroupPrimitive.Root>
           </section>
         )}
-        <section aria-label="Workflow" className="border-t border-border pb-1.5">
-          <h3 className={section}>Workflow</h3>
+        <section aria-label="Workflow" className="border-t border-border py-1">
           <label
             htmlFor="composer-hapstack"
             className={cn(
