@@ -394,6 +394,13 @@ const tools = [
         intendedBehavior: string,
         context: string,
         acceptanceCriteria: { type: "array", items: string },
+        questions: {
+          type: "array",
+          items: string,
+          maxItems: 8,
+          description:
+            "The user's questions in this request that need the project checked, kept separate from requested changes. The worker answers each from current behavior first and reports the answers as soon as it has them, while implementing.",
+        },
         constraints: { type: "array", items: string },
         checkCommands: {
           type: "array",

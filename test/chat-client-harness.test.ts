@@ -7,7 +7,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { isRecord } from "../src/shared/json.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
-import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
+import { prepareDeveloperBrief, trackedQuestionText } from "../src/chat/developer-brief.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
 
@@ -269,4 +269,51 @@ test("all provider compatibility artifacts are generated from one backend policy
   );
   await writeSessionInstructions(runtime, enabled);
   assert.equal(await readFile(runtime.instructionsFile, "utf8"), enabled.text);
+});
+
+test("a brief tracks the user's questions apart from the change and returns them with every worker event", (t) => {
+  const { store } = coordinatorFixture(t, T3ChatCoordinator);
+  store.put("work", {
+    id: "policy",
+    project_id: "__workspace__",
+    coordinator_id: "tot",
+    thread_id: "tot",
+    run_id: "run",
+    request: "Use a two-hour class window. Can admins change the fee? Are cards charged automatically?",
+    prompt: "",
+    status: "running",
+    created_at: "1",
+    updated_at: "1",
+  });
+  store.set("provider-input:policy", { nativeClient: true });
+  const source = store.all("work")[0]!;
+  const input = {
+    intendedBehavior: "Classes use a two-hour cancellation window.",
+    context: "Private sessions keep their current policy.",
+    acceptanceCriteria: ["A class cancelled inside two hours is late."],
+    feedbackIds: ["policy"],
+  };
+  const questions = ["Can an admin change the fee amount?", "Are card charges automatic for late cancellations?"];
+  const brief = prepareDeveloperBrief(store, source, { ...input, questions });
+  // The worker answers current behavior first and reports answers while it implements.
+  assert.match(brief.message, /User questions to answer\n- Can an admin change the fee amount\?/);
+  assert.match(brief.message, /"progress" report as soon as you have them, then continue the implementation/);
+  assert.ok(brief.message.indexOf("User questions to answer") < brief.message.indexOf("Intended behavior"));
+  assert.deepEqual(store.get("task-questions:policy")?.questions, questions);
+  assert.throws(
+    () => prepareDeveloperBrief(store, source, { ...input, questions: Array(9).fill("Why?") }),
+    /at most 8/,
+  );
+
+  // An answer arriving in a progress event while implementation continues is relayed, not skipped.
+  const progress = trackedQuestionText(store, [{ workId: "policy", status: "activity", update: { kind: "progress" } }]);
+  assert.match(progress, /Can an admin change the fee amount\?/);
+  assert.match(progress, /where current behavior differs from what the user assumed/);
+  assert.match(progress, /A progress report that answers one is not routine/);
+  assert.equal(trackedQuestionText(store, [{ workId: "unrelated" }]), "", "other tasks carry no questions");
+
+  // A change-only brief tracks nothing.
+  store.set("task-questions:policy", null as never);
+  prepareDeveloperBrief(store, source, input);
+  assert.equal(store.get("task-questions:policy") ?? null, null);
 });

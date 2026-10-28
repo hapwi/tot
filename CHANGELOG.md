@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Answer questions that arrive alongside change requests. Tot separates them, answers what it already knows, sends project questions to the worker, and relays each answer as soon as it is available while implementation continues, instead of replying only that it started work. Answers flag where current behavior differs from what you assumed and keep current, in-progress and verified changes distinct.
+
 - Bring Tot's look in line with T3's design overhaul across the app: a near-white zinc canvas in light, a true black canvas with lifted cards and composer in dark, stronger text contrast, a tighter 0.5rem radius, a lighter composer shadow, and system type with Inter as the fallback in place of Geist. Sent messages, inline code and bold text now stand out more clearly, and badges and status chips are rounded rectangles instead of pills. Desktop connection and service screens and the app's launch colors use the same palette.
 
 - Keep project tasks attached to their existing worker when a late background-command or subagent notification starts another native run. Verify the backend's continuation metadata automatically instead of rejecting a related follow-up as moved ownership. Preserve an in-flight operation's original input receipt when another message arrives in the same coordinator run, along with stops, task boundaries and unrelated-run protection.

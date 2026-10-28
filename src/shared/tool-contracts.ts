@@ -159,6 +159,7 @@ type ChatRecord13 = {
   intendedBehavior: string;
   context: string;
   acceptanceCriteria: Array<string>;
+  questions?: Array<string>;
   constraints?: Array<string>;
   checkCommands?: Array<string>;
   checksNotApplicable?: string;

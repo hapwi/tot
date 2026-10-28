@@ -38,6 +38,9 @@ export function prepareDeveloperBrief(
     input.acceptanceCriteria.some((item) => !bounded(item, 400))
   )
     throw new Error("Provide concise intended behavior, context and 1–10 acceptance criteria.");
+  const questions = input.questions ?? [];
+  if (!Array.isArray(questions) || questions.length > 8 || questions.some((item) => !bounded(item, 400)))
+    throw new Error("Provide at most 8 concise user questions.");
   if (!source.run_id) throw new Error("Prepare a brief only from the exact accepted source turn.");
   const ordered = store.get(`ordered-control:${source.id}`);
   if (ordered) assertOrderedContinuation(store, source.id);
@@ -219,6 +222,7 @@ export function prepareDeveloperBrief(
         input.intendedBehavior,
         input.context,
         input.acceptanceCriteria,
+        questions,
         peerHandoff ?? null,
         contract ?? null,
       ]),
@@ -238,7 +242,11 @@ export function prepareDeveloperBrief(
       : "";
   // The structured contract stays on the dispatch receipt. Workers need its
   // requirements once, not another JSON copy of the same outcome and criteria.
-  const taskContent = `Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map(item => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes."}` : ""}${reporting}`;
+  // Questions come first: the user is waiting on answers about current behavior, not on the change.
+  const questionContent = questions.length
+    ? `User questions to answer\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nAnswer each from the project's current behavior before changing it, with the file or check that shows it. Send the answers in a "progress" report as soon as you have them, then continue the implementation. In your final report, repeat each answer and say what your changes altered.\n\n`
+    : "";
+  const taskContent = `${questionContent}Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map(item => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes."}` : ""}${reporting}`;
   const change = taskChangeCurrent(store, assignmentWorkId);
   const scopedContent = change
     ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`
@@ -272,6 +280,18 @@ export function prepareDeveloperBrief(
   );
   store.set(`developer-brief:${source.id}`, record);
   store.set(`developer-brief:ref:${preparedBriefId(record)}`, record);
+  // Track the questions with the task so every later worker event carries them back to Tot.
+  if (questions.length) {
+    const saved = store.get(`task-questions:${assignmentWorkId}`)?.questions ?? [];
+    const merged = [...saved, ...questions.map((item: string) => item.trim())]
+      .filter((item, index, all) => all.indexOf(item) === index)
+      .slice(-8);
+    store.set(`task-questions:${assignmentWorkId}`, {
+      questions: merged,
+      sourceWorkId: source.id,
+      recordedAt: new Date().toISOString(),
+    });
+  }
   return record;
 }
 
@@ -308,4 +328,18 @@ export function preparedBriefForMessage(store: Store, message: string): Develope
       "Prepared content has ambiguous source or track identities. Prepare a distinct brief again.",
     );
   return matches.values().next().value ?? null;
+}
+
+/** The user's open questions for the tasks these worker events belong to, for Tot's event text. */
+export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
+  const tasks = new Set<string>();
+  for (const event of eventBatch)
+    if (event && typeof event === "object" && typeof (event as { workId?: unknown }).workId === "string") {
+      const workId = (event as { workId: string }).workId;
+      tasks.add(store.get(`work-goal:${workId}`) ?? workId);
+    }
+  const questions = [...tasks].flatMap((id) => store.get(`task-questions:${id}`)?.questions ?? []);
+  return questions.length
+    ? ` The user asked these questions with this task: ${questions.map((item) => JSON.stringify(item)).join("; ")}. Answer any this event answers directly, first, in plain words; say clearly where current behavior differs from what the user assumed, and keep existing, in-progress and verified behavior distinct. A progress report that answers one is not routine.`
+    : "";
 }
