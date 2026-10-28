@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
-import { activeChatRun, chatMessageCommand, type MessageCommand } from "@/lib/chat/session";
+import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { localAttachment } from "@/lib/chat/attachment-draft";
 import { usePreferences } from "@/components/preferences";
@@ -160,6 +160,7 @@ export function DirectComposer({
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const sendStarted = useRef(false);
   const active = activeChatRun(state.projection);
+  const working = Boolean(active) || chatWorking(state);
   const attachments = useAttachmentDraft(
     typeof state.projection?.thread.modelSelection.model === "string"
       ? state.projection.thread.modelSelection.model
@@ -248,8 +249,11 @@ export function DirectComposer({
     return () => { disposed = true; clearTimeout(timer); };
   }, [state.accepted?.messageId, session]);
   useEffect(() => {
-    if (stopping && active?.id !== stopping) setStopping(null);
-  }, [active?.id, stopping]);
+    if (stopping === "pending") {
+      if (active) void stopRun(active.id);
+      else if (!working) setStopping(null);
+    } else if (stopping && active?.id !== stopping) setStopping(null);
+  }, [active?.id, stopping, working]);
   const blocked = state.status !== "live" ? "Reconnecting to Tot…" : null;
   const canStash = Boolean(
     !state.pending &&
@@ -536,8 +540,11 @@ export function DirectComposer({
     editorRef.current?.focus();
   }
   async function stop() {
-    if (!active || stopping) return;
-    const id = active.id;
+    if (stopping) return;
+    if (active) await stopRun(active.id);
+    else if (working) setStopping("pending");
+  }
+  async function stopRun(id: string) {
     setStopping(id);
     try {
       await session.thread.dispatch({
@@ -813,11 +820,11 @@ export function DirectComposer({
             sending={busy}
             starting={state.status !== "live"}
             onAttach={() => fileInput.current?.click()}
-            stopAction={Boolean(active && !draft.trim() && !photos.length)}
+            stopAction={Boolean(working && !draft.trim() && !photos.length)}
             stopping={Boolean(stopping)}
             canSend={ready}
             onStop={() => void stop()}
-            label={active && !draft.trim() && !photos.length ? "Stop response" : "Send message"}
+            label={working && !draft.trim() && !photos.length ? "Stop response" : "Send message"}
             editorRef={editorRef}
           />
         </InputGroup>

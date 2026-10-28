@@ -13,6 +13,7 @@ import { CopyButton } from "@/components/copy-button";
 import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat-context";
 import type { PendingMessage } from "@/lib/chat/session";
 import { activeChatRun } from "@/lib/chat/session";
+import { mergeOptimisticMessages } from "@/lib/chat/timeline-order";
 import { usePreferences } from "@/components/preferences";
 import { taskMessage } from "@/lib/task-context";
 import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
@@ -122,9 +123,15 @@ function useResultOnlyMessages(
 export function directTimelineRows(
   items: Projection["visibleTurnItems"],
   resultOnly: ReadonlySet<string> = new Set(),
+  optimistic: readonly PendingMessage[] = [],
+  messages: Projection["messages"] = [],
 ): Row[] {
   const rows: Row[] = [];
-  for (const row of items) {
+  for (const row of mergeOptimisticMessages(items, optimistic, messages)) {
+    if (!("item" in row)) {
+      rows.push({ key: `user:${row.command.messageId}`, kind: "optimistic", message: row });
+      continue;
+    }
     const item = row.item;
     if (internalBackgroundItem(item)) continue;
     if (
@@ -421,15 +428,8 @@ export function DirectTimeline({
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const rows = useMemo(
-    () => [
-      ...directTimelineRows(items, resultOnly),
-      ...state.optimistic.map((message): Row => ({
-        key: `user:${message.command.messageId}`,
-        kind: "optimistic",
-        message,
-      })),
-    ],
-    [items, resultOnly, state.optimistic],
+    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages),
+    [items, resultOnly, state.optimistic, state.projection?.messages],
   );
   const tasks = useWorkSummary();
   // Resolve task labels before painting the measured rows. Adding them in a passive effect
