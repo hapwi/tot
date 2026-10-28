@@ -681,7 +681,8 @@ export function DirectComposer({
               )}
             </div>
           )}
-          {task && (
+          {/* A reply already names the card it answers; its task stays attached without a second chip. */}
+          {task && !reply && (
             <div className="w-full px-3 pt-2.5">
               <div
                 data-slot="composer-task"

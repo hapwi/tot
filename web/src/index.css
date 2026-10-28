@@ -67,7 +67,7 @@
   border-color: rgb(255 255 255 / 8%);
   box-shadow: none;
 }
-.tot-composer-models [aria-label="Composer settings"] {
+.tot-composer-models [aria-label="Run settings"] {
   height: 1.75rem;
   width: 1.75rem;
 }

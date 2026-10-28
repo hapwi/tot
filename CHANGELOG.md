@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redesign the composer's settings popover as Run settings: reasoning and service tier are segmented choices, access modes are labeled rows with what each allows, and Hapstack sits under Workflow. Replying to a result card no longer adds a duplicate task chip beside the reply; the task stays attached.
+
 - Show Tot working as soon as a message is dispatched instead of after the host's acceptance round trip; attachment uploads keep their own progress. Label a worker run that ended on a one-line statement of intent as “No result” rather than “Finished”, and hide Details when it would only repeat the summary.
 
 - Move Tasks to a header button beside Changes, with an open count and a dot when something needs you. The panel groups Tot's list into Needs you, Working, To review and Up next, with finished work behind one row, so opening it no longer pushes the composer controls up. Project activity chips above the composer gain live status dots, readable text and a structured thread list. Changes no longer counts “No project” scratch folders as skipped, and its redundant footer is gone.

@@ -1,17 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { holdComposerPopup } from "@/lib/composer-overlay";
-import {
-  GaugeIcon,
-  BrainIcon,
-  RefreshCwIcon,
-  SettingsIcon,
-  ShieldCheckIcon,
-} from "@/components/icons";
+import { RefreshCwIcon, SlidersHorizontalIcon } from "@/components/icons";
 
 import { post, type ModelOption, type ModelOptionValues } from "@/lib/api";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -23,7 +16,8 @@ import {
 import { useSettingQueue } from "@/hooks/use-setting-queue";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Separator } from "@/components/ui/separator";
+import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { usePreferences } from "@/components/preferences";
 import { useChatModelMeta } from "@/state/selectors";
@@ -199,175 +193,195 @@ export function ComposerSettings({
   }
 
   const optionsDisabled = Boolean(locked) || busy !== null;
+  const section = "px-3 pt-3 pb-1 text-ui-2xs font-medium tracking-wide text-muted-foreground uppercase";
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
-        <InputGroupButton size="icon-sm" className="rounded-full" aria-label="Composer settings">
-          <SettingsIcon />
+        <InputGroupButton
+          size="icon-sm"
+          className="rounded-full"
+          aria-label="Run settings"
+          title="Run settings"
+        >
+          <SlidersHorizontalIcon />
         </InputGroupButton>
       </PopoverTrigger>
       <PopoverContent
         align="start"
         side="top"
         collisionPadding={8}
-        aria-label="Composer settings"
-        className="w-80 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-x-hidden overflow-y-auto"
+        aria-label="Run settings"
+        className="w-[min(22rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
       >
-        <FieldGroup className="min-w-0 gap-4">
-          {options.map((option) => {
-            const Icon = /effort|reason/i.test(`${option.id} ${option.label}`)
-              ? BrainIcon
-              : GaugeIcon;
-            const id = `composer-option-${option.id}`;
-            return (
-              <Field
-                key={option.id}
-                orientation="horizontal"
-                data-disabled={optionsDisabled}
-                title={locked ?? undefined}
-              >
-                <FieldLabel htmlFor={id}>
-                  <Icon />
-                  {option.label}
-                </FieldLabel>
-                {option.type === "boolean" ? (
-                  <Switch
-                    id={id}
-                    checked={values[option.id] === true}
-                    disabled={optionsDisabled}
-                    onCheckedChange={(value) => setOption(option.id, value)}
-                  />
-                ) : option.options.length <= 2 ? (
-                  <ToggleGroup
-                    type="single"
-                    variant="selection"
-                    size="sm"
-                    value={String(values[option.id] ?? "")}
-                    disabled={optionsDisabled}
-                    aria-label={option.label}
-                    className="shrink-0"
-                    onValueChange={(value) => {
-                      if (value) setOption(option.id, value);
-                    }}
+        {locked && (
+          <p className="border-b border-border px-3 py-2 text-ui-xs text-muted-foreground">
+            {locked}
+          </p>
+        )}
+        {options.length > 0 && (
+          <section aria-label="Model" className="pb-2">
+            <h3 className={section}>Model</h3>
+            <div className="flex flex-col gap-3 px-3 pt-1">
+              {options.map((option) => {
+                const id = `composer-option-${option.id}`;
+                return (
+                  <div
+                    key={option.id}
+                    className={cn("flex flex-col gap-1.5", optionsDisabled && "opacity-60")}
                   >
-                    {option.options.map((choice) => (
-                      <ToggleGroupItem
-                        key={choice.id}
-                        value={choice.id}
-                        title={choice.description ?? undefined}
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor={id} className="text-ui font-medium">
+                        {option.label}
+                      </label>
+                      {option.type === "boolean" && (
+                        <Switch
+                          id={id}
+                          checked={values[option.id] === true}
+                          disabled={optionsDisabled}
+                          onCheckedChange={(value) => setOption(option.id, value)}
+                        />
+                      )}
+                    </div>
+                    {option.type === "boolean" ? null : option.options.length <= 5 ? (
+                      <ToggleGroup
+                        id={id}
+                        type="single"
+                        variant="outline"
+                        size="sm"
+                        value={String(values[option.id] ?? "")}
+                        disabled={optionsDisabled}
+                        aria-label={option.label}
+                        className="w-full *:flex-1 *:data-[state=on]:bg-primary *:data-[state=on]:text-primary-foreground"
+                        onValueChange={(value) => {
+                          if (value) setOption(option.id, value);
+                        }}
                       >
-                        {choice.label}
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                ) : (
-                  <Select
-                    value={String(values[option.id] ?? "")}
-                    disabled={optionsDisabled}
-                    onValueChange={(value) => setOption(option.id, value)}
-                  >
-                    <SelectTrigger
-                      id={id}
-                      size="sm"
-                      aria-label={option.label}
-                      className="w-36 shrink-0"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
                         {option.options.map((choice) => (
-                          <SelectItem
+                          <ToggleGroupItem
                             key={choice.id}
                             value={choice.id}
                             title={choice.description ?? undefined}
+                            className="text-ui-xs"
                           >
                             {choice.label}
-                          </SelectItem>
+                          </ToggleGroupItem>
                         ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                )}
-              </Field>
-            );
-          })}
-          {accessModes.length > 0 && (
-            <>
-              {options.length > 0 && <Separator />}
-              <Field
-                orientation="horizontal"
-                data-disabled={optionsDisabled}
-                title={locked ?? undefined}
-              >
-                <FieldLabel htmlFor="composer-access">
-                  <ShieldCheckIcon />
-                  Access
-                </FieldLabel>
-                <Select
-                  value={accessValue ?? ""}
-                  disabled={optionsDisabled}
-                  onValueChange={setAccess}
-                >
-                  <SelectTrigger
-                    id="composer-access"
-                    size="sm"
-                    aria-label="Execution access"
-                    className="w-36 shrink-0"
+                      </ToggleGroup>
+                    ) : (
+                      <Select
+                        value={String(values[option.id] ?? "")}
+                        disabled={optionsDisabled}
+                        onValueChange={(value) => setOption(option.id, value)}
+                      >
+                        <SelectTrigger id={id} size="sm" aria-label={option.label} className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            {option.options.map((choice) => (
+                              <SelectItem
+                                key={choice.id}
+                                value={choice.id}
+                                title={choice.description ?? undefined}
+                              >
+                                {choice.label}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {accessModes.length > 0 && (
+          <section aria-label="Access" className={cn("pb-1", options.length > 0 && "border-t border-border")}>
+            <h3 className={section}>Access</h3>
+            <RadioGroupPrimitive.Root
+              value={accessValue ?? ""}
+              disabled={optionsDisabled}
+              onValueChange={setAccess}
+              aria-label="Execution access"
+              className="flex flex-col gap-px p-1 pt-0"
+            >
+              {accessModes.map((mode) => {
+                const config = runtimeModeConfig[mode];
+                const Icon = config?.icon;
+                return (
+                  <RadioGroupPrimitive.Item
+                    key={mode}
+                    value={mode}
+                    className="group/access flex w-full items-start gap-2.5 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60 data-[state=checked]:bg-accent"
                   >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {accessModes.map((mode) => {
-                        const Icon = runtimeModeConfig[mode]?.icon;
-                        return (
-                          <SelectItem
-                            key={mode}
-                            value={mode}
-                            title={runtimeModeConfig[mode]?.description}
-                          >
-                            {Icon && <Icon />}
-                            {runtimeModeLabel(mode)}
-                          </SelectItem>
-                        );
-                      })}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-            </>
-          )}
-          <Separator />
-          <Field orientation="horizontal" data-disabled={busy !== null}>
-            <FieldLabel htmlFor="composer-hapstack">
-              <img src="/assets/brands/hapstack.png" alt="" className="size-5 object-contain" />
-              Hapstack
-            </FieldLabel>
+                    {Icon && (
+                      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground group-data-[state=checked]/access:text-primary" />
+                    )}
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-ui font-medium">{runtimeModeLabel(mode)}</span>
+                      {config?.description && (
+                        <span className="text-ui-xs leading-snug text-muted-foreground">
+                          {config.description}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      aria-hidden
+                      className="mt-1 flex size-3.5 shrink-0 items-center justify-center rounded-full border border-input group-data-[state=checked]/access:border-primary"
+                    >
+                      <RadioGroupPrimitive.Indicator className="size-1.5 rounded-full bg-primary" />
+                    </span>
+                  </RadioGroupPrimitive.Item>
+                );
+              })}
+            </RadioGroupPrimitive.Root>
+          </section>
+        )}
+        <section aria-label="Workflow" className="border-t border-border pb-2">
+          <h3 className={section}>Workflow</h3>
+          <label
+            htmlFor="composer-hapstack"
+            className={cn(
+              "mx-1 flex items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent",
+              busy !== null && "pointer-events-none opacity-60",
+            )}
+          >
+            <img src="/assets/brands/hapstack.png" alt="" className="size-5 shrink-0 object-contain" />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="text-ui font-medium">Hapstack</span>
+              <span className="text-ui-xs text-muted-foreground">Use your Hapstack playbooks</span>
+            </span>
             <Switch
               id="composer-hapstack"
               checked={workflow.value}
               disabled={busy !== null}
               onCheckedChange={setHapstack}
             />
-          </Field>
-          {saving && (
-            <p role="status" className="text-ui-xs text-muted-foreground">
-              Saving changes…
-            </p>
-          )}
-          {canReconcile && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy !== null || saving}
-              onClick={() => void reconcile()}
-            >
-              <RefreshCwIcon />
-              Reconcile with T3
-            </Button>
-          )}
-        </FieldGroup>
+          </label>
+        </section>
+        {(saving || canReconcile) && (
+          <div className="flex min-h-9 items-center gap-2 border-t border-border px-3 py-1.5">
+            {saving && (
+              <p role="status" className="flex-1 text-ui-xs text-muted-foreground">
+                Saving changes…
+              </p>
+            )}
+            {canReconcile && (
+              <Button
+                variant="ghost"
+                size="xs"
+                className="ml-auto text-muted-foreground hover:text-foreground"
+                disabled={busy !== null || saving}
+                onClick={() => void reconcile()}
+              >
+                <RefreshCwIcon />
+                Reconcile with T3
+              </Button>
+            )}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
