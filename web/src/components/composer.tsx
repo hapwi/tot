@@ -985,7 +985,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         style={{ backgroundColor: "var(--tot-composer-surface)" }}
         data-dragging={dragging || undefined}
         className={cn(
-          "tot-composer-main rounded-3xl border-border bg-card transition-colors",
+          "tot-composer-main rounded-2xl border-border bg-card transition-colors",
           "has-[[data-slot=input-group-control]:focus-visible]:border-border has-[[data-slot=input-group-control]:focus-visible]:ring-0",
           // InputGroup tints itself whenever any inner control is disabled (an empty draft's Send, the
           // locked model picker). The composer keeps one quiet surface in every state instead.

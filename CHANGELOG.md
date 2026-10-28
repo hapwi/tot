@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bring Tot's look in line with T3's design overhaul across the app: a near-white zinc canvas in light, a true black canvas with lifted cards and composer in dark, stronger text contrast, a tighter 0.5rem radius, a lighter composer shadow, and system type with Inter as the fallback in place of Geist. Sent messages, inline code and bold text now stand out more clearly, and badges and status chips are rounded rectangles instead of pills. Desktop connection and service screens and the app's launch colors use the same palette.
+
 - Keep project tasks attached to their existing worker when a late background-command or subagent notification starts another native run. Verify the backend's continuation metadata automatically instead of rejecting a related follow-up as moved ownership. Preserve an in-flight operation's original input receipt when another message arrives in the same coordinator run, along with stops, task boundaries and unrelated-run protection.
 
 - Let Tot and its private setup workers create or register an authorized project at its exact host folder and refresh the project list, without requiring a browser session. Restore project-list and Add project requests to Tot's own authenticated handlers. Keep project execution, permissions and stops on their existing paths.

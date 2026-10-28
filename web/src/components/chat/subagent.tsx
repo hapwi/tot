@@ -88,7 +88,7 @@ export function SubagentActivity({
         </span>
         <span
           role="status"
-          className="flex shrink-0 items-center gap-1.5 rounded-full bg-background/60 px-2 py-0.5 text-muted-foreground"
+          className="flex shrink-0 items-center gap-1.5 rounded-md bg-background/60 px-2 py-0.5 text-muted-foreground"
         >
           <span aria-hidden="true" className="relative flex size-1.5">
             {status === "running" && (

@@ -80,7 +80,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       )}
       {stage === "connect" && <WelcomeConnect state={state} onError={onError} />}
       {stage === "discover" && (
-        <div className="flex w-full flex-col gap-4 rounded-2xl border bg-card p-5 shadow-xs">
+        <div className="flex w-full flex-col gap-4 rounded-xl border bg-card p-5">
           <RefreshDiscoveryButton
             onError={onError}
             onDone={onChanged}
@@ -91,7 +91,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
         </div>
       )}
       {stage === "model" && (
-        <div className="flex w-full flex-col gap-4 rounded-2xl border bg-card p-5 shadow-xs">
+        <div className="flex w-full flex-col gap-4 rounded-xl border bg-card p-5">
           {!state.connection && state.projectExecution === "tot" && <Button onClick={() => {
             void post("/api/chat/setup", {}).then(onChanged).catch(error => onError(error.message));
           }}>Set up Tot</Button>}
@@ -119,7 +119,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
               key={text}
               variant="outline"
               size="sm"
-              className="h-auto rounded-full px-3.5 py-1.5 text-left whitespace-normal"
+              className="h-auto rounded-lg px-3 py-1.5 text-left whitespace-normal"
               onClick={() => onSuggest(text)}
             >
               {text}

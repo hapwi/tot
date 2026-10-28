@@ -413,7 +413,7 @@ async function createTab(
     },
   };
   tabs.set(id, tab);
-  view.setBackgroundColor("#202126");
+  view.setBackgroundColor("#111111");
   // Retain the guest's native surface while hidden; reparenting it on each pane
   // switch can leave a blank Wayland surface when the same guest returns.
   if (!window || window.isDestroyed()) {
@@ -988,7 +988,7 @@ async function start() {
     minHeight: 320,
     title: developmentOrigin ? "Dev Tot" : "Tot",
     autoHideMenuBar: true,
-    backgroundColor: "#141517",
+    backgroundColor: "#000000",
     icon: join(directory, "icon.png"),
     ...windowChrome(process.platform),
     webPreferences: {

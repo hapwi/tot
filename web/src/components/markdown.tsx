@@ -99,7 +99,7 @@ const components: Components = {
       node?.position?.start.line !== node?.position?.end.line;
     if (block) return <HighlightedCode code={text} language={language ?? ""} />;
     return (
-      <code className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[0.85em] text-foreground">
+      <code className="rounded bg-foreground/10 px-[0.35em] py-[0.1em] font-mono text-[0.85em] text-foreground [box-decoration-break:clone]">
         {children}
       </code>
     );
@@ -215,7 +215,7 @@ export const Markdown = memo(function Markdown({
   return (
     <div
       className={cn(
-        "tot-chat-markdown flex min-w-0 flex-col gap-3 text-sm leading-relaxed text-foreground/90 [overflow-wrap:anywhere] [word-break:break-word]",
+        "tot-chat-markdown flex min-w-0 flex-col gap-3 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [word-break:break-word]",
         className,
       )}
       {...props}

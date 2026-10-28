@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+@import "@fontsource-variable/inter";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -55,7 +55,7 @@
 .tot-composer-main[data-slot="input-group"] {
   background: var(--tot-composer-surface);
   border-color: color-mix(in srgb, var(--foreground) 8%, transparent);
-  box-shadow: 0 12px 28px -18px rgb(0 0 0 / 40%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
   opacity: 1;
 }
 /* Popup expansion widens the native view, not the composer. Keep its text independent of
@@ -64,7 +64,7 @@
   font-size: 1rem;
 }
 .dark .tot-composer-main[data-slot="input-group"] {
-  border-color: rgb(255 255 255 / 7%);
+  border-color: rgb(255 255 255 / 8%);
   box-shadow: none;
 }
 .tot-composer-models [aria-label="Composer settings"] {
@@ -76,7 +76,8 @@
 
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: "Geist Variable", sans-serif;
+  /* T3's system-first stack (MIT, vendor/t3/LICENSE): native UI type on Apple, Inter elsewhere. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -117,46 +118,48 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Tot: cool paper, slate ink. The accent follows the companion color. */
+/* Tot follows T3's design (MIT, vendor/t3/LICENSE): a near-white neutral canvas with zinc ink,
+   tighter radii and quiet elevation. Color is kept for meaning; the accent follows the companion. */
 :root {
   --tot-accent: #315fdc;
-  --background: #f7f9fc;
-  --foreground: #1d2840;
+  --background: #fcfcfc;
+  --foreground: #18181b;
   --card: #ffffff;
-  --card-foreground: #1d2840;
+  --card-foreground: #18181b;
   --popover: #ffffff;
-  --popover-foreground: #1d2840;
+  --popover-foreground: #18181b;
   --primary: var(--tot-accent);
   --primary-foreground: #ffffff;
-  --secondary: #edf1f7;
-  --secondary-foreground: #24324b;
-  --muted: #eef2f7;
-  --muted-foreground: #66738a;
-  --accent: #eaeff7;
-  --message-surface: var(--accent);
-  --accent-foreground: #1d2840;
+  --secondary: #fafafa;
+  --secondary-foreground: #27272a;
+  --muted: #fafafa;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  /* One step past the accent, so a user turn stands off the near-white canvas. */
+  --message-surface: color-mix(in srgb, #e4e4e7 55%, #f4f4f5);
+  --accent-foreground: #18181b;
   --destructive: oklch(0.577 0.245 27.325);
-  --border: #e2e7f0;
-  --input: #d9e0ea;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
   --ring: color-mix(in oklab, var(--tot-accent) 55%, white);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.75rem;
-  --sidebar: #f1f4f9;
-  --sidebar-foreground: #24324b;
+  --radius: 0.5rem;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #18181b;
   --sidebar-primary: var(--tot-accent);
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e6ebf3;
-  --sidebar-accent-foreground: #1d2840;
-  --sidebar-border: #e2e7f0;
+  --sidebar-accent: #f4f4f5;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #e4e4e7;
   --sidebar-ring: color-mix(in oklab, var(--tot-accent) 55%, white);
   /* Workbench: a second ground one step off the chat, plus the states the assignment spine shows. */
-  --tot-bench: #fbfcfe;
-  --tot-waiting: #b7791f;
-  --tot-settled: #3f7d5c;
+  --tot-bench: #ffffff;
+  --tot-waiting: #b45309;
+  --tot-settled: #047857;
 }
 
 :root[data-tot-color="sky"] {
@@ -193,37 +196,41 @@
   --tot-accent: #4b5260;
 }
 
-/* Dark: neutral charcoal with blue accents. Surfaces step up in lightness; no navy tint. */
+/* Dark: a true black canvas matching the sidebar. Raised surfaces keep the tone they had over
+   neutral-950, so cards, popovers and the composer still lift; borders and hover states provide
+   separation without milky gray fills. */
 .dark {
-  --background: #18191c;
-  --foreground: #ecedef;
-  --card: #202126;
-  --card-foreground: #ecedef;
-  --popover: #24262b;
-  --popover-foreground: #ecedef;
+  --background: #000000;
+  --foreground: #f5f5f5;
+  --card: #111111;
+  --card-foreground: #f5f5f5;
+  --popover: #111111;
+  --popover-foreground: #f5f5f5;
   --primary: color-mix(in oklab, var(--tot-accent) 82%, white);
   --primary-foreground: #ffffff;
-  --secondary: #282a30;
-  --secondary-foreground: #dcdde1;
-  --muted: #25272c;
-  --muted-foreground: #9a9ca5;
-  --accent: #2d2f36;
-  --accent-foreground: #f2f3f5;
+  --secondary: rgb(255 255 255 / 3%);
+  --secondary-foreground: #f5f5f5;
+  --muted: rgb(255 255 255 / 3%);
+  --muted-foreground: #a3a3a3;
+  --accent: rgb(255 255 255 / 4%);
+  --accent-foreground: #f5f5f5;
+  /* A user turn sits above the composer tone, level with the selected sidebar row. */
+  --message-surface: #1e1e1e;
   --destructive: oklch(0.704 0.191 22.216);
-  --border: #2f3137;
-  --input: #383a41;
+  --border: rgb(255 255 255 / 8%);
+  --input: rgb(255 255 255 / 11%);
   --ring: color-mix(in oklab, var(--tot-accent) 70%, white);
-  --sidebar: #131416;
-  --sidebar-foreground: #dcdde1;
+  --sidebar: #000000;
+  --sidebar-foreground: #f1f3f7;
   --sidebar-primary: color-mix(in oklab, var(--tot-accent) 82%, white);
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #24262b;
-  --sidebar-accent-foreground: #f2f3f5;
-  --sidebar-border: #26282d;
+  --sidebar-accent: #191a1d;
+  --sidebar-accent-foreground: #f7f9ff;
+  --sidebar-border: rgb(255 255 255 / 8%);
   --sidebar-ring: color-mix(in oklab, var(--tot-accent) 70%, white);
-  --tot-bench: #1c1d21;
-  --tot-waiting: #d9a24a;
-  --tot-settled: #6fb08c;
+  --tot-bench: #0a0a0a;
+  --tot-waiting: #fbbf24;
+  --tot-settled: #34d399;
 }
 
 @layer base {
@@ -436,6 +443,10 @@
   .tot-activity-card[data-motion="on"] {
     animation: none;
   }
+}
+
+.tot-chat-markdown strong {
+  font-weight: 600;
 }
 
 /* T3's row-separated Markdown tables, adapted to Tot's opaque surfaces and type scale. */
@@ -858,7 +869,7 @@
   }
 
   .tot-status-pill {
-    border-radius: 999px;
+    border-radius: 0.25rem;
     padding: 0 0.5rem;
     line-height: 1.25rem;
     background: var(--muted);

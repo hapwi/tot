@@ -179,7 +179,7 @@ export function OutcomeCard({
         </CollapsibleTrigger>
         <span className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
           <span
-            className={cn("max-w-full rounded-full bg-muted/60 px-2 py-0.5 font-medium whitespace-normal [overflow-wrap:anywhere]", tone[outcome.state] ?? "text-muted-foreground")}
+            className={cn("max-w-full rounded-md bg-muted px-2 py-0.5 font-medium whitespace-normal [overflow-wrap:anywhere]", tone[outcome.state] ?? "text-muted-foreground")}
             title={[outcome.status, outcome.shipment].filter(Boolean).join(" · ")}
           >
             {outcome.status}

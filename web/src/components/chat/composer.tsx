@@ -606,7 +606,7 @@ export function DirectComposer({
         />
         <InputGroup
           data-chat-composer-main-surface
-          className="tot-composer-main rounded-3xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
+          className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
         >
           {reply && (
             <div className="w-full px-3 pt-2.5">
