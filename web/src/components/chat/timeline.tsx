@@ -547,7 +547,7 @@ export function DirectTimeline({
         // changes, so virtualization does not chase the expansion and flash the conversation.
         if (
           (event.target as Element).closest?.(
-            '[data-slot="task-outcome"] [data-slot="collapsible-trigger"]',
+            '[data-slot="task-outcome"] [data-slot="collapsible-trigger"], [data-result-details]',
           )
         )
           pauseFollow();

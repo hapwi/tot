@@ -104,6 +104,7 @@ export function WorkerUpdateCard({
             variant="ghost"
             size="xs"
             className="ml-auto text-muted-foreground hover:text-foreground"
+            data-result-details
             aria-label={`Result details for ${task}`}
           >
             Details
