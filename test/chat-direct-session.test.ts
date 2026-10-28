@@ -107,6 +107,8 @@ test("native dispatch steers available active work and preserves the exact custo
   assert.equal(steer.modelSelection, thread.modelSelection);
   assert.deepEqual(steer.dispatchMode, { type: "steer_active", targetRunId: "active" });
   assert.deepEqual(idle.dispatchMode, { type: "start_immediately" });
+  assert.equal(steer.deliveryIntent, "auto");
+  assert.equal(idle.deliveryIntent, "auto", "let the backend resolve a run not yet in local history");
   assert.notEqual(steer.commandId, idle.commandId);
 });
 
@@ -298,7 +300,7 @@ test("an absent message stays saved quietly; explicit retry retains its original
     command,
     "no new message, command, model, attachment or steering identity",
   );
-  assert.equal(f.session.getState().pending?.phase, "accepted");
+  assert.equal(f.session.getState().pending, null);
   f.session.close();
 });
 
@@ -413,42 +415,19 @@ test("a definitive rejection retains no false accepted receipt and permits a cor
   fixture.session.close();
 });
 
-test("acknowledged optimism cannot be overwritten before its native message arrives", async () => {
+test("acknowledged optimism stays intact while a follow-up can be sent", async () => {
   const f = setup();
   const command = f.command();
-  await f.session.send(command, {
-    text: "Fixture request",
-    photoIds: ["local-photo"],
-    taskId: "task",
-  });
-  await assert.rejects(f.session.send(f.command()), /previous message/);
-  assert.equal(f.calls.length, 1);
-  assert.deepEqual(f.session.getState().acceptedDraft, {
-    text: "Fixture request",
-    photoIds: ["local-photo"],
-    taskId: "task",
-  });
-  const restored = new ChatSession("environment", "thread", f.rpc, f.storage);
-  f.live(restored);
-  restored.thread.receive({
-    kind: "event",
-    sequence: 3,
-    event: {
-      id: "accepted",
-      threadId: "thread",
-      occurredAt: "2026-10-21T00:00:00Z",
-      type: "message.updated",
-      payload: nativeMessage(command.messageId),
-    },
-  });
-  assert.equal(restored.getState().pending, null);
-  assert.deepEqual(restored.getState().acceptedDraft, {
-    text: "Fixture request",
-    photoIds: ["local-photo"],
-    taskId: "task",
-  });
+  const draft = { text: "Fixture request", photoIds: ["local-photo"], taskId: "task" };
+  await f.session.send(command, draft);
+  const first = f.session.getState().optimistic[0];
+  assert.deepEqual(f.session.getState().acceptedDraft, draft);
+  await f.session.send(f.command());
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.session.getState().optimistic[0], first);
+  assert.deepEqual(first.draft, draft);
+  assert.equal(first.phase, "accepted");
   f.session.close();
-  restored.close();
 });
 
 test("a message is visible synchronously; response activity starts when it is sent and ends with its run", async () => {
@@ -571,7 +550,7 @@ test("uploading stages the long message and local image before upload or accepta
   await assert.rejects(f.session.send(f.command()), /previous message/);
   acknowledge();
   await sent;
-  assert.equal(f.session.getState().pending?.phase, "accepted");
+  assert.equal(f.session.getState().pending, null);
   assert.equal(chatWorking(f.session.getState()), true);
   assert.equal(f.session.getState().accepted?.messageId, command.messageId);
   assert.equal(f.calls.length, 1);
@@ -654,4 +633,44 @@ test("first-upload failure or removal rejects preparation and preserves the draf
   items = [];
   await assert.rejects(wait(), /removed.*draft is retained/);
   assert.equal(listeners.size, 0);
+});
+
+
+test("an acknowledged send releases follow-ups before streamed history arrives", async () => {
+  const f = setup();
+  const first = f.command();
+  await f.session.send(first);
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.values.size, 0, "confirmed delivery no longer needs an uncertain receipt");
+  assert.equal(f.session.getState().projection?.messages.some(m => m.id === first.messageId), false);
+  assert.equal(f.session.getState().optimistic[0].phase, "accepted");
+  const next = f.command();
+  await f.session.send(next);
+  assert.equal(f.calls.filter(c => c.tag === "orchestration.dispatchCommand").length, 2);
+  assert.deepEqual(f.session.getState().optimistic.map(m => m.command.messageId), [first.messageId, next.messageId]);
+  f.session.close();
+});
+
+test("a late older acknowledgement cannot clear a newer follow-up receipt", async () => {
+  const f = setup();
+  const first = f.command();
+  let acknowledgeFirst!: () => void;
+  f.request(() => new Promise(resolve => { acknowledgeFirst = () => resolve({ sequence: 2 }); }));
+  const sendingFirst = f.session.send(first);
+  f.session.thread.receive({ kind: "snapshot", snapshotSequence: 3,
+    projection: nativeProjection({ messages: [nativeMessage(first.messageId)] }) });
+  f.session.thread.receive({ kind: "synchronized" });
+  const next = f.command();
+  let acknowledgeNext!: () => void;
+  f.request(() => new Promise(resolve => { acknowledgeNext = () => resolve({ sequence: 4 }); }));
+  const sendingNext = f.session.send(next);
+  acknowledgeFirst();
+  await sendingFirst;
+  assert.equal(f.session.getState().pending?.command.commandId, next.commandId);
+  assert.equal(JSON.parse([...f.values.values()][0]).command.commandId, next.commandId);
+  acknowledgeNext();
+  await sendingNext;
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.session.getState().accepted?.commandId, next.commandId);
+  f.session.close();
 });

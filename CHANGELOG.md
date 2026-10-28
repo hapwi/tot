@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Tot's working status anchored above the composer as messages arrive, and tighten the space below message copy controls.
+- Re-enable follow-up sending when the backend acknowledges a message, without waiting for the streamed history to catch up. Uncertain delivery still requires reconciliation.
+
 - Keep Tot's working indicator in a stable reserved row so it does not shift the conversation or restart its animation when another message is sent.
 
 
