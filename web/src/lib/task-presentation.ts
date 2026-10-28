@@ -13,6 +13,12 @@ export const taskStatus = (item: WorkSummaryItem) =>
   item.state === "failed" ? "failed" : taskBlocked(item) ? "blocked" : item.state;
 /** Compact wording comes from the recorded gate, never from guessing at a blocker description. */
 export function taskListStatus(item: WorkSummaryItem) {
+  // Live work outranks a remembered status such as "In review", so the icon, the section and the
+  // counts agree that someone is working on it. The remembered status returns when the work stops.
+  if (taskWorking(item) && !taskBlocked(item) && item.state !== "failed")
+    return item.state === "checking"
+      ? { state: "checking" as const, label: "Checking" }
+      : { state: "working" as const, label: "Working" };
   if (item.statusOverride) return { state: item.state, label: item.label };
   const labels = {
     failed: "Failed",

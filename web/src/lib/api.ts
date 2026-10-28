@@ -437,6 +437,8 @@ export type WorkSummaryItem = {
   next: string | null;
   progress: string | null;
   asked: string;
+  /** While working: the latest request on this task, when it is not the task's own title. */
+  current?: string | null;
   updatedAt: string;
   threadId: string | null;
   workIds: string[];

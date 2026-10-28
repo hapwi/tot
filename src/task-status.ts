@@ -88,9 +88,12 @@ export async function updateTaskStatus(
   return result;
 }
 
-export function applyTaskStatus(store: Pick<ReadStore, "get">, item: WorkSummaryItem) {
+export function applyTaskStatus(store: Pick<ReadStore, "get" | "db">, item: WorkSummaryItem) {
   const override = store.get(`task-status:${item.id}`);
   if (!override?.state) return;
+  // A status the user set describes the task as it was. Asking for more work on it afterwards makes
+  // it stale, so the task shows what is actually happening instead.
+  if (newerRequest(store, item.workIds, override.recordedAt)) return;
   item.observedStatus = { state: item.state, label: item.label, reason: item.reason, next: item.next };
   item.state = override.state;
   item.label = labels[override.state];
@@ -103,4 +106,14 @@ export function applyTaskStatus(store: Pick<ReadStore, "get">, item: WorkSummary
   item.updatedAt = override.recordedAt;
   item.finishedAt = ["done", "shipped"].includes(override.state) ? override.recordedAt : null;
   // isWorking, workers, receipts, holds and pending approvals retain their actual state.
+}
+
+function newerRequest(store: Pick<ReadStore, "db">, workIds: readonly string[], since: string) {
+  if (!workIds.length) return false;
+  const row = store.db
+    .prepare(
+      `SELECT 1 FROM work WHERE id IN (${workIds.map(() => "?").join(",")}) AND created_at > ? AND request != '' LIMIT 1`,
+    )
+    .get(...workIds, since);
+  return Boolean(row);
 }

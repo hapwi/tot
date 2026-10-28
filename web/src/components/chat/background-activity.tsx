@@ -26,13 +26,13 @@ import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
-import { WorkingIndicator } from "./working-indicator";
+import { WorkingCard } from "./working-indicator";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
 
 /** Subscriptions live here, so activity never ticks or re-renders the shell or editor. */
-export function BackgroundActivity({ appearance = "cards" }: { appearance?: "cards" | "thread" }) {
+export function BackgroundActivity() {
   const store = useTotStore();
   const navigation = useContext(LocalNavigationContext);
   const session = useDirectChat();
@@ -86,32 +86,28 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   if (coordinator && local && !run) Object.assign(coordinator, { label: `${name} is working` });
-  // The answer itself replaces the caption. Gates have their own controls, and a completed
-  // turn needs no extra status row after the reply.
-  if (appearance === "thread") {
-    const row = rows.find((item) => item.id.startsWith("coordinator:"));
-    // One steady line while Tot is busy with any of the user's messages. It hides once Tot's
-    // answer is the newest item and nothing else is sending or queued, so back-to-back messages
-    // do not make it disappear and reappear for each one.
-    const newest = projection?.turnItems.findLast((item) => item.type !== "checkpoint");
-    const waiting =
-      Boolean(chat?.pending) ||
-      Boolean(chat?.optimistic.length) ||
-      Boolean(projection?.runs.some((item) => item.status === "queued"));
-    const answered = newest?.type === "assistant_message" && !waiting;
-    return (
-      <WorkingIndicator
-        visible={Boolean(row && (run || local) && !awaiting && !answered)}
+  // One steady card while Tot is busy with any of the user's messages. It leaves once Tot's
+  // answer is the newest item and nothing else is sending or queued, so back-to-back messages
+  // do not make it disappear and reappear for each one. Gates have their own controls.
+  const newest = projection?.turnItems.findLast((item) => item.type !== "checkpoint");
+  const waiting =
+    Boolean(chat?.pending) ||
+    Boolean(chat?.optimistic.length) ||
+    Boolean(projection?.runs.some((item) => item.status === "queued"));
+  const answered = newest?.type === "assistant_message" && !waiting;
+  const working = Boolean(coordinator && (run || local) && !awaiting && !answered);
+  return (
+    <>
+      {/* Tot's own card always comes first, ahead of project work. */}
+      <WorkingCard
+        visible={working}
         name={name}
-        label={row?.label ?? `${name} is working`}
-        attention={row?.attention ?? false}
+        label={coordinator?.label ?? `${name} is working`}
+        attention={coordinator?.attention ?? false}
         animate={animate}
         mood={mood}
       />
-    );
-  }
-  return (
-    <BackgroundActivityCards
+      <BackgroundActivityCards
       rows={rows.filter((row) => !row.id.startsWith("coordinator:"))}
       animate={animate}
       name={name}
@@ -132,12 +128,8 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
         await Promise.all([store.loadAgents(), store.refresh()]);
       }}
     />
+    </>
   );
-}
-
-/** The main conversation status lives at the thread's end, separate from project controls. */
-export function TotWorkingIndicator() {
-  return <BackgroundActivity appearance="thread" />;
 }
 
 type AgentActions = {

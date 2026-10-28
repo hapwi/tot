@@ -228,3 +228,16 @@ test("a displayed Done override does not hide a real running worker", async t =>
   assert.equal(item.threads[0]?.status, "running");
   assert.deepEqual(f.calls, []);
 });
+
+test("a set status lapses once the user asks for more work on the task", async t => {
+  const f = fixture(t);
+  const input = overrideRequest(f);
+  await f.chat.tool("private", "tot_task_activity", { ...input, status: "ready-to-test" });
+  const before = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;
+  assert.equal(before.state, "ready-to-test");
+  const [work] = f.store.all("work", "id=?", "task");
+  f.store.put("work", { ...work!, id: "follow-up", request: "Also fix the footer", created_at: new Date(Date.now() + 1000).toISOString() });
+  f.store.set("work-goal:follow-up", "task");
+  const after = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;
+  assert.equal(after.statusOverride ?? null, null);
+});

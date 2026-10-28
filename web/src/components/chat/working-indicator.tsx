@@ -1,9 +1,12 @@
+import { useLayoutEffect, useState } from "react";
 import { Companion } from "@/components/companion";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
 
-/** Reserve the footer's space and keep animation nodes alive across activity and send updates. */
-export function WorkingIndicator({
+const EXIT_MS = 280;
+
+/** Tot's own status card. It always leads the cards above the composer and slides in and out. */
+export function WorkingCard({
   visible,
   name,
   label,
@@ -18,30 +21,50 @@ export function WorkingIndicator({
   animate: boolean;
   mood: CompanionMood;
 }) {
+  const [mounted, setMounted] = useState(visible);
+  const [open, setOpen] = useState(visible && !animate);
+  useLayoutEffect(() => {
+    if (visible) {
+      setMounted(true);
+      // Mount closed, then open on the next frame so the width and lift transition run.
+      const frame = requestAnimationFrame(() => setOpen(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    setOpen(false);
+    if (!animate) {
+      setMounted(false);
+      return;
+    }
+    const timer = setTimeout(() => setMounted(false), EXIT_MS);
+    return () => clearTimeout(timer);
+  }, [visible, animate]);
+  if (!mounted) return null;
   return (
     <div
-      data-slot="tot-working-indicator"
-      className={cn(
-        "mx-auto flex h-12 w-full max-w-[46rem] items-center gap-2 px-4 py-3 sm:px-6",
-        !visible && "invisible",
-      )}
-      role={visible ? "status" : undefined}
-      aria-label={visible ? `${name}: ${label}` : undefined}
+      data-slot="tot-working-card"
+      data-state={open ? "open" : "closed"}
+      data-motion={animate ? "on" : "off"}
+      className="tot-working-card grid shrink-0"
       aria-hidden={!visible || undefined}
     >
-      {/* A small pill keeps the label readable over the conversation scrolling behind it. */}
-      <span className="flex min-w-0 items-center gap-2 rounded-full bg-background/85 py-1 pr-3 pl-1 backdrop-blur-md">
-        <Companion className="size-6 shrink-0" mood={mood} label={name} />
-        <span
-          className={cn(
-            "min-w-0 truncate text-sm",
-            attention ? "text-(--tot-waiting)" : "tot-activity-text",
-          )}
-          data-motion={animate ? "on" : "off"}
+      <div className="min-w-0 overflow-hidden">
+        <div
+          role={visible ? "status" : undefined}
+          aria-label={visible ? `${name}: ${label}` : undefined}
+          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
         >
-          {label}
-        </span>
-      </span>
+          <Companion className="size-6 shrink-0" mood={mood} label={name} />
+          <span
+            className={cn(
+              "truncate",
+              attention ? "text-(--tot-waiting)" : "tot-activity-text text-foreground/80",
+            )}
+            data-motion={animate ? "on" : "off"}
+          >
+            {label}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
