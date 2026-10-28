@@ -598,19 +598,23 @@ export function DirectTimeline({
             </div>
           }
           renderItem={renderItem}
-          // Stop the scroll viewport above the fixed status/composer, so older text cannot
-          // pass behind the working label while reading back through the conversation.
-          style={{ marginBottom: composerInset + 60 }}
-          contentContainerStyle={{ paddingBottom: 12 }}
+          // The conversation runs behind the floating composer and stays visible around it; the
+          // end padding lets the newest message scroll clear above the composer and working label.
+          contentContainerStyle={{ paddingBottom: composerInset + 64 }}
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
           Connecting to Tot…
         </p>
       )}
+      {/* Pinned above the composer, outside the list, so new messages never move or re-mount it. */}
       <div
-        className="pointer-events-none absolute inset-x-0"
-        style={{ bottom: composerInset + 12 }}
+        className={cn(
+          "pointer-events-none absolute inset-x-0 transition-opacity duration-200 motion-reduce:transition-none",
+          // Shown only at the newest messages; reading back through the thread fades it out.
+          showJump && "opacity-0",
+        )}
+        style={{ bottom: composerInset + 4 }}
         data-slot="tot-working-status"
       >
         <TotWorkingIndicator />

@@ -29,15 +29,18 @@ export function WorkingIndicator({
       aria-label={visible ? `${name}: ${label}` : undefined}
       aria-hidden={!visible || undefined}
     >
-      <Companion className="size-6 shrink-0" mood={mood} label={name} />
-      <span
-        className={cn(
-          "min-w-0 truncate text-sm",
-          attention ? "text-(--tot-waiting)" : "tot-activity-text",
-        )}
-        data-motion={animate ? "on" : "off"}
-      >
-        {label}
+      {/* A small pill keeps the label readable over the conversation scrolling behind it. */}
+      <span className="flex min-w-0 items-center gap-2 rounded-full bg-background/85 py-1 pr-3 pl-1 backdrop-blur-md">
+        <Companion className="size-6 shrink-0" mood={mood} label={name} />
+        <span
+          className={cn(
+            "min-w-0 truncate text-sm",
+            attention ? "text-(--tot-waiting)" : "tot-activity-text",
+          )}
+          data-motion={animate ? "on" : "off"}
+        >
+          {label}
+        </span>
       </span>
     </div>
   );

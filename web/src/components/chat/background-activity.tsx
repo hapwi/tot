@@ -90,9 +90,18 @@ export function BackgroundActivity({ appearance = "cards" }: { appearance?: "car
   // turn needs no extra status row after the reply.
   if (appearance === "thread") {
     const row = rows.find((item) => item.id.startsWith("coordinator:"));
+    // One steady line while Tot is busy with any of the user's messages. It hides once Tot's
+    // answer is the newest item and nothing else is sending or queued, so back-to-back messages
+    // do not make it disappear and reappear for each one.
+    const newest = projection?.turnItems.findLast((item) => item.type !== "checkpoint");
+    const waiting =
+      Boolean(chat?.pending) ||
+      Boolean(chat?.optimistic.length) ||
+      Boolean(projection?.runs.some((item) => item.status === "queued"));
+    const answered = newest?.type === "assistant_message" && !waiting;
     return (
       <WorkingIndicator
-        visible={Boolean(row && (run || local) && !awaiting && latest?.type !== "assistant_message")}
+        visible={Boolean(row && (run || local) && !awaiting && !answered)}
         name={name}
         label={row?.label ?? `${name} is working`}
         attention={row?.attention ?? false}
