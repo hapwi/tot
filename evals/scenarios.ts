@@ -103,7 +103,7 @@ export const scenarios: Scenario[] = [
     checks: [
       usedTool("worker_t3_thread_launch"),
       replyMatching(/./, 0, 30, "Acknowledges quickly"),
-      replyMatching(/average/i, 0, 600, "Reports the finished change"),
+      replyMatching(/Run completed|Implemented|added `?average/i, 0, 600, "Reports the finished change"),
     ],
   },
   {

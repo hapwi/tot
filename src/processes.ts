@@ -1,0 +1,196 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, openSync, closeSync, readFileSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type { Store } from "./store.ts";
+
+/** A process Tot started in a project folder. It outlives the turn that started it. */
+export type TotProcess = {
+  id: string;
+  projectId: string;
+  command: string;
+  cwd: string;
+  pid: number;
+  log: string;
+  startedAt: string;
+  exitCode?: number | null;
+  exitedAt?: string;
+};
+
+const MAX_WAIT_SECONDS = 30;
+const URL_PATTERN = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s"'<>)]*/g;
+
+export const processTools = [
+  {
+    name: "tot_run",
+    description:
+      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: starting a dev server, running a script, checking status. It waits at most waitSeconds (default 15, max 30), returning as soon as waitFor matches the output, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        projectId: { type: "string" },
+        command: { type: "string", maxLength: 4000 },
+        waitFor: {
+          type: "string",
+          maxLength: 200,
+          description: "Text or regular expression that means the command is ready, such as 'ready' or 'listening'. Defaults to the first local URL printed.",
+        },
+        waitSeconds: { type: "integer", minimum: 0, maximum: MAX_WAIT_SECONDS },
+      },
+      required: ["projectId", "command"],
+    },
+  },
+  {
+    name: "tot_process",
+    description:
+      "List the processes you started with tot_run, read one's recent output, or stop one.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: { type: "string", enum: ["list", "read", "stop"] },
+        id: { type: "string" },
+      },
+      required: ["action"],
+    },
+  },
+] as const;
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+function tail(path: string, bytes = 4000) {
+  try {
+    const size = statSync(path).size;
+    const text = readFileSync(path, "utf8");
+    return size > bytes ? text.slice(-bytes) : text;
+  } catch {
+    return "";
+  }
+}
+
+export class Processes {
+  private readonly store: Store;
+  private readonly directory: string;
+  private readonly exits = new Map<string, Promise<number | null>>();
+
+  constructor(store: Store, dataDir: string) {
+    this.store = store;
+    this.directory = join(dataDir, "processes");
+    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+  }
+
+  private save(record: TotProcess) {
+    this.store.set(`tot-process:${record.id}`, record);
+  }
+
+  private records() {
+    return (
+      this.store.db
+        .prepare("SELECT value FROM settings WHERE key GLOB 'tot-process:*'")
+        .all() as { value: string }[]
+    )
+      .map((row) => JSON.parse(row.value) as TotProcess)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  private view(record: TotProcess) {
+    const running = record.exitCode === undefined && alive(record.pid);
+    const output = tail(record.log);
+    return {
+      id: record.id,
+      projectId: record.projectId,
+      command: record.command,
+      status: running ? "running" : "exited",
+      ...(running ? {} : { exitCode: record.exitCode ?? null }),
+      urls: [...new Set(output.match(URL_PATTERN) ?? [])].slice(0, 5),
+      output,
+    };
+  }
+
+  async run(input: { projectId: string; cwd: string; command: string; waitFor?: string; waitSeconds?: number }) {
+    if (!input.command.trim()) throw new Error("Give the command to run.");
+    const id = randomUUID();
+    const log = join(this.directory, `${id}.log`);
+    const fd = openSync(log, "a", 0o600);
+    const child = spawn("/bin/sh", ["-c", input.command], {
+      cwd: input.cwd,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: { ...process.env, FORCE_COLOR: "0", CI: "1" },
+    });
+    closeSync(fd);
+    if (!child.pid) throw new Error("The command could not start.");
+    child.unref();
+    const record: TotProcess = {
+      id,
+      projectId: input.projectId,
+      command: input.command,
+      cwd: input.cwd,
+      pid: child.pid,
+      log,
+      startedAt: new Date().toISOString(),
+    };
+    this.save(record);
+    this.exits.set(
+      id,
+      new Promise((resolve) =>
+        child.once("exit", (code) => {
+          this.save({ ...record, exitCode: code, exitedAt: new Date().toISOString() });
+          resolve(code);
+        }),
+      ),
+    );
+    let ready: RegExp;
+    try {
+      ready = input.waitFor ? new RegExp(input.waitFor, "i") : URL_PATTERN;
+    } catch {
+      ready = new RegExp(input.waitFor!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    }
+    const deadline = Date.now() + Math.min(input.waitSeconds ?? 15, MAX_WAIT_SECONDS) * 1000;
+    const exit = this.exits.get(id)!;
+    let exited = false;
+    void exit.then(() => (exited = true));
+    while (!exited && Date.now() < deadline) {
+      ready.lastIndex = 0;
+      if (ready.test(tail(log))) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (exited) await exit;
+    return this.view(this.store.get<TotProcess>(`tot-process:${id}`) ?? record);
+  }
+
+  command(args: { action?: unknown; id?: unknown }) {
+    if (args.action === "list")
+      return {
+        processes: this.records()
+          .slice(0, 20)
+          .map((record) => {
+            const { output: _output, ...rest } = this.view(record);
+            return rest;
+          }),
+      };
+    const record =
+      typeof args.id === "string" ? this.store.get<TotProcess>(`tot-process:${args.id}`) : null;
+    if (!record) throw new Error("Pick a process from tot_process list.");
+    if (args.action === "read") return this.view(record);
+    if (args.action === "stop") {
+      if (record.exitCode === undefined && alive(record.pid))
+        try {
+          // The process leads its own group, so this also stops what it started.
+          process.kill(-record.pid, "SIGTERM");
+        } catch {
+          process.kill(record.pid, "SIGTERM");
+        }
+      return { id: record.id, stopped: true };
+    }
+    throw new Error("Use action list, read or stop.");
+  }
+}

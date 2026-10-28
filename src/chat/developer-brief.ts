@@ -75,7 +75,8 @@ export function prepareDeveloperBrief(
             store.get(`provider-input:${work.id}`)?.nativeClient && !store.get(`stop:${work.id}`),
         )
         .sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
-  const ids = input.feedbackIds ?? [focusedWork && !ordered && !continuation ? focusedWork.id : source.id];
+  // An empty list means the same as none: this turn's own feedback.
+  const ids = (input.feedbackIds?.length ? input.feedbackIds : null) ?? [focusedWork && !ordered && !continuation ? focusedWork.id : source.id];
   if (
     !Array.isArray(ids) ||
     !ids.length ||

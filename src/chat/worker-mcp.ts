@@ -326,6 +326,12 @@ export class WorkerMcp {
         ? preparedBriefForMessage(store, args.message) : null;
     delete args.briefId;
     if (selectedBrief) args.message = selectedBrief.message;
+    // The backend requires a title, and models often omit it; a missing one failed every first launch.
+    if (launch && (typeof args.title !== "string" || !args.title.trim())) {
+      const request = this.chat.work(selectedBrief?.assignmentWorkId ?? binding.workId)?.request ?? "";
+      const line = request.replace(/\s+/g, " ").trim();
+      args.title = line ? (line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line) : "Tot task";
+    }
     const preparedAuthorities = selectedBrief
       ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
           chat.source({ ...binding, workId }),
