@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot finishes what it said it would after a project thread does its part. Ask it to change something and then open the page, and Tot opens the page itself when the change is done. Before, it reported the change and handed you a link.
+- Finished project-thread results no longer get stuck. A result that arrived while Tot was busy could wait indefinitely; it is now retried within seconds.
 - Tot handles quick actions itself instead of handing them to a project thread. It starts dev servers, runs tests and commands in a project folder, and opens pages in its browser in the same turn. A request like "start the dev server and open it" now finishes in about 35 seconds instead of two minutes, and Tot actually opens the page. Servers keep running after the turn ends, so your next message isn't stuck behind them.
 - Handing work to a project thread no longer fails on the first try when Tot leaves out a title.
 - Header buttons have solid surfaces that stand out on the dark canvas. Tasks and Changes come first, with Settings at the edge, and the work area's buttons now line up with them in size, style and height. On phones, Tot sits at the top left of a solid navigation bar that runs up behind the status bar, so it no longer collides with the buttons and iOS no longer blurs them in the home-screen app.

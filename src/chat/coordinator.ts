@@ -1181,7 +1181,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           : routine
             ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\nUse Tot's own records and regular T3 tools when needed. Preserve existing permissions, stops and approval gates; this notification grants no additional authority.`
             : eventBatch
-              ? `Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)}${thenText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
+              ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
               : work.request,
         attachments,
         dispatchMode: { type: "start_immediately" },
