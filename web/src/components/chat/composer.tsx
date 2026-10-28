@@ -31,7 +31,12 @@ import {
   withReply,
   withReplyLink,
 } from "@/lib/chat/reply-context";
-import { attachTaskReference, parseTaskReference, taskMessage } from "@/lib/task-context";
+import {
+  attachTaskReferences,
+  MAX_TASK_REFERENCES,
+  parseTaskReference,
+  taskMessage,
+} from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
 import { ListChecksIcon, ReplyIcon, XIcon } from "@/components/icons";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
@@ -86,32 +91,42 @@ export function DirectComposer({
   recordsRef.current = records;
   const reply = records.map(asReplyRecord).find(Boolean) ?? null;
   const { draft, update, flushDraft } = useDurableDraft(keys.text);
-  const [task, setTask] = useState<TaskReference | null>(() => {
+  // Several tasks can be attached; storage written before lists held one reference object.
+  const [tasks, setTasks] = useState<TaskReference[]>(() => {
     try {
-      return parseTaskReference(
-        JSON.parse(
-          localStorage.getItem(keys.task) ??
-            localStorage.getItem(`tot-task-reference:${session.thread.threadId}`) ??
-            "null",
-        ),
+      const saved: unknown = JSON.parse(
+        localStorage.getItem(keys.task) ??
+          localStorage.getItem(`tot-task-reference:${session.thread.threadId}`) ??
+          "null",
       );
+      return (Array.isArray(saved) ? saved : [saved])
+        .map(parseTaskReference)
+        .filter((item): item is TaskReference => item !== null)
+        .slice(0, MAX_TASK_REFERENCES);
     } catch {
-      return null;
+      return [];
     }
   });
-  function changeTask(value: TaskReference | null) {
-    if (value) localStorage.setItem(keys.task, JSON.stringify(value));
+  function changeTasks(value: readonly TaskReference[]) {
+    const next = value.slice(0, MAX_TASK_REFERENCES);
+    // One task keeps the original single-object form older clients read.
+    if (next.length) localStorage.setItem(keys.task, JSON.stringify(next.length === 1 ? next[0] : next));
     else {
       localStorage.removeItem(keys.task);
       localStorage.removeItem(`tot-task-reference:${session.thread.threadId}`);
     }
-    setTask(value);
+    setTasks(next);
   }
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
   useEffect(() => {
     const receive = (event: Event) => {
       const value = parseTaskReference((event as CustomEvent).detail);
       if (value && !locked.current) {
-        changeTask(value);
+        // Picking another task adds it beside the others; picking an attached one keeps the list.
+        const current = tasksRef.current;
+        if (!current.some((item) => item.taskId === value.taskId))
+          changeTasks([...current, value]);
         closeWorkSummary();
         editorRef.current?.focus();
       }
@@ -137,7 +152,7 @@ export function DirectComposer({
   const savePrompt = useRef<(() => Promise<void>) | null>(null);
   const stashedDraft = useRef<{
     draft: string;
-    task: TaskReference | null;
+    tasks: TaskReference[];
     photoIds: string[];
     records: unknown[];
   } | null>(null);
@@ -204,8 +219,8 @@ export function DirectComposer({
   // Uploading keeps the durable draft intact. Once dispatch is saved, the editor can accept
   // the next draft while the pending message waits for acceptance.
   locked.current = busy || Boolean(state.pending);
-  const latest = useRef({ draft, task, records, photos });
-  latest.current = { draft, task, records, photos };
+  const latest = useRef({ draft, tasks, records, photos });
+  latest.current = { draft, tasks, records, photos };
   useComposerSize(editorRef, busy ? "" : draft);
   useEffect(() => {
     attachRef.current = (files) => void attach(files);
@@ -312,7 +327,10 @@ export function DirectComposer({
   function restoreRejected(sent: typeof latest.current) {
     const now = latest.current;
     update(now.draft.trim() ? `${sent.draft}\n\n${now.draft}` : sent.draft);
-    if (!now.task) changeTask(sent.task);
+    changeTasks([
+      ...sent.tasks,
+      ...now.tasks.filter((item) => !sent.tasks.some((other) => other.taskId === item.taskId)),
+    ]);
     const kept = sent.records.filter(
       (record) => !asReplyRecord(record) || !now.records.some(asReplyRecord),
     );
@@ -327,7 +345,7 @@ export function DirectComposer({
     try {
       const command = chatMessageCommand({
         thread: state.projection.thread,
-        text: attachTaskReference(withReplyLink(draft, records), task),
+        text: attachTaskReferences(withReplyLink(draft, records), tasks),
         attachments: [],
         projection: state.projection,
       });
@@ -355,7 +373,7 @@ export function DirectComposer({
       const delivery = session.send(command, {
         text: draft,
         photoIds: photos.map((photo) => photo.id),
-        taskId: task?.taskId,
+        taskId: tasks[0]?.taskId,
         context: JSON.stringify(records),
       }, {
         ...(photos.length ? {
@@ -372,7 +390,7 @@ export function DirectComposer({
           flushDraft();
           update("");
           setAttachments([]);
-          changeTask(null);
+          changeTasks([]);
           changeRecords([]);
           sendStarted.current = false;
           setBusy(false);
@@ -413,7 +431,7 @@ export function DirectComposer({
           }
           restoreRejected({
             draft: pending.draft?.text ?? message.text,
-            task: message.reference,
+            tasks: message.references,
             records,
             photos: nativeDraftPhotos(
               {
@@ -435,7 +453,7 @@ export function DirectComposer({
     }
   }
   async function stash() {
-    const snapshot = { draft, task, photoIds: photos.map((photo) => photo.id).sort(), records };
+    const snapshot = { draft, tasks, photoIds: photos.map((photo) => photo.id).sort(), records };
     stashedDraft.current = snapshot;
     const savedPhotos = await attachments.readyPhotos(snapshot.photoIds);
     const images = await Promise.all(
@@ -478,7 +496,7 @@ export function DirectComposer({
         }),
     );
     return {
-      prompt: attachTaskReference(draft, task),
+      prompt: attachTaskReferences(draft, tasks),
       attachments: images,
       files,
       droppedImageNames: [],
@@ -492,14 +510,14 @@ export function DirectComposer({
     if (
       !saved ||
       draft !== saved.draft ||
-      JSON.stringify(task) !== JSON.stringify(saved.task) ||
+      JSON.stringify(tasks) !== JSON.stringify(saved.tasks) ||
       JSON.stringify(photos.map((photo) => photo.id).sort()) !== JSON.stringify(saved.photoIds) ||
       JSON.stringify(records) !== JSON.stringify(saved.records)
     )
       return;
     update("");
     setAttachments([]);
-    changeTask(null);
+    changeTasks([]);
     changeRecords([]);
     editorRef.current?.focus({ preventScroll: true });
   });
@@ -510,7 +528,7 @@ export function DirectComposer({
       throw new Error("Save or clear your current draft before restoring another prompt.");
     const value = taskMessage(entry.prompt);
     update(value.text);
-    changeTask(value.reference);
+    changeTasks(value.references);
     changeRecords(Array.isArray(entry.records) ? entry.records : []);
     setAttachments(
       nativeDraftPhotos(entry, session.environmentId).map((photo) => ({ ...photo, photo })),
@@ -681,35 +699,38 @@ export function DirectComposer({
               )}
             </div>
           )}
-          {/* A reply already names the card it answers; its task stays attached without a second chip. */}
-          {task && !reply && (
-            <div className="w-full px-3 pt-2.5">
-              <div
-                data-slot="composer-task"
-                className="flex w-fit max-w-full items-center gap-2 rounded-lg border border-border bg-muted py-1 pr-1 pl-2.5"
-              >
-                <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
-                <button
-                  type="button"
-                  aria-label={`Open task: ${task.title}`}
-                  title={task.project ? `${task.title} · ${task.project}` : task.title}
-                  onClick={() => navigation?.work(task.taskId)}
-                  className="min-w-0 flex-1 truncate rounded-sm text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+          {/* A reply already names the card it answers; its lone task stays attached without a second chip. */}
+          {tasks.length > 0 && !(reply && tasks.length === 1) && (
+            <div className="flex w-full flex-wrap gap-1.5 px-3 pt-2.5">
+              {tasks.map((task) => (
+                <div
+                  key={task.taskId}
+                  data-slot="composer-task"
+                  className="flex w-fit max-w-full items-center gap-2 rounded-lg border border-border bg-muted py-1 pr-1 pl-2.5"
                 >
-                  {task.title}
-                </button>
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="Remove task reference"
-                  disabled={busy}
-                  className="shrink-0 text-muted-foreground"
-                  onClick={() => changeTask(null)}
-                >
-                  <XIcon />
-                </Button>
-              </div>
+                  <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
+                  <button
+                    type="button"
+                    aria-label={`Open task: ${task.title}`}
+                    title={task.project ? `${task.title} · ${task.project}` : task.title}
+                    onClick={() => navigation?.work(task.taskId)}
+                    className="min-w-0 max-w-64 flex-1 truncate rounded-sm text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+                  >
+                    {task.title}
+                  </button>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={`Remove task reference: ${task.title}`}
+                    disabled={busy}
+                    className="shrink-0 text-muted-foreground"
+                    onClick={() => changeTasks(tasks.filter((item) => item.taskId !== task.taskId))}
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+              ))}
             </div>
           )}
           <ComposerAttachments
