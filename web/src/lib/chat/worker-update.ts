@@ -1,3 +1,4 @@
+import { conciseTaskTitle } from "../../../../src/shared/task-title.ts";
 import { plainSummary } from "../outcomes.ts";
 
 export type WorkerUpdate = {
@@ -26,8 +27,15 @@ function outcomeSummary(text: string) {
 export function splitWorkerTitle(title: string): { project: string | null; task: string } {
   const match = /^([^:\n]{1,32}): (\S[^\n]*)$/.exec(title.trim());
   return match
-    ? { project: match[1]!.trim(), task: match[2]!.trim() }
-    : { project: null, task: title.trim() };
+    ? { project: match[1]!.trim(), task: conciseTask(match[2]!, match[1]!.trim()) }
+    : { project: null, task: conciseTask(title, null) };
+}
+
+/** A request used as a title reads as a task: no "In <project>," lead-in, one sentence, capitalized. */
+function conciseTask(text: string, project: string | null) {
+  const title = conciseTaskTitle(text, 200);
+  const lead = project && new RegExp(`^${project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[,:]\\s+`, "i");
+  return lead ? title.replace(lead, "") || title : title;
 }
 
 /** Collapse generated proof packaging without dropping files, captions or linked PRs. */

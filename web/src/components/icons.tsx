@@ -25,7 +25,7 @@ import {
   CircleDashedIcon as CircleDashedIconData,
   CircleDotDashedIcon as CircleDotDashedIconData,
   CircleDotIcon as CircleDotIconData,
-  CirclePause as CirclePauseData,
+  PauseCircleIcon as CirclePauseData,
   CircleXIcon as CircleXIconData,
   ComputerIcon as ComputerIconData,
   Copy as CopyData,

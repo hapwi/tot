@@ -1,3 +1,4 @@
+import { conciseTaskTitle } from "./shared/task-title.ts";
 import { userTaskAcceptance } from "./task-acceptance.ts";
 import { applyTaskStatus } from "./task-status.ts";
 import { taskChangeActivity } from "./task-change.ts";
@@ -815,6 +816,11 @@ export function workSummary(
       result:accepted.reason,reason:null,next:null,activity:null,remaining:[],review:null});
   }
   for (const item of items) applyTaskStatus(store, item);
+  // A long-running task gathers follow-ups; while it works, show which one is in progress.
+  for (const item of items) {
+    const current = item.isWorking ? store.get(`task-current:${item.id}`)?.label?.trim() : null;
+    if (current && conciseTaskTitle(current) !== item.title) item.current = conciseTaskTitle(current);
+  }
   const open = items
     .filter((item) => !FINISHED.has(item.state))
     .sort(

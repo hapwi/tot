@@ -71,3 +71,9 @@ test("compact task labels distinguish actual review, input and provider gates", 
   assert.equal(taskListStatus(task).label, "Blocked", "an actual blocker must not become a review badge");
   assert.equal(taskListStatus({ ...task, state: "failed", label: "Failed", review: { kind: "review", needs: "Review" } }).label, "Failed");
 });
+
+test("a task marked for review shows as working while new work runs on it", () => {
+  const reviewed = { ...task, state: "ready-to-test", label: "In review", statusOverride: true, blocked: false } as WorkSummaryItem;
+  assert.deepEqual(taskListStatus({ ...reviewed, isWorking: true }), { state: "working", label: "Working" });
+  assert.deepEqual(taskListStatus({ ...reviewed, isWorking: false }), { state: "ready-to-test", label: "In review" });
+});

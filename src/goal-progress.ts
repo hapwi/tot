@@ -1,4 +1,5 @@
 import { acceptedRun } from "./accepted-runs.ts";
+import { conciseTaskTitle } from "./shared/task-title.ts";
 import { assertTaskEvidence } from "./task-evidence.ts";
 import type { TaskCheckVerifier } from "./task-checks.ts";
 import { retainTaskIdentity } from "./task-identity.ts";
@@ -382,13 +383,8 @@ export function taskTitle(
     .find((worker) => worker.title)
     ?.title?.replace(/\s*\[tot:[^\]]*\]\s*$/, "")
     .trim();
-  if (routed) return routed;
-  const first = request
-    .trim()
-    .split("\n")[0]
-    .split(/(?<=[.!?])\s/)[0]
-    .trim();
-  return first.length > 80 ? `${first.slice(0, 79).trimEnd()}…` : first;
+  if (routed) return conciseTaskTitle(routed);
+  return conciseTaskTitle(request.trim().split("\n")[0] ?? "");
 }
 export function goalView(store: Pick<Store, "get" | "all">, work: WorkRow | null | undefined) {
   const goal = recordedGoal(store, work);

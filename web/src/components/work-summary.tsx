@@ -148,6 +148,11 @@ function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: 
           >
             {title}
           </span>
+          {item.current && taskWorking(item) && (
+            <span className="truncate text-ui-xs text-foreground/70" title={item.current}>
+              Now: {item.current}
+            </span>
+          )}
           <span className="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
             <RowProject item={item} />
             {/* Plain classes: cn would read the custom text-ui size as a color and drop it. */}
@@ -279,6 +284,7 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
   );
   const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
+  const { animate } = usePreferences();
   const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
@@ -291,8 +297,11 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
     <section
       aria-label="Background activity"
       data-slot="work-summary"
-      className="pointer-events-auto mx-3 mb-1.5 flex shrink-0 flex-col gap-1.5 text-xs has-[>[data-slot=composer-activity-row]:empty]:hidden sm:mx-5"
+      // The row grows and shrinks with its cards instead of popping in, so the composer glides.
+      className="tot-activity-dock pointer-events-auto mx-3 grid shrink-0 text-xs sm:mx-5"
+      data-motion={animate ? "on" : "off"}
     >
+      <div className="min-h-0 overflow-hidden">
       <div
         data-slot="composer-activity-row"
         data-dragging={dragging || undefined}
@@ -347,6 +356,7 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
         className="flex min-h-7 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {children}
+      </div>
       </div>
     </section>
   );

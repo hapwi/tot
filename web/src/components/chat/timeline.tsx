@@ -53,7 +53,6 @@ import {
   MAINTAIN_VISIBLE_CONTENT_POSITION,
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
-import { TotWorkingIndicator } from "./background-activity";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
@@ -599,26 +598,14 @@ export function DirectTimeline({
           }
           renderItem={renderItem}
           // The conversation runs behind the floating composer and stays visible around it; the
-          // end padding lets the newest message scroll clear above the composer and working label.
-          contentContainerStyle={{ paddingBottom: composerInset + 64 }}
+          // end padding lets the newest message scroll clear above the composer.
+          contentContainerStyle={{ paddingBottom: composerInset + 16 }}
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
           Connecting to Tot…
         </p>
       )}
-      {/* Pinned above the composer, outside the list, so new messages never move or re-mount it. */}
-      <div
-        className={cn(
-          "pointer-events-none absolute inset-x-0 transition-opacity duration-200 motion-reduce:transition-none",
-          // Shown only at the newest messages; reading back through the thread fades it out.
-          showJump && "opacity-0",
-        )}
-        style={{ bottom: composerInset + 4 }}
-        data-slot="tot-working-status"
-      >
-        <TotWorkingIndicator />
-      </div>
       {showJump && (
         <Button
           variant="outline"

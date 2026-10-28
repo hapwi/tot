@@ -706,7 +706,7 @@ test("goal details retain their canonical title after a native thread rename", (
     { ...f.store.get("workers:task")![0], title: "Changed thread name" },
   ]);
   assert.equal(goalView(f.store, work)?.title, before);
-  assert.equal(before, "task");
+  assert.equal(before, "Task");
 });
 
 test("verified coordinator cleanup closes its blocked task without rewriting assessment or acceptance", async (t) => {

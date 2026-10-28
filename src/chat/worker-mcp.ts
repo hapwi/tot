@@ -12,6 +12,7 @@ import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { DeveloperBrief, McpTool, NativeMcpAcceptance } from "../shared/worker-mcp.ts";
+import { conciseTaskTitle } from "../shared/task-title.ts";
 import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { workspaceBinding } from "../project-routing.ts";
@@ -123,6 +124,11 @@ export function withPreparedBrief(tool: McpTool): McpTool {
       properties: {
         ...tool.inputSchema.properties,
         briefId: { type: "string", pattern: "^[a-f0-9]{64}$" },
+        label: {
+          type: "string",
+          maxLength: 60,
+          description: "A short name for this piece of work, 3 to 8 words, such as 'Simplify add-card dialog'. Shown in the task list while it runs.",
+        },
         then: {
           type: "string",
           maxLength: 500,
@@ -311,7 +317,9 @@ export class WorkerMcp {
     const args: Record<string, unknown> = { ...input };
     // Tot keeps the user's remaining steps; the worker never sees them.
     const then = typeof args.then === "string" ? args.then.trim().slice(0, 500) : "";
+    const label = typeof args.label === "string" ? args.label.trim().slice(0, 60) : "";
     delete args.then;
+    delete args.label;
     if (name === "t3_thread_list") args.includeSubagents ??= false;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(args);
     if (name === "t3_project_list") {
@@ -340,8 +348,7 @@ export class WorkerMcp {
     // The backend requires a title, and models often omit it; a missing one failed every first launch.
     if (launch && (typeof args.title !== "string" || !args.title.trim())) {
       const request = this.chat.work(selectedBrief?.assignmentWorkId ?? binding.workId)?.request ?? "";
-      const line = request.replace(/\s+/g, " ").trim();
-      args.title = line ? (line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line) : "Tot task";
+      args.title = request.trim() ? conciseTaskTitle(request) : "Tot task";
     }
     const preparedAuthorities = selectedBrief
       ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
@@ -794,8 +801,15 @@ export class WorkerMcp {
         const workId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
         store.transaction(() => {
           store.set(key, { ...store.get(key), phase: "accepted", accepted, result });
+          const taskId = store.get(`work-goal:${workId}`) ?? workId;
+          if (label || launch)
+            store.set(`task-current:${taskId}`, {
+              label: label || (typeof args.title === "string" ? args.title : ""),
+              threadId: accepted.threadId,
+              recordedAt: new Date().toISOString(),
+            });
           if (then)
-            store.set(`task-then:${store.get(`work-goal:${workId}`) ?? workId}`, {
+            store.set(`task-then:${taskId}`, {
               then,
               sourceWorkId,
               recordedAt: new Date().toISOString(),

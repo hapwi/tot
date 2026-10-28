@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { plainSummary } from "@/lib/outcomes";
+import { ProjectFavicon } from "@/components/agent-task";
+import { useDiscoveryProjects } from "@/state/selectors";
 
 export function WorkerFilesCard({
   caption,
@@ -57,6 +59,8 @@ export function WorkerUpdateCard({
   actions?: ReactNode;
 }) {
   const { project, task } = splitWorkerTitle(update.title);
+  const projects = useDiscoveryProjects();
+  const projectRecord = project ? projects.find((item) => item.title === project) : undefined;
   const unreported = !narrative && update.unreported;
   const Icon = update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;
   const result = narrative || update.result;
@@ -72,68 +76,79 @@ export function WorkerUpdateCard({
     : unreported
       ? "text-muted-foreground"
       : "text-(--tot-settled)";
+  const status = update.failed ? "Needs attention" : unreported ? "No result" : "Finished";
   return (
     <Collapsible
       data-slot="worker-update"
-      className="group/result my-3 max-w-2xl min-w-0 overflow-hidden rounded-lg border border-border bg-card text-foreground"
+      className="group/result my-3 max-w-2xl min-w-0 overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xs"
     >
-      <div className="flex min-w-0 flex-col gap-1.5 px-3.5 pt-3 pb-1">
-        <div className="flex min-w-0 items-start gap-2.5">
-          <Icon aria-hidden className={cn("mt-0.5 size-4 shrink-0", tone)} />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <h3 className="min-w-0 flex-1 text-ui font-medium leading-5 [overflow-wrap:anywhere]">
-                {task}
-              </h3>
-              <span className={`shrink-0 text-ui-2xs font-medium ${tone}`}>
-                {update.failed ? "Needs attention" : unreported ? "No result" : "Finished"}
-              </span>
-            </div>
-            {project && (
-              <span className="truncate text-ui-xs text-muted-foreground">{project}</span>
-            )}
-            {summary && (
-              <p className="line-clamp-3 pt-0.5 text-ui leading-relaxed text-foreground/80 [overflow-wrap:anywhere]">
-                {summary}
-              </p>
-            )}
-          </div>
+      <div className="flex min-w-0 items-start gap-3 px-3 pt-3">
+        {/* The project's own icon identifies the card; the corner badge says how the run ended. */}
+        <span className="relative mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
+          {project ? (
+            <ProjectFavicon project={projectRecord} className="size-4.5" />
+          ) : (
+            <Icon aria-hidden className={cn("size-4", tone)} />
+          )}
+          {project && (
+            <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full bg-card">
+              <Icon aria-hidden className={cn("size-3.5", tone)} />
+            </span>
+          )}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h3 className="truncate text-ui font-medium leading-5" title={task}>
+            {task}
+          </h3>
+          {summary && (
+            <p className="line-clamp-2 text-ui leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+              {summary}
+            </p>
+          )}
         </div>
       </div>
-      <div className="flex items-center gap-0.5 py-1.5 pr-1.5 pl-8">
-        <Button
-          variant="ghost"
-          size="xs"
-          className="text-muted-foreground hover:text-foreground"
-          aria-label={`Reply about ${task}`}
-          onPointerDown={preserveEditorFocus}
-          onClick={onReply}
-        >
-          <ReplyIcon aria-hidden />
-          Reply
-        </Button>
-        {actions}
-        {hasDetails && (
-          <CollapsibleTrigger asChild>
-            <Button
-              variant="ghost"
-              size="xs"
-              className="ml-auto text-muted-foreground hover:text-foreground"
-              data-result-details
-              aria-label={`Result details for ${task}`}
-            >
-              Details
-              <ChevronDownIcon
-                aria-hidden
-                className="transition-transform duration-200 group-data-[state=open]/result:rotate-180 motion-reduce:transition-none"
-              />
-            </Button>
-          </CollapsibleTrigger>
-        )}
+      {/* One quiet footer: where and how it ended on the left, what you can do on the right. */}
+      <div className="flex min-w-0 items-center gap-1 pt-1 pr-1.5 pb-1.5 pl-14">
+        <span className="flex min-w-0 items-center gap-1.5 text-ui-2xs text-muted-foreground">
+          {project && <span className="truncate">{project}</span>}
+          {project && <span aria-hidden>·</span>}
+          <span className={cn("shrink-0 font-medium", tone)}>{status}</span>
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground hover:text-foreground"
+            aria-label={`Reply about ${task}`}
+            onPointerDown={preserveEditorFocus}
+            onClick={onReply}
+          >
+            <ReplyIcon aria-hidden />
+            Reply
+          </Button>
+          {actions}
+          {hasDetails && (
+            <CollapsibleTrigger asChild>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground hover:text-foreground"
+                data-result-details
+                aria-label={`Result details for ${task}`}
+              >
+                Details
+                <ChevronDownIcon
+                  aria-hidden
+                  className="transition-transform duration-200 group-data-[state=open]/result:rotate-180 motion-reduce:transition-none"
+                />
+              </Button>
+            </CollapsibleTrigger>
+          )}
+        </span>
       </div>
       {/* Height follows Radix's measured content, so opening grows smoothly instead of snapping. */}
       <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
-        <div className="flex min-w-0 flex-col gap-3 border-t border-border px-3.5 py-3 text-ui">
+        <div className="flex min-w-0 flex-col gap-3 border-t border-border py-3 pr-3 pl-14 text-ui">
           <Markdown text={result} />
           <CopyButton
             text={result}
