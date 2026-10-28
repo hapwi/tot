@@ -1,0 +1,223 @@
+diff --git a/apps/server/src/mcp/McpHttpServer.ts b/apps/server/src/mcp/McpHttpServer.ts
+index 7a01d92..fcb3b2a 100644
+--- a/apps/server/src/mcp/McpHttpServer.ts
++++ b/apps/server/src/mcp/McpHttpServer.ts
+@@ -24,6 +24,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
+ import * as McpInvocationContext from "./McpInvocationContext.ts";
+ import * as McpToolAccess from "./McpToolAccess.ts";
+ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
++import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
+ import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
+ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
+@@ -765,6 +766,35 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
+   );
+ });
+ 
++/** `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one. */
++const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
++  Tools extends Record<string, Tool.Any>,
++  A,
++  E,
++  R,
++>(toolkit: Toolkit.Toolkit<Tools>, registration: Effect.Effect<A, E, R>) {
++  const server = yield* McpServer.McpServer;
++  const tools: Record<string, Tool.Any> = toolkit.tools;
++  const advertisingServer = McpServer.McpServer.of({
++    ...server,
++    addTool: Effect.fn("McpServer.addTool")(function (options) {
++      const tool = tools[options.tool.name];
++      return server.addTool(
++        tool === undefined
++          ? options
++          : {
++              ...options,
++              tool: new McpSchema.Tool({
++                ...options.tool,
++                inputSchema: advertisedJsonSchema(tool),
++              }),
++            },
++      );
++    }),
++  });
++  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, advertisingServer));
++});
++
+ /**
+  * `McpServer.toolkit` asks for every service its tools declare when it
+  * registers them, but the auth middleware provides `McpInvocationContext` to
+@@ -775,7 +805,10 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX,
+   toolkit: Toolkit.Toolkit<Tools>,
+   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
+ ) => {
+-  const registration = McpServer.toolkit(toolkit);
++  // As `McpServer.toolkit`, but agents are advertised the compact input schema.
++  const registration = Layer.effectDiscard(
++    withAdvertisedSchemas(toolkit, McpServer.registerToolkit(toolkit)),
++  ).pipe(Layer.provide(McpServer.McpServer.layer));
+   // @effect-diagnostics-next-line unsafeEffectTypeAssertion:off - the auth middleware provides it per request.
+   const registered = registration as Layer.Layer<
+     never,
+diff --git a/apps/server/src/mcp/advertisedJsonSchema.test.ts b/apps/server/src/mcp/advertisedJsonSchema.test.ts
+new file mode 100644
+index 0000000..09a9055
+--- /dev/null
++++ b/apps/server/src/mcp/advertisedJsonSchema.test.ts
+@@ -0,0 +1,45 @@
++import { expect, it } from "@effect/vitest";
++import * as Schema from "effect/Schema";
++import { Tool } from "effect/ai";
++
++import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
++
++it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
++  const Every = Schema.Struct({ ms: Schema.Int });
++  const tool = Tool.make("example", {
++    parameters: Schema.Struct({
++      threadId: Schema.optional(Schema.NullOr(Schema.String)),
++      beforeRunId: Schema.NullOr(Schema.String),
++      limit: Schema.optional(Schema.Int),
++      every: Schema.Union([Every, Schema.fromJsonString(Every)]),
++      target: Schema.optional(
++        Schema.NullOr(
++          Schema.Union([
++            Schema.Struct({ kind: Schema.Literal("url"), url: Schema.String }),
++            Schema.Struct({ kind: Schema.Literal("number"), number: Schema.Int }),
++          ]),
++        ),
++      ),
++    }),
++  });
++
++  expect(advertisedJsonSchema(tool)).toEqual({
++    type: "object",
++    properties: {
++      threadId: { type: "string" },
++      beforeRunId: { anyOf: [{ type: "string" }, { type: "null" }] },
++      limit: { type: "integer" },
++      every: { type: "object", properties: { ms: { type: "integer" } }, required: ["ms"] },
++      target: {
++        type: "object",
++        properties: {
++          kind: { type: "string", enum: ["url", "number"] },
++          url: { type: "string" },
++          number: { type: "integer" },
++        },
++        required: ["kind"],
++      },
++    },
++    required: ["beforeRunId", "every"],
++  });
++});
+diff --git a/apps/server/src/mcp/advertisedJsonSchema.ts b/apps/server/src/mcp/advertisedJsonSchema.ts
+new file mode 100644
+index 0000000..1000130
+--- /dev/null
++++ b/apps/server/src/mcp/advertisedJsonSchema.ts
+@@ -0,0 +1,106 @@
++import * as Predicate from "effect/Predicate";
++import { Tool } from "effect/ai";
++
++type Json = unknown;
++type JsonObject = { [key: string]: Json };
++
++const isNullSchema = (value: Json) =>
++  Predicate.isObject(value) && value.type === "null" && Object.keys(value).length === 1;
++
++const isBareAnyOf = (value: Json): value is { anyOf: Array<Json> } =>
++  Predicate.isObject(value) && Array.isArray(value.anyOf) && Object.keys(value).length === 1;
++
++// A `Schema.fromJsonString` fallback. Advertised beside object shapes, it invites stringified input.
++const isJsonStringSchema = (value: Json) =>
++  Predicate.isObject(value) &&
++  value.type === "string" &&
++  value.contentMediaType === "application/json";
++
++const SAFE_INTEGER_BOUNDS: Record<string, number> = {
++  maximum: Number.MAX_SAFE_INTEGER,
++  minimum: Number.MIN_SAFE_INTEGER,
++};
++
++const tagOf = (branch: JsonObject, key: string): Json => {
++  const property = Predicate.isObject(branch.properties) ? branch.properties[key] : undefined;
++  return Predicate.isObject(property) && Array.isArray(property.enum) && property.enum.length === 1
++    ? property.enum[0]
++    : undefined;
++};
++
++/** One object for a tagged union of objects: each property once, the tag listing every value. */
++const mergeTaggedObjects = (branches: ReadonlyArray<Json>): JsonObject | undefined => {
++  if (branches.length < 2) return undefined;
++  const objects = branches.filter(
++    (branch): branch is JsonObject & { properties: JsonObject } =>
++      Predicate.isObject(branch) &&
++      branch.type === "object" &&
++      Predicate.isObject(branch.properties),
++  );
++  if (objects.length !== branches.length) return undefined;
++  const tag = Object.keys(objects[0]!.properties).find((key) => {
++    const values = objects.map((object) => tagOf(object, key));
++    return values.every((value) => value !== undefined) && new Set(values).size === values.length;
++  });
++  if (tag === undefined) return undefined;
++  const properties: JsonObject = {
++    [tag]: { type: "string", enum: objects.map((object) => tagOf(object, tag)) },
++  };
++  for (const object of objects) {
++    for (const [name, property] of Object.entries(object.properties)) {
++      if (name === tag) continue;
++      const seen = properties[name];
++      if (seen === undefined) properties[name] = property;
++      else if (JSON.stringify(seen) !== JSON.stringify(property)) {
++        const options = Predicate.isObject(seen) && isBareAnyOf(seen) ? seen.anyOf : [seen];
++        if (!options.some((option) => JSON.stringify(option) === JSON.stringify(property)))
++          properties[name] = { anyOf: [...options, property] };
++      }
++    }
++  }
++  const [first = [], ...others] = objects.map((object) =>
++    Array.isArray(object.required) ? object.required : [],
++  );
++  const requiredByAll = first.filter(
++    (name) => name !== tag && others.every((required) => required.includes(name)),
++  );
++  return { type: "object", properties, required: [tag, ...requiredByAll] };
++};
++
++const compact = (schema: Json, optional: boolean): Json => {
++  if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
++  if (!Predicate.isObject(schema)) return schema;
++  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
++  let result: JsonObject = {};
++  for (const [key, value] of Object.entries(schema)) {
++    if (key === "additionalProperties" && value === true) continue;
++    if (SAFE_INTEGER_BOUNDS[key] === value) continue;
++    result[key] =
++      key === "properties" && Predicate.isObject(value)
++        ? Object.fromEntries(
++            Object.entries(value).map(([name, property]) => [
++              name,
++              compact(property, !required.has(name)),
++            ]),
++          )
++        : compact(value, false);
++  }
++  if (Array.isArray(result.anyOf)) {
++    const branches = result.anyOf
++      .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
++      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch));
++    const { anyOf: _anyOf, ...rest } = result;
++    const only = branches.length === 1 ? branches[0] : mergeTaggedObjects(branches);
++    result = Predicate.isObject(only) ? { ...only, ...rest } : { ...rest, anyOf: branches };
++  }
++  return result;
++};
++
++/**
++ * The input schema T3 advertises for a tool. Drops JSON noise that every thread pays for:
++ * `additionalProperties: true`, safe-integer bounds, nested `anyOf`, JSON-string fallbacks, and
++ * the `null` branch of optional properties. A tagged union of objects becomes one object.
++ * Decoding still uses the full schema, so each tag's own required fields still apply.
++ */
++export const advertisedJsonSchema = (tool: Tool.Any) =>
++  compact(Tool.getJsonSchema(tool), false) as ReturnType<typeof Tool.getJsonSchema>;
