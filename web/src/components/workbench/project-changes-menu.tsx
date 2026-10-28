@@ -12,18 +12,12 @@ import {
   refreshProjectChanges,
   subscribeProjectChanges,
 } from "@/lib/project-changes";
-import { useStoreSelector } from "@/state/selectors";
+import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
+import { isScratch } from "@/lib/scratch-project";
 
 /** Warm the inventory once the app has settled so the first open already has data. */
 const WARM_DELAY_MS = 1_500;
 
-const age = (checkedAt: number) => {
-  const seconds = Math.max(0, Math.round((Date.now() - checkedAt) / 1000));
-  if (seconds < 10) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.round(seconds / 60);
-  return minutes < 60 ? `${minutes}m ago` : "over an hour ago";
-};
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
 export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => void }) {
@@ -32,7 +26,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
   const environmentId = useStoreSelector((state) => state.meta?.connection?.environmentId);
   const scope = projectChangesScope(environmentId ?? "");
   const cached = useSyncExternalStore(subscribeProjectChanges, projectChangesState);
-  const { data, error, fetching, checkedAt } =
+  const { data, error, fetching } =
     cached.scope === scope ? cached : emptyProjectChangesState(scope);
   const ready = Boolean(environmentId);
 
@@ -57,14 +51,17 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
     return () => window.removeEventListener("tot-conversation-interaction", close);
   }, [open]);
 
+  const projects = useDiscoveryProjects();
+  // "No project" scratch folders are not repositories the user tracks; skipping them is expected.
+  const scratch = new Set(projects.filter(isScratch).map((project) => project.id));
   const refresh = () => void refreshProjectChanges(scope);
   const notShown = data
     ? [
-        ...data.unavailable.map((project) => ({
+        ...data.unavailable.filter((project) => !scratch.has(project.projectId ?? "")).map((project) => ({
           ...project,
           key: `u:${project.title}`,
         })),
-        ...(data.nonGit ?? []).map((project) => ({
+        ...(data.nonGit ?? []).filter((project) => !scratch.has(project.projectId)).map((project) => ({
           title: project.title,
           error: "No Git repository",
           key: `g:${project.projectId}`,
@@ -191,11 +188,11 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
                 </Button>
               </div>
             )}
-            <p className="border-t border-border px-3 py-2 text-ui-2xs text-muted-foreground">
-              Uncommitted line changes
-              {data.truncated ? " · first 100 projects" : ""}
-              {checkedAt ? ` · checked ${age(checkedAt)}` : ""}
-            </p>
+            {data.truncated && (
+              <p className="border-t border-border px-3 py-2 text-ui-2xs text-muted-foreground">
+                Showing the first 100 projects
+              </p>
+            )}
           </>
         )}
       </PopoverContent>

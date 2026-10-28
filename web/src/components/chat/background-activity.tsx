@@ -266,7 +266,7 @@ function ActivityCard({
             <button
               type="button"
               disabled={!row.project && !row.agent}
-              className="tot-activity-card relative inline-flex h-full min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
+              className="tot-activity-card relative inline-flex h-full min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-lg px-2 text-ui-xs transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
               data-motion={animate ? "on" : "off"}
               title={members
                 .map((member) =>
@@ -313,9 +313,19 @@ function ActivityCard({
                 </span>
               </span>
               {members.length > 1 && (
-                <span className="shrink-0 rounded bg-muted px-1 text-[10px] tabular-nums">
+                <span className="shrink-0 text-ui-2xs text-muted-foreground tabular-nums">
                   {members.length}
                 </span>
+              )}
+              {row.project && (row.attention || members.some((member) => member.spinning)) && (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    row.attention ? "bg-(--tot-waiting)" : "bg-primary",
+                    !row.attention && animate && "animate-pulse motion-reduce:animate-none",
+                  )}
+                />
               )}
             </button>
           </PopoverTrigger>
@@ -323,12 +333,23 @@ function ActivityCard({
             <PopoverContent
               side="top"
               align="start"
-              className="max-h-64 max-w-[calc(100vw-2rem)] overflow-y-auto"
+              className="w-80 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
               aria-label={`${row.project?.title ?? "Workspace"} threads`}
             >
-              <ul className="flex flex-col gap-3">
+              <div className="flex h-9 items-center gap-1.5 border-b border-border px-3">
+                <span className="min-w-0 truncate text-sm font-medium">
+                  {row.project?.title ?? "Workspace"}
+                </span>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {members.length === 1 ? "1 thread" : `${members.length} threads`}
+                </span>
+              </div>
+              <ul className="flex max-h-64 flex-col gap-px overflow-y-auto p-1">
                 {members.map((member) => (
-                  <li key={member.id} className="flex items-center gap-2">
+                  <li
+                    key={member.id}
+                    className="flex items-center gap-2.5 rounded-md py-1.5 pr-1 pl-2 transition-colors hover:bg-accent"
+                  >
                     <ProviderIcon
                       driverKind={member.driver}
                       label={providerLabel(member.driver)}

@@ -1,4 +1,5 @@
 import { isRecord, errorMessage } from "./shared/json.ts";
+import { isScratchWorkspace } from "./shared/scratch-workspace.ts";
 import type { Dirent } from "node:fs";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 type WorkbenchStore = Pick<Store, "get">;
@@ -821,7 +822,7 @@ export async function changedProjects(store: WorkbenchStore) {
   if (!connection || discovery?.environmentId !== connection.environmentId)
     fail("Refresh the T3 connection before browsing project changes.", 403);
   const projects = discovery.projects
-      .filter((project) => !/[\\/]\.t3[\\/]scratch[\\/]?$/.test(project.workspaceRoot ?? ""))
+      .filter((project) => !isScratchWorkspace(project.workspaceRoot))
       .slice(0, 100),
     items: {
       projectId: string;
@@ -879,7 +880,7 @@ export async function changedProjects(store: WorkbenchStore) {
     nonGit,
     truncated:
       discovery.projects.filter(
-        (project) => !/[\\/]\.t3[\\/]scratch[\\/]?$/.test(project.workspaceRoot ?? ""),
+        (project) => !isScratchWorkspace(project.workspaceRoot),
       ).length > 100,
     scope: "working-tree",
   };

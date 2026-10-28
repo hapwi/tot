@@ -1,4 +1,4 @@
-// Compact task access shares the composer's utility row with background activity.
+// Tot's managed task list opens from the header; the composer row keeps only background activity.
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import {
   ChevronDownIcon,
@@ -28,8 +28,10 @@ import {
   taskListStatus,
 } from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
-import { toggleWorkSummary, useUiState } from "@/state/ui-store";
+import { closeWorkSummary, toggleWorkSummary, useUiState } from "@/state/ui-store";
 
 const NO_ITEMS: WorkSummaryItem[] = [];
 const finished = taskFinished;
@@ -114,7 +116,7 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 }
 
 /** One readable title, project and gate badge. Full evidence remains in task details. */
-function Row({ item }: { item: WorkSummaryItem }) {
+function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: boolean }) {
   const status = taskListStatus(item);
   const title = activityTitle(
     item.title,
@@ -125,33 +127,35 @@ function Row({ item }: { item: WorkSummaryItem }) {
     <li>
       <button
         type="button"
-        onClick={() =>
+        onClick={() => {
           window.dispatchEvent(
             new CustomEvent("tot-task-reference", { detail: taskReference(item) }),
-          )
-        }
+          );
+          closeWorkSummary();
+        }}
         onPointerDown={preserveEditorFocus}
         title={context}
         aria-label={`${item.title}${item.project ? `, ${item.project}` : ""}, ${status.label}. Attach task to draft`}
-        className="flex min-h-11 w-full min-w-0 flex-col gap-1.5 rounded-lg px-2.5 py-2.5 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        className="flex w-full min-w-0 items-start gap-2.5 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
-        <span
-          className={cn(
-            "w-full min-w-0 text-ui leading-5 [overflow-wrap:anywhere]",
-            finished(item) ? "text-muted-foreground" : "text-foreground",
-          )}
-        >
-          {title}
-        </span>
-        <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
-          <RowProject item={item} />
+        <StateMark state={status.state} className="mt-0.5 size-4" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span
             className={cn(
-              "max-w-full rounded-md bg-muted px-1.5 py-0.5 text-ui-2xs leading-4 [overflow-wrap:anywhere]",
-              stateTone[status.state],
+              "min-w-0 text-ui leading-5 [overflow-wrap:anywhere]",
+              finished(item) ? "text-muted-foreground" : "text-foreground",
             )}
           >
-            {status.label}
+            {title}
+          </span>
+          <span className="flex min-w-0 items-center gap-2 text-ui-xs text-muted-foreground">
+            <RowProject item={item} />
+            {/* Plain classes: cn would read the custom text-ui size as a color and drop it. */}
+            {showStatus && (
+              <span className={`shrink-0 text-ui-2xs leading-4 ${stateTone[status.state]}`}>
+                {status.label}
+              </span>
+            )}
           </span>
         </span>
       </button>
@@ -159,7 +163,116 @@ function Row({ item }: { item: WorkSummaryItem }) {
   );
 }
 
-/** A compact task card opens the existing list. Background cards share its row. */
+// The heading already names the state where a group holds one kind; its rows omit the repeat.
+const GROUPS: { label: string; states: WorkSummaryState[]; status: boolean }[] = [
+  { label: "Needs you", states: ["needs-input", "blocked", "budget-wait", "failed"], status: true },
+  { label: "Working", states: ["working", "checking"], status: false },
+  { label: "To review", states: ["ready-to-test"], status: false },
+  { label: "Up next", states: ["queued", "partial", "held"], status: true },
+];
+const groupOf = (item: WorkSummaryItem) => {
+  const state = taskWorking(item) ? "working" : taskListStatus(item).state;
+  return GROUPS.findIndex((group) => group.states.includes(state));
+};
+
+/** Tot's to-do list in the header: what it is working on, what needs you and what is next. */
+export function TasksMenu() {
+  const allItems = useWorkSummary();
+  const now = useNow(15_000);
+  const items = allItems.filter((item) => taskVisible(item, now));
+  const open = useUiState((state) => state.workSummaryOpen);
+  const [showFinished, setShowFinished] = useState(false);
+  const active = items.filter((item) => !finished(item)),
+    done = items.filter(finished);
+  if (!items.length) return null;
+  const groups = GROUPS.map((group, index) => ({
+    ...group,
+    items: active.filter((item) => Math.max(0, groupOf(item)) === index),
+  })).filter((group) => group.items.length);
+  const needsYou = groups[0]?.label === "Needs you";
+  return (
+    <Popover open={open} onOpenChange={(next) => next !== open && toggleWorkSummary()}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="floating"
+          className="pointer-events-auto relative h-7 gap-1.5 rounded-[min(var(--radius-md),12px)] px-2 text-ui-xs font-medium"
+          aria-label={`Tasks: ${headline(items)}`}
+          title={headline(items)}
+          onPointerDown={preserveEditorFocus}
+        >
+          <ListChecksIcon aria-hidden className="size-4" />
+          {active.length > 0 && <span className="tabular-nums">{active.length}</span>}
+          {needsYou && (
+            <span
+              aria-hidden
+              className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-(--tot-waiting) ring-2 ring-background"
+            />
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        collisionPadding={12}
+        aria-label="Tasks"
+        className="w-[min(22rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
+      >
+        <div className="flex h-10 items-center gap-1.5 border-b border-border px-3">
+          <span className="text-sm font-medium">Tasks</span>
+          <span className="min-w-0 truncate text-xs text-muted-foreground">{headline(items)}</span>
+        </div>
+        <div className="max-h-[min(28rem,calc(var(--tot-viewport-height,100svh)-8rem))] overflow-y-auto overscroll-contain">
+          {groups.map((group) => (
+            <section key={group.label} aria-label={group.label} className="p-1">
+              <h3 className="px-2 pt-1.5 pb-1 text-ui-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                {group.label}
+              </h3>
+              <ul className="flex flex-col gap-px">
+                {group.items.map((item) => (
+                  <Row key={item.id} item={item} showStatus={group.status} />
+                ))}
+              </ul>
+            </section>
+          ))}
+          {!active.length && (
+            <p className="px-3 py-5 text-center text-ui-xs text-muted-foreground">
+              Nothing open. Tot will list work here as you ask for it.
+            </p>
+          )}
+        </div>
+        {done.length > 0 && (
+          <div className="border-t border-border p-1">
+            <button
+              type="button"
+              aria-expanded={showFinished}
+              onClick={() => setShowFinished((value) => !value)}
+              onPointerDown={preserveEditorFocus}
+              className="flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-ui-xs text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+            >
+              <ChevronDownIcon
+                aria-hidden
+                className={cn(
+                  "size-3.5 transition-transform motion-reduce:transition-none",
+                  !showFinished && "-rotate-90",
+                )}
+              />
+              <span className="flex-1 text-left">Finished</span>
+              <span className="tabular-nums">{done.length}</span>
+            </button>
+            {showFinished && (
+              <ul className="flex max-h-60 flex-col gap-px overflow-y-auto">
+                {done.map((item) => (
+                  <Row key={item.id} item={item} />
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Background cards share one draggable row above the composer. */
 export function WorkSummary({ children }: { children?: ReactNode }) {
   const drag = useRef<{ pointerId: number; x: number; scrollLeft: number; moved: boolean } | null>(
     null,
@@ -174,18 +287,11 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
     drag.current = null;
     setDragging(false);
   };
-  const allItems = useWorkSummary();
-  const now = useNow(15_000);
-  const items = allItems.filter((item) => taskVisible(item, now));
-  const open = useUiState((state) => state.workSummaryOpen);
-  const [showFinished, setShowFinished] = useState(false);
-  const active = items.filter((item) => !finished(item)),
-    done = items.filter(finished);
   return (
     <section
-      aria-label="Tasks"
+      aria-label="Background activity"
       data-slot="work-summary"
-      className="pointer-events-auto mx-3 mb-1.5 flex shrink-0 flex-col gap-1.5 text-xs sm:mx-5"
+      className="pointer-events-auto mx-3 mb-1.5 flex shrink-0 flex-col gap-1.5 text-xs has-[>[data-slot=composer-activity-row]:empty]:hidden sm:mx-5"
     >
       <div
         data-slot="composer-activity-row"
@@ -240,66 +346,7 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
         onDragStart={(event) => event.preventDefault()}
         className="flex min-h-7 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {items.length > 0 && (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls="work-summary-rows"
-            onClick={toggleWorkSummary}
-            onPointerDown={preserveEditorFocus}
-            aria-label={`Tasks: ${headline(items)}. ${open ? "Hide" : "Show"} list`}
-            title={headline(items)}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-(--tot-composer-surface) px-2.5 text-[11px] text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
-          >
-            <ListChecksIcon aria-hidden className="size-3.5 shrink-0" />
-            <span>Tasks</span>
-            <span className="text-muted-foreground tabular-nums">
-              {active.length || done.length}
-            </span>
-            <ChevronDownIcon
-              aria-hidden
-              className={cn(
-                "size-3 text-muted-foreground transition-transform motion-reduce:transition-none",
-                open && "rotate-180",
-              )}
-            />
-          </button>
-        )}
         {children}
-      </div>
-      <div
-        id="work-summary-rows"
-        hidden={!open || !items.length}
-        className="max-h-[clamp(4.5rem,calc(var(--tot-viewport-height,100svh)*0.3),16rem)] overflow-y-auto overscroll-contain rounded-xl border border-border bg-(--tot-composer-surface) p-1"
-      >
-        {open && items.length > 0 && (
-          <ul className="flex flex-col pb-0.5">
-            {active.map((item) => (
-              <Row key={item.id} item={item} />
-            ))}
-            {done.length > 0 && (
-              <li>
-                <button
-                  type="button"
-                  aria-expanded={showFinished}
-                  onClick={() => setShowFinished((value) => !value)}
-                  onPointerDown={preserveEditorFocus}
-                  className="flex h-7 w-full items-center gap-1 rounded-md pl-2 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
-                >
-                  <ChevronDownIcon
-                    aria-hidden
-                    className={cn(
-                      "size-3 transition-transform motion-reduce:transition-none",
-                      !showFinished && "-rotate-90",
-                    )}
-                  />
-                  {done.length} finished
-                </button>
-              </li>
-            )}
-            {showFinished && done.map((item) => <Row key={item.id} item={item} />)}
-          </ul>
-        )}
       </div>
     </section>
   );

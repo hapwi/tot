@@ -11,7 +11,7 @@ import {
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
-import { WorkSummary } from "@/components/work-summary";
+import { TasksMenu, WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
@@ -1074,6 +1074,7 @@ function ShellHeader({
       <div className="ml-auto flex items-center gap-1">
         <SettingsButton onOpen={onOpenSettings} />
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
+        {!disconnected && <TasksMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && !bench.open && (
           <Tooltip>
