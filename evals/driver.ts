@@ -109,8 +109,14 @@ export class DevTot {
     return sentAt;
   }
 
-  projection() {
-    return this.rpc.request("orchestration.getThreadProjection", { threadId: this.threadId } as never) as Promise<{
+  /** Tot's private thread for worker results, if it has started. */
+  backgroundThreadId() {
+    const row = this.db.prepare("SELECT value FROM settings WHERE key='chat-background-session'").get();
+    return row ? (JSON.parse(String(row.value)) as string) : null;
+  }
+
+  projection(threadId = this.threadId) {
+    return this.rpc.request("orchestration.getThreadProjection", { threadId } as never) as Promise<{
       thread: { modelSelection: unknown };
       runs: { id: string; status: string; createdAt?: string }[];
       messages: { id: string; role: string; text: string; createdAt: string }[];

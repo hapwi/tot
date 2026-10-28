@@ -38,11 +38,16 @@ for (const scenario of chosen) {
       else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) break;
     }
     const projection = await tot.projection();
+    const background = tot.backgroundThreadId();
+    const backgroundItems = background
+      ? (await tot.projection(background).catch(() => ({ turnItems: [] }))).turnItems.map((item) => ({ ...item, lane: "background" }))
+      : [];
     const t0 = sends[0]!;
     const trace: Trace = {
       sends: sends.map((at) => (at - t0) / 1000),
-      items: projection.turnItems
+      items: [...projection.turnItems, ...backgroundItems]
         .map((item) => ({
+          lane: (item as { lane?: string }).lane ?? "main",
           t: (Date.parse(String(item.startedAt)) - t0) / 1000,
           took: item.completedAt ? (Date.parse(String(item.completedAt)) - Date.parse(String(item.startedAt))) / 1000 : undefined,
           type: String(item.type),
@@ -51,7 +56,8 @@ for (const scenario of chosen) {
           text: typeof item.text === "string" ? item.text : undefined,
           input: item.input,
         }))
-        .filter((item) => item.t >= -1),
+        .filter((item) => item.t >= -1)
+        .sort((a, b) => a.t - b.t),
     };
     const checks = scenario.checks.map((check) => ({ name: check.name, ...check.run(trace) }));
     results.push({ name: scenario.name, pass: checks.every((c) => c.pass), checks, trace });

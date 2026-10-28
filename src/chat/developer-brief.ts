@@ -332,6 +332,29 @@ export function preparedBriefForMessage(store: Store, message: string): Develope
 }
 
 /** The user's open questions for the tasks these worker events belong to, for Tot's event text. */
+/** The steps Tot promised to do itself once these workers finish, by task. Progress events don't count. */
+export function pendingThen(store: Pick<Store, "get">, eventBatch: unknown[]) {
+  const tasks = new Set<string>();
+  for (const event of eventBatch)
+    if (
+      event && typeof event === "object" && typeof (event as { workId?: unknown }).workId === "string" &&
+      ((event as { update?: { kind?: unknown } }).update?.kind === "completed" ||
+        ["completed", "failed"].includes(String((event as { status?: unknown }).status)))
+    ) {
+      const workId = (event as { workId: string }).workId;
+      tasks.add(store.get(`work-goal:${workId}`) ?? workId);
+    }
+  return [...tasks].flatMap((id) => {
+    const then = store.get(`task-then:${id}`)?.then;
+    return then ? [{ taskId: id, then }] : [];
+  });
+}
+export function thenText(store: Pick<Store, "get">, eventBatch: unknown[]) {
+  const steps = pendingThen(store, eventBatch);
+  return steps.length
+    ? ` The user's request is not finished until you do this yourself after the worker succeeds: ${steps.map((step) => JSON.stringify(step.then)).join("; ")}. Do it now with your own tools (tot_run, tot_browser_open), then report the whole outcome. Skip it only if the worker failed, and say so.`
+    : "";
+}
 export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const tasks = new Set<string>();
   for (const event of eventBatch)

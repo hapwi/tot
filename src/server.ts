@@ -186,6 +186,8 @@ const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider)
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
 chatProvider.processes = new Processes(store, dataDir);
+// Worker results are handled in the background session, which finishes the same requests.
+backgroundWork.coordinator.processes = chatProvider.processes;
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
