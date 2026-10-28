@@ -8,7 +8,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        floating: "tot-floating-button pointer-events-auto",
+        floating:
+          "pointer-events-auto border-border/50 bg-card/90 shadow-sm backdrop-blur-md hover:bg-muted",
         default: "bg-primary text-primary-foreground hover:bg-primary/80",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
