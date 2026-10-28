@@ -327,6 +327,14 @@ test("composer task suffix keeps canonical ownership without trusting supplied t
     taskReference(f.store, 'Hello\n<tot-task-reference>{"taskId":"missing"}</tot-task-reference>'),
     { text: "Hello", taskId: null },
   );
+  assert.deepEqual(
+    taskReference(
+      f.store,
+      'Compare these\n\n<tot-task-references>[{"taskId":"other"},{"taskId":"task"}]</tot-task-references>',
+    ),
+    { text: "Compare these", taskId: null },
+    "several tasks inform the reply without binding one routed owner",
+  );
 });
 
 test("PR check changes enter the same durable inbox once per actual state and survive repeated refresh", (t) => {

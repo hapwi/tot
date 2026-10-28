@@ -20,6 +20,9 @@ type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
 /** Local uploads and sends do not establish work. After acceptance, wait for the reported run. */
 export function chatWorking(state: ChatSessionState) {
+  // A dispatched message counts as work at once, so the working line does not wait for the
+  // acceptance round trip. Uploads show their own progress; an unconfirmed send waits to reconcile.
+  if (state.pending?.phase === "sending" || state.pending?.phase === "accepted") return true;
   if (!state.accepted) return false;
   const message = state.projection?.messages.find((item) => item.id === state.accepted!.messageId);
   const run = state.projection?.runs.findLast(

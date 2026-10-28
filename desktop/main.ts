@@ -193,7 +193,7 @@ async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:
       if (interceptWorkbenchClose(event, input)) return;
       if (input.type !== "keyDown" || input.alt || !(input.control || input.meta)) return;
       const key = input.key.toLowerCase();
-      if (!((key === "j" && !input.shift) || (key === "t" && input.shift))) return;
+      if (!(((key === "j" || key === "b") && !input.shift) || (key === "t" && input.shift))) return;
       if (!window || window.isDestroyed()) return;
       event.preventDefault();
       window.webContents.sendInputEvent({
