@@ -1732,7 +1732,16 @@ export class WorkerStream {
         continue;
       }
       const source = this.store.get(`work-source:${work.id}`);
-      if (!source || source.sessionId !== session.id || source.epoch !== session.epoch) continue;
+      // A result whose first delivery found Tot busy was already handed to the background session.
+      // Its retry belongs to that same current background session, not the main one.
+      const handedToBackground =
+        source?.lane === "background" &&
+        source.sessionId === this.store.get("chat-background-session");
+      if (
+        !source ||
+        (!handedToBackground && (source.sessionId !== session.id || source.epoch !== session.epoch))
+      )
+        continue;
       if (
         coordinator.session()?.state !== "idle" ||
         automationPaused(this.store, coordinator.session()) ||
