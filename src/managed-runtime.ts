@@ -1,5 +1,6 @@
 import type { Store } from "./store.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
+import { serviceName } from "./host-service.ts";
 import type { EnvironmentDescriptor } from "./shared/settings.ts";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -31,7 +32,7 @@ const pin: {
   archiveSha256: string;
   checksumsSha256: string;
 } = JSON.parse(await readFile(new URL("./runtime-pin.json", import.meta.url), "utf8"));
-const unit = "tot-coordinator-t3.service";
+const unit = serviceName("tot-coordinator-t3.service");
 const marker = "# Tot managed coordinator T3 v1";
 const options = { timeout: 15000, maxBuffer: 1024 * 1024 };
 const quote = (value: string) => {
@@ -214,7 +215,9 @@ export class ManagedRuntime {
     const baseDir = join(runtimeRoot, "coordinator-data");
     const workspace = join(runtimeRoot, "coordinator-workspace");
     await mkdir(workspace, { recursive: true, mode: 0o700 });
-    const port = existing ? new URL(existing.endpoint).port : 4318;
+    const port = existing
+      ? new URL(existing.endpoint).port
+      : (process.env.TOT_COORDINATOR_PORT ?? "4318");
     const endpoint = `http://127.0.0.1:${port}`;
     if (!existing)
       await new Promise((done, reject) => {
@@ -222,7 +225,7 @@ export class ManagedRuntime {
         probe.once("error", () =>
           reject(
             new Error(
-              "The managed coordinator port 4318 is occupied. No existing listener was changed.",
+              `The managed coordinator port ${port} is occupied. No existing listener was changed.`,
             ),
           ),
         );

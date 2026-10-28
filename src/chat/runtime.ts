@@ -40,6 +40,13 @@ export function chatGatewayUrl(port = process.env.TOT_PORT ?? 4317) {
     throw new Error("TOT_PORT must select a fixed local service port.");
   return `http://127.0.0.1:${value}/chat/mcp`;
 }
+/** The Tot Chat backend's loopback port. A development instance sets its own TOT_CHAT_PORT. */
+export function chatBackendPort(port = process.env.TOT_CHAT_PORT ?? 4319) {
+  const value = Number(port);
+  if (!Number.isInteger(value) || value < 1 || value > 65535)
+    throw new Error("TOT_CHAT_PORT must select a fixed local service port.");
+  return value;
+}
 const sha = (bytes: string | NodeJS.ArrayBufferView<ArrayBufferLike> | NonSharedBuffer) =>
   createHash("sha256").update(bytes).digest("hex");
 async function verifyDistribution(
@@ -168,14 +175,15 @@ export class TotChatRuntime {
       throw new Error("The Tot Chat artifact is from another source commit.");
     const saved = this.store.get("chat-t3-runtime");
     const updateReceipt = update ? await this.updateBoundary(saved) : null;
-    const endpoint = "http://127.0.0.1:4319";
+    const port = chatBackendPort(),
+      endpoint = `http://127.0.0.1:${port}`;
     if (!saved)
       await new Promise((resolve, reject) => {
         const probe = createServer();
         probe.once("error", () =>
           reject(new Error("The Tot Chat port is occupied. No listener was changed.")),
         );
-        probe.listen(4319, "127.0.0.1", () => probe.close(resolve));
+        probe.listen(port, "127.0.0.1", () => probe.close(resolve));
       });
     const owned = join(this.directory, "chat");
     const baseDir = join(owned, "backend-data"),
@@ -254,7 +262,7 @@ export class TotChatRuntime {
       "--host",
       "127.0.0.1",
       "--port",
-      "4319",
+      String(port),
     ];
     const text =
       process.platform === "darwin"

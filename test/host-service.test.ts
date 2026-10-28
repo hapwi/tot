@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { launchAgent, serviceFile } from "../src/host-service.ts";
+import { launchAgent, serviceFile, serviceLabel, serviceName, totInstance } from "../src/host-service.ts";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,14 @@ test("Mac host and native backend services have separate labels and escape argum
     serviceFile("tot-chat.service", "darwin", "/Users/owner"),
     "/Users/owner/Library/LaunchAgents/com.hapwi.tot-chat.plist",
   );
+});
+test("a development instance gets its own service names and leaves the installed ones unchanged", () => {
+  assert.equal(serviceName("tot-chat.service", ""), "tot-chat.service");
+  assert.equal(serviceName("tot-chat.service", "dev"), "tot-dev-chat.service");
+  assert.equal(serviceName("tot-coordinator-t3.service", "dev"), "tot-dev-coordinator-t3.service");
+  assert.equal(serviceLabel("tot-local.service", ""), "com.hapwi.tot-host");
+  assert.equal(serviceLabel("tot-local.service", "dev"), "com.hapwi.tot-host.dev");
+  assert.throws(() => totInstance("../dev"), /TOT_INSTANCE/);
 });
 test("installed release source identity detects modified program files without reading private state", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tot-host-identity-"));
