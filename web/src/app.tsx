@@ -1059,10 +1059,12 @@ function ShellHeader({
       )}
     >
       <h1 className="sr-only">Conversation with {name}</h1>
-      {/* Phones: one full-width fade under the whole header, so scrolled text slips cleanly beneath it. */}
+      {/* Phones: a navigation bar from the screen's top edge to just below the controls. Fixed and
+          opaque so iOS Safari treats it as the page's top bar and extends its color behind the
+          status bar, instead of drawing its own scroll-edge blur over the controls. */}
       <span
         aria-hidden
-        className="absolute inset-x-0 -top-[var(--tot-safe-top)] -z-10 h-[calc(100%+var(--tot-safe-top)+1.25rem)] bg-linear-to-b from-background from-55% to-transparent sm:hidden"
+        className="fixed inset-x-0 top-0 -z-10 h-[calc(var(--tot-safe-top)+3.25rem)] border-b border-border bg-background sm:hidden"
       />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
