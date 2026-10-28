@@ -1,0 +1,67 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { DevTot } from "./driver.ts";
+import { dev, reset, stop } from "./dev.ts";
+import { scenarios, type Trace } from "./scenarios.ts";
+
+// Runs each scenario against a freshly restored dev Tot and reports what Tot actually did.
+// Usage: node evals/run.ts [scenario-name ...]
+Object.assign(process.env, dev);
+const selected = process.argv.slice(2);
+const chosen = selected.length ? scenarios.filter((s) => selected.includes(s.name)) : scenarios;
+if (!chosen.length) throw new Error(`Pick from: ${scenarios.map((s) => s.name).join(", ")}`);
+const active = (status: string) => ["preparing", "queued", "starting", "running", "waiting"].includes(status);
+
+const results = [];
+for (const scenario of chosen) {
+  await reset();
+  const tot = new DevTot();
+  const sends: number[] = [];
+  const start = Date.now();
+  try {
+    for (const step of scenario.steps) {
+      const wait = start + step.at * 1000 - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      sends.push(await tot.send(step.say));
+    }
+    // Wait for the conversation to go quiet, including worker updates that come back later.
+    let quietSince = Date.now();
+    while (Date.now() - start < scenario.timeout * 1000) {
+      await new Promise((r) => setTimeout(r, 3000));
+      const projection = await tot.projection();
+      if (projection.runs.some((run) => active(run.status))) quietSince = Date.now();
+      else if (Date.now() - quietSince > (scenario.settle ?? 20) * 1000) break;
+    }
+    const projection = await tot.projection();
+    const t0 = sends[0]!;
+    const trace: Trace = {
+      sends: sends.map((at) => (at - t0) / 1000),
+      items: projection.turnItems
+        .map((item) => ({
+          t: (Date.parse(String(item.startedAt)) - t0) / 1000,
+          type: String(item.type),
+          tool: typeof item.toolName === "string" ? item.toolName.replace(/^[^.]*\./, "") : undefined,
+          status: String(item.status),
+          text: typeof item.text === "string" ? item.text : undefined,
+          input: item.input,
+        }))
+        .filter((item) => item.t >= -1),
+    };
+    const checks = scenario.checks.map((check) => ({ name: check.name, ...check.run(trace) }));
+    results.push({ name: scenario.name, pass: checks.every((c) => c.pass), checks, trace });
+  } catch (error) {
+    results.push({ name: scenario.name, pass: false, error: String(error) });
+  } finally {
+    tot.close();
+  }
+  const last = results.at(-1)!;
+  console.log(`${last.pass ? "PASS" : "FAIL"} ${scenario.name}`);
+  for (const check of "checks" in last ? last.checks : []) console.log(`  ${check.pass ? "ok  " : "FAIL"} ${check.name}${check.detail ? ` (${check.detail})` : ""}`);
+  if ("error" in last) console.log(`  error: ${last.error}`);
+}
+await stop();
+const folder = resolve(import.meta.dirname, "../out/evals");
+await mkdir(folder, { recursive: true });
+const file = join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+await writeFile(file, JSON.stringify(results, null, 2));
+console.log(`\n${results.filter((r) => r.pass).length}/${results.length} passed. Traces: ${file}`);
