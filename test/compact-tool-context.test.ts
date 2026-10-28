@@ -1,10 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import { stripTypeScriptTypes } from "node:module";
 import { compactCatalog, backendCatalogArgs } from "../src/chat/compact-catalog.ts";
 import { coordinatorTool, projectTool } from "../src/chat/tool-routing.ts";
@@ -141,72 +138,10 @@ test("private-child and project routing preserve input contracts and ownership r
   assert.match(followup.description!, /only the changed instruction/);
 });
 
-test("all patches apply without fuzz and compact text preserves pinned schemas and handlers", (t) => {
-  const vendor = "vendor/tot-chat",
-    pin = JSON.parse(readFileSync(join(vendor, "SOURCE.json"), "utf8"));
-  assert.equal(
-    createHash("sha256")
-      .update(readFileSync(join(vendor, pin.archive)))
-      .digest("hex"),
-    pin.sha256,
-  );
-  const patches = readdirSync(join(vendor, "patches"))
-    .filter((p) => p.endsWith(".patch"))
-    .sort();
-  const paths = [
-    ...new Set(
-      patches.flatMap((p) =>
-        readFileSync(join(vendor, "patches", p), "utf8")
-          .split("\n")
-          .filter((s) => s.startsWith("+++ b/"))
-          .map((s) => s.slice(6)),
-      ),
-    ),
-  ];
-  const dir = mkdtempSync(join(tmpdir(), "tot-compact-patch-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const present = new Set(
-    execFileSync("tar", ["-tzf", join(vendor, pin.archive)], {
-      encoding: "utf8",
-      maxBuffer: 32 * 1024 * 1024,
-    })
-      .trim()
-      .split("\n"),
-  );
-  execFileSync("tar", [
-    "-xzf",
-    join(vendor, pin.archive),
-    "-C",
-    dir,
-    ...paths.filter((p) => present.has(p)),
-  ]);
-  const before = new Map<string, string>();
-  const changed = readFileSync(join(vendor, "patches/0028-compact-tool-context.patch"), "utf8")
-    .split("\n")
-    .filter((s) => s.startsWith("+++ b/"))
-    .map((s) => s.slice(6));
-  for (const patch of patches) {
-    if (patch.startsWith("0028-"))
-      for (const p of changed) before.set(p, readFileSync(join(dir, p), "utf8"));
-    execFileSync("patch", ["--batch", "--fuzz=0", "--forward", "-p1", "-d", dir], {
-      input: readFileSync(join(vendor, "patches", patch)),
-      stdio: "pipe",
-    });
-  }
-  const stripDescriptions = (s: string) =>
-    s.replace(/description:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g, 'description: ""');
-  for (const p of changed.filter((p) => p.endsWith("/tools.ts")))
-    assert.equal(
-      stripDescriptions(readFileSync(join(dir, p), "utf8")),
-      stripDescriptions(before.get(p)!),
-      p,
-    );
-  const p = "packages/provider-core/src/server/orchestrationInstructions.ts",
-    source = readFileSync(join(dir, p), "utf8");
-  const suffix = "const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS";
-  assert.equal(
-    source.slice(source.indexOf(suffix)),
-    before.get(p)!.slice(before.get(p)!.indexOf(suffix)),
+test("owned backend keeps bounded Tot instructions and native tool contracts", (t) => {
+  const source = readFileSync(
+    "backend/packages/provider-core/src/server/orchestrationInstructions.ts",
+    "utf8",
   );
   const evaluate = (text: string) =>
     new Function(
@@ -214,15 +149,28 @@ test("all patches apply without fuzz and compact text preserves pinned schemas a
       stripTypeScriptTypes(text).replace(/^export /gm, "") +
         "\nreturn T3_CODE_ORCHESTRATION_INSTRUCTIONS + T3_CODE_BROWSER_TOOL_INSTRUCTIONS;",
     )({ env: { TOT_CHAT_GATEWAY_URL: "http://fixture" } });
-  const oldText = evaluate(before.get(p)!),
-    newText = evaluate(source);
-  assert.ok(newText.length < oldText.length);
-  assert.match(newText, /discover capabilities only/i);
-  assert.match(newText, /Do not substitute spawn_agent/);
-  t.diagnostic(
-    JSON.stringify({
-      totOrchestrationCharsBefore: oldText.length,
-      totOrchestrationCharsAfter: newText.length,
-    }),
-  );
+  const text = evaluate(source);
+  assert.ok(text.length < 3000);
+  assert.match(text, /discover capabilities only/i);
+  assert.match(text, /Do not substitute spawn_agent/);
+  assert.match(text, /never poll running tasks/);
+  assert.match(text, /no silent device fallback/);
+  for (const toolkit of [
+    "attachment",
+    "device",
+    "environment",
+    "orchestrator",
+    "preview",
+    "thread",
+    "worktree",
+  ]) {
+    const tools = readFileSync(
+      join("backend/apps/server/src/mcp/toolkits", toolkit, "tools.ts"),
+      "utf8",
+    );
+    assert.match(tools, /Tool\.make\(/);
+    assert.match(tools, /parameters:/);
+    assert.match(tools, /dependencies/);
+  }
+  t.diagnostic(`Tot orchestration and browser instructions: ${text.length} characters`);
 });

@@ -1,31 +1,14 @@
-import { readFile, copyFile, writeFile, unlink, readdir } from "node:fs/promises";
+import { copyFile, writeFile, unlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { constants } from "node:fs";
-import { createHash } from "node:crypto";
-import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
+import { backendDirectory } from "./backend-source.ts";
 
 const root = resolve(import.meta.dirname, "..");
-const backend = chatRuntimeArtifact(
-  await readFile(join(root, "out/tot-chat-artifact.json"), "utf8"),
-);
-const vendor = join(root, "vendor/tot-chat");
-const digest = (bytes: readonly Uint8Array[]) =>
-  createHash("sha256").update(Buffer.concat(bytes)).digest("hex");
-const patches = (await readdir(join(vendor, "patches")))
-  .filter((name) => name.endsWith(".patch"))
-  .sort();
-const policy = await readFile(join(root, "src/shared/persistent-conversation.ts"));
-const backendHash = digest([
-  ...(await Promise.all(patches.map((name) => readFile(join(vendor, "patches", name))))),
-  policy,
-]);
-if (backend.patchSha256 !== backendHash)
-  throw new Error("Backend typecheck requires current pinned sources. Run chat:build first.");
 const contexts = [
   {
-    directory: join(backend.sourceDirectory, "apps/server"),
-    source: "vendor/tot-chat/tests/server/t3-native-visualization.ts",
+    directory: join(backendDirectory, "apps/server"),
+    source: "test/fixtures/backend/server/t3-native-visualization.ts",
     target: "src/mcp/toolkits/tot-checked-visualization.test.ts",
     compilerOptions: {},
     include: ["src"],
@@ -36,7 +19,7 @@ const results = await Promise.allSettled(
   contexts.map(async (context) => {
     const target = join(context.directory, context.target);
     const config = join(context.directory, `tsconfig.tot-check-${process.pid}.json`);
-    // Native fixture imports are relative to the pinned fork, not the companion package.
+    // Native fixture imports are relative to the owned backend, not the companion package.
     await copyFile(join(root, context.source), target, constants.COPYFILE_EXCL);
     try {
       await writeFile(
@@ -59,7 +42,7 @@ const results = await Promise.allSettled(
             ? resolve()
             : reject(
                 new Error(
-                  `Native ${context.directory.endsWith("server") ? "backend" : "frontend"} typecheck exited ${code}. Build current sources with chat:build first.`,
+                  `Native ${context.directory.endsWith("server") ? "backend" : "frontend"} typecheck exited ${code}.`,
                 ),
               ),
         );

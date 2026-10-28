@@ -6,18 +6,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-test("the pinned backend patch preserves separate conversation and project-worker roles", async (t) => {
+test("the backend preserves separate conversation and project-worker roles", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-project-worker-role-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  execFileSync("tar", ["-xzf", "vendor/tot-chat/upstream-source.tar.gz", "-C", directory]);
-  for (const name of (await readdir("vendor/tot-chat/patches"))
-    .filter((name) => name.endsWith(".patch"))
-    .sort())
-    execFileSync(
-      "patch",
-      ["--batch", "--forward", "-p1", "-i", resolve("vendor/tot-chat/patches", name)],
-      { cwd: directory, stdio: "pipe" },
-    );
   const own = join(directory, "owned");
   await mkdir(join(own, "workspace"), { recursive: true });
   await writeFile(
@@ -31,7 +22,7 @@ test("the pinned backend patch preserves separate conversation and project-worke
     else process.env.TOT_CHAT_INSTRUCTIONS_FILE = previous;
   });
   const helper = await import(
-    pathToFileURL(join(directory, "packages/provider-core/src/server/runtimeInstructions.ts")).href
+    pathToFileURL(resolve("backend/packages/provider-core/src/server/runtimeInstructions.ts")).href
   );
   assert.equal(helper.isTotConversationWorkspace(join(own, "workspace")), true);
   assert.equal(helper.isTotConversationWorkspace(join(own, "workspace", "..", "workspace")), true);
