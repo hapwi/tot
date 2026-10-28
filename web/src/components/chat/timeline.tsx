@@ -598,8 +598,10 @@ export function DirectTimeline({
             </div>
           }
           renderItem={renderItem}
-          // Reserve the status line above the composer without inserting it among messages.
-          contentContainerStyle={{ paddingBottom: composerInset + 60 }}
+          // Stop the scroll viewport above the fixed status/composer, so older text cannot
+          // pass behind the working label while reading back through the conversation.
+          style={{ marginBottom: composerInset + 60 }}
+          contentContainerStyle={{ paddingBottom: 12 }}
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
