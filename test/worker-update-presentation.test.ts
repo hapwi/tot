@@ -70,3 +70,9 @@ test("worker titles split into project and task without losing either", () => {
   assert.deepEqual(splitWorkerTitle("Worker result"), { project: null, task: "Worker result" });
   assert.deepEqual(splitWorkerTitle("Fixed: "), { project: null, task: "Fixed:" });
 });
+
+test("a report that is only a handoff shows its text without the section heading", () => {
+  const update = workerUpdate(id, text.replace("This test thread is ready.", "**Handoff**\n> Implemented locally. Drafts now stage before upload."))!;
+  assert.equal(update.summary, "Implemented locally. Drafts now stage before upload.");
+  assert.doesNotMatch(update.result, /^\*\*Handoff\*\*/);
+});

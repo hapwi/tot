@@ -254,8 +254,8 @@ export function PromptStash({
           first.focus();
         }}
       >
-        <div className="flex h-10 items-center gap-2 border-b border-border/60 pr-1.5 pl-3">
-          <p className="flex min-w-0 flex-1 items-baseline gap-1.5 font-medium">
+        <div className="flex h-10 items-center gap-2 border-b border-border pr-1.5 pl-3">
+          <p className="flex min-w-0 flex-1 items-center gap-1.5 text-sm font-medium">
             Saved prompts
             {entries.length > 0 && (
               <span
@@ -269,7 +269,7 @@ export function PromptStash({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             className="text-muted-foreground hover:text-foreground"
             disabled={!canSave || busy}
             title={`Save current draft (${shortcut})`}
@@ -277,14 +277,14 @@ export function PromptStash({
           >
             {busy ? <Spinner aria-hidden /> : <PlusIcon />}
             {busy ? "Saving…" : "Save draft"}
-            <Kbd className="ml-0.5 max-sm:hidden">{shortcut}</Kbd>
+            <Kbd className="ml-1 max-sm:hidden">{shortcut}</Kbd>
           </Button>
         </div>
         {entries.length ? (
           <ul
             ref={list}
             aria-label="Saved prompts"
-            className="max-h-[min(20rem,50dvh)] overflow-y-auto overscroll-contain p-1"
+            className="flex max-h-[min(20rem,50dvh)] flex-col gap-px overflow-y-auto overscroll-contain p-1"
             onKeyDown={(event) => {
               const target = event.target;
               if (!(target instanceof HTMLButtonElement) || !target.dataset.stashRestore) return;
@@ -317,12 +317,12 @@ export function PromptStash({
               return (
                 <li
                   key={entry.id}
-                  className="group/row flex items-center gap-1 rounded-md hover:bg-muted has-[[data-stash-restore]:focus-visible]:bg-muted"
+                  className="group/row flex items-center gap-1 rounded-md transition-colors hover:bg-accent has-[[data-stash-restore]:focus-visible]:bg-accent"
                 >
                   <button
                     type="button"
                     data-stash-restore={entry.id}
-                    className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-md py-1.5 pl-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60"
+                    className="flex min-w-0 flex-1 flex-col gap-1 rounded-md py-2 pl-2 text-left outline-none disabled:opacity-60"
                     aria-label={`Restore saved prompt: ${preview}`}
                     title={formatSaved(entry.createdAt)}
                     disabled={busy}
@@ -336,7 +336,7 @@ export function PromptStash({
                     >
                       {preview}
                     </span>
-                    <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                    <span className="flex h-4 min-w-0 items-center gap-2.5 text-xs leading-4 text-muted-foreground">
                       <time dateTime={entry.createdAt} className="shrink-0 tabular-nums">
                         {relativeTime(entry.createdAt)}
                       </time>
@@ -384,7 +384,7 @@ export function PromptStash({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="mr-1 shrink-0 text-muted-foreground opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 pointer-coarse:opacity-100"
+                    className="mr-1 size-7 shrink-0 text-muted-foreground opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100 pointer-coarse:opacity-100"
                     aria-label={`Delete saved prompt: ${preview}`}
                     title="Delete"
                     onClick={(event) => {
@@ -399,14 +399,14 @@ export function PromptStash({
             })}
           </ul>
         ) : (
-          <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+          <p className="px-4 py-8 text-center text-xs leading-relaxed text-muted-foreground">
             Nothing saved yet. Press <Kbd>{shortcut}</Kbd> to save your draft for later.
           </p>
         )}
         {notice && (
           <p
             role="alert"
-            className="border-t border-border/60 px-3 py-2 text-xs text-destructive"
+            className="border-t border-border px-3 py-2 text-xs text-destructive"
           >
             {notice}
           </p>

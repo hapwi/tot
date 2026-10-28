@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix rows and buttons turning see-through on hover in dark mode by giving the dark muted, secondary and accent fills solid tones. Tidy the Saved prompts and Project changes popovers with aligned headers, clear hover rows and divided footers, and replace the Changes popover's “not included” disclosure with a chevron row listing each skipped project and why. Rebuild the finished-work card around one title line, a short summary without the leaked “Handoff” heading, and details that open smoothly instead of jumping.
+
 - Bring Tot's look in line with T3's design overhaul across the app: a near-white zinc canvas in light, a true black canvas with lifted cards and composer in dark, stronger text contrast, a tighter 0.5rem radius, a lighter composer shadow, and system type with Inter as the fallback in place of Geist. Sent messages, inline code and bold text now stand out more clearly, and badges and status chips are rounded rectangles instead of pills. Desktop connection and service screens and the app's launch colors use the same palette.
 
 - Keep project tasks attached to their existing worker when a late background-command or subagent notification starts another native run. Verify the backend's continuation metadata automatically instead of rejecting a related follow-up as moved ownership. Preserve an in-flight operation's original input receipt when another message arrives in the same coordinator run, along with stops, task boundaries and unrelated-run protection.

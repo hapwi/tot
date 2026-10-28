@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { PlusMinusIcon, RefreshCwIcon } from "@/components/icons";
+import { ChevronRightIcon, PlusMinusIcon, RefreshCwIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";
 import {
@@ -81,46 +82,46 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
       <PopoverContent
         align="end"
         aria-busy={fetching}
-        className="w-80 max-w-[calc(100vw-2rem)] gap-1.5 p-1.5"
+        className="w-80 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
       >
-        <div className="flex items-center gap-2 pr-0.5 pl-2">
-          <span className="text-ui font-medium">Project changes</span>
+        <div className="flex h-10 items-center gap-1.5 border-b border-border pr-1.5 pl-3">
+          <span className="text-sm font-medium">Project changes</span>
           {data && data.items.length > 0 && (
-            <span className="rounded-sm bg-muted px-1.5 text-ui-2xs font-medium text-muted-foreground tabular-nums">
-              {data.items.length}
-            </span>
+            <span className="text-xs text-muted-foreground tabular-nums">{data.items.length}</span>
           )}
           <Button
             variant="ghost"
-            size="icon-xs"
-            className="ml-auto"
+            size="icon-sm"
+            className="ml-auto text-muted-foreground hover:text-foreground"
             aria-label="Refresh project changes"
             disabled={fetching}
             onClick={refresh}
           >
-            <RefreshCwIcon className={fetching ? "animate-spin motion-reduce:animate-none" : ""} />
+            <RefreshCwIcon
+              className={fetching ? "size-3.5 animate-spin motion-reduce:animate-none" : "size-3.5"}
+            />
           </Button>
         </div>
         {!data && error && !fetching ? (
-          <div role="alert" className="flex flex-col items-start gap-1.5 px-2 pb-1.5">
+          <div role="alert" className="flex flex-col items-start gap-2 px-3 py-3">
             <p className="text-ui-xs text-destructive">{error}</p>
             <Button variant="outline" size="xs" onClick={refresh}>
               Try again
             </Button>
           </div>
         ) : !data ? (
-          <div role="status" className="flex flex-col gap-1 px-1" aria-label="Checking projects">
+          <div role="status" className="flex flex-col gap-px p-1" aria-label="Checking projects">
             {[0, 1, 2].map((row) => (
               <div
                 key={row}
-                className="h-8 animate-pulse rounded-md bg-muted/60 motion-reduce:animate-none"
+                className="h-9 animate-pulse rounded-md bg-muted motion-reduce:animate-none"
               />
             ))}
           </div>
         ) : (
           <>
             {data.items.length > 0 ? (
-              <div className="grid max-h-80 grid-cols-[minmax(0,1fr)_auto_auto] overflow-y-auto">
+              <div className="grid max-h-80 grid-cols-[minmax(0,1fr)_auto_auto] gap-y-px overflow-y-auto p-1">
                 {data.items.map((project) => (
                   <button
                     type="button"
@@ -129,14 +130,14 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
                       onOpen(project.projectId);
                       setOpen(false);
                     }}
-                    className="focus-ring-inset col-span-3 grid min-h-9 grid-cols-subgrid items-center gap-x-3 rounded-md px-2 text-left text-ui hover:bg-accent"
+                    className="focus-ring-inset col-span-3 grid h-9 grid-cols-subgrid items-center gap-x-2.5 rounded-md px-2 text-left text-ui transition-colors hover:bg-accent"
                   >
                     <span className="truncate">{project.title}</span>
-                    <span className="text-right font-mono text-ui-xs tabular-nums text-emerald-600 dark:text-emerald-400">
+                    <span className="text-right font-mono text-ui-xs tabular-nums text-emerald-700 dark:text-emerald-400">
                       +{project.additions.toLocaleString()}
                     </span>
                     <span
-                      className="text-right font-mono text-ui-xs tabular-nums text-destructive"
+                      className="text-right font-mono text-ui-xs tabular-nums text-red-700 dark:text-red-400"
                       title={project.truncated ? "Large change; counts may be partial" : undefined}
                     >
                       −{project.deletions.toLocaleString()}
@@ -146,28 +147,43 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
                 ))}
               </div>
             ) : (
-              <p className="px-2 py-1.5 text-ui-xs text-muted-foreground">
+              <p className="px-3 py-6 text-center text-ui-xs text-muted-foreground">
                 No uncommitted line changes.
               </p>
             )}
             {notShown.length > 0 && (
-              <details className="px-2 text-ui-2xs text-muted-foreground">
-                <summary className="cursor-pointer">
-                  {plural(notShown.length, "project")} not included
-                </summary>
-                <ul className="mt-1 flex flex-col gap-0.5">
-                  {notShown.map((project) => (
-                    <li key={project.key} className="break-words">
-                      {project.title}: {project.error}
-                    </li>
-                  ))}
-                </ul>
-              </details>
+              <Collapsible className="border-t border-border p-1">
+                <CollapsibleTrigger className="focus-ring-inset group/skipped flex h-8 w-full items-center gap-1.5 rounded-md px-2 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+                  <ChevronRightIcon className="size-3.5 shrink-0 transition-transform duration-150 group-data-[state=open]/skipped:rotate-90 motion-reduce:transition-none" />
+                  <span className="flex-1">Not included</span>
+                  <span className="tabular-nums">{notShown.length}</span>
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <ul
+                    aria-label={`${plural(notShown.length, "project")} not included`}
+                    className="flex max-h-48 flex-col overflow-y-auto pb-1"
+                  >
+                    {notShown.map((project) => (
+                      <li
+                        key={project.key}
+                        className="flex min-w-0 items-baseline gap-2 py-1 pr-2 pl-7 text-ui-xs"
+                      >
+                        <span className="min-w-0 flex-1 truncate" title={project.title}>
+                          {project.title}
+                        </span>
+                        <span className="max-w-[55%] shrink-0 truncate text-right text-muted-foreground" title={project.error}>
+                          {project.error}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </CollapsibleContent>
+              </Collapsible>
             )}
             {error && !fetching && (
               <div
                 role="alert"
-                className="flex items-center gap-2 px-2 text-ui-2xs text-destructive"
+                className="flex items-center gap-2 border-t border-border py-1 pr-1.5 pl-3 text-ui-2xs text-destructive"
               >
                 <span className="min-w-0 flex-1">Couldn’t refresh. Showing the last result.</span>
                 <Button variant="ghost" size="xs" onClick={refresh}>
@@ -175,7 +191,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
                 </Button>
               </div>
             )}
-            <p className="px-2 pb-0.5 text-ui-2xs text-muted-foreground">
+            <p className="border-t border-border px-3 py-2 text-ui-2xs text-muted-foreground">
               Uncommitted line changes
               {data.truncated ? " · first 100 projects" : ""}
               {checkedAt ? ` · checked ${age(checkedAt)}` : ""}
