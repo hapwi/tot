@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Header buttons have solid surfaces that stand out on the dark canvas. Tasks and Changes come first, with Settings at the edge, and the work area's buttons now line up with them in size, style and height. On phones, Tot sits at the top left with a clean fade behind the header, so it no longer collides with the buttons.
+- Header buttons have solid surfaces that stand out on the dark canvas. Tasks and Changes come first, with Settings at the edge, and the work area's buttons now line up with them in size, style and height. On phones, Tot sits at the top left of a solid navigation bar that runs up behind the status bar, so it no longer collides with the buttons and iOS no longer blurs them in the home-screen app.
 - The Tot update popover shows its state at a glance, from the version change and download progress to the release notes and the next step as a button. The header update button is now a simple arrow. Provider update notices match it, with clearer progress, errors and actions.
 
 - On iPhone, the conversation now scrolls behind the composer and stays visible around it instead of stopping at a dark band above it. “Tot is working” sits in one steady place above the composer with a small pill behind it: follow-up messages no longer move or replay it, and it fades out while you read back through the thread. In the home-screen app, the top controls sit slightly lower, clear of iOS's status-bar effect.
