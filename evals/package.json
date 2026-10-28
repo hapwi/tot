@@ -1,0 +1,13 @@
+{
+  "name": "tot-evals",
+  "private": true,
+  "type": "module",
+  "description": "Paid model evals for Tot. Separate from the app so its dependencies stay unchanged.",
+  "scripts": {
+    "coordinator": "node coordinator/run.ts",
+    "coordinator:context": "node coordinator/run.ts --context"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.3.0"
+  }
+}
