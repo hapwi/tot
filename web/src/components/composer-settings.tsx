@@ -193,7 +193,7 @@ export function ComposerSettings({
   }
 
   const optionsDisabled = Boolean(locked) || busy !== null;
-  const section = "px-3 pt-3 pb-1 text-ui-2xs font-medium tracking-wide text-muted-foreground uppercase";
+  const section = "px-3 pt-2.5 pb-1 text-ui-2xs font-medium tracking-wide text-muted-foreground uppercase";
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
@@ -211,7 +211,7 @@ export function ComposerSettings({
         side="top"
         collisionPadding={8}
         aria-label="Run settings"
-        className="w-[min(22rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
+        className="w-[min(20rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
       >
         {locked && (
           <p className="border-b border-border px-3 py-2 text-ui-xs text-muted-foreground">
@@ -219,18 +219,18 @@ export function ComposerSettings({
           </p>
         )}
         {options.length > 0 && (
-          <section aria-label="Model" className="pb-2">
+          <section aria-label="Model" className="pb-2.5">
             <h3 className={section}>Model</h3>
-            <div className="flex flex-col gap-3 px-3 pt-1">
+            <div className="flex flex-col gap-2 px-3">
               {options.map((option) => {
                 const id = `composer-option-${option.id}`;
                 return (
                   <div
                     key={option.id}
-                    className={cn("flex flex-col gap-1.5", optionsDisabled && "opacity-60")}
+                    className={cn("flex flex-col gap-1", optionsDisabled && "opacity-60")}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor={id} className="text-ui font-medium">
+                      <label htmlFor={id} className="text-ui-xs text-muted-foreground">
                         {option.label}
                       </label>
                       {option.type === "boolean" && (
@@ -261,7 +261,7 @@ export function ComposerSettings({
                             key={choice.id}
                             value={choice.id}
                             title={choice.description ?? undefined}
-                            className="text-ui-xs"
+                            className="h-7 text-ui-xs"
                           >
                             {choice.label}
                           </ToggleGroupItem>
@@ -314,15 +314,16 @@ export function ComposerSettings({
                   <RadioGroupPrimitive.Item
                     key={mode}
                     value={mode}
-                    className="group/access flex w-full items-start gap-2.5 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60 data-[state=checked]:bg-accent"
+                    title={config?.description}
+                    className="group/access flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60 data-[state=checked]:bg-accent"
                   >
                     {Icon && (
                       <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground group-data-[state=checked]/access:text-primary" />
                     )}
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="flex min-w-0 flex-1 flex-col">
                       <span className="text-ui font-medium">{runtimeModeLabel(mode)}</span>
                       {config?.description && (
-                        <span className="text-ui-xs leading-snug text-muted-foreground">
+                        <span className="truncate text-ui-xs text-muted-foreground">
                           {config.description}
                         </span>
                       )}
@@ -339,7 +340,7 @@ export function ComposerSettings({
             </RadioGroupPrimitive.Root>
           </section>
         )}
-        <section aria-label="Workflow" className="border-t border-border pb-2">
+        <section aria-label="Workflow" className="border-t border-border pb-1.5">
           <h3 className={section}>Workflow</h3>
           <label
             htmlFor="composer-hapstack"
@@ -348,11 +349,8 @@ export function ComposerSettings({
               busy !== null && "pointer-events-none opacity-60",
             )}
           >
-            <img src="/assets/brands/hapstack.png" alt="" className="size-5 shrink-0 object-contain" />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="text-ui font-medium">Hapstack</span>
-              <span className="text-ui-xs text-muted-foreground">Use your Hapstack playbooks</span>
-            </span>
+            <img src="/assets/brands/hapstack.png" alt="" className="size-4 shrink-0 object-contain" />
+            <span className="min-w-0 flex-1 text-ui font-medium">Hapstack</span>
             <Switch
               id="composer-hapstack"
               checked={workflow.value}
