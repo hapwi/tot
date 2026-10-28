@@ -367,6 +367,9 @@
     @supports (-webkit-touch-callout: none) {
       :root {
         --tot-viewport-height: calc(100svh + env(safe-area-inset-top, 0px));
+        /* As the user's other home-screen apps do: top controls sit about 20pt below the
+           translucent status bar, clear of iOS's status-bar effect at its edge. */
+        --tot-status-bar-clearance: 0.625rem;
       }
       :root,
       body {

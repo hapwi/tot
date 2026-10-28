@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the conversation now scrolls behind the composer and stays visible around it instead of stopping at a dark band above it. “Tot is working” sits in one steady place above the composer with a small pill behind it: follow-up messages no longer move or replay it, and it fades out while you read back through the thread. In the home-screen app, the top controls sit slightly lower, clear of iOS's status-bar effect.
+
 - Keep back-to-back messages ahead of replies while native history catches up. Show Stop immediately after dispatch, retaining an early stop request until its run is available.
 
 - Keep Tot's working status anchored above the composer as messages arrive, and tighten the space below message copy controls.
