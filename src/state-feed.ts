@@ -610,9 +610,13 @@ export class StateFeed {
       this.invalidate(changeTopics(table, key)),
     );
   }
+  // A rebuild waits at least twice as long as the last one took, so a busy store cannot keep the
+  // host recomputing back to back; an idle host still publishes within 50ms.
+  private lastReadMs = 0;
   invalidate(topics: string[]) {
     for (const topic of topics) if (topic in fields) this.dirty.add(topic);
-    if (this.dirty.size && !this.timer) this.timer = setTimeout(() => this.flush(), 50);
+    if (this.dirty.size && !this.timer)
+      this.timer = setTimeout(() => this.flush(), Math.min(1000, Math.max(50, this.lastReadMs * 2)));
   }
   flush() {
     clearTimeout(this.timer ?? undefined);
@@ -620,7 +624,10 @@ export class StateFeed {
     if (!this.dirty.size) return;
     const requested = [...this.dirty];
     this.dirty.clear();
-    const update = this.projector.read(requested),
+    const started = performance.now();
+    const update = this.projector.read(requested);
+    this.lastReadMs = performance.now() - started;
+    const
       topics = requested.filter((topic) =>
         fields[topic].some((key: string | number) => !same(this.value[key], update[key])),
       );
