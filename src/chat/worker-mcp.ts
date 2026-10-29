@@ -129,7 +129,7 @@ export function withPreparedBrief(tool: McpTool): McpTool {
         label: {
           type: "string",
           maxLength: 60,
-          description: "A short name for this piece of work, 3 to 8 words, such as 'Simplify add-card dialog'. Shown in the task list while it runs.",
+          description: "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread, the task list and result cards.",
         },
         then: {
           type: "string",
