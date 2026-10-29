@@ -710,7 +710,7 @@ export class WorkerStream {
   }
   private pendingWakeCount() {
     const row = this.store.db
-      .prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'")
+      .prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='pending'")
       .get() as { n: number } | undefined;
     return row?.n ?? 0;
   }
@@ -731,7 +731,7 @@ export class WorkerStream {
     if (this.closed || this.retryTimer) return;
     const row = this.store.db
       .prepare(
-        "SELECT min(coalesce(json_extract(value,'$.nextAttemptAt'),'')) AS due FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
+        "SELECT min(coalesce(json_extract(value,'$.nextAttemptAt'),'')) AS due FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='pending'",
       )
       .get() as { due: string | null } | undefined;
     if (row?.due === null || row?.due === undefined) {
@@ -1226,12 +1226,12 @@ export class WorkerStream {
   // the chat without a model turn; assessment and any actions stay queued for the coordinator.
   async settleResults(coordinator: WorkerCoordinator) {
     const rows = this.wakeRows(
-      `SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
+      `SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
        AND json_extract(value,'$.environmentId')=?
        AND COALESCE(julianday(json_extract(value,'$.nextAttemptAt')),0)<=julianday(?)
-       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || json_extract(settings.value,'$.workId') AND stop.value!='null')
-       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.runId') AND stop.value='true')
-       AND json_extract(value,'$.phase')='pending' AND json_extract(value,'$.event') IS NULL
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || worker_wakes.work_id AND stop.value!='null')
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || worker_wakes.run_id AND stop.value='true')
+       AND phase='pending' AND json_extract(value,'$.event') IS NULL
        AND json_extract(value,'$.status') IN ('completed','failed') LIMIT 32`,
       this.worker.connection()?.environmentId ?? "",
       now(),
@@ -1265,7 +1265,7 @@ export class WorkerStream {
   // A result parked as history becomes deliverable the moment a new adoption gives it a live owner.
   reviveAdoptedResults(coordinator: WorkerCoordinator) {
     for (const { key, value } of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='historical' AND json_extract(value,'$.event.reportKey') IS NOT NULL LIMIT 32",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='historical' AND json_extract(value,'$.event.reportKey') IS NOT NULL LIMIT 32",
     )) {
       const event = value.event!;
       const report = this.store.get(event.reportKey!);
@@ -1412,7 +1412,7 @@ export class WorkerStream {
     this.store.transaction(() => {
       for (const { key, value } of this.store.db
         .prepare(
-          "SELECT key,value FROM settings WHERE (key GLOB 'worker-wake:*' AND json_extract(value,'$.failure')='exhausted') OR (key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase')='exhausted') OR (key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='exhausted') LIMIT 128",
+          "SELECT key,value FROM worker_wakes WHERE json_extract(value,'$.failure')='exhausted' UNION ALL SELECT key,value FROM settings WHERE (key GLOB 'budget-inspection:*' AND json_extract(value,'$.phase')='exhausted') OR (key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='exhausted') LIMIT 128",
         )
         .all()) {
         const saved = JSON.parse(String(value));
@@ -1463,7 +1463,7 @@ export class WorkerStream {
   // re-arms those. Classify them once so they stop reading as a live delivery block.
   classifyLegacyBlockedWakes() {
     for (const { key, value } of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure') IS NULL",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='retry-blocked' AND json_extract(value,'$.failure') IS NULL",
     )) {
       const failure = classifyWakeFailure(value.error ?? "");
       if (failure === "historical") this.store.set(key, { ...value, failure, phase: "historical" });
@@ -1478,7 +1478,7 @@ export class WorkerStream {
     const grant = this.grantFingerprint(),
       coordinator = this.coordinatorFingerprint();
     for (const { key, value } of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
     ))
       if (value.blockedBy !== (value.blockedOn === "coordinator" ? coordinator : grant)) {
         const { nextAttemptAt: _due, blockedBy: _by, blockedOn: _on, ...wake } = value;
@@ -1510,17 +1510,31 @@ export class WorkerStream {
   private retireUnreachableWakes() {
     if (Date.now() - this.retiredAt < 60_000) return;
     this.retiredAt = Date.now();
+    const at = new Date().toISOString();
+    // Every wake ends in a final state, like T3's effects: stopped or cancelled work cancels its
+    // wakes; ones past the age a wake may start a turn become history.
     this.store.db
       .prepare(
-        `UPDATE settings SET value=json_set(value,'$.phase','historical') WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
-         AND json_extract(value,'$.phase')='pending' AND (
-           (julianday(?) - julianday(json_extract(value,'$.observedAt'))) * 86400000 > ?
-           OR (json_extract(value,'$.status') IN ('activity','running') AND (julianday(?) - julianday(json_extract(value,'$.observedAt'))) * 86400000 > ?)
-           OR NOT EXISTS (SELECT 1 FROM work WHERE work.id=json_extract(settings.value,'$.workId') AND work.status NOT IN ('cancelled','interrupted','rolled_back'))
-           OR EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || json_extract(settings.value,'$.workId') AND stop.value!='null')
-           OR EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.runId') AND stop.value='true'))`,
+        `UPDATE worker_wakes SET value=json_set(value,'$.phase','cancelled') WHERE phase='pending' AND key NOT GLOB 'worker-wake:ordered-*'
+         AND (NOT EXISTS (SELECT 1 FROM work WHERE work.id=worker_wakes.work_id AND work.status NOT IN ('cancelled','interrupted','rolled_back'))
+           OR EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || worker_wakes.work_id AND stop.value!='null')
+           OR EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || worker_wakes.run_id AND stop.value='true'))`,
       )
-      .run(new Date().toISOString(), STALE_WAKE_MS, new Date().toISOString(), STALE_PROGRESS_MS);
+      .run();
+    this.store.db
+      .prepare(
+        `UPDATE worker_wakes SET value=json_set(value,'$.phase','historical') WHERE phase='pending' AND key NOT GLOB 'worker-wake:ordered-*'
+         AND ((julianday(?) - julianday(observed_at)) * 86400000 > ?
+           OR (json_extract(value,'$.status') IN ('activity','running') AND (julianday(?) - julianday(observed_at)) * 86400000 > ?))`,
+      )
+      .run(at, STALE_WAKE_MS, at, STALE_PROGRESS_MS);
+    // Settled wakes are kept a week for diagnosis, then removed so the table stays small.
+    this.store.db
+      .prepare(
+        `DELETE FROM worker_wakes WHERE phase IN ('delivered','coalesced','historical','cancelled','observed') AND key NOT GLOB 'worker-wake:ordered-*'
+         AND observed_at IS NOT NULL AND (julianday(?) - julianday(observed_at)) > 7`,
+      )
+      .run(at);
   }
   async flush() {
     this.retireUnreachableWakes();
@@ -1583,7 +1597,7 @@ export class WorkerStream {
     // Recover a crash after dispatch using its durable receipt, never by issuing
     // a fresh command for an uncertain notification.
     for (const row of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase') IN ('dispatching','uncertain')",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase IN ('dispatching','uncertain')",
     )) {
       const wake = row.value,
         input = this.store.get(`provider-input:${wake.inputId}`);
@@ -1594,7 +1608,7 @@ export class WorkerStream {
     }
     const reportReads = new Map<string, Promise<ChatProjection>>();
     for (const row of this.wakeRows(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*' AND json_extract(value,'$.phase')='accepted'",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*' AND phase='accepted'",
     )) {
       const wake = row.value,
         input = this.store.get(`provider-input:${wake.inputId}`),
@@ -1686,14 +1700,14 @@ export class WorkerStream {
       });
     }
     const rows = this.wakeRows(
-      `SELECT settings.key,settings.value FROM settings JOIN work ON work.id=json_extract(settings.value,'$.workId')
-       WHERE settings.key GLOB 'worker-wake:*' AND settings.key NOT GLOB 'worker-wake:ordered-*'
-       AND (json_extract(settings.value,'$.environmentId')=? OR (?=1 AND json_extract(settings.value,'$.event.taskOwned')=1))
-       AND COALESCE(julianday(json_extract(settings.value,'$.nextAttemptAt')),0)<=julianday(?)
+      `SELECT wake.key,wake.value FROM worker_wakes wake JOIN work ON work.id=wake.work_id
+       WHERE wake.phase='pending' AND wake.key NOT GLOB 'worker-wake:ordered-*'
+       AND (wake.environment_id=? OR (?=1 AND json_extract(wake.value,'$.event.taskOwned')=1))
+       AND COALESCE(julianday(wake.next_attempt_at),0)<=julianday(?)
        AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || work.id AND stop.value!='null')
-       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.runId') AND stop.value='true')
-       AND json_extract(settings.value,'$.phase')='pending' AND work.status NOT IN ('cancelled','interrupted','rolled_back')
-       ORDER BY CASE WHEN json_extract(settings.value,'$.event.update.kind')='question' OR json_extract(settings.value,'$.status')='waiting' THEN 0 WHEN json_extract(settings.value,'$.status') IN ('completed','failed') THEN 1 ELSE 2 END, settings.rowid LIMIT 32`,
+       AND NOT EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || wake.run_id AND stop.value='true')
+       AND work.status NOT IN ('cancelled','interrupted','rolled_back')
+       ORDER BY CASE WHEN json_extract(wake.value,'$.event.update.kind')='question' OR json_extract(wake.value,'$.status')='waiting' THEN 0 WHEN json_extract(wake.value,'$.status') IN ('completed','failed') THEN 1 ELSE 2 END, wake.rowid LIMIT 32`,
       this.worker.connection()?.environmentId ?? "",
       this.authKey === "worker-stream-auth" ? 1 : 0,
       now(),
@@ -1730,8 +1744,8 @@ export class WorkerStream {
         this.store.get(`stopped-run:${event.runId}`) ||
         ["interrupted", "cancelled"].includes(event.status)
       ) {
-        // Nothing will ever deliver a wake for stopped work; settle it instead of rescanning it.
-        this.store.set(row.key, { ...saved, phase: "historical" });
+        // Nothing will ever deliver a wake for stopped work; cancel it instead of rescanning it.
+        this.store.set(row.key, { ...saved, phase: "cancelled" });
         continue;
       }
       try {

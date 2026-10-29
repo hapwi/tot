@@ -527,7 +527,7 @@ export class TotChatHandoff {
   assertNoUncertainty() {
     const rows = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key LIKE 'stop:%' OR key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%' OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'worker-wake:%' OR key LIKE 'pending-input-attempt:%'",
+        "SELECT key,value FROM settings WHERE key LIKE 'stop:%' OR key LIKE 'project-route:%' OR key LIKE 'provider-input:%' OR key LIKE 'provider-guidance:%' OR key LIKE 'chat-steer:%' OR key LIKE 'chat-decision:%' OR key LIKE 'pending-input-attempt:%' UNION ALL SELECT key,value FROM worker_wakes",
       )
       .all();
     for (const row of rows) {

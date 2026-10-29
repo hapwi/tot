@@ -280,7 +280,7 @@ export function workSummary(
     }
   const stalledWakes = store.db
     .prepare(
-      "SELECT value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase') IN ('retry-blocked','uncertain')",
+      "SELECT value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase IN ('retry-blocked','uncertain')",
     )
     .all()
     .map((row) => JSON.parse(String(row.value)) as WorkerWake);

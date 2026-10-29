@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot's queue of worker updates moved into its own indexed table, the way T3 keeps its pending work. Finding what's due is a quick lookup instead of reading thousands of saved settings (about 38× faster on current data). Every update now ends in a final state: stopping or cancelling a task cancels its updates, old ones become history, and settled ones are cleared after a week so the queue can't pile up again. Existing updates move over automatically on first start.
 - Tot's host stops reviving worker results that can no longer be delivered, such as day-old results or ones from an earlier conversation. These were being retired and revived on every pass, which kept the host busy.
 - A follow-up that waited for another thread to finish working in the same project is now delivered when that thread finishes. Before, Tot's own safety check refused it and the follow-up was dropped.
 - Images send faster. Each image starts uploading to the chat as soon as you attach it, like T3, so pressing send no longer waits for a whole upload to begin.

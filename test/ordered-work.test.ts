@@ -466,7 +466,7 @@ test("uncertain dispatch and a crash before input preparation reuse durable deli
   );
   g.restart();
   for (const row of g.store.db
-    .prepare("SELECT key,value FROM settings WHERE key GLOB 'worker-wake:ordered-*'")
+    .prepare("SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:ordered-*'")
     .all()) {
     const wake = JSON.parse(String(row.value));
     g.store.set(String(row.key), { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
@@ -493,7 +493,7 @@ test("a confirmed native notification rejection retries the same delivery throug
   assert.equal(f.deliveries[0].control.id, f.deliveries[1].control.id);
   assert.deepEqual(f.deliveries[0].events, f.deliveries[1].events);
   const wake = f.store.db
-    .prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:ordered-%'")
+    .prepare("SELECT value FROM worker_wakes WHERE key LIKE 'worker-wake:ordered-%'")
     .get();
   assert.ok(wake);
   assert.equal(JSON.parse(String(wake.value)).inputId, receipt.inputId);
