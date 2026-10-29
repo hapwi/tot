@@ -130,6 +130,8 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
   const refused = useRef(0);
   const moveFrame = useRef(0);
   const pendingMove = useRef<PreviewStreamInput | null>(null);
+  // A trackpad fires wheel events far faster than the host can scroll; one sum per frame keeps up.
+  const pendingWheel = useRef<Extract<PreviewStreamInput, { type: "wheel" }> | null>(null);
   const canInput = connected && control?.controller === "you" && control.canOperate;
   const send = (input: PreviewStreamInput) => client.current?.send(input) ?? false;
   useEffect(() => {
@@ -218,6 +220,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
       cancelAnimationFrame(moveFrame.current);
       moveFrame.current = 0;
       pendingMove.current = null;
+      pendingWheel.current = null;
       timer = setTimeout(() => stream.send({ type: "resize", ...size() }), 150);
     });
     observer.observe(element);
@@ -266,13 +269,15 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
       const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1;
-      client.current?.send({
+      const pending = pendingWheel.current;
+      pendingWheel.current = {
         type: "wheel",
         ...point(event),
-        deltaX: event.deltaX * factor,
-        deltaY: event.deltaY * factor,
+        deltaX: (pending?.deltaX ?? 0) + event.deltaX * factor,
+        deltaY: (pending?.deltaY ?? 0) + event.deltaY * factor,
         modifiers: previewStreamModifiers(event),
-      });
+      };
+      scheduleFlush();
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
@@ -281,6 +286,19 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
     () => setPrompt(control?.dialog?.defaultValue ?? ""),
     [control?.dialog?.message, control?.dialog?.defaultValue],
   );
+  function flushInput() {
+    cancelAnimationFrame(moveFrame.current);
+    moveFrame.current = 0;
+    const move = pendingMove.current;
+    const wheel = pendingWheel.current;
+    pendingMove.current = null;
+    pendingWheel.current = null;
+    if (move) client.current?.send(move);
+    if (wheel) client.current?.send(wheel);
+  }
+  function scheduleFlush() {
+    if (!moveFrame.current) moveFrame.current = requestAnimationFrame(flushInput);
+  }
   const pointer = (event: PointerEvent<HTMLCanvasElement>, action: "move" | "down" | "up") => {
     if (!canInput) return;
     event.preventDefault();
@@ -306,16 +324,9 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
     };
     if (action === "move") {
       pendingMove.current = input;
-      if (!moveFrame.current)
-        moveFrame.current = requestAnimationFrame(() => {
-          moveFrame.current = 0;
-          if (pendingMove.current) send(pendingMove.current);
-          pendingMove.current = null;
-        });
+      scheduleFlush();
     } else {
-      cancelAnimationFrame(moveFrame.current);
-      moveFrame.current = 0;
-      pendingMove.current = null;
+      flushInput();
       send(input);
     }
   };
