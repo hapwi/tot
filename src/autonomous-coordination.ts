@@ -7,6 +7,16 @@ import type { Store, ReadStore } from "./store.ts";
 import { lifecycleSnapshot, taskLifecycle, taskRows } from "./task-lifecycle.ts";
 import type { T3 } from "./t3.ts";
 
+/** Another change is writing in this checkout. It names that work, so a new change can wait for it. */
+export class WriterBusyError extends Error {
+  readonly blockingWorkId: string;
+  constructor(message: string, blockingWorkId: string) {
+    super(message);
+    this.name = "WriterBusyError";
+    this.blockingWorkId = blockingWorkId;
+  }
+}
+
 const lifecycleStatus = (store: ReadStore, id: string): string | null => {
   const receipt = taskLifecycle(store, id);
   return receipt &&
@@ -241,8 +251,9 @@ export function reserveFocusedScope(
       previous.projectId === input.projectId &&
       sameCheckout(previous.workspace, input.workspace)
     )
-      throw new Error(
+      throw new WriterBusyError(
         "Another unfinished writer owns this checkout. Use authorized native isolation or sequence the work.",
+        previous.workId,
       );
   }
   if (input.workspace.type === "root")
@@ -436,8 +447,9 @@ export async function assertWriterAvailable(
           before === digest(store.get(`workers:${work.id}`))
         )
           continue;
-        throw new Error(
+        throw new WriterBusyError(
           "Another accepted worker is writing in this checkout. Wait for its result or use authorized native isolation.",
+          work.id,
         );
       }
     }

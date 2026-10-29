@@ -352,7 +352,7 @@ export function pendingThen(store: Pick<Store, "get">, eventBatch: unknown[]) {
 export function thenText(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const steps = pendingThen(store, eventBatch);
   return steps.length
-    ? ` First: the user's request is not finished until you do this yourself after the worker succeeds: ${steps.map((step) => JSON.stringify(step.then)).join("; ")}. Do it now with your own tools (tot_run, tot_browser_open), then report the whole outcome. Skip it only if the worker failed, and say so.`
+    ? ` First: the user's request is not finished until you do this yourself after the worker succeeds: ${steps.map((step) => JSON.stringify(step.then)).join("; ")}. Do it now with your own tools (tot_run, tot_browser_open, or the exact tool call given), then report the whole outcome. Skip it only if the worker failed and the step says not to, and say so.`
     : "";
 }
 export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
