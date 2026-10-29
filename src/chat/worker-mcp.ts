@@ -56,10 +56,11 @@ function acceptance(value: unknown): NativeMcpAcceptance {
   };
 }
 import { preparedBriefForId, preparedBriefForMessage } from "./developer-brief.ts";
+import { requestedModelSelection } from "./requested-provider.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { rememberNativePullRequests } from "./result-cards.ts";
 import { ensureGoal } from "../goal-progress.ts";
 import {
@@ -308,9 +309,27 @@ export class WorkerMcp {
     try {
       return await this.dispatchCall(binding, name, input, invocationProjection);
     } catch (error) {
-      // A busy checkout is a wait, not a failure: the change starts when the current writer finishes.
       if (!(error instanceof WriterBusyError) || !["t3_thread_launch", "t3_thread_send"].includes(name) || !isRecord(input))
         throw error;
+      // Several threads can work on one project at once: a new thread that would share a busy
+      // checkout starts in its own worktree and branch instead of waiting.
+      const strategy = isRecord(input.workspaceStrategy) ? input.workspaceStrategy : null;
+      if (name === "t3_thread_launch" && (!strategy || strategy.type === "root")) {
+        const label = String(input.title ?? input.label ?? "task");
+        const branch = `tot/${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "task"}-${randomUUID().slice(0, 6)}`;
+        try {
+          const result = await this.dispatchCall(
+            binding,
+            name,
+            { ...input, workspaceStrategy: { type: "worktree", branch, baseRef: "HEAD", startFromOrigin: false } },
+            invocationProjection,
+          );
+          return withNote(result, `Another thread is writing in this project's checkout, so this thread runs in its own worktree on branch ${branch}. Bring its changes together with the other work when both finish.`);
+        } catch (isolated) {
+          if (!(isolated instanceof WriterBusyError)) throw isolated;
+        }
+      }
+      // A busy checkout is a wait, not a failure: the change starts when the current writer finishes.
       return queueBehindWriter(this.chat.store, error.blockingWorkId, name, input);
     }
   }
@@ -628,7 +647,15 @@ export class WorkerMcp {
         throw new Error("The version and task title must fit 160 characters.");
       const catalog = await worker.call("orchestrator_capabilities");
       const session = chat.requireSession();
-      args.modelSelection ??= chat.modelSelection(session.selection);
+      // "Ask Claude to…" picks Claude even when the launch names no model; otherwise inherit Tot's.
+      if (!args.modelSelection) {
+        const request = [requestWorkId, sourceWorkId]
+          .map((id) => store.all("work", "id=?", id)[0]?.request ?? "")
+          .find((text) => text.trim());
+        const own = chat.modelSelection(session.selection);
+        const requested = request ? requestedModelSelection(store, request) : null;
+        args.modelSelection = requested && requested.instanceId !== own.instanceId ? requested : own;
+      }
       args.runtimeMode ??= session.selection.runtimeMode;
       const ceiling = catalog.runtimeMode ?? "approval-required";
       if (
@@ -911,6 +938,16 @@ export class WorkerMcp {
 }
 
 /** Hands a blocked change to the task that holds the checkout, as a step its result turn performs. */
+/** Adds a short explanation for Tot to a tool result without changing its native fields. */
+function withNote<T>(result: T, note: string): T {
+  if (!isRecord(result)) return result;
+  const content = Array.isArray(result.content) ? result.content : [];
+  return {
+    ...result,
+    ...(isRecord(result.structuredContent) ? { structuredContent: { ...result.structuredContent, note } } : {}),
+    content: [...content, { type: "text", text: note }],
+  } as T;
+}
 function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: string, name: string, input: Record<string, unknown>) {
   const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
   const { then: _then, ...args } = input;
