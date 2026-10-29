@@ -330,7 +330,7 @@ export class WorkerMcp {
         }
       }
       // A busy checkout is a wait, not a failure: the change starts when the current writer finishes.
-      return queueBehindWriter(this.chat.store, error.blockingWorkId, name, input);
+      return queueBehindWriter(this.chat.store, error.blockingWorkId, name, input, binding.workId);
     }
   }
   private async dispatchCall(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
@@ -550,11 +550,20 @@ export class WorkerMcp {
               .at(-1);
       if (unfinishedReference && owner && canonicalTaskId(store, owner.id) !== referencedTask)
         throw new Error("Continue the exact task selected in the composer.");
+      // A notification continues only its own assignment, unless it is delivering the exact follow-up
+      // a user's request queued behind this task's busy checkout.
+      const queued = notification && send ? store.get<{ requestWorkId: string; blockingWorkId: string }>(queuedKey(threadId)) : null;
+      const deliversQueued =
+        Boolean(queued) &&
+        canonicalTaskId(store, queued!.blockingWorkId) === canonicalTaskId(store, binding.workId) &&
+        Boolean(chat.work(queued!.requestWorkId));
       if (
         notification &&
+        !deliversQueued &&
         (!owner || canonicalTaskId(store, owner.id) !== canonicalTaskId(store, binding.workId))
       )
         throw new Error("A worker notification can continue only its exact accepted assignment.");
+      if (deliversQueued) store.set(queuedKey(threadId), null);
       if (owner) {
         scopedSend = Boolean(change && canonicalTaskId(store, owner.id) === change.taskId);
         const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
@@ -976,7 +985,14 @@ function withNote<T>(result: T, note: string): T {
     content: [...content, { type: "text", text: note }],
   } as T;
 }
-function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: string, name: string, input: Record<string, unknown>) {
+/** A follow-up a user's request queued for one thread behind a busy checkout, and that request's work. */
+const queuedKey = (threadId: unknown) =>
+  `queued-send:${createHash("sha256").update(JSON.stringify([threadId])).digest("hex")}` as const;
+function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: string, name: string, input: Record<string, unknown>, requestWorkId: string) {
+  // The queued send runs later from the blocking task's notification turn. Record that the user's
+  // own request authorized one follow-up to this exact thread, so that turn may deliver it once.
+  if (name === "t3_thread_send" && typeof input.threadId === "string")
+    store.set(queuedKey(input.threadId), { requestWorkId, blockingWorkId, recordedAt: new Date().toISOString() });
   const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
   const { then: _then, ...args } = input;
   if (name === "t3_thread_launch" && typeof args.briefId === "string")
