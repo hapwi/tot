@@ -1,6 +1,13 @@
 // Tot owns these routines. Chat manages them; this surface shows their saved schedules and status.
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeftIcon, CalendarClockIcon, RefreshCwIcon } from "@/components/icons";
+import {
+  ArrowLeftIcon,
+  CalendarClockIcon,
+  ChevronDownIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from "@/components/icons";
 
 import {
   getJson,
@@ -23,6 +30,7 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -56,20 +64,48 @@ function days(weekdays?: number[]) {
     .join(", ");
 }
 
-function cadence(schedule: RoutineSchedule, timezone: string) {
-  if (schedule.type === "interval") return every(schedule.everyMs);
-  return `${days(schedule.weekdays)} at ${schedule.timeOfDay} ${timezone}`;
+/** "09:00" reads as "9:00 AM". */
+function clock(timeOfDay: string) {
+  const [hour = 0, minute = 0] = timeOfDay.split(":").map(Number);
+  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
+
+function cadence(schedule: RoutineSchedule) {
+  if (schedule.type === "interval") return every(schedule.everyMs);
+  return `${days(schedule.weekdays)} · ${clock(schedule.timeOfDay)}`;
+}
+
+/** "in 12 min", "Today 9:00 AM", "Tomorrow 9:00 AM", or a date. */
+function upcoming(at: Date, timeZone: string) {
+  const minutes = Math.round((at.getTime() - Date.now()) / 60000);
+  if (minutes <= 0) return "Due now";
+  if (minutes < 60) return `In ${minutes} min`;
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone });
+  const day = (date: Date) => date.toLocaleDateString("en-CA", { timeZone });
+  const today = new Date();
+  const tomorrow = new Date(today.getTime() + 86_400_000);
+  if (day(at) === day(today)) return `Today ${time}`;
+  if (day(at) === day(tomorrow)) return `Tomorrow ${time}`;
+  return at.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone });
+}
+
+const statusTone: Partial<Record<Routine["lastRunStatus"], string>> = {
+  succeeded: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
+  failed: "bg-destructive/12 text-destructive",
+  running: "bg-primary/12 text-primary",
+  pending: "bg-primary/12 text-primary",
+  skipped: "bg-(--tot-waiting)/15 text-(--tot-waiting)",
+};
 
 const lastRun: Record<Routine["lastRunStatus"], string> = {
   never: "Not run yet",
-  pending: "Waiting for Tot",
+  pending: "Starting",
   unconfirmed: "Checking acceptance",
-  running: "Running now",
-  succeeded: "Last run succeeded",
-  failed: "Last run failed",
+  running: "Running",
+  succeeded: "Ran",
+  failed: "Failed",
   cancelled: "Cancelled before starting",
-  skipped: "Missed scheduled time",
+  skipped: "Missed",
 };
 
 function RefreshButton({
@@ -125,9 +161,9 @@ function RoutineGroups({
       </Empty>
     );
   return (
-    <ul className="divide-y rounded-xl border bg-card">
+    <ul className="flex flex-col gap-2.5">
       {data.routines.map((task) => (
-        <RoutineRow key={task.id} task={task} timezone={task.timeZone} onChange={onChange} />
+        <RoutineRow key={task.id} task={task} onChange={onChange} />
       ))}
     </ul>
   );
@@ -159,8 +195,8 @@ export function Routines({
   const [data, setData] = useState<RoutinesResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async (force = false) => {
-    setLoading(true);
+  const load = useCallback(async (force = false, quiet = false) => {
+    if (!quiet) setLoading(true);
     setError(null);
     try {
       const result = await getJson<RoutinesResponse>(`/api/routines${force ? "?refresh=1" : ""}`);
@@ -177,6 +213,11 @@ export function Routines({
   }, []);
   useEffect(() => {
     void load();
+    // Routines change from the conversation and their own runs; keep the open page current.
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void load(false, true);
+    }, 15_000);
+    return () => clearInterval(timer);
   }, [load]);
   const refresh = () => void load(true);
 
@@ -189,7 +230,27 @@ export function Routines({
             <CalendarClockIcon />
             <span className="truncate">Routines</span>
           </h3>
-          <RefreshButton variant="ghost" loading={loading} onRefresh={refresh} />
+          <div className="flex items-center gap-1">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Refresh routines"
+              disabled={loading}
+              onClick={refresh}
+            >
+              {loading ? <Spinner /> : <RefreshCwIcon />}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                window.dispatchEvent(new CustomEvent("tot-compose", { detail: "Set up a routine that " }))
+              }
+            >
+              <PlusIcon data-icon="inline-start" />
+              New routine
+            </Button>
+          </div>
         </div>
       )}
       <div className={cn(embedded ? "" : "min-h-0 flex-1 overflow-y-auto px-5 sm:px-6")}>
@@ -239,17 +300,22 @@ export function Routines({
   );
 }
 
-function RoutineRow({
-  task,
-  timezone,
-  onChange,
-}: {
-  task: Routine;
-  timezone: string;
-  onChange: () => Promise<void>;
-}) {
+function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  async function remove() {
+    setBusy(true);
+    setError(null);
+    try {
+      await post("/api/routines", { id: task.id, action: "delete" });
+      await onChange();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "The routine could not be deleted.");
+      setBusy(false);
+    }
+  }
   const [history, setHistory] = useState<import("../../../src/routines").RoutineRun[] | null>(null);
   async function toggle() {
     setBusy(true);
@@ -276,96 +342,132 @@ function RoutineRow({
     }
   }
   const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
+  const ran = task.lastRunStatus !== "never";
   return (
-    <li className="min-w-0 px-4 py-3">
-      <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span
-            className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}
-          >
+    <li className="min-w-0 rounded-xl border border-border/60 bg-card/40">
+      <div className="flex min-w-0 items-start gap-3.5 p-4">
+        <span
+          className={cn(
+            "flex size-10 shrink-0 items-center justify-center rounded-xl [&_svg]:size-5",
+            task.enabled ? "bg-primary/12 text-primary" : "bg-muted text-muted-foreground",
+          )}
+        >
+          <CalendarClockIcon />
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}>
             {task.title}
-          </span>
-          <span className="line-clamp-2 text-xs text-muted-foreground">{task.prompt}</span>
-          {task.lastError && <span className="text-xs text-destructive">{task.lastError}</span>}
-          <span className="text-xs text-muted-foreground">
-            {cadence(task.schedule, timezone)}
-            {next && !Number.isNaN(next.getTime()) && (
-              <>
-                {" "}
-                · Next{" "}
-                <time
-                  dateTime={task.nextRunAt!}
-                  title={next.toLocaleString([], { timeZone: task.timeZone })}
-                >
-                  {next.toLocaleString([], {
-                    month: "short",
-                    day: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                    timeZone: task.timeZone,
-                    timeZoneName: "short",
-                  })}
-                </time>
-              </>
+          </p>
+          <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <span className="text-foreground/80">{cadence(task.schedule)}</span>
+            {next && !Number.isNaN(next.getTime()) ? (
+              <time dateTime={task.nextRunAt!} title={next.toLocaleString([], { timeZone: task.timeZone })}>
+                Next: {upcoming(next, task.timeZone)}
+              </time>
+            ) : (
+              !task.enabled && <span>Paused</span>
             )}
-          </span>
+          </p>
+          <p className="line-clamp-2 pt-0.5 text-xs leading-relaxed text-muted-foreground">{task.prompt}</p>
+          {task.lastError && <p className="text-xs text-destructive">{task.lastError}</p>}
         </div>
-        <div className="flex shrink-0 items-center gap-3 text-xs">
-          <span
-            className={cn(
-              task.lastRunStatus === "failed" ? "text-destructive" : "text-muted-foreground",
-            )}
-          >
-            {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
-          </span>
+        <Switch
+          checked={task.enabled}
+          disabled={busy}
+          onCheckedChange={() => void toggle()}
+          aria-label={`${task.enabled ? "Pause" : "Resume"} ${task.title}`}
+        />
+      </div>
+      <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
+        <span
+          className={cn(
+            "rounded-full px-2 py-0.5 font-medium",
+            statusTone[task.lastRunStatus] ?? "bg-muted text-muted-foreground",
+          )}
+        >
+          {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
+        </span>
+        <span className="truncate text-muted-foreground">{task.timeZone}</span>
+        <span className="ml-auto flex items-center gap-1">
+        {confirmDelete ? (
+          <>
+            <span className="text-muted-foreground">Delete this routine?</span>
+            <Button size="xs" variant="destructive" disabled={busy} onClick={() => void remove()}>
+              Delete
+            </Button>
+            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>
+              Keep
+            </Button>
+          </>
+        ) : (
           <Button
-            type="button"
+            size="icon-xs"
             variant="ghost"
-            size="sm"
-            disabled={busy}
-            aria-pressed={task.enabled}
-            aria-label={`${task.enabled ? "Turn off" : "Turn on"} ${task.title}`}
-            onClick={() => void toggle()}
-            className={cn(
-              "rounded-md px-2 py-0.5 font-medium",
-              task.enabled ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground",
-            )}
+            className="text-muted-foreground hover:text-destructive"
+            aria-label={`Delete ${task.title}`}
+            title="Delete routine"
+            onClick={() => setConfirmDelete(true)}
           >
-            {busy ? <Spinner /> : task.enabled ? "On" : "Off"}
+            <Trash2Icon />
           </Button>
-        </div>
+        )}
+        {ran && !confirmDelete && (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => {
+              const next = !open;
+              setOpen(next);
+              if (next) void readHistory();
+            }}
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            History
+            <ChevronDownIcon className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+          </button>
+        )}
+        </span>
       </div>
       {error && (
-        <p role="alert" className="mt-1 text-xs text-destructive">
+        <p role="alert" className="px-4 pb-2 text-xs text-destructive">
           {error}
         </p>
       )}
-      <details
-        className="mt-2 text-xs text-muted-foreground"
-        onToggle={(event) => {
-          if (event.currentTarget.open) void readHistory();
-        }}
-      >
-        <summary className="cursor-pointer">Recent runs</summary>
-        {history === null ? (
-          <p className="mt-2">Loading history…</p>
-        ) : history.length === 0 ? (
-          <p className="mt-2">No runs yet.</p>
-        ) : (
-          <ul className="mt-2 space-y-2">
-            {history.map((run) => (
-              <li key={run.id}>
-                <time dateTime={run.scheduledFor}>
-                  {new Date(run.scheduledFor).toLocaleString([], { timeZone: task.timeZone })}
-                </time>
-                {" · "}
-                {lastRun[run.status] ?? run.status}
-                {run.error && <p className="text-destructive">{run.error}</p>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </details>
+      {open && (
+        <div className="border-t border-border/50 px-4 py-3 text-xs">
+          {history === null ? (
+            <p className="text-muted-foreground">Loading…</p>
+          ) : history.length === 0 ? (
+            <p className="text-muted-foreground">No runs yet.</p>
+          ) : (
+            <ol className="flex flex-col gap-2">
+              {history.slice(0, 8).map((run) => (
+                <li key={run.id} className="flex items-start gap-2.5">
+                  <span
+                    className={cn(
+                      "mt-1 size-2 shrink-0 rounded-full",
+                      run.status === "succeeded" ? "bg-emerald-500" : run.status === "failed" ? "bg-destructive" : "bg-muted-foreground/50",
+                    )}
+                  />
+                  <span className="min-w-0">
+                    <time dateTime={run.scheduledFor} className="text-foreground/80">
+                      {new Date(run.scheduledFor).toLocaleString([], {
+                        month: "short",
+                        day: "numeric",
+                        hour: "numeric",
+                        minute: "2-digit",
+                        timeZone: task.timeZone,
+                      })}
+                    </time>
+                    <span className="text-muted-foreground"> · {lastRun[run.status] ?? run.status}</span>
+                    {run.error && <span className="block text-destructive">{run.error}</span>}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
     </li>
   );
 }
