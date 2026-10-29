@@ -949,6 +949,8 @@ export class ProjectRouter {
             );
         }
       }
+      // Working in the project's own checkout is the normal case; isolation is the explicit choice.
+      input.workspaceStrategy ??= { type: "root" };
       if (
         !input.title?.trim() ||
         input.title.length > 160 ||
@@ -1111,7 +1113,7 @@ export class ProjectRouter {
         projectId,
         environmentId,
         receiptKey: key,
-        workspace: workspaceBinding(input.workspaceStrategy),
+        workspace: workspaceBinding(input.workspaceStrategy ?? { type: "root" }),
         scope: input.coordination ?? {
           key: workId,
           files: ["*"],

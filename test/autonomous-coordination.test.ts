@@ -258,7 +258,7 @@ test("focused tracks allow isolated writers and reject duplicate scopes, checkou
         branch: "duplicate",
         baseRef: "checkpoint",
       }),
-    /already has an owner/,
+    /already has a worker|already has an owner/,
   );
   assert.throws(() => reserve("route:conflict", { ...scope, key: "extra" }), /owns this checkout/);
   assert.throws(

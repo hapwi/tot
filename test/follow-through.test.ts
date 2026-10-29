@@ -12,7 +12,7 @@ test("a finished worker hands back the steps Tot promised to do itself, by task"
     "task-then:task-1": { then: "Open http://localhost:5181 with tot_browser_open", sourceWorkId: "w", recordedAt: "now" },
   };
   assert.deepEqual(pendingThen(store(values), [{ workId: "worker-run", update: { kind: "completed" } }]), [
-    { taskId: "task-1", then: "Open http://localhost:5181 with tot_browser_open" },
+    { taskId: "task-1", step: "Open http://localhost:5181 with tot_browser_open" },
   ]);
   assert.match(thenText(store(values), [{ workId: "worker-run", status: "completed" }]), /not finished until you do this yourself.*localhost:5181/);
 });

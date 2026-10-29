@@ -29,6 +29,21 @@ export function prepareDeveloperBrief(
   source: WorkRow,
   input: TotToolArguments["tot_prepare_brief"],
 ): DeveloperBrief {
+  // Fill what can be filled instead of refusing: trim long text, cap criteria, and default missing
+  // context or criteria from the intended behavior. Only a missing behavior is a real gap.
+  const clip = (value: unknown, max: number) =>
+    typeof value === "string" && value.trim() ? value.trim().slice(0, max) : "";
+  const behavior = clip(input.intendedBehavior, 2400);
+  const criteria = (Array.isArray(input.acceptanceCriteria) ? input.acceptanceCriteria : [])
+    .map((item) => clip(item, 400))
+    .filter(Boolean)
+    .slice(0, 10);
+  input = {
+    ...input,
+    intendedBehavior: behavior,
+    context: clip(input.context, 2400) || behavior,
+    acceptanceCriteria: criteria.length ? criteria : behavior ? [behavior.slice(0, 400)] : [],
+  };
   if (
     !bounded(input.intendedBehavior, 2400) ||
     !bounded(input.context, 2400) ||
@@ -345,14 +360,14 @@ export function pendingThen(store: Pick<Store, "get">, eventBatch: unknown[]) {
       tasks.add(store.get(`work-goal:${workId}`) ?? workId);
     }
   return [...tasks].flatMap((id) => {
-    const then = store.get(`task-then:${id}`)?.then;
-    return then ? [{ taskId: id, then }] : [];
+    const step = store.get(`task-then:${id}`)?.then;
+    return step ? [{ taskId: id, step }] : [];
   });
 }
 export function thenText(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const steps = pendingThen(store, eventBatch);
   return steps.length
-    ? ` First: the user's request is not finished until you do this yourself after the worker succeeds: ${steps.map((step) => JSON.stringify(step.then)).join("; ")}. Do it now with your own tools (tot_run, tot_browser_open, or the exact tool call given), then report the whole outcome. Skip it only if the worker failed and the step says not to, and say so.`
+    ? ` First: the user's request is not finished until you do this yourself after the worker succeeds: ${steps.map((item) => JSON.stringify(item.step)).join("; ")}. Do it now with your own tools (tot_run, tot_browser_open, or the exact tool call given), then report the whole outcome. Skip it only if the worker failed and the step says not to, and say so.`
     : "";
 }
 export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
