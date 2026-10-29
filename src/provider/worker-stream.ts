@@ -1270,6 +1270,17 @@ export class WorkerStream {
       const event = value.event!;
       const report = this.store.get(event.reportKey!);
       if (!report || ["delivered", "dismissed"].includes(report.phase)) continue;
+      // Revive only a result that can still be delivered: under a day old and from the current
+      // conversation session (or handed to the current background session). Otherwise the stale
+      // sweep retires it and this would bring it back on every flush.
+      if (Date.now() - Date.parse(value.observedAt ?? "") > STALE_WAKE_MS) continue;
+      const source = this.store.get(`work-source:${event.workId}`);
+      const session = coordinator.session();
+      const current =
+        source &&
+        (source.sessionId === session?.id ||
+          (source.lane === "background" && source.sessionId === this.store.get("chat-background-session")));
+      if (!current) continue;
       try {
         coordinator.retainedEventWork({
           ...event,
