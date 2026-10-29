@@ -51,10 +51,12 @@ const commandIdentity = (input: TotToolArguments["tot_lifecycle"], authority: Li
 const root = (store: LifecycleRead, id: string) => store.get(`work-goal:${id}`) ?? id;
 export const taskRows = (store: LifecycleRead, id: string) => {
   const taskId = root(store, id);
-  return (
-    store.lifecycleRows?.get(taskId) ??
-    (store.lifecycleRows ? [] : store.all("work").filter((work) => root(store, work.id) === taskId))
-  );
+  if (store.lifecycleRows) return store.lifecycleRows.get(taskId) ?? [];
+  // A live store groups every task once per task revision; scanning all work per call made
+  // request recovery quadratic in the size of the history.
+  if ("taskReadRevision" in store || "readRevision" in store)
+    return lifecycleSnapshot(store as ReadStore).lifecycleRows?.get(taskId) ?? [];
+  return store.all("work").filter((work) => root(store, work.id) === taskId);
 };
 const workersOf = (store: LifecycleRead, rows: WorkRow[]) => [
   ...new Map(

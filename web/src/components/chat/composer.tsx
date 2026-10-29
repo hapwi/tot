@@ -305,7 +305,26 @@ export function DirectComposer({
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
-  async function nativeAttachment(photo: Photo) {
+  // One upload per image to the chat backend, shared by the early start below and by sending.
+  const inflight = useRef(new Map<string, Promise<MessageCommand["attachments"][number]>>());
+  function nativeAttachment(photo: Photo): Promise<MessageCommand["attachments"][number]> {
+    const cached = uploads.current.get(photo.id);
+    if (cached) return Promise.resolve(cached);
+    let pending = inflight.current.get(photo.id);
+    if (!pending) {
+      pending = uploadNative(photo).finally(() => inflight.current.delete(photo.id));
+      inflight.current.set(photo.id, pending);
+    }
+    return pending;
+  }
+  // Like T3, an image starts uploading to the chat backend as soon as it reaches the host, so
+  // sending only waits for whatever is left instead of the whole upload.
+  useEffect(() => {
+    for (const draft of photos)
+      if (draft.photo && !draft.error && !uploads.current.has(draft.photo.id) && !inflight.current.has(draft.photo.id))
+        void nativeAttachment(draft.photo).catch(() => {});
+  }, [photos]);
+  async function uploadNative(photo: Photo) {
     const saved = photo as NativeDraftPhoto;
     if (saved.needsReattach)
       throw new Error(
