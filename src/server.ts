@@ -653,6 +653,24 @@ const server = createServer(async (req, res) => {
         return json(res, 200, actAs.setPicture(input.id, match[1]!, Buffer.from(match[2]!, "base64")));
       }
       const input = await body(req);
+      if (url.pathname === "/api/act-as/message") {
+        // A message to a persona: recorded in the conversation for Tot to see, then delivered
+        // straight to the persona's thread. Tot takes no turn for it.
+        const persona = actAs.get(input.id);
+        const text = typeof input.text === "string" ? input.text.trim() : "";
+        const messageId = typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId) ? input.messageId : null;
+        if (!text || text.length > 20000 || !messageId)
+          return json(res, 400, { error: "Write a message for the persona." });
+        const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll("<", "\\u003c");
+        const recorded = await chatProvider.recordFact({
+          messageId,
+          text: `${text}\n\n<tot-act-as>${note}</tot-act-as>`,
+          attempt: 1,
+          role: "user",
+        });
+        if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
+        return json(res, 200, await personaThreads.send(persona.id, text, messageId));
+      }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))
           return json(res, 400, { error: "Save or delete an Act As persona." });

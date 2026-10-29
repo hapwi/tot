@@ -383,6 +383,31 @@ export function DirectComposer({
     sendStarted.current = true;
     const sent = latest.current;
     let submitted = false;
+    // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
+    // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
+    const typed = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(draft)?.[1]?.toLowerCase();
+    const target = personas.find((persona) => persona.id === (invoked && invoked !== "actas" ? invoked : typed));
+    if (target && !photos.length) {
+      const text = (invoked ? draft : draft.replace(new RegExp(`(^|\\s)/${target.id}\\b\\s*`, "i"), "$1")).trim();
+      try {
+        setBusy(true);
+        await post("/api/act-as/message", { id: target.id, text: text || draft.trim(), messageId: crypto.randomUUID() });
+        flushDraft();
+        update("");
+        changeTasks([]);
+        changeRecords([]);
+        setInvoked(null);
+        nudgePersonas();
+        onSubmitted();
+        void shell.refresh();
+      } catch (error) {
+        report(error);
+      } finally {
+        sendStarted.current = false;
+        setBusy(false);
+      }
+      return;
+    }
     try {
       const command = chatMessageCommand({
         thread: state.projection.thread,

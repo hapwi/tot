@@ -99,6 +99,7 @@ const writes: Record<string, string> = {
   "/api/prompt-stash": "chat:write",
   "/api/routines": "settings:write",
   "/api/act-as": "settings:write",
+  "/api/act-as/message": "chat:write",
   "/api/act-as/picture": "settings:write",
   "/api/preferences": "settings:write",
   "/api/selection": "settings:write",

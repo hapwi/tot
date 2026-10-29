@@ -1688,6 +1688,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const run = message.runId ? this.store.get(`chat-run:${session.id}:${message.runId}`) : null;
     const steering = run && run.userMessageId !== message.id;
     const reference = taskReference(this.store, message.text);
+    // The host recorded this message for an Act As persona and already delivered it; it is
+    // conversation history for Tot, not a request.
+    if (!message.runId && message.text.includes("<tot-act-as>")) return;
     // A message that calls a persona by /command goes straight to that persona's thread.
     const actAsNote = !this.background && /<tot-act-as>([^\n]{1,16000})<\/tot-act-as>\s*$/.exec(message.text);
     if (actAsNote)
@@ -2491,6 +2494,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     text: string;
     attempt: number;
     attachments?: FactAttachment[];
+    /** "user" records the user's message to an Act As persona; no run starts. */
+    role?: "user";
   }) {
     const session = this.session();
     if (!this.active() || !session) return null;
@@ -2504,12 +2509,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId: fact.messageId,
         text: fact.text,
         ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
+        ...(fact.role ? { role: fact.role } : {}),
         proof: totFactProof(
           {
             threadId: session.threadId,
             messageId: fact.messageId,
             text: fact.text,
             ...(fact.attachments ? { attachments: fact.attachments } : {}),
+            ...(fact.role ? { role: fact.role } : {}),
           },
           secret,
         ),

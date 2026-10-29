@@ -29,6 +29,7 @@ export function totFactProof(
     messageId: string;
     text: string;
     attachments?: FactAttachment[];
+    role?: "assistant" | "user";
   },
   secret: string,
 ): string {
@@ -40,6 +41,7 @@ export function totFactProof(
         claim.messageId,
         createHash("sha256").update(claim.text).digest("hex"),
         ...(claim.attachments?.length ? [attachmentDigest(claim.attachments)] : []),
+        ...(claim.role === "user" ? ["user"] : []),
       ]),
     )
     .digest("base64url");
