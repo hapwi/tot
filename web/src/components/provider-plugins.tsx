@@ -8,6 +8,7 @@ import {
 } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
+import { PluginDetailDialog } from "@/components/plugin-detail-dialog";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -79,16 +80,26 @@ function AppRow({
   app,
   disabled,
   onChoose,
+  onOpen,
 }: {
   app: CatalogApp;
   disabled: boolean;
   onChoose: (action: ExtensionAction, kind: ExtensionKind, id: string) => void;
+  /** Opens the plugin's page, when the provider has one. */
+  onOpen?: () => void;
 }) {
   const { entry } = app;
   const canInstall = entry.state === "available" && entry.actions.includes("install");
   const manage = isAdded(entry) ? entry.actions : [];
   return (
     <li className="flex min-w-0 items-center gap-3 py-3">
+      <button
+        type="button"
+        disabled={!onOpen}
+        onClick={onOpen}
+        aria-label={onOpen ? `Open ${app.name}` : undefined}
+        className="-m-1 flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left outline-none transition-colors enabled:hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default"
+      >
       <AppIcon icon={app.icon} source={app.nativeIcon} name={app.name} />
       <div className="min-w-0 flex-1">
         <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
@@ -101,6 +112,7 @@ function AppRow({
           {entry.version ? ` · ${displayVersion(entry.version)}` : ""}
         </p>
       </div>
+      </button>
       <div className="flex shrink-0 items-center gap-1.5">
         {canInstall ? (
           <Button
@@ -179,6 +191,7 @@ export function AppsConnections({
   const [trusted, setTrusted] = useState(false);
   const [message, setMessage] = useState("");
   const [tab, setTab] = useState<"installed" | "browse">("installed");
+  const [opened, setOpened] = useState<CatalogApp | null>(null);
   const [filter, setFilter] = useState<CatalogFilter>({ query: "", category: "all" });
   const epoch = machineEpoch();
   const reviewRef = useRef<HTMLDivElement>(null);
@@ -296,7 +309,9 @@ export function AppsConnections({
   // Apps the provider describes properly (a real name and icon) lead; bare catalog ids follow.
   const described = (app: CatalogApp) => (app.recognized || app.nativeIcon ? 0 : 1);
   const matches = filterApps(pool, browsing ? filter : { ...filter, category: "all" }).toSorted(
-    (a, b) => (browsing ? described(a) - described(b) : 0) || a.name.localeCompare(b.name),
+    (a, b) =>
+      (browsing ? Number(Boolean(b.entry.featured)) - Number(Boolean(a.entry.featured)) || described(a) - described(b) : 0) ||
+      a.name.localeCompare(b.name),
   );
   const categoryChips: { value: CatalogFilter["category"]; label: string }[] = [
     { value: "all", label: "All" },
@@ -358,6 +373,20 @@ export function AppsConnections({
         </p>
       )}
 
+      {selectedId && (
+        <PluginDetailDialog
+          instanceId={selectedId}
+          pluginId={opened?.entry.id ?? null}
+          fallbackName={opened?.name ?? ""}
+          canInstall={Boolean(local && opened?.entry.actions.includes("install"))}
+          onOpenChange={(open) => !open && setOpened(null)}
+          onInstall={() => {
+            if (!opened) return;
+            choose("install", opened.entry.kind, opened.entry.id);
+            setOpened(null);
+          }}
+        />
+      )}
       {providers.length > 0 && (
         <>
           <div className="flex flex-col gap-3">
@@ -365,7 +394,8 @@ export function AppsConnections({
               <div role="tablist" aria-label="Apps view" className="flex shrink-0 rounded-lg bg-muted p-0.5">
                 {(
                   [
-                    ["installed", "Installed", installedApps.length],
+                    // Like the provider's own app, the count is apps and plugins; skills and MCP servers count in their sections.
+                    ["installed", "Installed", installedApps.filter((app) => app.entry.kind === "plugin").length],
                     ["browse", "Browse", listing?.catalog ? catalogApps.length : null],
                   ] as const
                 ).map(([value, label, count]) => (
@@ -543,7 +573,13 @@ export function AppsConnections({
                   </h4>
                   <ul className="divide-y divide-border/60">
                     {section.rows.map((app) => (
-                      <AppRow key={app.key} app={app} disabled={!local || pending} onChoose={choose} />
+                      <AppRow
+                        key={app.key}
+                        app={app}
+                        disabled={!local || pending}
+                        onChoose={choose}
+                        onOpen={view?.driver === "codex" && app.entry.kind === "plugin" ? () => setOpened(app) : undefined}
+                      />
                     ))}
                   </ul>
                   {section.total > section.rows.length && (

@@ -17,6 +17,8 @@ export type ProviderExtension = {
   /** The provider's own category for the app, such as "Productivity". */
   category?: string;
   developer?: string;
+  /** The provider's catalog lists it as featured. */
+  featured?: boolean;
   kind: ExtensionKind;
   scope: ExtensionScope;
   state: ExtensionState;

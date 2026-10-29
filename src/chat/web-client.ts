@@ -15,7 +15,7 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
 export const isNativeRequest = (path: string) =>
-  !["/api/projects", "/api/projects/add", "/api/projects/import"].includes(path) &&
+  !["/api/projects", "/api/projects/add", "/api/projects/browse", "/api/projects/import"].includes(path) &&
   (path === "/ws" ||
   /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(
     path,

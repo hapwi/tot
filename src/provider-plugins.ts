@@ -5,6 +5,7 @@ import {
   cachedPluginPresentation,
   inlineSiteIcon,
 } from "./provider-plugin-metadata.ts";
+import { codexCatalog, codexPluginDetail, type CodexCatalog } from "./codex-app-server.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -334,6 +335,38 @@ export class ProviderPlugins {
         docs: DOCS[driver] ?? DOCS.acpRegistry!,
       },
     ];
+  }
+  private codexCatalogs = new Map<string, CodexCatalog>();
+  /** One plugin's full page: description, starter prompts, the apps and skills it brings, links. */
+  async detail(instanceId: string, id: string) {
+    const p = await this.profile(instanceId);
+    if (p.provider.driver !== "codex") fail(400, "Plugin details come from Codex's catalog.");
+    const catalog = this.codexCatalogs.get(this.profileKey(p)) ?? (await codexCatalog(p));
+    this.codexCatalogs.set(this.profileKey(p), catalog);
+    const plugin = catalog.plugins.find((entry) => entry.id === id);
+    if (!plugin) fail(404, "That plugin is not in Codex's catalog.");
+    const ui = plugin!.interface ?? {};
+    const detail = await codexPluginDetail(p, plugin!).catch(() => null);
+    return {
+      id,
+      name: ui.displayName ?? plugin!.name,
+      description: ui.shortDescription ?? null,
+      longDescription: ui.longDescription ?? detail?.description ?? null,
+      developer: ui.developerName ?? null,
+      category: ui.category ?? null,
+      capabilities: ui.capabilities ?? [],
+      prompts: (ui.defaultPrompt ?? []).slice(0, 3),
+      icon: ui.logoUrl ?? ui.composerIconUrl ?? null,
+      brandColor: ui.brandColor ?? null,
+      website: ui.websiteUrl ?? null,
+      privacy: ui.privacyPolicyUrl ?? null,
+      terms: ui.termsOfServiceUrl ?? null,
+      version: plugin!.version ?? null,
+      installed: plugin!.installed,
+      apps: detail?.apps.map((app) => ({ name: app.name, description: app.description ?? null })) ?? [],
+      skills: detail?.skills.map((skill) => ({ name: skill.name, description: skill.shortDescription ?? skill.description ?? null })) ?? [],
+      mcpServers: detail?.mcpServers ?? [],
+    };
   }
   // The last listing per provider and mode. Settings open on it at once and refresh quietly.
   private listings = new Map<string, { at: number; view?: PluginManagerView; pending?: Promise<PluginManagerView> }>();
@@ -702,6 +735,44 @@ export class ProviderPlugins {
         }
       } catch {
         /* Presentation is optional; native listing/action contracts remain authoritative. */
+      }
+    }
+    // Codex's own app server knows each plugin's real name, logo and category, including remote
+    // plugins the CLI lists only by id; use it the way the Codex app does.
+    if (driver === "codex") {
+      try {
+        const catalog = await codexCatalog(p);
+        this.codexCatalogs.set(this.profileKey(p), catalog);
+        const featured = new Set(catalog.featured);
+        const byId = new Map(result.map((entry) => [entry.id, entry]));
+        for (const plugin of catalog.plugins) {
+          const ui = plugin.interface ?? {};
+          const icon = [ui.logoUrl, ui.composerIconUrl].find(
+            (value): value is string => typeof value === "string" && value.startsWith("https:"),
+          );
+          const presentation = {
+            ...(ui.displayName ? { name: ui.displayName } : {}),
+            ...(ui.shortDescription ? { description: ui.shortDescription } : {}),
+            ...(ui.category ? { category: ui.category } : {}),
+            ...(ui.developerName ? { developer: ui.developerName } : {}),
+            ...(icon ? { icon } : {}),
+            ...(featured.has(plugin.id) ? { featured: true } : {}),
+          };
+          const existing = byId.get(plugin.id);
+          if (existing) Object.assign(existing, presentation);
+          else if (discover || plugin.installed)
+            result.push({
+              id: plugin.id,
+              kind: "plugin",
+              scope: "user",
+              state: plugin.installed ? (plugin.enabled ? "installed" : "disabled") : "available",
+              version: plugin.version ?? null,
+              actions: plugin.installed ? ["remove"] : plugin.installPolicy === "NOT_AVAILABLE" ? [] : ["install"],
+              ...presentation,
+            });
+        }
+      } catch {
+        /* The CLI listing stands on its own when the app server is unavailable. */
       }
     }
     if (driver === "codex")

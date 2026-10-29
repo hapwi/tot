@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Adding a project opens a folder browser like T3 Code's. It shows which computer you are adding from, lists folders with repositories marked, and works from any of your devices, not only the host's desktop app. Project rows show their icons and short paths, and a startup hiccup no longer leaves "fetch failed" on screen after it recovers.
+- Codex plugins come from Codex's own catalog: every app has its real name, description and logo, featured apps come first, and the Installed count matches the Codex app. Click any plugin to open its page with starter prompts, what it includes and its details, and install it from there.
+- Work-area tabs and the add button now look exactly like the header buttons.
 - The While you were away card is easier to scan: a one-line summary in its header, and each task with its project's icon, a status badge, a one-line title and its project and status underneath.
 - Handing work to a project thread takes one step instead of three. Tot names the project and writes the brief in the same call, so work starts sooner.
 - The task list keeps up. A task shows Waiting for review as soon as its result card appears, instead of sitting on Checking result until Tot formally assessed it.

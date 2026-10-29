@@ -45,6 +45,10 @@ const writes: Record<string, string> = {
   "/api/machines/revoke": "settings:write",
   "/api/machines/network": "settings:write",
   "/api/chat/setup": "settings:write",
+  // Adding projects from another device: the server's full-control check still applies.
+  "/api/projects/add": "settings:write",
+  "/api/projects/browse": "settings:write",
+  "/api/projects/import": "settings:write",
   "/api/chat/catalog": "settings:write",
   "/api/chat/selection": "settings:write",
   "/api/chat/prepare": "work:manage",

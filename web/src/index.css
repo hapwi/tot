@@ -894,21 +894,15 @@
     background: color-mix(in oklab, var(--foreground) 6%, transparent);
     color: var(--foreground);
   }
-  /* The open tab is its own raised surface, distinct from the bar in both themes. */
+  /* The open tab wears the header buttons' surface, border and shadow, so tabs and buttons read
+     as one set of controls. */
   .tot-tab-active,
   .tot-tab-active:hover {
-    background: color-mix(in oklab, var(--foreground) 8%, var(--tot-bench));
+    background-color: var(--tot-floating-surface);
+    box-shadow:
+      inset 0 0 0 1px var(--tot-floating-border),
+      var(--tot-floating-shadow);
     color: var(--foreground);
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--foreground) 14%, transparent),
-      0 1px 2px rgb(0 0 0 / 0.12);
-  }
-  .dark .tot-tab-active,
-  .dark .tot-tab-active:hover {
-    background: color-mix(in oklab, var(--foreground) 12%, var(--tot-bench));
-    box-shadow:
-      inset 0 0 0 1px color-mix(in oklab, var(--foreground) 16%, transparent),
-      0 1px 3px rgb(0 0 0 / 0.5);
   }
   .tot-tab-live {
     background: var(--primary);
