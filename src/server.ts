@@ -1959,13 +1959,14 @@ const pullRequestRefresh = setInterval(async () => {
         .filter((card) => card.state !== "merged" && card.state !== "closed")
         .map((card) => card.workId),
     );
+    let changed = false;
     for (const id of ids) {
       const work = engine.work(id);
       if (!work) continue;
       // eslint-disable-next-line react-doctor/async-await-in-loop -- pull-request refresh shares one card store across works
-      await syncPullRequests(store, t3, work, { readTotThread });
+      if (await syncPullRequests(store, t3, work, { readTotThread })) changed = true;
     }
-    if (ids.size) notify();
+    if (changed) notify();
   } finally {
     refreshingPullRequests = false;
   }
