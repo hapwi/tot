@@ -126,7 +126,7 @@ export const routineTools = [
   {
     name: "tot_routine",
     description:
-      "Manage Tot-owned recurring routines, never T3 scheduled tasks. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat; they can inspect T3 through normal tools, with existing action permissions. Report the returned timezone and nextRunAt.",
+      "Manage Tot-owned recurring routines, never T3 scheduled tasks. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat; they can inspect T3 through normal tools, with existing action permissions. Report the returned timezone and nextRunAt.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

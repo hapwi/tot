@@ -3,12 +3,13 @@ import {
   CheckIcon,
   ChevronDownIcon,
   MoreHorizontalIcon,
+  PlusIcon,
   RefreshCwIcon,
   SearchIcon,
 } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
-import { PluginDetailDialog } from "@/components/plugin-detail-dialog";
+import { PluginDetailDialog, prefetchPluginDetail } from "@/components/plugin-detail-dialog";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -57,8 +58,6 @@ const labels: Record<ExtensionAction, string> = {
 };
 const kindLabel = { plugin: "Plugins", mcp: "MCP servers", skill: "Skills" };
 const RENDER_LIMIT = 120;
-// Build suffixes like 0.1.13-77c10e110b37 add noise; show the release number.
-const displayVersion = (version: string) => version.replace(/[-+][0-9a-f]{7,}$/i, "");
 
 function RowStatus({ app }: { app: CatalogApp }) {
   const { entry } = app;
@@ -69,9 +68,8 @@ function RowStatus({ app }: { app: CatalogApp }) {
   if (entry.state === "error")
     return <span className="text-xs text-destructive">Needs attention</span>;
   return (
-    <span className="flex items-center gap-1 text-xs text-muted-foreground">
-      <CheckIcon aria-hidden className="size-3.5 text-emerald-500" />
-      Installed
+    <span className="flex size-8 items-center justify-center" title="Installed">
+      <CheckIcon aria-label="Installed" className="size-4 text-emerald-500" />
     </span>
   );
 }
@@ -81,48 +79,50 @@ function AppRow({
   disabled,
   onChoose,
   onOpen,
+  onPrefetch,
 }: {
   app: CatalogApp;
   disabled: boolean;
   onChoose: (action: ExtensionAction, kind: ExtensionKind, id: string) => void;
   /** Opens the plugin's page, when the provider has one. */
   onOpen?: () => void;
+  /** Starts loading the page's details before the click. */
+  onPrefetch?: () => void;
 }) {
   const { entry } = app;
   const canInstall = entry.state === "available" && entry.actions.includes("install");
   const manage = isAdded(entry) ? entry.actions : [];
   return (
-    <li className="flex min-w-0 items-center gap-3 py-3">
+    <li className="flex min-w-0 items-center gap-2 py-1.5">
       <button
         type="button"
         disabled={!onOpen}
         onClick={onOpen}
+        onPointerEnter={onPrefetch}
         aria-label={onOpen ? `Open ${app.name}` : undefined}
-        className="-m-1 flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left outline-none transition-colors enabled:hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default"
+        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl p-1.5 text-left outline-none transition-colors enabled:hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default"
       >
-      <AppIcon icon={app.icon} source={app.nativeIcon} name={app.name} />
-      <div className="min-w-0 flex-1">
-        <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
-          <span className="truncate" title={entry.id}>
+        <AppIcon icon={app.icon} source={app.nativeIcon} name={app.name} className="size-11 rounded-[0.8rem]" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium" title={entry.id}>
             {app.name}
-          </span>
-        </p>
-        <p className="line-clamp-2 text-xs text-muted-foreground">
-          {app.description}
-          {entry.version ? ` · ${displayVersion(entry.version)}` : ""}
-        </p>
-      </div>
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            {[entry.developer, app.description].filter(Boolean).join(" • ")}
+          </p>
+        </div>
       </button>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         {canInstall ? (
           <Button
-            size="sm"
-            variant="outline"
+            size="icon-sm"
+            variant="ghost"
             disabled={disabled}
             aria-label={`Add ${app.name}`}
+            title={`Add ${app.name}`}
             onClick={() => onChoose("install", entry.kind, entry.id)}
           >
-            Add
+            <PlusIcon />
           </Button>
         ) : entry.state === "available" ? (
           <span className="text-xs text-muted-foreground">Set up in provider</span>
@@ -377,7 +377,20 @@ export function AppsConnections({
         <PluginDetailDialog
           instanceId={selectedId}
           pluginId={opened?.entry.id ?? null}
-          fallbackName={opened?.name ?? ""}
+          initial={
+            opened
+              ? {
+                  name: opened.name,
+                  description: opened.description,
+                  developer: opened.entry.developer ?? null,
+                  category: opened.entry.category ?? null,
+                  icon: opened.nativeIcon,
+                  brandIcon: opened.icon,
+                  version: opened.entry.version,
+                  installed: isAdded(opened.entry),
+                }
+              : null
+          }
           canInstall={Boolean(local && opened?.entry.actions.includes("install"))}
           onOpenChange={(open) => !open && setOpened(null)}
           onInstall={() => {
@@ -571,7 +584,7 @@ export function AppsConnections({
                     {section.title}
                     <span className="tabular-nums">{section.total}</span>
                   </h4>
-                  <ul className="divide-y divide-border/60">
+                  <ul className="grid gap-x-6 @2xl:grid-cols-2">
                     {section.rows.map((app) => (
                       <AppRow
                         key={app.key}
@@ -579,6 +592,11 @@ export function AppsConnections({
                         disabled={!local || pending}
                         onChoose={choose}
                         onOpen={view?.driver === "codex" && app.entry.kind === "plugin" ? () => setOpened(app) : undefined}
+                        onPrefetch={
+                          view?.driver === "codex" && app.entry.kind === "plugin" && selectedId
+                            ? () => prefetchPluginDetail(selectedId, app.entry.id)
+                            : undefined
+                        }
                       />
                     ))}
                   </ul>

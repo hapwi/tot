@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apps & connections looks closer to ChatGPT's: logos fill their tiles, each row shows the developer and description, and a plugin's page opens instantly with its logo and summary while the rest loads. Opening the same plugin again is immediate.
+- Routines in Settings match the other pages, and an empty list offers ready-made routines that drop into the composer. Tot offers to set up a routine when you describe something that recurs.
 - Adding a project opens a folder browser like T3 Code's. It shows which computer you are adding from, lists folders with repositories marked, and works from any of your devices, not only the host's desktop app. Project rows show their icons and short paths, and a startup hiccup no longer leaves "fetch failed" on screen after it recovers.
 - Codex plugins come from Codex's own catalog: every app has its real name, description and logo, featured apps come first, and the Installed count matches the Codex app. Click any plugin to open its page with starter prompts, what it includes and its details, and install it from there.
 - Work-area tabs and the add button now look exactly like the header buttons.

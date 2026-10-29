@@ -4,7 +4,6 @@ import { AppIcon } from "@/components/app-icon";
 import { getJson } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Spinner } from "@/components/ui/spinner";
 
 type Detail = {
   id: string;
@@ -27,6 +26,35 @@ type Detail = {
   mcpServers: string[];
 };
 
+/** What the list already knows, so the page opens at once with its logo, name and summary. */
+export type PluginPreview = {
+  name: string;
+  description: string | null;
+  developer: string | null;
+  category: string | null;
+  icon: string | null;
+  brandIcon: string | null;
+  version: string | null;
+  installed: boolean;
+};
+// One request per plugin, shared by hover prefetch and the open dialog.
+const details = new Map<string, Promise<Detail>>();
+const detailFor = (instanceId: string, pluginId: string) => {
+  const key = `${instanceId}\u0000${pluginId}`;
+  let pending = details.get(key);
+  if (!pending) {
+    pending = getJson<Detail>(
+      `/api/provider-plugins/detail?instanceId=${encodeURIComponent(instanceId)}&id=${encodeURIComponent(pluginId)}`,
+    );
+    pending.catch(() => details.delete(key));
+    details.set(key, pending);
+  }
+  return pending;
+};
+export const prefetchPluginDetail = (instanceId: string, pluginId: string) => {
+  void detailFor(instanceId, pluginId).catch(() => {});
+};
+
 /**
  * One plugin's page, the way ChatGPT and Codex present it: who makes it, what to ask it, what it
  * brings, and its links. Install goes through the same reviewed native change as the list.
@@ -34,7 +62,7 @@ type Detail = {
 export function PluginDetailDialog({
   instanceId,
   pluginId,
-  fallbackName,
+  initial,
   canInstall,
   onOpenChange,
   onInstall,
@@ -42,7 +70,7 @@ export function PluginDetailDialog({
 }: {
   instanceId: string;
   pluginId: string | null;
-  fallbackName: string;
+  initial: PluginPreview | null;
   canInstall: boolean;
   onOpenChange: (open: boolean) => void;
   onInstall: () => void;
@@ -55,9 +83,7 @@ export function PluginDetailDialog({
     setError("");
     if (!pluginId) return;
     let active = true;
-    void getJson<Detail>(
-      `/api/provider-plugins/detail?instanceId=${encodeURIComponent(instanceId)}&id=${encodeURIComponent(pluginId)}`,
-    )
+    void detailFor(instanceId, pluginId)
       .then((value) => active && setDetail(value))
       .catch((cause) => active && setError(cause instanceof Error ? cause.message : "Details are unavailable."));
     return () => {
@@ -65,14 +91,18 @@ export function PluginDetailDialog({
     };
   }, [instanceId, pluginId]);
 
-  const name = detail?.name ?? fallbackName;
+  const name = detail?.name ?? initial?.name ?? "";
+  const icon = detail?.icon ?? initial?.icon ?? null;
+  const developer = detail?.developer ?? initial?.developer ?? null;
+  const summary = detail?.description ?? initial?.description ?? null;
+  const installed = detail?.installed ?? initial?.installed ?? false;
   const tint = detail?.brandColor ?? "var(--primary)";
   const info: [string, string | null][] = detail
     ? [
         ["Capabilities", detail.capabilities.join(", ") || null],
         ["Developer", detail.developer],
         ["Category", detail.category],
-        ["Version", detail.version],
+        ["Version", detail.version?.replace(/[-+][0-9a-f]{7,}$/i, "") ?? null],
       ]
     : [];
   const links: [string, string | null][] = detail
@@ -88,30 +118,32 @@ export function PluginDetailDialog({
     <Dialog open={Boolean(pluginId)} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[min(44rem,calc(100dvh-2rem))] gap-0 overflow-y-auto p-0 sm:max-w-2xl">
         <div className="flex items-start gap-4 p-6 pb-5">
-          <AppIcon icon={null} source={detail?.icon} name={name} className="size-14 rounded-2xl [&_img]:size-10" />
+          <AppIcon icon={initial?.brandIcon ?? null} source={icon} name={name} className="size-14 rounded-2xl" />
           <div className="min-w-0 flex-1">
             <DialogTitle className="text-xl font-semibold">{name}</DialogTitle>
             <DialogDescription className="mt-1 text-sm">
-              {[detail?.developer && `By ${detail.developer}`, detail?.description].filter(Boolean).join(" · ") ||
-                (error ? "" : " ")}
+              {[developer && `By ${developer}`, summary].filter(Boolean).join(" · ")}
             </DialogDescription>
           </div>
           <div className="mr-8 shrink-0">
-            {detail?.installed ? (
+            {installed ? (
               <span className="flex h-8 items-center gap-1.5 text-sm text-muted-foreground">
                 <CheckIcon className="size-4 text-emerald-500" /> Installed
               </span>
             ) : (
-              <Button size="sm" disabled={!canInstall || !detail} onClick={onInstall}>
+              <Button size="sm" disabled={!canInstall} onClick={onInstall}>
                 <PlusIcon data-icon="inline-start" /> Install
               </Button>
             )}
           </div>
         </div>
 
+        {/* The rest fills in place; the header above is already complete. */}
         {!detail && !error && (
-          <div className="flex h-48 items-center justify-center">
-            <Spinner className="size-5" />
+          <div className="flex flex-col gap-3 px-6 pb-6" aria-hidden>
+            <div className="h-40 animate-pulse rounded-2xl bg-muted/50 motion-reduce:animate-none" />
+            <div className="h-3 w-4/5 animate-pulse rounded bg-muted/50 motion-reduce:animate-none" />
+            <div className="h-3 w-3/5 animate-pulse rounded bg-muted/50 motion-reduce:animate-none" />
           </div>
         )}
         {error && <p className="px-6 pb-6 text-sm text-destructive">{error}</p>}

@@ -169,6 +169,42 @@ export const scenarios: Scenario[] = [
     ],
   },
   {
+    name: "routine-from-request",
+    steps: [{ at: 0, say: "Every weekday at 9 AM, send me my calendar for the day and anything in my email that needs a reply." }],
+    timeout: 180,
+    settle: 10,
+    checks: [
+      {
+        name: "Tot created the routine itself",
+        run: (trace) => {
+          const create = trace.items.find(
+            (item) => item.tool === "tot_routine" && item.status === "completed" && JSON.stringify(item.input ?? "").includes('"create"'),
+          );
+          return { pass: Boolean(create), detail: create ? JSON.stringify(create.input).slice(0, 160) : undefined };
+        },
+      },
+      replyMatching(/9(:00)?\s*AM|9 a\.m\./i, 0, 90, "Confirms the schedule"),
+    ],
+  },
+  {
+    name: "routine-actually-runs",
+    steps: [{ at: 0, say: "Set up a routine that runs every 2 minutes and just tells me the current time." }],
+    timeout: 420,
+    settle: 200,
+    checks: [
+      usedTool("tot_routine"),
+      {
+        name: "A scheduled run posts in the conversation",
+        run: (trace) => {
+          const run = trace.items.find(
+            (item) => item.type === "assistant_message" && item.t > 60 && /\b\d{1,2}:\d{2}\b/.test(item.text ?? ""),
+          );
+          return { pass: Boolean(run), detail: run ? `at ${run.t.toFixed(0)}s` : "no run seen" };
+        },
+      },
+    ],
+  },
+  {
     name: "plain-chat",
     steps: [{ at: 0, say: "Quick one: what's 17 times 3?" }],
     timeout: 60,
