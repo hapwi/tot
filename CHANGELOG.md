@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Scrolling and moving the mouse in the host browser no longer lag after you take control. Trackpad scrolling is sent once per frame instead of as a flood of tiny events that queued up on the host.
 - Routines have a new look. Each card shows its schedule in plain words ("Weekdays · 9:00 AM"), when it runs next, its last result and a history of runs, with a switch to turn it on or off. You can delete a routine from its card, and the list refreshes on its own as routines run.
 - Providers in Settings are now cards with each provider's icon, version, sign-in status and an on/off switch, with Apps & connections, Update and Settings one click away.
 - Apps & connections looks closer to ChatGPT's: logos fill their tiles, each row shows the developer and description, and a plugin's page opens instantly with its logo and summary while the rest loads. Opening the same plugin again is immediate.
