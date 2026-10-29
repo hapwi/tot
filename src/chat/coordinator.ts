@@ -2144,7 +2144,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   queueRejectedNotifications() {
     const rows = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='rejected'",
+        "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='rejected'",
       )
       .all();
     for (const row of rows) {
@@ -2163,7 +2163,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const messages = firstBy(projection.messages, (message) => message.id);
     const rows = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='accepted'",
+        "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='accepted'",
       )
       .all();
     for (const row of rows) {
@@ -2230,7 +2230,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     const row = this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.inputId')=?",
+        "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.inputId')=?",
       )
       .get(input.id);
     if (!row) return;

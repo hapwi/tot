@@ -86,7 +86,7 @@ test("one-off timezone wake survives restart and dedupes into the existing worke
   recovered.pump();
   recovered.pump();
   const rows = reopened.db
-    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-wake:*'")
+    .prepare("SELECT value FROM worker_wakes WHERE key GLOB 'worker-wake:*'")
     .all();
   assert.equal(rows.length, 1);
   const inbox = JSON.parse(String(rows[0].value));
@@ -111,7 +111,7 @@ test("manual holds and stops win over due budget wakes without changing the save
   f.service.pump();
   assert.equal(taskWakes(f.store, ["task"])[0].phase, "held");
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     0,
   );
@@ -121,7 +121,7 @@ test("manual holds and stops win over due budget wakes without changing the save
   f.service.pump();
   assert.match(continuationGate(f.store, "task") ?? "", /Explicitly stopped/);
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     0,
   );
@@ -139,7 +139,7 @@ test("future and prerequisite wakes cannot run early or broaden required shipmen
   f.store.set("release-required:other", true);
   f.service.pump();
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     0,
   );
@@ -169,7 +169,7 @@ test("wake ownership cannot drift to a later run after restart", (t) => {
   f.service.pump();
   assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "obsolete");
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     0,
   );
@@ -352,7 +352,7 @@ test("PR check changes enter the same durable inbox once per actual state and su
   f.service.pump();
   f.service.pump();
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     1,
   );
@@ -372,7 +372,7 @@ test("PR check changes enter the same durable inbox once per actual state and su
     () => instant,
   ).pump();
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     2,
   );
@@ -449,7 +449,7 @@ test("a later PR check regression is a distinct event while repeated observation
     f.service.pump();
   }
   assert.equal(
-    f.store.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get()
+    f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*'").get()
       ?.n,
     3,
   );
@@ -642,7 +642,7 @@ test("a task-owned wake needs a verified Tot session, no worker, and survives re
     ).pump();
   }
   const rows = f.store.db
-    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-wake:*'")
+    .prepare("SELECT value FROM worker_wakes WHERE key GLOB 'worker-wake:*'")
     .all()
     .map((row) => JSON.parse(String(row.value)));
   assert.equal(rows.length, 1);
@@ -702,7 +702,7 @@ test("a pull request linked to Tot's own thread wakes its task without a worker,
   assert.equal(wakes().length, 1);
   assert.deepEqual([wakes()[0].kind, wakes()[0].owner], ["pr-checks", "task"]);
   const inbox = f.store.db
-    .prepare("SELECT value FROM settings WHERE key GLOB 'worker-wake:*'")
+    .prepare("SELECT value FROM worker_wakes WHERE key GLOB 'worker-wake:*'")
     .all()
     .map((row) => JSON.parse(String(row.value)));
   assert.equal(inbox.length, 1);

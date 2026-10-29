@@ -143,8 +143,8 @@ function projectReceipt(store: ReadStore, taskId: string) {
     json_extract(value,'$.phase') AS phase,json_extract(value,'$.fact.phase') AS factPhase,
     json_extract(value,'$.attempts') AS attempts,json_extract(value,'$.fact.attempts') AS factAttempts,
     json_extract(value,'$.exhaustedAt') AS exhaustedAt,json_extract(value,'$.fact.exhaustedAt') AS factExhaustedAt
-    FROM settings WHERE (key GLOB 'worker-wake:*' OR key GLOB 'budget-inspection:*' OR key GLOB 'worker-report:*')
-    AND COALESCE(json_extract(value,'$.event.workId'),json_extract(value,'$.workId')) IN (SELECT value FROM json_each(?))
+    FROM (SELECT key,value FROM worker_wakes UNION ALL SELECT key,value FROM settings WHERE key GLOB 'budget-inspection:*' OR key GLOB 'worker-report:*')
+    WHERE COALESCE(json_extract(value,'$.event.workId'),json_extract(value,'$.workId')) IN (SELECT value FROM json_each(?))
     ORDER BY key LIMIT ?`)
     .all(JSON.stringify(ids), LIMIT + 1);
   const releases = store

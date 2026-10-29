@@ -292,7 +292,7 @@ function fixture(t: test.TestContext) {
   const forceRetryDue = () => {
     for (const row of store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
+        "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
       )
       .all()) {
       const wake = JSON.parse(String(row.value));
@@ -400,7 +400,7 @@ test("waiting to completed and duplicate events report one terminal run, using s
   });
   for (const row of f.store.db
     .prepare(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
     )
     .all()) {
     const wake = JSON.parse(String(row.value));
@@ -570,7 +570,7 @@ test("uncertain wake acceptance is retained across recovery without redispatch",
   const f = fixture(t);
   f.lose();
   await f.receive("completed", 1);
-  const row = f.store.db.prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:%'").get();
+  const row = f.store.db.prepare("SELECT value FROM worker_wakes WHERE key LIKE 'worker-wake:%'").get();
   assert.ok(row);
   assert.equal(JSON.parse(String(row.value)).phase, "uncertain");
   await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
@@ -632,7 +632,7 @@ test("accepted notifications without visible reports survive restart and retry o
     inputId = `worker:${hash([event])}`;
   for (const row of f.store.db
     .prepare(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
     )
     .all()) {
     const wake = JSON.parse(String(row.value));
@@ -1103,7 +1103,7 @@ test("oversized worker snapshots recover completion through bounded reads withou
   f.setStatus("completed");
   for (const row of f.store.db
     .prepare(
-      "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
     )
     .all()) {
     const wake = JSON.parse(String(row.value));
@@ -1308,7 +1308,7 @@ const workerMessage = (text: string, extra: Record<string, unknown> = {}) => ({
 const wakePhases = (store: Store) =>
   store.db
     .prepare(
-      "SELECT json_extract(value,'$.phase') AS phase FROM settings WHERE key GLOB 'worker-wake:*'",
+      "SELECT json_extract(value,'$.phase') AS phase FROM worker_wakes WHERE key GLOB 'worker-wake:*'",
     )
     .all()
     .map((row) => row.phase);
@@ -1331,7 +1331,7 @@ test("a ten minute native outage retries without a blocker and then reports once
   }
   assert.equal(f.deliveries.length, 0);
   const [row] = f.store.db
-    .prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:%'")
+    .prepare("SELECT value FROM worker_wakes WHERE key LIKE 'worker-wake:%'")
     .all();
   const waiting = JSON.parse(String(row.value));
   assert.equal(waiting.failure, "transient");
@@ -1377,7 +1377,7 @@ test("a wake that needs the user's connection resumes only after that grant chan
   f.setOutage("T3 authorization expired. Reconnect in settings; your conversation is saved.");
   await f.receive("completed", 1);
   const [blocked] = f.store.db
-    .prepare("SELECT value FROM settings WHERE key LIKE 'worker-wake:%'")
+    .prepare("SELECT value FROM worker_wakes WHERE key LIKE 'worker-wake:%'")
     .all()
     .map((row) => JSON.parse(String(row.value)));
   assert.equal(blocked.phase, "retry-blocked");
@@ -1587,7 +1587,7 @@ test("repeated coordinator failures stop at a bounded number of attempts and res
   f.setMessages([workerMessage("Done.")]);
   await f.receive("completed", 1);
   const [wakeRow] = f.store.db
-    .prepare("SELECT key FROM settings WHERE key LIKE 'worker-wake:%'")
+    .prepare("SELECT key FROM worker_wakes WHERE key LIKE 'worker-wake:%'")
     .all();
   const key = String(wakeRow.key) as `worker-wake:${string}`;
   for (let attempt = 1; attempt <= 12; attempt++) {

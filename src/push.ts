@@ -304,7 +304,7 @@ export class PushNotifications {
     }
     for (const row of this.store.db
       .prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
+        "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
       )
       .all()) {
       const wake = JSON.parse(String(row.value)) as { workId?: string; error?: string };

@@ -14,6 +14,39 @@ type WritableRows = {
     (K extends "knowledge" ? { project_id: string } : { id: string });
 };
 export type ReadStore = Pick<Store, "db" | "get" | "all">;
+
+/** Worker wakes live in their own indexed table, like T3's effect outbox; all other keys in settings. */
+const tableFor = (key: string) => (key.startsWith("worker-wake:") ? "worker_wakes" : "settings");
+/**
+ * Creates the worker wake table and moves existing wake records out of settings, once. Columns the
+ * scheduler filters on are derived from the stored JSON and indexed, so finding due work is a lookup
+ * rather than a JSON scan of every setting.
+ */
+export function migrateWorkerWakes(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS worker_wakes (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      phase TEXT GENERATED ALWAYS AS (json_extract(value,'$.phase')) STORED,
+      work_id TEXT GENERATED ALWAYS AS (json_extract(value,'$.workId')) STORED,
+      run_id TEXT GENERATED ALWAYS AS (json_extract(value,'$.runId')) STORED,
+      environment_id TEXT GENERATED ALWAYS AS (json_extract(value,'$.environmentId')) STORED,
+      next_attempt_at TEXT GENERATED ALWAYS AS (json_extract(value,'$.nextAttemptAt')) STORED,
+      observed_at TEXT GENERATED ALWAYS AS (json_extract(value,'$.observedAt')) STORED);
+    CREATE INDEX IF NOT EXISTS worker_wakes_phase ON worker_wakes(phase, next_attempt_at);
+    CREATE INDEX IF NOT EXISTS worker_wakes_work ON worker_wakes(work_id);
+    CREATE INDEX IF NOT EXISTS worker_wakes_run ON worker_wakes(run_id);`);
+  const legacy = db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get() as { n: number };
+  if (!legacy.n) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`INSERT OR IGNORE INTO worker_wakes (key,value) SELECT key,value FROM settings WHERE key GLOB 'worker-wake:*';
+      DELETE FROM settings WHERE key GLOB 'worker-wake:*';`);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
 export class Store {
   readRevision = 0;
   taskReadRevision = 0;
@@ -55,6 +88,7 @@ export class Store {
     )
       this.db.exec("ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     migratePersonalMemory(this.db);
+    migrateWorkerWakes(this.db);
   }
   statement(sql: string) {
     if (!this.statements.has(sql)) {
@@ -85,14 +119,16 @@ export class Store {
   get<T>(key: string, fallback: T): T;
   get<T = JsonValue>(key: string): T | null;
   get<T = JsonValue>(key: string, fallback: T | null = null): T | null {
-    const row = this.statement("SELECT value FROM settings WHERE key=?").get(key);
+    const row = this.statement(`SELECT value FROM ${tableFor(key)} WHERE key=?`).get(key);
     return row ? (JSON.parse(String(row.value)) as T) : fallback;
   }
   set(key: string, value: unknown) {
     if (key.startsWith("workers:") && Array.isArray(value)) this.retainSuperseded(key, value);
+    const table = tableFor(key);
     const result = this.statement(
-      "INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
+      `INSERT INTO ${table} (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value`,
     ).run(key, JSON.stringify(value));
+    // Listeners keep seeing one settings namespace; the wake table is a storage detail.
     if (result.changes) this.changed("settings", key);
   }
   private retainSuperseded(key: string, next: WorkerRecord[]) {
