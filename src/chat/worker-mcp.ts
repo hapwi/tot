@@ -317,14 +317,18 @@ export class WorkerMcp {
       if (name === "t3_thread_launch" && (!strategy || strategy.type === "root")) {
         const label = String(input.title ?? input.label ?? "task");
         const branch = `tot/${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "task"}-${randomUUID().slice(0, 6)}`;
+        // Parallel work rejoins the main checkout when it finishes, so the running preview shows it
+        // and no worktree is left behind.
+        const rejoin = `Have this thread merge branch ${branch} into the main checkout's current branch, then remove its worktree, so the running preview shows the changes.`;
+        const then = typeof input.then === "string" && input.then.trim() ? `${rejoin} Then: ${input.then.trim()}` : rejoin;
         try {
           const result = await this.dispatchCall(
             binding,
             name,
-            { ...input, workspaceStrategy: { type: "worktree", branch, baseRef: "HEAD", startFromOrigin: false } },
+            { ...input, then, workspaceStrategy: { type: "worktree", branch, baseRef: "HEAD", startFromOrigin: false } },
             invocationProjection,
           );
-          return withNote(result, `Another thread is writing in this project's checkout, so this thread runs in its own worktree on branch ${branch}. Bring its changes together with the other work when both finish.`);
+          return withNote(result, `Another thread is writing in this project's checkout, so this thread runs in its own worktree on branch ${branch}. When it finishes it is merged into the main checkout and its worktree removed.`);
         } catch (isolated) {
           if (!(isolated instanceof WriterBusyError)) throw isolated;
         }

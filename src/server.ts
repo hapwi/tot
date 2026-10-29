@@ -1900,25 +1900,44 @@ const stopThread = chatProvider.live.subscribe((frame) => {
 const heartbeat = setInterval(() => {
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
+// Recovery and reconciliation only react to Tot's own data, so they run when it has changed since
+// their last pass, plus a 30s heartbeat for anything external. Their own writes do not count.
+let reconciledRevision = -1;
+let reconciledAt = 0;
+let reconciling = false;
+const reconcile = async () => {
+  if (reconciling) return;
+  if (store.readRevision === reconciledRevision && Date.now() - reconciledAt < 30_000) return;
+  reconciling = true;
+  try {
+    await Promise.allSettled([
+      projects
+        .recover()
+        .then(() => store.get("tot-project-error") && store.set("tot-project-error", null))
+        .catch((error) => store.set("tot-project-error", projectError(error))),
+      backgroundWork.initialize().catch(error => store.set("chat-background-error", errorMessage(error))),
+      backgroundWork.flush().catch(error => store.set("chat-background-error", errorMessage(error))),
+      Promise.resolve().then(() => engine.recover()),
+      Promise.resolve().then(() => chatHandoff.recover()),
+      workerStream.recover(),
+      Promise.resolve().then(() => workerTransport.recover()),
+      workerStream.wake(),
+      shipmentCleanup.reconcile(),
+      taskLifecycle.reconcileCommands(),
+    ]);
+  } finally {
+    reconciledRevision = store.readRevision;
+    reconciledAt = Date.now();
+    reconciling = false;
+  }
+};
 const recovery = setInterval(() => {
-  // A recovery that succeeds clears an earlier failure, such as one from the backend still starting.
-  void projects
-    .recover()
-    .then(() => store.get("tot-project-error") && store.set("tot-project-error", null))
-    .catch((error) => store.set("tot-project-error", projectError(error)));
-  void backgroundWork.initialize().catch(error => store.set("chat-background-error", errorMessage(error)));
-  void backgroundWork.flush().catch(error => store.set("chat-background-error", errorMessage(error)));
+  void reconcile();
+  // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
-  engine.recover();
-  chatHandoff.recover();
-  void workerStream.recover();
-  workerTransport.recover();
-  void workerStream.wake();
   environmentStreams.tick();
   void pendingInputs.refresh();
   void push.poll().catch(() => {});
-  void shipmentCleanup.reconcile();
-  void taskLifecycle.reconcileCommands();
   if (clients.size && connections.clients().some((client) => client.connection()))
     void refreshAgents().catch(() => {});
 }, 5000);
