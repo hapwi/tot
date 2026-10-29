@@ -14,6 +14,7 @@ import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
+import { registeredActAs } from "../act-as.ts";
 import { browserOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
 import {
   BROWSER_ACT,
@@ -659,6 +660,7 @@ export class NativeMcp {
     assertCurrent();
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
     const forwarded = { ...args };
+    const actAsId = typeof args.actAsId === "string" ? args.actAsId : null;
     applySpecialist(this.chat.store, name, forwarded);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
@@ -697,6 +699,8 @@ export class NativeMcp {
     if (name === "delegate_task" && !result.isError && isRecord(result.structuredContent)) {
       const value = result.structuredContent;
       if (typeof value.taskId === "string" && typeof value.childThreadId === "string") {
+        // Later requests to this persona continue the same private thread.
+        if (actAsId) registeredActAs()?.bindThread(actAsId, value.childThreadId);
         const session = this.chat.requireSession();
         this.chat.store.set(`desktop-browser-thread:${value.childThreadId}`, route);
         const prior = this.chat.store.get<ChildReceipt>(`chat-child-receipt:${value.taskId}`);

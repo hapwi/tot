@@ -1,0 +1,295 @@
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import type { Store } from "./store.ts";
+import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
+
+/**
+ * Act As personas: Tot-only skills. Each lives at `<data>/act-as/<command>/SKILL.md`, written in
+ * skill format but outside every provider's skill folders, so only Tot reads them. The folder name
+ * is the slash command that invokes it.
+ */
+export interface Persona {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  /** `hi:<key>` for a Hugeicons icon, or `file:icon.png` for an uploaded picture. */
+  icon: string | null;
+  color: (typeof PERSONA_COLORS)[number];
+  routineIds: string[];
+  updatedAt: string;
+}
+
+const RESERVED = new Set(["actas", "act-as", "tot", "help", "new", "clear", "stop"]);
+const IMAGE_TYPES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+const MAX_ICON_BYTES = 2 * 1024 * 1024;
+
+const string = { type: "string" };
+export const actAsTools = [
+  {
+    name: "tot_act_as",
+    description:
+      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. A user message may end with a hidden <tot-act-as> note. {create:true} (the user typed /actas) starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which sites or accounts it uses (if a site needs a sign-in, say they can sign in once from the browser and the persona will reuse it); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Create personas only from /actas. {invoke:id} means the user called that persona, by /command or by name: run their request in its thread with delegate_task actAsId=id, or when threadId is given continue that thread with t3_thread_send. {available:[...]} lists the user's personas: when the request clearly falls within one's job (for example an update on their fantasy team when a fantasy manager exists), run it in that persona the same way; otherwise answer as Tot. Relay the persona's answer starting with [[act-as:id]] on its own, then its reply in your words; keep its proposals and questions intact so the user can confirm. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions are the skill body in Markdown (role, what it checks, what it does after confirmation, how it answers, what it never does, which signed-in sites it uses). files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. The persona thread shares Tot's browser and its sign-ins.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["action"],
+      properties: {
+        action: { enum: ["list", "get", "save", "delete"] },
+        id: string,
+        evidence: string,
+        name: string,
+        description: string,
+        instructions: string,
+        icon: { enum: PERSONA_ICON_KEYS, description: "The icon that best fits the persona. An uploaded picture is kept unless replaced." },
+        color: { enum: PERSONA_COLORS, description: "Its icon tile's color." },
+        routineIds: { type: "array", items: string, maxItems: 20 },
+        files: {
+          type: "object",
+          description: "Reference notes to write beside SKILL.md, by file name (.md, .txt or .json). An empty string removes one.",
+          additionalProperties: { type: "string" },
+        },
+      },
+    },
+  },
+];
+
+function text(input: unknown, label: string, max: number) {
+  if (typeof input !== "string" || !input.trim() || input.trim().length > max)
+    throw new Error(`${label} must contain 1–${max} characters.`);
+  return input.trim();
+}
+/** Reads standard SKILL.md frontmatter: top-level keys plus one nested `metadata:` map. */
+function frontmatter(source: string) {
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(source);
+  if (!match) return { fields: {} as Record<string, unknown>, body: source.trim() };
+  const fields: Record<string, unknown> = {};
+  const metadata: Record<string, unknown> = {};
+  let nested = false;
+  const value = (raw: string) => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  };
+  for (const line of match[1]!.split("\n")) {
+    const at = line.indexOf(":");
+    if (at < 1) continue;
+    const key = line.slice(0, at).trim();
+    const raw = line.slice(at + 1).trim();
+    if (/^\s/.test(line) && nested) metadata[key] = value(raw);
+    else if (key === "metadata" && !raw) nested = true;
+    else {
+      nested = false;
+      fields[key] = value(raw);
+    }
+  }
+  return { fields: { ...fields, ...metadata }, body: match[2]!.trim() };
+}
+
+export class ActAs {
+  readonly root: string;
+  private readonly store: Pick<Store, "statement" | "get" | "set">;
+
+  constructor(dataDir: string, store: Pick<Store, "statement" | "get" | "set">) {
+    this.root = join(dataDir, "act-as");
+    this.store = store;
+  }
+
+  private folder(id: string) {
+    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id))
+      throw new Error("Use a short lowercase /command: letters, numbers and dashes.");
+    return join(this.root, id);
+  }
+
+  /** The persona's private thread, once its first run has started. */
+  threadOf(id: string) {
+    return this.store.get<string>(`act-as-thread:${id}`) ?? null;
+  }
+  bindThread(id: string, threadId: string) {
+    this.get(id);
+    this.store.set(`act-as-thread:${id}`, threadId);
+  }
+
+  folderOf(id: string) {
+    return this.folder(this.get(id).id);
+  }
+  files(id: string) {
+    return readdirSync(this.folderOf(id)).filter((name) => /^[a-z0-9][a-z0-9._-]*\.(md|txt|json)$/i.test(name) && name !== "SKILL.md");
+  }
+
+  list(): Persona[] {
+    if (!existsSync(this.root)) return [];
+    return readdirSync(this.root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && existsSync(join(this.root, entry.name, "SKILL.md")))
+      .map((entry) => this.read(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private read(id: string): Persona {
+    const file = join(this.folder(id), "SKILL.md");
+    const { fields, body } = frontmatter(readFileSync(file, "utf8"));
+    return {
+      id,
+      name: typeof fields.title === "string" ? fields.title : id,
+      description: typeof fields.description === "string" ? fields.description : "",
+      instructions: body,
+      icon: typeof fields.icon === "string" && /^(hi:[a-z]+|file:icon\.[a-z]+)$/.test(fields.icon) ? fields.icon : null,
+      color: PERSONA_COLORS.includes(fields.color as never) ? (fields.color as Persona["color"]) : "slate",
+      routineIds: Array.isArray(fields.routines) ? fields.routines.filter((item) => typeof item === "string") : [],
+      updatedAt: typeof fields.updated === "string" ? fields.updated : "",
+    };
+  }
+
+  get(id: unknown) {
+    if (typeof id !== "string" || !existsSync(join(this.folder(id), "SKILL.md")))
+      throw new Error("Choose an existing Act As persona.");
+    return this.read(id);
+  }
+
+  private write(persona: Persona) {
+    const folder = this.folder(persona.id);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    // Standard skill layout: name and description up top, Tot's own fields under metadata.
+    const metadata = {
+      title: persona.name,
+      icon: persona.icon ?? "",
+      color: persona.color,
+      routines: persona.routineIds,
+      updated: persona.updatedAt,
+    };
+    const description = persona.description || `Act as ${persona.name} for Tot's user.`;
+    const head = [
+      `name: ${persona.id}`,
+      `description: ${JSON.stringify(description)}`,
+      "metadata:",
+      ...Object.entries(metadata).map(([key, value]) => `  ${key}: ${JSON.stringify(value)}`),
+    ];
+    const temporary = join(folder, `.SKILL.md.${process.pid}`);
+    writeFileSync(temporary, `---\n${head.join("\n")}\n---\n\n${persona.instructions}\n`, { mode: 0o600 });
+    renameSync(temporary, join(folder, "SKILL.md"));
+  }
+
+  save(input: Record<string, unknown>) {
+    const id = text(input.id, "The /command", 40).toLowerCase();
+    if (RESERVED.has(id)) throw new Error(`/${id} is reserved. Choose another /command.`);
+    const folder = this.folder(id);
+    // Renaming the /command moves the folder, picture included.
+    if (typeof input.previousId === "string" && input.previousId !== id) {
+      if (existsSync(join(folder, "SKILL.md"))) throw new Error(`/${id} is already taken.`);
+      const from = this.folder(input.previousId);
+      if (existsSync(join(from, "SKILL.md"))) renameSync(from, folder);
+    }
+    const prior = existsSync(join(folder, "SKILL.md")) ? this.read(id) : null;
+    if (!prior && this.list().length >= 50) throw new Error("Tot supports up to 50 Act As personas.");
+    const routineIds = input.routineIds ?? prior?.routineIds ?? [];
+    if (!Array.isArray(routineIds) || routineIds.length > 20 || routineIds.some((item) => typeof item !== "string"))
+      throw new Error("Choose up to 20 existing Tot routines.");
+    for (const routineId of routineIds) {
+      const row = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(routineId);
+      if (!row || JSON.parse(String(row.value)).deletedAt)
+        throw new Error("Create the Tot routine first, then attach its id.");
+    }
+    const requested = typeof input.icon === "string" ? input.icon.trim().replace(/^hi:/, "") : input.icon;
+    if (typeof requested === "string" && requested && !requested.startsWith("file:") && !(requested in PERSONA_ICONS))
+      throw new Error(`Choose an icon from: ${PERSONA_ICON_KEYS.join(", ")}.`);
+    const icon =
+      typeof requested === "string" && requested
+        ? requested.startsWith("file:")
+          ? prior?.icon ?? null
+          : `hi:${requested}`
+        : requested === null || requested === ""
+          ? null
+          : prior?.icon ?? null;
+    if (input.color !== undefined && !PERSONA_COLORS.includes(input.color as never))
+      throw new Error(`Choose a color from: ${PERSONA_COLORS.join(", ")}.`);
+    const persona: Persona = {
+      id,
+      name: text(input.name, "The name", 60),
+      description: typeof input.description === "string" ? input.description.trim().slice(0, 300) : prior?.description ?? "",
+      instructions: text(input.instructions ?? prior?.instructions, "The instructions", 20000),
+      icon,
+      color: (input.color as Persona["color"] | undefined) ?? prior?.color ?? "slate",
+      routineIds: [...new Set(routineIds as string[])],
+      updatedAt: new Date().toISOString(),
+    };
+    if (input.files !== undefined) {
+      if (typeof input.files !== "object" || input.files === null || Array.isArray(input.files))
+        throw new Error("files maps note file names to their text.");
+      const entries = Object.entries(input.files as Record<string, unknown>);
+      if (entries.length > 20) throw new Error("Write up to 20 notes at once.");
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      for (const [name, content] of entries) {
+        if (!/^[a-z0-9][a-z0-9._-]{0,60}\.(md|txt|json)$/i.test(name) || name.toUpperCase() === "SKILL.MD")
+          throw new Error(`${name} is not an allowed note name. Use a short .md, .txt or .json name.`);
+        if (typeof content !== "string" || content.length > 100_000) throw new Error(`${name} must be text under 100 KB.`);
+        if (content) writeFileSync(join(folder, name), content, { mode: 0o600 });
+        else rmSync(join(folder, name), { force: true });
+      }
+    }
+    if (persona.icon?.startsWith("file:") && !existsSync(join(folder, persona.icon.slice(5)))) persona.icon = null;
+    this.write(persona);
+    return this.read(id);
+  }
+
+  delete(id: unknown) {
+    const persona = this.get(id);
+    rmSync(this.folder(persona.id), { recursive: true, force: true });
+    return { deleted: persona.id, routinesUnchanged: true };
+  }
+
+  setPicture(id: unknown, type: string, data: Buffer) {
+    const persona = this.get(id);
+    const extension = IMAGE_TYPES[type];
+    if (!extension) throw new Error("Use a PNG, JPEG, WebP or GIF picture.");
+    if (!data.length || data.length > MAX_ICON_BYTES) throw new Error("Pictures must be under 2 MB.");
+    const folder = this.folder(persona.id);
+    for (const other of Object.values(IMAGE_TYPES)) rmSync(join(folder, `icon.${other}`), { force: true });
+    writeFileSync(join(folder, `icon.${extension}`), data, { mode: 0o600 });
+    this.write({ ...persona, icon: `file:icon.${extension}`, updatedAt: new Date().toISOString() });
+    return this.read(persona.id);
+  }
+
+  picture(id: unknown) {
+    const persona = this.get(id);
+    if (!persona.icon?.startsWith("file:")) return null;
+    const name = persona.icon.slice(5);
+    const type = Object.entries(IMAGE_TYPES).find(([, extension]) => name === `icon.${extension}`)?.[0];
+    return type ? { type, data: readFileSync(join(this.folder(persona.id), name)) } : null;
+  }
+
+  command(args: Record<string, unknown>) {
+    if (args.action === "list")
+      return { personas: this.list().map(({ instructions: _instructions, ...rest }) => ({ ...rest, threadId: this.threadOf(rest.id) })) };
+    if (args.action === "get") return this.detail(args.id);
+    if (args.action === "delete") return this.delete(args.id);
+    if (args.action === "save") return this.detail(this.save(args).id);
+    throw new Error("Unknown Act As action.");
+  }
+
+  detail(id: unknown) {
+    const persona = this.get(id);
+    return { ...persona, threadId: this.threadOf(persona.id), folder: this.folderOf(persona.id), files: this.files(persona.id) };
+  }
+
+  /** The private thread's standing brief: the persona's skill, then the user's request. */
+  brief(persona: Persona) {
+    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Follow this skill for everything in this thread:\n\n${persona.instructions}\n\nYour notes live in ${this.folderOf(persona.id)} (${["SKILL.md", ...this.files(persona.id)].join(", ")}); read them when useful and keep reference notes there. You share Tot's browser and the user's sign-ins: open the sites your skill names in your own tabs and check whether you are already signed in before asking the user to sign in. Propose changes and wait for the user's confirmation before acting on their accounts, unless your skill pre-approves that action; then confirm what you did. Stay in this role. Your replies go to Tot, who relays them to the user, so write them for the user, briefly. Preserve all user permissions, stops and approval gates; this persona grants no extra authority.\n\nRequest:\n`;
+  }
+}
+
+let registered: ActAs | null = null;
+/** delegate_task and thread sends resolve actAsId through the host's one persona store. */
+export function registerActAs(instance: ActAs) {
+  registered = instance;
+  return instance;
+}
+export function registeredActAs() {
+  return registered;
+}

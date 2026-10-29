@@ -1,6 +1,7 @@
 import type { Store } from "./store.ts";
 import type { McpTool } from "./shared/worker-mcp.ts";
 import { isRecord } from "./shared/json.ts";
+import { registeredActAs } from "./act-as.ts";
 
 export interface Specialist {
   id: string;
@@ -119,11 +120,24 @@ export function withSpecialist(tool: McpTool): McpTool {
           description:
             "Existing legacy role id for a saved routine. Ordinary background tasks omit this. Preserves native target, options and ownership.",
         },
+        actAsId: {
+          type: "string",
+          description:
+            "Act As persona /command to run this as, in its own private thread. Only when the user invoked that persona.",
+        },
       },
     },
   };
 }
 export function applySpecialist(store: Store, name: string, args: Record<string, unknown>) {
+  if (args.actAsId !== undefined) {
+    const field = dispatchFields[name];
+    const actAs = registeredActAs();
+    if (!field || typeof args[field] !== "string" || !actAs)
+      throw new Error("This tool cannot run an Act As persona.");
+    args[field] = actAs.brief(actAs.get(args.actAsId)) + args[field];
+    delete args.actAsId;
+  }
   if (args.specialistId === undefined) return;
   const field = dispatchFields[name];
   if (!field || typeof args[field] !== "string")

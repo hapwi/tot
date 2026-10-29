@@ -76,6 +76,7 @@ import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler } from "./routines.ts";
+import { ActAs, registerActAs } from "./act-as.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow } from "./thread-window.ts";
@@ -195,6 +196,8 @@ chatProvider.routines = routines;
 chatProvider.processes = new Processes(store, dataDir);
 // Worker results are handled in the background session, which finishes the same requests.
 backgroundWork.coordinator.processes = chatProvider.processes;
+const actAs = registerActAs(new ActAs(dataDir, store));
+nativeProvider.actAs = chatProvider.actAs = backgroundWork.coordinator.actAs = actAs;
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
@@ -637,7 +640,18 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === "/api/prompt-stash")
         return json(res, 200, promptStash.apply(await body(req, MAX_PROMPT_STASH_BODY_BYTES)));
+      if (url.pathname === "/api/act-as/picture") {
+        const input = await body(req, 3_000_000);
+        const match = /^data:(image\/[a-z]+);base64,(.+)$/.exec(String(input.dataUrl ?? ""));
+        if (!match) return json(res, 400, { error: "Choose a PNG, JPEG, WebP or GIF picture." });
+        return json(res, 200, actAs.setPicture(input.id, match[1]!, Buffer.from(match[2]!, "base64")));
+      }
       const input = await body(req);
+      if (url.pathname === "/api/act-as") {
+        if (!["save", "delete"].includes(String(input.action)))
+          return json(res, 400, { error: "Save or delete an Act As persona." });
+        return json(res, 200, actAs.command(input));
+      }
       if (url.pathname === "/api/routines") {
         if (!["pause", "resume", "delete"].includes(String(input.action)) || typeof input.id !== "string")
           return json(res, 400, { error: "Choose a routine and pause, resume or delete it. Ask Tot to create or edit routines." });
@@ -1571,6 +1585,16 @@ const server = createServer(async (req, res) => {
       return res.end(
         runtimeSource(readFileSync(new URL("../public/push-worker.ts", import.meta.url), "utf8")),
       );
+    }
+    if (url.pathname === "/api/act-as")
+      return json(res, 200, { personas: actAs.list().map((persona) => ({ ...persona, threadId: actAs.threadOf(persona.id) })) });
+    if (url.pathname === "/api/act-as/picture") {
+      const picture = actAs.picture(url.searchParams.get("id"));
+      if (!picture) return json(res, 404, { error: "This persona has no picture." });
+      res.setHeader("content-security-policy", "default-src 'none'; sandbox");
+      res.setHeader("content-type", picture.type);
+      res.setHeader("cache-control", "private, no-cache");
+      return res.end(picture.data);
     }
     if (url.pathname === "/api/project-icon") {
       const version = url.searchParams.get("version") ?? undefined;

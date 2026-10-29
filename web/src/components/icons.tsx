@@ -101,6 +101,7 @@ import {
   SlidersHorizontalIcon as SlidersHorizontalIconData,
   SmartphoneIcon as SmartphoneIconData,
   SparklesIcon as SparklesIconData,
+  MaskTheater02Icon as MaskTheaterIconData,
   SquareIcon as SquareIconData,
   StarIcon as StarIconData,
   SunIcon as SunIconData,
@@ -272,6 +273,7 @@ export const SlidersHorizontalIcon = /* @__PURE__ */ icon(
 );
 export const SmartphoneIcon = /* @__PURE__ */ icon(SmartphoneIconData, "SmartphoneIcon");
 export const SparklesIcon = /* @__PURE__ */ icon(SparklesIconData, "SparklesIcon");
+export const MaskTheaterIcon = /* @__PURE__ */ icon(MaskTheaterIconData, "MaskTheaterIcon");
 export const SquareIcon = /* @__PURE__ */ icon(SquareIconData, "SquareIcon");
 export const StarIcon = /* @__PURE__ */ icon(StarIconData, "StarIcon");
 export const SunIcon = /* @__PURE__ */ icon(SunIconData, "SunIcon");

@@ -1,3 +1,5 @@
+import { actAsReply, usePersonas } from "@/lib/act-as";
+import { PersonaIcon } from "@/components/act-as";
 import {
   memo,
   useCallback,
@@ -71,7 +73,23 @@ function messageContent(item: TurnItem) {
         : "";
   const attachments =
     "attachments" in item && Array.isArray(item.attachments) ? item.attachments : [];
-  return { text, visibleText: stripReplyLink(taskMessage(text).text), attachments };
+  const visible = stripReplyLink(taskMessage(text).text);
+  const persona = item.type === "assistant_message" ? actAsReply(visible) : null;
+  return { text, visibleText: persona ? persona.text : visible, attachments, personaId: persona?.id ?? null };
+}
+
+/** A subtle header over a reply Tot relayed from one of its Act As personas. */
+function PersonaByline({ id }: { id: string }) {
+  const persona = usePersonas().find((item) => item.id === id);
+  const shown = persona ?? { id, name: id, icon: null, updatedAt: "" };
+  return (
+    <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+      <PersonaIcon persona={shown} className="size-5 rounded-md text-[0.7rem]" />
+      <span>
+        Response from <span className="font-medium text-foreground/80">{shown.name}</span>
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -197,7 +215,7 @@ const MessageItem = memo(function MessageItem({
 }) {
   const session = useDirectChat()!;
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
-  const { text, visibleText, attachments } = messageContent(item);
+  const { text, visibleText, attachments, personaId } = messageContent(item);
   const streaming = item.type === "assistant_message" && item.streaming;
   const update = item.type === "assistant_message" ? workerUpdate(item.messageId, text) : null;
   const resultTask = useStoreSelector((state) =>
@@ -283,6 +301,7 @@ const MessageItem = memo(function MessageItem({
   return (
     <div className="group/message pt-3" data-chat-message={item.id}>
       {!outcomes.length && !report && <MessageTask item={item} text={text} />}
+      {personaId && <PersonaByline id={personaId} />}
       {!foldedReport && <div className="min-w-0">{body}</div>}
       {report && !outcomes.length && (
         <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>

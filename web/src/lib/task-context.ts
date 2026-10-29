@@ -42,6 +42,8 @@ export function taskMessage(text: string): {
   reference: TaskReference | null;
   references: TaskReference[];
 } {
+  // The Act As note rides at the very end, after any task references.
+  text = text.replace(/\n*<tot-act-as>[\s\S]*?<\/tot-act-as>\s*$/, "");
   const list = listSuffix.exec(text);
   if (list?.[1]) {
     let references: TaskReference[] = [];
