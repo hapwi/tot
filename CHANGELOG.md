@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Routines have a new look. Each card shows its schedule in plain words ("Weekdays · 9:00 AM"), when it runs next, its last result and a history of runs, with a switch to turn it on or off. You can delete a routine from its card, and the list refreshes on its own as routines run.
+- Providers in Settings are now cards with each provider's icon, version, sign-in status and an on/off switch, with Apps & connections, Update and Settings one click away.
 - Apps & connections looks closer to ChatGPT's: logos fill their tiles, each row shows the developer and description, and a plugin's page opens instantly with its logo and summary while the rest loads. Opening the same plugin again is immediate.
 - Routines in Settings match the other pages, and an empty list offers ready-made routines that drop into the composer. Tot offers to set up a routine when you describe something that recurs.
 - Adding a project opens a folder browser like T3 Code's. It shows which computer you are adding from, lists folders with repositories marked, and works from any of your devices, not only the host's desktop app. Project rows show their icons and short paths, and a startup hiccup no longer leaves "fetch failed" on screen after it recovers.
