@@ -71,7 +71,8 @@ for (const scenario of chosen) {
   for (const check of "checks" in last ? last.checks : []) console.log(`  ${check.pass ? "ok  " : "FAIL"} ${check.name}${check.detail ? ` (${check.detail})` : ""}`);
   if ("error" in last) console.log(`  error: ${last.error}`);
 }
-if (!process.env.TOT_EVAL_KEEP) await stop();
+// Leave the dev Tot running so its web view keeps working; TOT_EVAL_STOP=1 shuts it down.
+if (process.env.TOT_EVAL_STOP) await stop();
 const folder = resolve(import.meta.dirname, "../out/evals");
 await mkdir(folder, { recursive: true });
 const file = join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);

@@ -39,4 +39,4 @@ if (background) {
   console.log(`background turns: ${projection?.runs.length ?? 0}, empty replies: ${replies.filter((item) => !String(item.text ?? "").trim()).length}`);
 }
 tot.close();
-await stop();
+if (process.env.TOT_EVAL_STOP) await stop();
