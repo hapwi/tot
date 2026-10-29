@@ -1,4 +1,4 @@
-import { pullRequestIdentity } from "./pull-requests.ts";
+import { forgetPullRequestCheck, pullRequestIdentity } from "./pull-requests.ts";
 import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
@@ -110,7 +110,7 @@ export async function taskPullRequest(
       ...taskPullRequestLinks(store),
       { prId, taskId, url: reference.url, linkedAt: new Date().toISOString() },
     ]);
-  store.set(`pr-check:${work.id}`, null);
+  forgetPullRequestCheck(store, work.id);
   await sync(work.id);
   return {
     linked: prId,

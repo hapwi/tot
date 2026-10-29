@@ -97,6 +97,18 @@ export function githubSnapshot(value: unknown): Partial<PullRequest> {
     mergeState: (typeof value.mergeStateStatus === "string" && value.mergeStateStatus) || null,
   };
 }
+// When each task's pull requests were last checked. A throttle, not state: keeping it in memory
+// means a check never counts as a data change that wakes the task list and recovery jobs.
+const checkedAt = new WeakMap<object, Map<string, number>>();
+const checks = (store: object) => {
+  let map = checkedAt.get(store);
+  if (!map) checkedAt.set(store, (map = new Map()));
+  return map;
+};
+/** The next sync for this task checks its pull requests at once. */
+export function forgetPullRequestCheck(store: object, workId: string) {
+  checks(store).delete(workId);
+}
 export async function syncPullRequests(
   store: Store,
   t3: T3,
@@ -114,10 +126,9 @@ export async function syncPullRequests(
     ) => Promise<T3ToolOutput<"list_thread_pull_requests">["pullRequests"]>;
   } = {},
 ) {
-  const now = Date.now(),
-    key = `pr-check:${work.id}` as const;
-  if (now - store.get(key, 0) < 30000) return;
-  store.set(key, now);
+  const now = Date.now();
+  if (now - (checks(store).get(work.id) ?? 0) < 30000) return;
+  checks(store).set(work.id, now);
   const cards = store.get("pull-request-cards", []);
   const source = store.get(`work-source:${work.id}`);
   const threads: {
