@@ -153,7 +153,7 @@ export class DesktopReleases {
       let url: string | null = `https://api.github.com/repos/${repository}/${path}`;
       const pages: unknown[] = [];
       while (url) {
-        const response = await fetch(url, {
+        const response: Response = await fetch(url, {
           headers: { accept: "application/vnd.github+json" },
           redirect: "error",
           signal: AbortSignal.timeout(10000),

@@ -82,8 +82,8 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
       const runId = thread.activeRunId ?? thread.latestRunId;
       rows.push({
         threadId: thread.id, projectId: project.id, projectTitle: project.title,
-        title: thread.title, providerInstanceId: thread.modelSelection.instanceId ?? thread.providerInstanceId,
-        model: thread.modelSelection.model,
+        title: thread.title, providerInstanceId: String(thread.modelSelection.instanceId ?? thread.providerInstanceId ?? ""),
+        model: String(thread.modelSelection.model ?? ""),
         status: thread.activeRunId ? thread.activityRunStatus ?? thread.status : thread.status,
         updatedAt: thread.updatedAt,
         parentThreadId: thread.lineage.parentThreadId, latestRunId: thread.latestRunId,

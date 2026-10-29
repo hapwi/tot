@@ -177,7 +177,7 @@ test("a registered delivery attempt keeps cleanup required even without an inven
   f.accepted("new-delivery");
   f.release("new-delivery");
   f.store.set("shipment-closeouts", [{
-    delivery: f.store.get("release-events")[0],
+    delivery: f.store.get("release-events")![0],
     source: {environmentId: "regular", threadId: "new-delivery", runId: "run-new-delivery", itemId: "item-new-delivery"},
     registeredAt: new Date().toISOString(),
   }]);
@@ -693,7 +693,7 @@ test("supersession keeps original and later terminal proofs without adopting lat
   const receipt = await f.service.command(input);
   assert.equal(receipt.status, "superseded");
   assert.deepEqual(f.store.get("workers:old"), original);
-  assert.equal(receipt.results?.length, 2);
+  assert.equal((receipt as any).results?.length, 2);
 });
 
 test("goal details retain their canonical title after a native thread rename", (t) => {
@@ -872,7 +872,7 @@ for (const change of ["owner", "source-stop", "pending-permission"] as const) {
     if (change === "pending-permission") {
       const call = f.t3.call.bind(f.t3);
       t.mock.method(f.t3, "call", async (name: string, args: any) =>
-        name === "t3_pending_request_list" ? { requestIds: ["permission-unchanged"] } : call(name, args));
+        name === "t3_pending_request_list" ? { requestIds: ["permission-unchanged"] } : (call as any)(name, args));
     }
     await f.service.reconcileCommands();
     assert.equal(f.store.get("task-lifecycle-command:original")!.receipt.status, "blocked");
@@ -911,7 +911,7 @@ test("a stop arriving during background verification prevents completion and con
       entered.resolve();
       await gate.promise;
     }
-    return call(name, args);
+    return (call as any)(name, args);
   });
   const background = f.service.reconcileCommands();
   await entered.promise;

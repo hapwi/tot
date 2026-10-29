@@ -826,7 +826,7 @@ async function notificationSteering(t: test.TestContext) {
   t.mock.method(chat, "recover", () => {});
   t.mock.method(chat, "refreshInstructions", async () => {});
   t.mock.method(chat.rpc, "request", async () => nativeProjection({
-    thread: { id: "main" }, runs: [run], messages: [message],
+    thread: { id: "main" } as never, runs: [run], messages: [message],
   }));
   return { chat, store, run, message };
 }
@@ -897,7 +897,7 @@ test("slow background completion leaves the conversation available and retains o
     evidence: "close this out", reason: "Verify the exact cleanup result.",
     results: [{ threadId: worker.threadId, runId: worker.runId, itemId: "cleanup-result" }],
   });
-  assert.equal(queued.status, "queued");
+  assert.equal((queued as any).status, "queued");
   assert.equal(store.get(`chat-retained-request:${message.id}`)?.retained, true);
   assert.equal(store.get("task-lifecycle:cleanup-owner"), null);
   const background = service.reconcileCommands();

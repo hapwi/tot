@@ -106,7 +106,7 @@ test("an unavailable saved result is retried after a bounded delay without execu
   f.store.set(key, { ...f.store.get(key)!, verifiedAt: new Date(Date.now() - 61000).toISOString() });
   await verifier.verifyTask("task");
   assert.equal(reads, 2);
-  assert.equal(f.store.get(key)?.phase, "verified");
+  assert.equal((f.store.get(key) as any)?.phase, "verified");
 });
 
 for (const change of [

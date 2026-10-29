@@ -31,7 +31,7 @@ async function fixture(t: test.TestContext) {
       modelTitle: "Model",
       runtimeMode: "full-access",
     },
-  } satisfies ChatProviderSession);
+  } as ChatProviderSession);
   store.set("connection", { environmentId: "regular", credentialId: "grant" });
   store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
   t.mock.method(chat, "recover", () => {});

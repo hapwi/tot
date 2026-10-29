@@ -17,9 +17,9 @@ test("selections change immediately and rapid saves remain in click order", asyn
     sent.push(value);
     if (sent.length === 1) await gate.promise;
   };
-  const first = queue.write({ ...queue.getSnapshot().value, effort: "low" }, save, assert.fail);
+  const first = queue.write({ ...queue.getSnapshot().value, effort: "low" }, save, (error: unknown) => assert.fail(String(error)));
   assert.equal(queue.getSnapshot().value.effort, "low");
-  const second = queue.write({ ...queue.getSnapshot().value, tier: "fast" }, save, assert.fail);
+  const second = queue.write({ ...queue.getSnapshot().value, tier: "fast" }, save, (error: unknown) => assert.fail(String(error)));
   assert.deepEqual(queue.getSnapshot().value, { effort: "low", tier: "fast" });
   await Promise.resolve();
   assert.equal(sent.length, 1);
@@ -62,7 +62,7 @@ test("an earlier failure and a stale feed cannot overwrite a newer choice", asyn
     },
     () => {},
   );
-  const second = queue.write("max", async () => {}, assert.fail);
+  const second = queue.write("max", async () => {}, (error: unknown) => assert.fail(String(error)));
   queue.observe("high");
   gate.resolve();
   await first;
@@ -87,7 +87,7 @@ test("leaving a model skips queued writes for its old identity", async () => {
     async () => {
       writes++;
     },
-    assert.fail,
+    (error: unknown) => assert.fail(String(error)),
   );
   queue.setActive(false);
   await pending;

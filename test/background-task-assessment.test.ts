@@ -48,13 +48,13 @@ function fixture(t: test.TestContext) {
   retainTaskIdentity(store, "task");
   chat.synchronized = true;
   chat.taskLifecycle = new TaskLifecycle(store, worker);
-  t.mock.method(chat.rpc, "request", async method => {
+  t.mock.method(chat.rpc, "request", async (method: any) => {
     assert.equal(method, "orchestration.getThreadProjection");
     return { thread: { id: "private" }, runs: [{ id: "private-run", userMessageId: "notification", status: "running" }] };
   });
   let afterRead = () => {};
   const calls: string[] = [];
-  t.mock.method(worker, "call", async name => {
+  t.mock.method(worker, "call", async (name: any) => {
     calls.push(name);
     if (name === "t3_pending_request_list") return { requestIds: [] };
     if (name === "t3_queue_list") return { items: [], nextCursor: null };

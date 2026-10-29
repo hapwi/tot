@@ -110,7 +110,7 @@ export function checkedSubscription(input: unknown): Subscription {
 
 export class PushNotifications {
   store: Store;
-  worker: Pick<T3, "connection" | "call">;
+  worker: Pick<T3, "connection" | "call" | "catalog" | "roles">;
   pendingInputs: Pick<PendingInputConnections, "view">;
   pairing: Pick<Pairing, "instanceId" | "devices" | "active">;
   send: PushSend;
@@ -122,7 +122,7 @@ export class PushNotifications {
 
   constructor(
     store: Store,
-    worker: Pick<T3, "connection" | "call">,
+    worker: Pick<T3, "connection" | "call" | "catalog" | "roles">,
     pendingInputs: Pick<PendingInputConnections, "view">,
     pairing: Pick<Pairing, "instanceId" | "devices" | "active">,
     {

@@ -153,7 +153,7 @@ test("compound results keep one distinct omission warning inside 20000 text byte
   assert.match(text, /remaining accessibilityTree refs stay current/);
   assert.ok(Buffer.byteLength(text) <= 20_000, String(Buffer.byteLength(text)));
   for (const block of blocks) {
-    const code = block.text.charCodeAt(block.text.length - 1);
+    const code = block.text!.charCodeAt(block.text!.length - 1);
     assert.ok(!(code >= 0xd800 && code <= 0xdbff), "clipped text ends on a surrogate");
   }
   const forwarded = runner();
@@ -388,7 +388,7 @@ function gateway(t: test.TestContext) {
   });
   const projections = new Map([["thread", projection]]);
   let reads = 0;
-  t.mock.method(chat.rpc, "request", async (_tag, args) => {
+  t.mock.method(chat.rpc, "request", async (_tag: any, args: any) => {
     reads++;
     return projections.get((args as { threadId: string }).threadId)!;
   });

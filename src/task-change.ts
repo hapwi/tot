@@ -77,7 +77,7 @@ export function taskChangeCurrent(store: ReadStore, sourceWorkId: string, taskId
     !workers.length &&
     !(
       input.phase === "accepted" &&
-      session.state === "running" &&
+      session?.state === "running" &&
       session.activeRunId === change.runId
     )
   )

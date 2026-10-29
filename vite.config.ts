@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { gzip } from "node:zlib";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const output = process.env.TOT_BUILD_DIR ? resolve(process.env.TOT_BUILD_DIR) : `${root}dist`;
@@ -56,7 +56,7 @@ function devCompression(): Plugin {
               String(res.getHeader("content-type")),
             )
           )
-            return end(chunk, typeof encoding === "string" ? encoding : undefined, done);
+            return end(chunk, typeof encoding === "string" ? encoding : "utf8", done);
           res.setHeader(
             "Vary",
             [res.getHeader("Vary"), "Accept-Encoding"].filter(Boolean).join(", "),
@@ -82,20 +82,10 @@ function devCompression(): Plugin {
 
 // Dev only: present proxied requests as same-origin to the local Tot service,
 // which accepts only its own host and origin.
-const toBackend = {
+const toBackend: ProxyOptions = {
   target: backend,
   changeOrigin: true,
-  configure: (proxy: {
-    on: (
-      event: "proxyReq" | "proxyReqWs",
-      handler: (req: {
-        setHeader: (name: string, value: string) => void;
-        getHeader: (name: string) => unknown;
-        getHeaderNames: () => string[];
-        removeHeader: (name: string) => void;
-      }) => void,
-    ) => void;
-  }) => {
+  configure: (proxy) => {
     // Tailscale Serve's forwarding headers would make the host treat the dev page as an
     // unpaired remote device; this dev proxy speaks for the local machine instead.
     const sameOrigin = (req: {

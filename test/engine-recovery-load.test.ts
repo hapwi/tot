@@ -174,11 +174,11 @@ test("recovery reads only unfinished executions, missing terminal results and un
   );
   assert.deepEqual(delivered, ["active"]);
   assert.deepEqual(
-    reads.mock.calls.find((call) => call.arguments[0] === "work")?.result.map((row) => row.id),
+    reads.mock.calls.find((call) => call.arguments[0] === "work")?.result?.map((row) => (row as any).id),
     ["active", "missing"],
   );
   assert.deepEqual(
-    reads.mock.calls.find((call) => call.arguments[0] === "messages")?.result.map((row) => row.id),
+    reads.mock.calls.find((call) => call.arguments[0] === "messages")?.result?.map((row) => (row as any).id),
     ["unsent"],
   );
 });

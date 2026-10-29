@@ -409,7 +409,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             type: "thread.runtime-mode.set",
             commandId: `${commandId}:access`,
             threadId: session.threadId,
-            runtimeMode: selection.runtimeMode,
+            runtimeMode: selection.runtimeMode as Extract<ChatCommand, { type: "thread.runtime-mode.set" }>["runtimeMode"],
           });
         this.saveSession({ ...this.requireSession(session.id), selection });
         if (this.store.get(key)?.commandId === commandId) this.store.set(key, null);
@@ -3075,7 +3075,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
         if (child) {
-          result = await this.nativeMcp.childCall(claims, params.name!, params.arguments ?? {}, {
+          result = await this.nativeMcp.childCall(claims, params.name!, (params.arguments ?? {}) as Record<string, unknown>, {
             claims,
             projection: childProjection!,
             assertCurrent: assertInvocation,

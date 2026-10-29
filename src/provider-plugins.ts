@@ -817,7 +817,7 @@ export class ProviderPlugins {
     }
     return file;
   }
-  async readConfig(file: string) {
+  async readConfig(file: string): Promise<{ bytes: string | null; value: Record<string, unknown>; mode: number }> {
     try {
       const stat = await lstat(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024)

@@ -72,11 +72,11 @@ export async function nativeWorkerContinuation(
       run.workStartedAt !== (previous.workStartedAt ?? previous.startedAt) ||
       run.threadId !== owner.threadId || stopped.has(previous.status) || stopped.has(run.status) ||
       store.get(`stopped-run:${previous.id}`) || store.get(`stopped-run:${run.id}`) ||
-      input?.type !== "notification" || !notifications.has(input.source.kind ?? "") ||
+      input?.type !== "notification" || !notifications.has(String((input.source as { kind?: unknown } | null)?.kind ?? "")) ||
       !run.rootNodeId || input.nodeId !== run.rootNodeId || input.runId !== run.id ||
       input.threadId !== owner.threadId || input.providerThreadId !== run.providerThreadId)
       return null;
-    links.push({ from: previous.id, to: run.id, itemId: input.id });
+    links.push({ from: previous.id, to: run.id, itemId: String(input.id) });
   }
   return current() ? {
     ...owner, runId: latest.id, status: latest.status, previousRunId: owner.runId,

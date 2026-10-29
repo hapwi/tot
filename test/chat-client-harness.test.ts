@@ -108,8 +108,8 @@ test("Tot exposes its native V2 catalog and retains live-source and credential c
   const result = await bridge.call(binding, claims, "html_preview", {
     url: "http://localhost:5173",
   });
-  assert.ok(isRecord(result.structuredContent));
-  assert.equal(result.structuredContent.name, "html_preview");
+  assert.ok(isRecord((result as any).structuredContent));
+  assert.equal((result as any).structuredContent.name, "html_preview");
   assert.equal(sent, 1);
   live = false;
   await assert.rejects(bridge.call(binding, claims, "preview_open", {}), /stopped/);

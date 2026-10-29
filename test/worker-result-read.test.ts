@@ -110,7 +110,7 @@ test("the real background activity tool reads completed task results without gra
   f.store.db.prepare("UPDATE work SET run_id=?,status='running' WHERE id='control'").run("live-control-run");
   chat.synchronized = true;
   t.mock.method(client, "connection", () => ({ environmentId: "env" }));
-  t.mock.method(client, "call", async name => {
+  t.mock.method(client, "call", async (name: any) => {
     assert.equal(name, "t3_thread_read");
     return { thread: { threadId: "worker", projectId: "project", itemCount: 1 },
       items: [{ itemId: "result", position: 0, runId: "run-10", type: "assistant_message", status: "completed", text: "Completed worker result" }], nextPosition: 0, hasMore: false };

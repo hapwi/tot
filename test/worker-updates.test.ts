@@ -71,7 +71,7 @@ test("terminal history scans stay on their own computer before applying the batc
       },
     });
   const reads: string[] = [];
-  t.mock.method(f.stream, "terminalReport", async (event) => {
+  t.mock.method(f.stream, "terminalReport", async (event: any) => {
     reads.push(event.environmentId);
     return { scan: { complete: true } };
   });
@@ -476,7 +476,7 @@ test("completion retains exact work inspection and shipment verification in the 
     input: { threadId: "worker", itemId: "shipment", runLimit: 50, maxCharsPerItem: 12000 },
   });
   const context = await f.chat.tool("chat", "tot_context", { kind: "work", workId: "owner" });
-  assert.ok(context && "status" in context);
+  assert.ok(context && typeof context === "object" && "status" in context);
   assert.equal(context.status, "completed");
   assert.equal(f.store.get("release-events", [])!.length, 0);
 });
@@ -584,7 +584,7 @@ test("a report is delivered only after its complete visible output is persisted,
     status: "completed",
     summary: "The local README change is ready. No release was shipped.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
     "**Done**\n> Request: Prepare the README locally\n\nThe local README change is ready. No release was shipped.\n\n- Not shipped",
@@ -662,7 +662,7 @@ test("restart reconciles persisted visible output before retrying a report with 
     status: "completed",
     summary: "The inspected local result is ready.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   const reportKey = f.deliveries[0].events[0].reportKey;
   assert.ok(reportKey);
   f.store.put("messages", {
@@ -703,7 +703,7 @@ test("retrying a pending completed report grants delivery only and preserves sto
     status: "completed",
     summary: "Ready for review. No activation.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   const event = f.deliveries[0].events[0],
     inputId = `worker:${hash([event])}`;
   f.store.set(`provider-input:${inputId}`, {
@@ -730,7 +730,7 @@ test("retrying a pending completed report grants delivery only and preserves sto
     state: "running",
   });
   const retried = await f.chat.tool("chat", "tot_task_update", {});
-  assert.ok(retried && "text" in retried);
+  assert.ok(retried && typeof retried === "object" && "text" in retried);
   assert.equal(retried.text, prepared.text);
   for (const [name, args] of [
     ["tot_outcome", { status: "failed", evidence: "Change history" }],
@@ -775,7 +775,7 @@ test("a pending native question outlives an assessed completed owner and cannot 
     status: "needs-input",
     summary: "Use the already authorized documentation-only scope?",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
     "**Needs your input**\n> Request: Prepare the README locally\n\nUse the already authorized documentation-only scope?",
@@ -789,7 +789,7 @@ test("canonical terminal projection recovers a delayed visible reply before disp
     status: "completed",
     summary: "The exact result is ready.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   const event = f.deliveries[0].events[0],
     inputId = `worker:${hash([event])}`;
   f.store.set(`provider-input:${inputId}`, {
@@ -1039,7 +1039,7 @@ test("a report snapshots remaining scope and held order without changing gates o
     requestDescription:
       "Correct the README setup instructions locally and preserve the held phone and Mac work.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
     "**Done**\n> Request: Correct the README setup instructions locally and preserve the held phone and Mac work.\n\nThe code is ready for testing.\n\n- Still open: Physical phone testing; Phone acceptance (ready for review)\n- Up next: Mac app (on hold); Isolated dev (stopped)\n- Not shipped",
@@ -1049,7 +1049,7 @@ test("a report snapshots remaining scope and held order without changing gates o
     status: "completed",
     summary: "Different words must not create a second report.",
   });
-  assert.ok(retry && "text" in retry && typeof retry.text === "string");
+  assert.ok(retry && typeof retry === "object" && "text" in retry && typeof retry.text === "string");
   assert.equal(retry.text, prepared.text);
   assert.deepEqual(
     f.store.get("ordered-work")!.items.map((item) => item.gate),
@@ -1170,7 +1170,7 @@ test("a visible report reads as a short reply to the original request and keeps 
     requestDescription:
       "Keep project tasks tied to their original requests and report progress without repeated user follow-ups.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
     "**Review ready**\n> Request: Keep project tasks tied to their original requests and report progress without repeated user follow-ups.\n\nProject tracking is ready to try.\n\n- Not shipped",
@@ -1418,7 +1418,7 @@ test("the worker's exact final report is saved once, stays out of the prompt, an
     status: "completed",
     summary: "The local README change is ready.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.equal(
     prepared.text,
     "**Done**\n> Request: Prepare the README locally\n\nThe local README change is ready.\n\n- Not shipped",
@@ -1465,7 +1465,7 @@ test("without a fact bridge the model report carries the worker's final report, 
     status: "completed",
     summary: "Ready.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.ok(prepared.text.includes("**Worker's final report**"));
   assert.ok(
     prepared.text.includes(
@@ -1889,7 +1889,7 @@ test("a retained report and its evidence stay valid after the same worker advanc
     status: "completed",
     summary: "Run one is ready.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   const reportKey = f.deliveries[0].events[0].reportKey!;
   assert.deepEqual(
     [
@@ -2431,7 +2431,7 @@ test("a handoff the coordinator already took stops waking it once the run's own 
   const report = reports(f.store).find((entry) => entry.event.update.kind === "worker-handoff");
   assert.equal(report.phase, "dismissed");
   assert.equal(report.acknowledgement.kind, "visible-terminal-result");
-  assert.equal(f.store.get(report.key).phase, "delivered");
+  assert.equal((f.store.get(report.key) as any).phase, "delivered");
   assert.equal(
     f.deliveries
       .slice(before)
@@ -2548,7 +2548,7 @@ test("visible assessed completion is acknowledged without replay after restart a
   await restarted.wake();
   assert.equal(f.deliveries.length, 1);
   assert.equal(f.store.get(key)!.phase, "dismissed");
-  assert.equal(f.store.get(key)!.acknowledgement?.messageId, "native-result");
+  assert.equal((f.store.get(key)!.acknowledgement as any)?.messageId, "native-result");
 });
 
 test("silent acknowledgement preserves unseen, prepared, failed, stopped and mismatched results", async (t) => {
@@ -2819,7 +2819,7 @@ test("a screenshot follow-up report describes the symptom while preserving the o
     requestDescription,
     summary: "The active update phases now show a busy spinner.",
   });
-  assert.ok(prepared && "text" in prepared && typeof prepared.text === "string");
+  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
   assert.ok(prepared.text.includes(`> Request: ${requestDescription}`));
   assert.ok(!prepared.text.includes("also seeing this"));
   const report = f.store.get(f.deliveries[0].events[0].reportKey!);

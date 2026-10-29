@@ -1,4 +1,5 @@
 import test from "node:test";
+import type { WorkRow } from "../src/shared/records.ts";
 import assert from "node:assert/strict";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { BackgroundWork } from "../src/chat/background.ts";
@@ -14,7 +15,7 @@ test("addressing answered overlapping requests stays private but a new blocker i
   f.store.put("work", { ...f.original, status: "completed" });
   f.store.set("chat-retained-request:task", { workId: "task", status: "addressed", reason: "Both tasks were already closed in chat." } as never);
   const facts: string[] = [];
-  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
   f.background.coordinator.onBackgroundResult!("control", "Verified both tasks were already closed.", "closed-again");
   await f.background.flush();
   assert.deepEqual(facts, []);
@@ -93,7 +94,7 @@ async function fixture(t: test.TestContext) {
   f.store.set("chat-current-session", session.id);
   const background = new BackgroundWork(main, f.directory, "http://127.0.0.1:4317", () => {});
   t.after(() => background.coordinator.close());
-  t.mock.method(main, "command", async (command) => {
+  t.mock.method(main, "command", async (command: any) => {
     assert.equal(command.type, "thread.create");
     assert.equal(command.projectId, "scratch");
     assert.notEqual(command.threadId, session.threadId);
@@ -101,13 +102,20 @@ async function fixture(t: test.TestContext) {
   });
   t.mock.method(background.coordinator, "recover", () => {});
   await background.initialize();
-  const original = {
+  const original: WorkRow = {
     id: "task",
     project_id: "project",
     coordinator_id: "tot-t3:main",
     request: "Do authorized work",
     prompt: "",
     status: "waiting_for_workers",
+    thread_id: null,
+    run_id: null,
+    message_id: null,
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
     created_at: "2026-10-25",
     updated_at: "2026-10-25",
   };
@@ -150,7 +158,7 @@ test("slow background task updates leave the foreground dispatch independent", a
   });
   t.mock.method(f.background.coordinator, "send", () => blocked);
   const foreground: string[] = [];
-  t.mock.method(f.main, "send", async (_session, work) => {
+  t.mock.method(f.main, "send", async (_session: any, work: any) => {
     foreground.push(work.id);
   });
   const background = f.main.dispatch(f.control, [{ key: "event" }]);
@@ -187,7 +195,7 @@ test("background delegation refuses user inputs, stopped tasks and changed owner
 test("background results are delivered once without starting a foreground turn", async (t) => {
   const f = await fixture(t);
   const facts: string[] = [];
-  t.mock.method(f.main, "recordFact", async (fact) => {
+  t.mock.method(f.main, "recordFact", async (fact: any) => {
     facts.push(fact.text);
     return { messageId: fact.messageId };
   });
@@ -221,7 +229,7 @@ test("background results label every task using its own project environment", as
   f.store.set(`connection:${slot}`, { environmentId: "legacy" } as never);
   f.store.set(`discovery:${slot}`, { projects: [{ id: "project", title: "Nicolette" }] } as never);
   const facts: string[] = [];
-  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
   f.background.coordinator.onBackgroundResult!("control", "Both changes are ready.", "background-result:run");
   await f.background.flush();
   assert.deepEqual(facts, ["**Update** · Nicolette: Do authorized work; Tot: Fix Tot chat\n\nBoth changes are ready."]);
@@ -242,7 +250,7 @@ test("a newly assessed completion is delivered once even when the task's status 
   f.store.put("work", { ...f.original, status: "completed" });
   f.background.coordinator.bindControl(f.control);
   const facts: string[] = [];
-  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
   for (const run of ["first", "follow-up"]) {
     const reportKey = `worker-report:${run}` as const;
     f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
@@ -275,7 +283,7 @@ test("Tot answers after a finished card even when the task gate and assessment s
   const summary = "Done — I pushed the saved-card and session-price fixes to the existing PR. The dev preview is still running. Payment verification remains open.";
   const facts: string[] = [];
   let available = false;
-  t.mock.method(f.main, "recordFact", async fact => {
+  t.mock.method(f.main, "recordFact", async (fact: any) => {
     if (!available) return null;
     facts.push(fact.text);
     return { messageId: fact.messageId };
@@ -340,7 +348,7 @@ test("completion delivery uses Tot's saved explanation instead of report packagi
   f.store.set(reportKey, { phase: "delivered", status: "completed", summary,
     event: { workId: "task", runId: "finished", update: { kind: "completed" } } } as never);
   const facts: string[] = [];
-  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
   f.background.coordinator.onBackgroundResult!("control", "**Done**\n> Request: Fix the dialog\n\nInternal handoff packaging", "plain-result");
   await f.background.flush();
   await f.background.flush();
@@ -350,7 +358,7 @@ test("completion delivery uses Tot's saved explanation instead of report packagi
 test("new blockers are visible once and duplicate recovery stays quiet across coordinator recreation", async t => {
   const f = await fixture(t);
   const facts: string[] = [];
-  t.mock.method(f.main, "recordFact", async fact => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
   f.background.coordinator.bindControl(f.control);
   f.store.put("work", { ...f.original, status: "blocked", error: "Needs deployment approval" });
   f.background.coordinator.onBackgroundResult!("control", "The change is ready. Deployment needs your approval.", "background-result:approval");

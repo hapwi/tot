@@ -38,12 +38,12 @@ function fixture(t: test.TestContext) {
       { runId: "run-4", ordinal: 4, providerInstanceId: original.providerInstanceId, model: "fixture-model", status: "completed" },
       { runId: "run-5", ordinal: 5, providerInstanceId: wake.providerInstanceId, model: "fixture-model", status: "completed" },
     ], items: [] } as unknown as T3ToolOutput<"t3_thread_read">;
-  t.mock.method(worker, "call", async name => {
+  t.mock.method(worker, "call", async (name: any) => {
     assert.equal(name, "t3_thread_read", "reconciliation must not dispatch anything");
     return data;
   });
   let afterRead = () => {};
-  const rpc = t.mock.method(T3ChatClient.prototype, "request", async (method, input) => {
+  const rpc = t.mock.method(T3ChatClient.prototype, "request", async (method: any, input: any) => {
     assert.equal(method, "orchestration.getThreadProjection");
     assert.deepEqual(input, { threadId: "worker" });
     afterRead();
@@ -91,6 +91,6 @@ for (const invalid of ["new-work", "provider-session", "project", "fake-command-
     if (invalid === "ownership-during-read") f.afterRead(() => f.store.set("workers:task", [{ ...f.owner, runId: "another-run" }]));
     if (invalid === "environment-during-read") f.afterRead(() => f.store.set("connection", { owner: "tot", environmentId: "other" }));
     if (invalid === "completed-task") { f.work.status = "completed"; f.store.put("work", f.work); }
-    assert.equal(await continuedOwner(f.store, f.worker, f.work, f.owner, f.data), null);
+    assert.equal(await continuedOwner(f.store, f.worker, f.work as never, f.owner, f.data), null);
     assert.ok(!f.store.get("workers:task")![0].continuations?.length);
   });

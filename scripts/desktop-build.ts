@@ -25,11 +25,11 @@ const { version, devDependencies } = JSON.parse(await readFile(join(root, "packa
 const electronVersion = devDependencies.electron;
 const development = process.env.TOT_BUILD_CHANNEL === "development";
 const release = process.env.TOT_BUILD_CHANNEL === "release";
-let buildIdentity: Record<string, string> | undefined;
+let buildIdentity: Record<string, string | undefined> | undefined;
 if (development) {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  buildIdentity = {
+  const identity: Record<string, string | undefined> = {
     channel: "development",
     sourceRepository: "hapwi/tot",
     sourceBranch: git("branch", "--show-current") || process.env.GITHUB_REF_NAME,
@@ -37,13 +37,14 @@ if (development) {
     workflowRunId: process.env.GITHUB_RUN_ID,
     workflowRunAttempt: process.env.GITHUB_RUN_ATTEMPT,
   };
+  buildIdentity = identity;
   if (
     target !== "darwin-arm64" ||
-    buildIdentity.sourceBranch !== "feat/tot-0.4.0-local-review" ||
-    process.env.GITHUB_REPOSITORY !== buildIdentity.sourceRepository ||
-    process.env.GITHUB_SHA !== buildIdentity.sourceCommit ||
-    !/^[1-9][0-9]*$/.test(buildIdentity.workflowRunId ?? "") ||
-    !/^[1-9][0-9]*$/.test(buildIdentity.workflowRunAttempt ?? "") ||
+    identity.sourceBranch !== "feat/tot-0.4.0-local-review" ||
+    process.env.GITHUB_REPOSITORY !== identity.sourceRepository ||
+    process.env.GITHUB_SHA !== identity.sourceCommit ||
+    !/^[1-9][0-9]*$/.test(identity.workflowRunId ?? "") ||
+    !/^[1-9][0-9]*$/.test(identity.workflowRunAttempt ?? "") ||
     git("status", "--porcelain", "--untracked-files=normal")
   )
     throw new Error(
@@ -133,7 +134,7 @@ if (development)
     "-replace",
     "CFBundleDisplayName",
     "-string",
-    `Tot Development ${buildIdentity!.sourceCommit.slice(0, 12)}`,
+    `Tot Development ${buildIdentity!.sourceCommit!.slice(0, 12)}`,
     join(bundle, "Contents/Info.plist"),
   ]);
 const resources = platform === "darwin" ? join(bundle, "Contents/Resources") : directory;

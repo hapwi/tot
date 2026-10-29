@@ -299,7 +299,7 @@ function seedBackend(path: string) {
           createdBy: "user",
           creationSource: "web",
           role,
-          text: payload.text,
+          text: "text" in payload ? String(payload.text) : "",
           streaming: false,
           attachments: [],
           createdAt: at,
@@ -394,9 +394,10 @@ async function shapedPort(target: number) {
     ]) {
       let next = 0;
       const timers = new Set<ReturnType<typeof setTimeout>>();
-      input.on("data", (data) => {
-        for (let offset = 0; offset < data.length; offset += 1250) {
-          const chunk = data.subarray(offset, offset + 1250);
+      input.on("data", (data: Buffer | string) => {
+        const bytes = typeof data === "string" ? Buffer.from(data) : data;
+        for (let offset = 0; offset < bytes.length; offset += 1250) {
+          const chunk = bytes.subarray(offset, offset + 1250);
           next = Math.max(next, performance.now() + 200) + chunk.length / 50;
           const timer = setTimeout(
             () => {
@@ -548,7 +549,17 @@ try {
     const transportPort = shaped ? await shapedPort(proxyPort) : proxyPort;
     return { transportPort, cookie, sequence };
   }
-  const sides = [];
+  // The two builds' chat modules are loaded dynamically, so their classes are untyped here.
+  const sides: Array<{
+    name: string;
+    port: number;
+    hostPort: number;
+    Thread: any;
+    Rpc: any;
+    transportPort: number;
+    cookie: string;
+    sequence: any;
+  }> = [];
   for (const name of baselineOnly ? ["before"] : ["before", "after"]) {
     const port = await freePort();
     const data = join(temporary, name);
@@ -603,7 +614,7 @@ try {
           undefined,
         );
         assert.equal(result.status, 200);
-        return new Response(result.bytes, {
+        return new Response(new Uint8Array(result.bytes), {
           status: result.status,
           headers: { "content-type": "application/json" },
         });

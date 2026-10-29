@@ -172,7 +172,7 @@ export class BackgroundWork {
         const deliveredOutcome = (id: string) => finishedRunReport && report.event.workId === id
           ? `${outcomes[id]}:${reportKey}` : outcomes[id];
         const changed = scope.workIds.filter(id =>
-          !(resultAlreadyVisible && !attention && report.event.workId === id) &&
+          !(resultAlreadyVisible && !attention && report?.event.workId === id) &&
           (scope.outcomes?.[id] !== outcomes[id] || (attention && report.event.workId === id) ||
             (finishedRunReport && report.event.workId === id)) &&
           this.main.store.get(visibleKey(id)) !== deliveredOutcome(id));

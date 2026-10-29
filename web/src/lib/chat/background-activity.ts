@@ -132,7 +132,7 @@ export function backgroundActivity(input: {
       id: `child:${child.id}`,
       title,
       driver: child.driver,
-      model: child.modelSelection?.model ?? child.model,
+      model: String(child.modelSelection?.model ?? child.model ?? "") || null,
       detail: child.progress?.trim() || null,
       status: child.status,
       startedAt: child.startedAt,

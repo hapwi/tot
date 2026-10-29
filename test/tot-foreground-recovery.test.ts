@@ -42,7 +42,7 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
   }, load(url, context, next) {
     const loaded = next(url, context);
     if (url.endsWith("/hooks/use-outgoing-messages.ts")) return {
-      ...loaded, format: "module", source: stripTypeScriptTypes(String(loaded.source), { mode: "transform" }),
+      ...loaded, format: "module", source: stripTypeScriptTypes(String(loaded.source), { mode: "transform" } as never),
     };
     return loaded;
   } });
@@ -69,7 +69,7 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
   assert.equal(cancelled, 1);
   assert.equal(bootstraps, 2);
   assert.equal(store.getState().loaded, true);
-  assert.equal(store.getState().meta?.coordinator.session?.threadId, "existing-thread");
+  assert.equal(store.getState().meta?.coordinator?.session?.threadId, "existing-thread");
   assert.equal(metadataReads, 1, "initial stream opening must share the startup metadata read");
   const loaded = store.getState();
   const resets: string[] = [];

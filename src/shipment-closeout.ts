@@ -48,14 +48,17 @@ function verifiedRelease(store: Read, id: string) {
   });
 }
 /** The connected project-worker client (this host's T3 or another computer's) for an environment. */
-export function environmentClient(t3: T3, environmentId: string | null | undefined) {
+export function environmentClient<C extends Pick<T3, "connection" | "roles">>(
+  t3: C,
+  environmentId: string | null | undefined,
+): C | T3 | null {
   if (!environmentId) return null;
   return t3.connection()?.environmentId === environmentId
     ? t3
     : (t3.roles?.workerEnvironmentClient(environmentId) ?? null);
 }
 /** Every project-worker environment currently connected, primary first. */
-export function workerEnvironmentIds(t3: T3) {
+export function workerEnvironmentIds(t3: Pick<T3, "connection" | "roles">) {
   return [t3, ...(t3.roles?.remotes.values() ?? [])].flatMap((client) => {
     const id = client.connection()?.environmentId;
     return id ? [id] : [];

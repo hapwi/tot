@@ -230,8 +230,8 @@ test("model changes wait for idle and preserve exact options and concurrent run 
   assert.equal(f.chat.session()?.activeRunId, "new-run");
   assert.equal(f.store.get("chat-pending-selection:session"), null);
   assert.equal(f.commands.length, 1);
-  assert.equal(f.commands[0].type, "thread.model-selection.set");
-  assert.deepEqual(f.commands[0].modelSelection, {
+  assert.equal((f.commands[0] as any).type, "thread.model-selection.set");
+  assert.deepEqual((f.commands[0] as any).modelSelection, {
     instanceId: "provider",
     model: "new",
     options: [{ id: "effort", value: "max" }],

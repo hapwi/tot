@@ -31,7 +31,7 @@ function fixture(t: test.TestContext, owned = false) {
       modelTitle: "Model",
       runtimeMode: "approval-required",
     },
-  } satisfies ChatProviderSession);
+  } as ChatProviderSession);
   store.set("connection", { environmentId: owned ? "tot" : "regular", credentialId: "grant", ...(owned ? { owner: "tot" } : {}) });
   store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/project" }] });
   t.mock.method(chat, "recover", () => {});
@@ -399,7 +399,7 @@ test("independent requests launch separate T3 workers and accepted retries make 
     },
   });
   const calls: unknown[] = [];
-  t.mock.method(f.chat.worker, "rpc", async (method, args) => {
+  t.mock.method(f.chat.worker, "rpc", async (method: any, args: any) => {
     if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
     calls.push(args);
     return {
@@ -495,7 +495,7 @@ test("a saved brief dispatches by reference without echoing context or forwardin
     type: "object", properties: { message: { type: "string" }, projectId: { type: "string" } }, required: ["message", "projectId"],
   } }).inputSchema!;
   assert.deepEqual(schema.required, ["projectId"]);
-  assert.ok(schema.properties && "briefId" in schema.properties);
+  assert.ok(schema.properties && typeof schema.properties === "object" && "briefId" in schema.properties);
 });
 
 test("brief references retain source/run/stop validation", async t => {

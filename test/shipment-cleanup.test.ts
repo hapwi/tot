@@ -252,13 +252,13 @@ test("coordinator cleanup is observed without removing anything or clearing held
   f.store.set("ordered-work", held);
   removed = true;
   const [receipt] = await service.reconcile("release");
-  assert.equal(receipt.status, "completed");
-  assert.ok(receipt.inventoryComplete);
+  assert.equal(receipt!.status, "completed");
+  assert.ok(receipt!.inventoryComplete);
   assert.ok(
     [
-      receipt.candidates[0].worktree,
-      receipt.candidates[0].localBranch,
-      receipt.candidates[0].remoteBranch,
+      receipt!.candidates[0].worktree,
+      receipt!.candidates[0].localBranch,
+      receipt!.candidates[0].remoteBranch,
     ].every((part) => part.status === "completed"),
   );
   assert.deepEqual(f.store.get("workers:assignment"), scope);
@@ -334,12 +334,12 @@ test("root-only cleanup completes after exact branch and native non-use verifica
   const service = new ShipmentCleanup(f.store, f.t3, () => {}, {
     inspectRootBranch: async () => absent,
   });
-  assert.equal((await service.reconcile("release"))[0].status, "blocked");
+  assert.equal((await service.reconcile("release"))[0]!.status, "blocked");
   absent = true;
   const receipt = (await service.reconcile("release"))[0];
-  assert.equal(receipt.status, "completed");
-  assert.ok(receipt.inventoryComplete);
-  assert.deepEqual(receipt.candidates, []);
+  assert.equal(receipt!.status, "completed");
+  assert.ok(receipt!.inventoryComplete);
+  assert.deepEqual(receipt!.candidates, []);
 });
 
 for (const status of ["failed", "interrupted"]) {
@@ -386,7 +386,7 @@ for (const status of ["failed", "interrupted"]) {
         },
       });
       const [receipt] = await service.reconcile("release");
-      assert.equal(receipt.status, guard ? "blocked" : "completed");
+      assert.equal(receipt!.status, guard ? "blocked" : "completed");
     });
   }
 }
@@ -408,8 +408,8 @@ test("failed recording still audits exact owned cleanup and can verify removal i
     inspectRemoved: async () => true,
   });
   const [receipt] = await service.reconcile("release");
-  assert.equal(receipt.status, "completed");
-  assert.equal(receipt.inventoryComplete, true);
+  assert.equal(receipt!.status, "completed");
+  assert.equal(receipt!.inventoryComplete, true);
   assert.equal(releaseEvents(f.store, "environment").length, 0);
   assert.ok(f.calls.some((call) => call.name === "t3_thread_read"));
 });

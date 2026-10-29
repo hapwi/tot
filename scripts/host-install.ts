@@ -470,7 +470,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       origin,
       version: metadata.version,
       reusedState: Boolean(previousInstance),
-      instanceId: state.instanceId,
+      instanceId: typeof state.instanceId === "string" ? state.instanceId : undefined,
       backups,
     };
   } catch (error) {

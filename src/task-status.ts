@@ -68,7 +68,7 @@ export async function updateTaskStatus(
   const user = validate();
   const fingerprint = hash([binding, input]);
   const prior = store.get(key);
-  if (prior?.requestId === input.requestId) {
+  if (prior && prior.requestId === input.requestId) {
     if (prior.fingerprint !== fingerprint) throw new Error("This status request id has different content.");
     return prior;
   }

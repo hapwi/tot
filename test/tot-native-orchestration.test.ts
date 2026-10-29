@@ -94,7 +94,7 @@ function fixture(t: test.TestContext) {
     ],
   });
   const projections = new Map([["thread", parent]]);
-  t.mock.method(chat.rpc, "request", async (_tag, input) => {
+  t.mock.method(chat.rpc, "request", async (_tag: any, input: any) => {
     const projection = projections.get((input as { threadId: string }).threadId);
     if (!projection) throw Error("Unknown conversation");
     return projection;
@@ -123,7 +123,7 @@ function fixture(t: test.TestContext) {
   const nativeCalls: { name: string; arguments: unknown; timeout: number | undefined }[] = [];
   const catalog = { revision: "v1", fail: false, projectFail: false };
   t.mock.method(chat.nativeMcp, "client", () => ({
-    rpc: async (method, input, timeout) => {
+    rpc: async (method: any, input: any, timeout: any) => {
       if (method === "tools/list")
         return {
           tools: names.map((name) => ({
@@ -174,7 +174,7 @@ function fixture(t: test.TestContext) {
       inputSchema: { type: "object" },
     },
   ]);
-  t.mock.method(chat.workerMcp, "call", async (_binding, name, input) => {
+  t.mock.method(chat.workerMcp, "call", async (_binding: any, name: any, input: any) => {
     workerCalls.push({ name, input });
     return { structuredContent: { accepted: true } };
   });
@@ -938,7 +938,7 @@ test("a launch keeps its entry owner when its projection imports a later steerin
   const result = await f.invoke("delegate_task", { task: "Original authorized background work" });
   assert.notEqual(result.result?.isError, true, JSON.stringify(result));
   assert.equal(result.result.structuredContent.sourceWorkId, "input");
-  assert.equal(f.store.get("chat-child-receipt:task")?.sourceWorkId, "input");
+  assert.equal((f.store.get("chat-child-receipt:task") as any)?.sourceWorkId, "input");
   assert.equal(f.chat.requireSession().activeInputId, "steer");
 });
 

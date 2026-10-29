@@ -111,8 +111,8 @@ test("catalog search supports pinned/newer schemas and query-scoped caching", as
       return catalog();
     });
   await read("model-88");
-  assert.equal((await read("model-88")).structuredContent?.unchanged, true);
-  assert.equal((await read("model-77")).structuredContent?.unchanged, undefined);
+  assert.equal(((await read("model-88")).structuredContent as any)?.unchanged, true);
+  assert.equal(((await read("model-77")).structuredContent as any)?.unchanged, undefined);
   assert.equal(loads, 2);
   await read("model-88", true);
   assert.equal(loads, 3);

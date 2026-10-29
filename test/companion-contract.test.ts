@@ -87,7 +87,7 @@ test("saves from an older host's shape work for Pebble and Loop and its four col
         appearance,
         color,
       });
-  assert.deepEqual(resolveCompanionSave(savedByOldHost, { motion: false }), {
+  assert.deepEqual(resolveCompanionSave(savedByOldHost, { motion: false } as never), {
     appearance: "pebble",
     color: "blue",
   });

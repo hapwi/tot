@@ -16,7 +16,7 @@ export function workerResultRead(
   const sourceId = binding.sourceWorkId ?? binding.workId;
   const select = () => {
     const environmentId = workerEnvironment(store, target.workId);
-    const ref = { ...target, environmentId };
+    const ref = { ...target, environmentId: environmentId ?? undefined };
     const worker = environmentId && acceptedRun(store, target.workId, ref);
     if (!worker || (target.environmentId && target.environmentId !== environmentId)) {
       const current = store.get(`workers:${target.workId}`, []).find(record =>

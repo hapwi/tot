@@ -36,10 +36,10 @@ test("a server returns once ready and keeps running until stopped", async (t) =>
   assert.ok(Date.now() - started < 5000, "returns at readiness, not at the wait limit");
   assert.equal(result.status, "running");
   assert.deepEqual(result.urls, ["http://localhost:5999/"]);
-  assert.equal(processes.command({ action: "list" }).processes[0]?.status, "running");
+  assert.equal((processes.command({ action: "list" }) as any).processes[0]?.status, "running");
   processes.command({ action: "stop", id: result.id });
   await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(processes.command({ action: "read", id: result.id }).status, "exited");
+  assert.equal((processes.command({ action: "read", id: result.id }) as any).status, "exited");
 });
 
 test("a slow command returns at the wait limit without blocking on it", async (t) => {

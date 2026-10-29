@@ -366,6 +366,15 @@ const boundSnapshotMetadata = (metadata: SnapshotMetadata) => {
   return { value: value(), text, omitted };
 };
 
+export class PreviewCaptureMissingError extends Schema.TaggedError<PreviewCaptureMissingError>()(
+  "PreviewCaptureMissingError",
+  {},
+) {
+  override get message(): string {
+    return "The browser did not return the requested PNG capture.";
+  }
+}
+
 export class PreviewScreenshotSaveError extends Schema.TaggedError<PreviewScreenshotSaveError>()(
   "PreviewScreenshotSaveError",
   { screenshotPath: Schema.String, cause: Schema.Defect() },
@@ -503,9 +512,7 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
               const includeImage = payload?.includeImage === true;
               const needsImage = includeImage || payload?.save === true;
               if (needsImage && !screenshot.data) {
-                return yield* Effect.fail(
-                  new Error("The browser did not return the requested PNG capture."),
-                );
+                return yield* Effect.fail(new PreviewCaptureMissingError());
               }
               const png =
                 needsImage && screenshot.data !== undefined

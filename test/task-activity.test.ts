@@ -29,7 +29,7 @@ test("acceptance keeps the exact user source across steering and derives a stabl
   await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
   f.store.set("provider-input:source", { ...f.store.get("provider-input:source")!, kind: "user" });
   const receipt = await updateTaskActivity(f.store, f.t3, f.binding, input);
-  assert.equal(receipt.sourceWorkId, "earlier");
+  assert.equal((receipt as { sourceWorkId?: string }).sourceWorkId, "earlier");
   assert.equal(f.store.get("task-user-acceptance:ordered:reconcile")?.sourceWorkId, "earlier");
   assert.deepEqual(await updateTaskActivity(f.store, f.t3, f.binding, input), receipt);
 });
@@ -430,7 +430,7 @@ test("resuming a held task retains its identity and associates a replacement wit
   assert.deepEqual(f.store.get("stop:readme"), { reason: "Explicit stop" });
   f.store.set("stop:readme", null);
   const receipt = await updateTaskActivity(f.store, f.t3, f.binding, input);
-  assert.equal(receipt.state, "idle");
+  assert.equal((receipt as { state?: string }).state, "idle");
   assert.deepEqual(await updateTaskActivity(f.store, f.t3, f.binding, input), receipt);
   assert.equal(f.store.get("ordered-work")?.items[2].gate, "continue");
   assert.equal(f.store.get("ordered-work")?.items[3].gate, "deferred");
@@ -465,7 +465,7 @@ test("task resume requires explicit current user authority and preserves stop an
     requestId: "resume",
     evidence: "Resume the held task",
   } as const;
-  for (const gate of ["stopped", "check", "cancelled"]) {
+  for (const gate of ["stopped", "check", "cancelled"] as const) {
     const plan = f.store.get("ordered-work")!;
     plan.items[2].gate = gate;
     f.store.set("ordered-work", plan);
@@ -596,20 +596,20 @@ test("the task-bar feed publishes a scoped change ending without an unrelated wo
     {
       store: f.store,
       read: () => ({ workSummary: workSummary(f.store) }),
-    } as StateProjector,
+    } as unknown as StateProjector,
     () => {},
   );
   t.after(() => feed.close());
-  const before = feed.snapshot();
-  assert.equal(before.workSummary?.items.find((item) => item.id === "readme")?.state, "working");
+  const before = feed.snapshot() as { rev: number; workSummary?: { items: { id: string; state: string }[] } };
+  assert.equal(before.workSummary?.items.find((item: any) => item.id === "readme")?.state, "working");
   f.store.set("task-change:source", null);
-  const delta = feed.delta(before.rev);
+  const delta = feed.delta(before.rev) as { topics?: string[]; workSummary?: { items: { id: string; state: string }[] } };
   assert.ok(delta.topics?.includes("workSummary"));
-  assert.equal(delta.workSummary?.items.find((item) => item.id === "readme")?.state, "held");
+  assert.equal(delta.workSummary?.items.find((item: any) => item.id === "readme")?.state, "held");
   assert.equal(f.store.get("ordered-work")?.items[2].gate, "deferred");
 });
 
-for (const gate of ["stopped", "check", "cancelled"])
+for (const gate of ["stopped", "check", "cancelled"] as const)
   test(`paused-task amendment cannot bypass ${gate}`, async (t) => {
     const f = pausedReadme(t),
       plan = f.store.get("ordered-work")!;
@@ -703,8 +703,9 @@ test("a genuine user confirmation closes a blocked task without machine proofs, 
   assert.deepEqual(f.store.get("workers:flicker"), oldWorkers);
   assert.deepEqual(accepted.shipments, []);
   const {taskLifecycle}=await import("../src/task-lifecycle.ts");
-  assert.equal(taskLifecycle(f.store,"flicker")?.completion,"user-acceptance");
-  assert.deepEqual(taskLifecycle(f.store,"flicker")?.releaseIds,[]);
+  const lifecycle = taskLifecycle(f.store, "flicker") as { completion?: string; releaseIds?: string[] } | null;
+  assert.equal(lifecycle?.completion, "user-acceptance");
+  assert.deepEqual(lifecycle?.releaseIds, []);
   f.store.set("provider-outcome:flicker", {
     ...oldOutcome!,
     evidence: "Incidental bookkeeping changed",
@@ -833,14 +834,15 @@ test("chat task review pages retained history with observed PR states and commit
     session: () => ({ ...f.store.get("chat-session:session"), activeInputId: "source" }),
     work: (id: string) => f.store.all("work", "id=?", id)[0],
     source: () => ({ assertCurrent() {} }),
-  } as unknown as CoordinatorBase;
-  const one = await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+  } as never;
+  type Page = { total: number; nextOffset: number; items: any[] };
+  const one = (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
     includeHistory: true,
-  });
-  const two = await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+  })) as Page;
+  const two = (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
     includeHistory: true,
     offset: 6,
-  });
+  })) as Page;
   assert.equal(one.total, 11);
   assert.equal(one.nextOffset, 6);
   const linked = [...one.items,...two.items].find((item:{id:string})=>item.id === "review-pr");

@@ -11,14 +11,14 @@ export interface HandoffTiming {
 }
 
 /** Opt-in, bounded diagnostics. Never retain RPC payloads, reports or credentials. */
-export function traceHandoff(store: Store, timing: HandoffTiming) {
+export function traceHandoff(store: Pick<Store, "get" | "set">, timing: HandoffTiming) {
   if (process.env.TOT_HANDOFF_TRACE !== "1") return;
   const saved = store.get<HandoffTiming[]>("handoff-timing", []);
   store.set("handoff-timing", [...saved.slice(-127), timing]);
 }
 
 export async function timeHandoffRpc<T>(
-  store: Store,
+  store: Pick<Store, "get" | "set">,
   phase: string,
   identity: { threadId?: string; runId?: string },
   call: () => Promise<T>,

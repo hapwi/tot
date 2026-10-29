@@ -315,8 +315,8 @@ export class TotStore {
         // Bootstrap is a minimal first-paint shell, not a refresh snapshot. Applying it
         // to the same loaded conversation clears projects/work and re-enters hydration.
         if (!this.state.loaded || current?.instanceId !== shell.instanceId ||
-          current?.coordinator.session?.environmentId !== shell.coordinator.session?.environmentId ||
-          current?.coordinator.session?.threadId !== shell.coordinator.session?.threadId)
+          current?.coordinator?.session?.environmentId !== shell.coordinator?.session?.environmentId ||
+          current?.coordinator?.session?.threadId !== shell.coordinator?.session?.threadId)
           this.applySnapshot(shell);
         // The conversation stream and shell metadata have independent identities/cursors.
         // Fetch metadata alongside the stream, rather than waiting for its round trip first.

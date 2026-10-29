@@ -27,7 +27,7 @@ test("a remote desktop starts without a host default and retains only the select
     instanceId: "existing-linux-instance",
     code: "a".repeat(43),
     expiresAt: Date.now() + 300000,
-  });
+  } as Parameters<typeof pairingLink>[0]);
   Reflect.set(globalThis, "__totHostSetupCalls", 0);
   class SetupWindow {
     events = new Map<string, () => void>();
@@ -115,7 +115,7 @@ test("a remote desktop starts without a host default and retains only the select
   assert.deepEqual(await chosen, { mode: "remote", origin: "https://tot.example.test" });
   assert.deepEqual(await savedConnection(), { mode: "remote", origin: "https://tot.example.test" });
   assert.equal(Reflect.get(globalThis, "__totHostSetupCalls"), 0);
-  t.mock.method(globalThis, "fetch", async (input, options) => {
+  t.mock.method(globalThis, "fetch", async (input: any, options: any) => {
     assert.equal(String(input), "https://tot.example.test/pairing/exchange");
     const headers = new Headers(options?.headers);
     assert.equal(headers.get("origin"), "https://tot.example.test");

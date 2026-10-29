@@ -128,7 +128,7 @@ test("stream cursors and unchanged sessions stay quiet while actual session chan
     sequence: 1,
     event: { type: "checkpoint.updated" },
   } as never);
-  assert.deepEqual(topics, []);
+  assert.equal(topics.length, 0);
   assert.equal(notifications.mock.callCount(), 0);
   assert.equal(store.get("chat-cursor:chat"), 1);
   assert.equal(coordinator.requireSession().updatedAt, session.updatedAt);

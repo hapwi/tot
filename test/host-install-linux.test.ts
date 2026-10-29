@@ -177,11 +177,11 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     version: "0.4.0-alpha.10",
     reason: "Waiting for Tot to finish its current turn.",
   });
-  assert.deepEqual(calls, [], "busy preflight must not stop either service");
+  assert.equal(calls.length, 0, "busy preflight must not stop either service");
   await assert.rejects(lstat(join(base, "releases")), { code: "ENOENT" });
   statusInstance = "other-host";
   await assert.rejects(installHost(bundle), /identity could not be verified/);
-  assert.deepEqual(calls, [], "unverified host must stay untouched");
+  assert.equal(calls.length, 0, "unverified host must stay untouched");
   statusInstance = identity.instanceId;
   activeRunId = null;
   refuseBoundary = "busy";

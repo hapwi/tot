@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 

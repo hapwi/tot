@@ -51,7 +51,7 @@ function row(index: number, type = "command_execution", output = "output"): Row 
     position: index,
     visibility: "local",
     sourceThreadId: "thread",
-    sourceItemId: item.id,
+    sourceItemId: String(item.id),
     item,
   };
 }

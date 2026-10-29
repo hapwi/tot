@@ -19,13 +19,13 @@ const scopes = [
 ];
 
 /** Hide app-owned runtime folders in Settings without changing registrations or execution references. */
-export function settingsProjects<T extends { workspaceRoot: string }>(
+export function settingsProjects<T extends { workspaceRoot?: string }>(
   projects: T[],
   runtime: Pick<RuntimeRecord, "workspace" | "baseDir"> | null,
 ): T[] {
   if (!runtime) return projects;
   const internal = new Set([resolve(runtime.workspace), resolve(runtime.baseDir, "scratch")]);
-  return projects.filter((project) => !internal.has(resolve(project.workspaceRoot)));
+  return projects.filter((project) => !project.workspaceRoot || !internal.has(resolve(project.workspaceRoot)));
 }
 
 export function assertExternalProjectIdle(store: Store, projectId: string, environmentId: string) {
