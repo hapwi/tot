@@ -202,6 +202,8 @@ nativeProvider.actAs = chatProvider.actAs = backgroundWork.coordinator.actAs = a
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
 const personaThreads = new PersonaThreads(chatProvider, actAs, notify);
 actAs.delivery = personaThreads;
+routines.personaRunner = personaThreads.routineRunner();
+routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
 chatProvider.onActAsInvoke = (id, text, messageId) =>
   void personaThreads.send(id, text, messageId).catch((error) => console.error("Act As delivery failed:", error));
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
@@ -1616,6 +1618,7 @@ const server = createServer(async (req, res) => {
           ...persona,
           threadId: actAs.threadOf(persona.id),
           working: personaThreads.working(persona.id),
+          routineIds: routines.list().filter((routine) => routine.actAs === persona.id).map((routine) => routine.id),
         })),
       });
     if (url.pathname === "/api/act-as/picture") {

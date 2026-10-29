@@ -422,3 +422,24 @@ test("a routine's native dispatch is journaled as a Tot notification and uncerta
   await runner.start(run);
   assert.equal(sends, 1);
 });
+
+test("a persona-bound routine runs in the persona's thread, not Tot's", async (t) => {
+  const f = fixture(t);
+  const persona: RoutineRun[] = [];
+  f.scheduler.personaExists = (id) => id === "fantasy-manager";
+  f.scheduler.personaRunner = {
+    ready: () => true,
+    start: async (run) => void persona.push(run),
+    inspect: (run) => ({ status: persona.includes(run) || persona.some((item) => item.id === run.id) ? "running" : "pending", error: null }),
+  };
+  assert.throws(() => f.scheduler.command({ ...f.input, clientRequestId: "x", actAs: "nobody" }, "user-source"), /existing Act As persona/);
+  const routine = f.scheduler.command({ ...f.input, actAs: "fantasy-manager" }, "user-source") as Routine;
+  assert.equal(routine.actAs, "fantasy-manager");
+  f.now("2026-10-21T16:00:30Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 0);
+  assert.equal(persona.length, 1);
+  assert.equal(persona[0]!.actAs, "fantasy-manager");
+  const unbound = f.scheduler.command({ action: "update", id: routine.id, actAs: "", evidence: "x" }, "user-source") as Routine;
+  assert.equal(unbound.actAs, undefined);
+});

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatCommand } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
+import type { RoutineRunner } from "../routines.ts";
 
 type Pending = { threadId: string; messageId: string; at: string };
 type Item = { type: string; runId?: string | null; streaming?: boolean; text?: unknown };
@@ -30,14 +31,43 @@ export class PersonaThreads {
     if (this.pendingIds().length) this.watch();
   }
 
+  // Several messages can wait on one persona (a reply to it and a routine, say); each is relayed.
+  private pending(id: string) {
+    const value = this.main.store.get<Pending[] | Pending>(`act-as-pending:${id}`);
+    return Array.isArray(value) ? value : value ? [value] : [];
+  }
   private pendingIds() {
     return this.actAs
       .list()
       .map((persona) => persona.id)
-      .filter((id) => this.main.store.get<Pending>(`act-as-pending:${id}`));
+      .filter((id) => this.pending(id).length);
   }
   working(id: string) {
-    return Boolean(this.main.store.get<Pending>(`act-as-pending:${id}`));
+    return this.pending(id).length > 0;
+  }
+
+  /** Persona-bound routines run in the persona's thread; their status follows its reply. */
+  routineRunner(): RoutineRunner {
+    return {
+      ready: () => this.main.active() && Boolean(this.main.session()),
+      start: async (run) => {
+        const sent = await this.send(
+          run.actAs!,
+          `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}):\n${run.prompt}`,
+          `routine:${run.id}`,
+        );
+        if ("messageId" in sent && sent.messageId) this.main.store.set(`act-as-routine:${run.id}`, sent.messageId);
+      },
+      inspect: (run) => {
+        const messageId = this.main.store.get<string>(`act-as-routine:${run.id}`);
+        if (!messageId) return { status: "pending", error: null };
+        const outcome = this.main.store.get<string>(`act-as-outcome:${messageId}`);
+        if (!outcome) return { status: "running", error: null };
+        return outcome === "completed"
+          ? { status: "succeeded", error: null }
+          : { status: "failed", error: `The persona's run ended ${outcome}.` };
+      },
+    };
   }
 
   private async thread(id: string) {
@@ -96,10 +126,19 @@ export class PersonaThreads {
       dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
     } as unknown as ChatCommand);
     this.main.store.set(`act-as-skill:${id}`, persona.updatedAt);
-    this.main.store.set(`act-as-pending:${id}`, { threadId, messageId, at: new Date().toISOString() } satisfies Pending);
+    this.main.store.set(`act-as-pending:${id}`, [
+      ...this.pending(id),
+      { threadId, messageId, at: new Date().toISOString() } satisfies Pending,
+    ]);
     this.notify(["act-as"]);
     this.watch();
-    return { delivered: true, persona: persona.name, threadId, note: "Its reply will appear in the conversation under its name." };
+    return {
+      delivered: true,
+      persona: persona.name,
+      threadId,
+      messageId,
+      note: "Its reply will appear in the conversation under its name.",
+    };
   }
 
   /** Tot owns every persona: it can read any persona's thread at any time. */
@@ -137,29 +176,36 @@ export class PersonaThreads {
         this.timer = null;
       }
       for (const id of ids) {
-        const pending = this.main.store.get<Pending>(`act-as-pending:${id}`)!;
-        const projection = await this.main.rpc
-          .request("orchestration.getThreadProjection", { threadId: pending.threadId })
-          .catch(() => null);
-        if (!projection) continue;
-        const run = runsOf(projection).find((item) => item.userMessageId === pending.messageId);
-        if (!run || !FINISHED.includes(run.status)) continue;
-        const reply = itemsOf(projection)
-          .filter((item) => item.type === "assistant_message" && item.runId === run.id && !item.streaming && typeof item.text === "string")
-          .map((item) => String(item.text).trim())
-          .filter(Boolean)
-          .join("\n\n");
         const name = this.actAs.list().find((persona) => persona.id === id)?.name ?? id;
-        const text =
-          run.status === "completed"
-            ? reply || `${name} finished without a reply.`
-            : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
-        const relayed = await this.main
-          .recordFact({ messageId: `act-as-reply:${run.id}`, text: `[[act-as:${id}]]\n\n${text}`, attempt: 1 })
-          .catch(() => null);
-        if (!relayed) continue;
-        this.main.store.set(`act-as-pending:${id}`, null);
-        this.notify(["act-as"]);
+        for (const pending of this.pending(id)) {
+          const projection = await this.main.rpc
+            .request("orchestration.getThreadProjection", { threadId: pending.threadId })
+            .catch(() => null);
+          if (!projection) continue;
+          const run = runsOf(projection).find((item) => item.userMessageId === pending.messageId);
+          if (!run || !FINISHED.includes(run.status)) continue;
+          const reply = itemsOf(projection)
+            .filter((item) => item.type === "assistant_message" && item.runId === run.id && !item.streaming && typeof item.text === "string")
+            .map((item) => String(item.text).trim())
+            .filter(Boolean)
+            .join("\n\n");
+          const text =
+            run.status === "completed"
+              ? reply || `${name} finished without a reply.`
+              : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
+          const relayed = await this.main
+            .recordFact({ messageId: `act-as-reply:${run.id}`, text: `[[act-as:${id}]]\n\n${text}`, attempt: 1 })
+            .catch(() => null);
+          if (!relayed) continue;
+          this.main.store.transaction(() => {
+            this.main.store.set(`act-as-outcome:${pending.messageId}`, run.status);
+            this.main.store.set(
+              `act-as-pending:${id}`,
+              this.pending(id).filter((item) => item.messageId !== pending.messageId),
+            );
+          });
+          this.notify(["act-as"]);
+        }
       }
     } finally {
       this.checking = false;
