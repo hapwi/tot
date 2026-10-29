@@ -77,6 +77,10 @@ async function project(name: string, files: Record<string, string>) {
 export async function setup() {
   await stopAll();
   await rm(dev.TOT_DATA_DIR, { recursive: true, force: true });
+  // A fresh dev Tot has no record of the old chat service, so setup would refuse to replace its
+  // unit. Remove it with the data so setup installs the current chat build.
+  await rm(join(homedir(), ".config/systemd/user", chatUnit), { force: true });
+  await systemctl("daemon-reload");
   await mkdir(dev.TOT_DATA_DIR, { recursive: true });
   const folders = [
     await project("sunrise-site", {
