@@ -236,44 +236,16 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
   return composerInset;
 }
 
-function useComposerCollapse(covering: boolean, bench: WorkbenchState) {
-  // Only a work area covering the chat hides the composer. Each of its tabs starts collapsed and
-  // remembers, for this session, being opened there; hiding never touches the draft.
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
-  const surfaceId = bench.activeId;
-  const toggle = useCallback(() => {
-    if (!surfaceId) return;
-    setOpened((current) => {
-      const next = new Set(current);
-      if (!next.delete(surfaceId)) next.add(surfaceId);
-      return next;
-    });
-  }, [surfaceId]);
-  /** A tab that takes a new identity (a browser page binding to its native tab) keeps its state. */
-  const carry = useCallback(
-    (from: string, to: string) =>
-      setOpened((current) => {
-        if (!current.has(from)) return current;
-        const next = new Set(current);
-        next.delete(from);
-        next.add(to);
-        return next;
-      }),
-    [],
-  );
-  // A closed tab forgets, so opening it again starts collapsed.
+function useComposerCollapse(covering: boolean) {
+  // Only a work area covering the chat hides the composer. It starts collapsed each time the work
+  // area covers the chat and stays as the user leaves it while tabs come and go: Tot opening or
+  // switching pages while it works must not fold the composer away under the user's cursor.
+  const [open, setOpen] = useState(false);
   useEffect(() => {
-    setOpened((current) => {
-      const live = new Set<string>(bench.surfaces.map((surface) => surface.id));
-      const kept = [...current].filter((id) => live.has(id));
-      return kept.length === current.size ? current : new Set(kept);
-    });
-  }, [bench.surfaces]);
-  return {
-    collapsed: covering && !(surfaceId && opened.has(surfaceId)),
-    toggle,
-    carry,
-  };
+    if (!covering) setOpen(false);
+  }, [covering]);
+  const toggle = useCallback(() => setOpen((current) => !current), []);
+  return { collapsed: covering && !open, toggle };
 }
 
 function useShellNotice() {
@@ -725,8 +697,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const {
     collapsed: composerCollapsed,
     toggle: toggleComposer,
-    carry: carryComposer,
-  } = useComposerCollapse(overlay && Boolean(current), bench);
+  } = useComposerCollapse(overlay && Boolean(current));
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
@@ -861,13 +832,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     if (overlay) dispatch({ type: "hide" });
     if (!composerHost.native) insertIntoComposer(composerRef.current, text);
   });
-  const surfaceDispatch = useCallback(
-    (action: WorkbenchAction) => {
-      if (action.type === "rebind") carryComposer(action.id, action.surface.id);
-      dispatch(action);
-    },
-    [dispatch, carryComposer],
-  );
+  const surfaceDispatch = dispatch;
   const surfaceContext = useMemo(
     () => ({
       projects,
