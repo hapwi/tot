@@ -493,14 +493,17 @@ export function reconcileTaskReports(store: Store) {
     if (store.taskReadRevision !== undefined) reconciled.set(store, store.taskReadRevision);
     return;
   }
-  // Reconcile only runs that actually owe a report. A correlated EXISTS over every historical
-  // assistant message scanned the report inventory thousands of times on every idle poll.
-  const messages = store.db.prepare(
-    "SELECT messages.id FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0 AND json_extract(settings.value,'$.runId')=? AND json_extract(settings.value,'$.sessionId')=?",
-  );
-  for (const source of prepared)
-    for (const row of messages.all(source.runId, source.sessionId))
-      if (typeof row.id === "string") acknowledgeTaskReports(store, row.id);
+  // Reconcile only runs that actually owe a report, in one pass over the message sources: a join
+  // per prepared run rescanned every message for each of them on every poll.
+  const owed = new Set(prepared.map((source) => `${source.runId}\u0000${source.sessionId}`));
+  const finished = store.db
+    .prepare(
+      "SELECT messages.id AS id, json_extract(settings.value,'$.runId') AS runId, json_extract(settings.value,'$.sessionId') AS sessionId FROM messages JOIN settings ON settings.key='message-source:' || messages.id WHERE messages.role='assistant' AND json_extract(settings.value,'$.streaming')=0",
+    )
+    .all();
+  for (const row of finished)
+    if (typeof row.id === "string" && owed.has(`${row.runId}\u0000${row.sessionId}`))
+      acknowledgeTaskReports(store, row.id);
   if (store.taskReadRevision !== undefined) reconciled.set(store, store.taskReadRevision);
 }
 

@@ -703,7 +703,16 @@ export class WorkerStream {
     });
     // Match T3's semantic stream handling: progress/cursor traffic is not a new result.
     // Store changes invalidate visible state; only an actual queued update needs orchestration.
-    if (queued) void this.wake();
+    if (queued) {
+      this.idleRetries = 0;
+      void this.wake();
+    }
+  }
+  private pendingWakeCount() {
+    const row = this.store.db
+      .prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'")
+      .get() as { n: number } | undefined;
+    return row?.n ?? 0;
   }
   wake() {
     return (this.waking ??= this.flush().finally(() => {
@@ -712,6 +721,8 @@ export class WorkerStream {
     }));
   }
   private retryTimer: NodeJS.Timeout | null = null;
+  // Consecutive retry passes that found nothing to deliver; each doubles the wait, up to 30s.
+  private idleRetries = 0;
   /**
    * A result parked while Tot was busy has no new event to wake it. Check again at its retry
    * time, or soon after Tot goes idle, while any result is still pending.
@@ -723,11 +734,18 @@ export class WorkerStream {
         "SELECT min(coalesce(json_extract(value,'$.nextAttemptAt'),'')) AS due FROM settings WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
       )
       .get() as { due: string | null } | undefined;
-    if (row?.due === null || row?.due === undefined) return;
-    const delay = Math.min(30000, Math.max(3000, (Date.parse(row.due) || 0) - Date.now()));
+    if (row?.due === null || row?.due === undefined) {
+      this.idleRetries = 0;
+      return;
+    }
+    const floor = Math.min(30000, 3000 * 2 ** this.idleRetries);
+    const delay = Math.min(30000, Math.max(floor, (Date.parse(row.due) || 0) - Date.now()));
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      void this.wake();
+      const before = this.pendingWakeCount();
+      void this.wake().then(() => {
+        this.idleRetries = this.pendingWakeCount() < before ? 0 : Math.min(this.idleRetries + 1, 4);
+      });
     }, delay);
     this.retryTimer.unref();
   }
@@ -1472,7 +1490,29 @@ export class WorkerStream {
       error: `Worker result saved. Tot could not process its handoff after ${MAX_COORDINATOR_ATTEMPTS} attempts. Inspect the failed coordinator input or change the coordinator model; task holds remain in place.`,
     });
   }
+  private retiredAt = 0;
+  /**
+   * Pending wakes that can never be delivered (their task is gone, cancelled or stopped, or they
+   * are past the age a wake may start a turn) are kept as history. Left pending, they keep the
+   * retry loop and every flush scanning them forever.
+   */
+  private retireUnreachableWakes() {
+    if (Date.now() - this.retiredAt < 60_000) return;
+    this.retiredAt = Date.now();
+    this.store.db
+      .prepare(
+        `UPDATE settings SET value=json_set(value,'$.phase','historical') WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
+         AND json_extract(value,'$.phase')='pending' AND (
+           (julianday(?) - julianday(json_extract(value,'$.observedAt'))) * 86400000 > ?
+           OR (json_extract(value,'$.status') IN ('activity','running') AND (julianday(?) - julianday(json_extract(value,'$.observedAt'))) * 86400000 > ?)
+           OR NOT EXISTS (SELECT 1 FROM work WHERE work.id=json_extract(settings.value,'$.workId') AND work.status NOT IN ('cancelled','interrupted','rolled_back'))
+           OR EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stop:' || json_extract(settings.value,'$.workId') AND stop.value!='null')
+           OR EXISTS (SELECT 1 FROM settings stop WHERE stop.key='stopped-run:' || json_extract(settings.value,'$.runId') AND stop.value='true'))`,
+      )
+      .run(new Date().toISOString(), STALE_WAKE_MS, new Date().toISOString(), STALE_PROGRESS_MS);
+  }
   async flush() {
+    this.retireUnreachableWakes();
     this.autonomy.pump();
     this.rearmBlockedWakes();
     reconcileTaskReports(this.store);
@@ -1678,8 +1718,11 @@ export class WorkerStream {
         this.store.get(`stop:${work.id}`) ||
         this.store.get(`stopped-run:${event.runId}`) ||
         ["interrupted", "cancelled"].includes(event.status)
-      )
+      ) {
+        // Nothing will ever deliver a wake for stopped work; settle it instead of rescanning it.
+        this.store.set(row.key, { ...saved, phase: "historical" });
         continue;
+      }
       try {
         if (event.wakeKey) {
           work = retainUnassessedAssignment(this.store, work);
@@ -1726,7 +1769,12 @@ export class WorkerStream {
         }
         if (!saved.event) {
           const captured = await this.captureReport(row.key, saved, event);
-          if (!captured) continue;
+          if (!captured) {
+            // A "still working" ping has no result to capture; the run's later event replaces it.
+            if (["activity", "running"].includes(saved.status))
+              this.store.set(row.key, { ...saved, phase: "coalesced" });
+            continue;
+          }
           event = captured;
         }
         if (
@@ -1766,8 +1814,11 @@ export class WorkerStream {
       if (
         !source ||
         (!handedToBackground && (source.sessionId !== session.id || source.epoch !== session.epoch))
-      )
+      ) {
+        // It belongs to a conversation session that has ended; no later session will deliver it.
+        if (!source || source.sessionId !== session.id) this.store.set(row.key, { ...saved, event, phase: "historical" });
         continue;
+      }
       if (
         coordinator.session()?.state !== "idle" ||
         automationPaused(this.store, coordinator.session()) ||

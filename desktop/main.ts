@@ -1174,15 +1174,24 @@ async function start() {
     closed: () => desktopWindow.isDestroyed(),
   });
   let monitor: NodeJS.Timeout | undefined;
+  // A connected page stays put through a slow or dropped health check (a Tailscale hiccup, a busy
+  // host); only several misses in a row mean the host is really gone and recovery should show.
+  let missed = 0;
   const watchService = () => {
     if (desktopWindow.isDestroyed()) return;
     monitor = setTimeout(async () => {
       try {
-        if ((await service.probe(5000)) === "ready") {
+        if ((await service.probe(8000)) === "ready") {
+          missed = 0;
           watchService();
           return;
         }
       } catch {}
+      if (++missed < 3) {
+        watchService();
+        return;
+      }
+      missed = 0;
       void loadService();
     }, 5000);
   };
