@@ -290,6 +290,7 @@ function Demo() {
               <CatchUpPanel
                 entries={entries}
                 questionTasks={new Set(["flaky"])}
+                taskProjects={new Map(items.map((item) => [item.id, { id: item.projectId, title: item.project }]))}
                 onOpen={(entry) =>
                   entry.outcome.output
                     ? openOutput(entry.outcome.output)

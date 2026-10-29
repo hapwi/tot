@@ -1,5 +1,5 @@
 import { firstBy } from "../../../src/shared/first-by.ts";
-import { useRef, useSyncExternalStore } from "react";
+import { useContext, useRef, useSyncExternalStore } from "react";
 
 import type {
   Agent,
@@ -15,7 +15,13 @@ import { chatActivityPhase } from "@/lib/chat-activity";
 import { setupStage, type SetupStage } from "@/lib/setup-stage";
 import { orderProjectsByActivity } from "@/lib/project-order";
 import { arrayElementsEqual, shallowEqual } from "@/state/share";
-import { useTotStore, type AgentsData, type Meta, type TotClientState } from "@/state/tot-store";
+import {
+  TotStoreContext,
+  useTotStore,
+  type AgentsData,
+  type Meta,
+  type TotClientState,
+} from "@/state/tot-store";
 
 /**
  * Subscribes to one derived slice. The slice keeps its identity while `isEqual` holds, so the
@@ -84,6 +90,15 @@ export const useDiscoveryProjects = (): Project[] =>
     projectOrderCache.set(projects, { activity, value });
     return value;
   }, arrayElementsEqual);
+const noSubscription = () => () => {};
+/** Known projects for decoration such as icons. Without a Tot store, as in fixtures, there are none. */
+export function useKnownProjects(): Project[] {
+  const store = useContext(TotStoreContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noSubscription,
+    () => store?.getState().meta?.discovery?.projects ?? NO_PROJECTS,
+  );
+}
 export const useSavedPreferences = () => useStoreSelector((state) => state.meta?.preferences);
 
 export const useMessageIds = () => useStoreSelector((state) => state.messageIds);
