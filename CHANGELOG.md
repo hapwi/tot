@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A follow-up that waited for another thread to finish working in the same project is now delivered when that thread finishes. Before, Tot's own safety check refused it and the follow-up was dropped.
 - Images send faster. Each image starts uploading to the chat as soon as you attach it, like T3, so pressing send no longer waits for a whole upload to begin.
 - Task names read like tasks. Titles drop chat phrasing ("okay can you have Claude…"), asides and trailing clauses, cut at a word, and the task chip above Tot's replies is a compact pill with an icon and status.
 - Tot's host does less work while a request is open. Recovering open requests no longer rescans the whole task history for each one.
