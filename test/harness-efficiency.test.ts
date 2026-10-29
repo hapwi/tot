@@ -116,7 +116,7 @@ test("accepted user input is recovered before an automatic unfinished-request re
   f.store.put("work", { ...f.chat.work("work"), status: "sending" });
   f.store.set("chat-intake:work", { delivery: "start" });
   const dispatched: string[] = [];
-  t.mock.method(f.chat, "dispatch", async (work) => {
+  t.mock.method(f.chat, "dispatch", async (work: any) => {
     dispatched.push(work.id);
   });
   const review = t.mock.method(f.chat, "recoverRequests", () => true);

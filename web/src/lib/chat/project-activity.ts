@@ -5,7 +5,7 @@ type Context = {
   projects: readonly Project[];
   agents: readonly Agent[];
   tasks: readonly WorkSummaryItem[];
-  works: readonly { id: string; project_id: string }[];
+  works: readonly { id: string; project_id?: string | null }[];
   requests?: readonly { runId: string; text: string }[];
 };
 
@@ -29,7 +29,7 @@ export function projectActivityGroups(rows: Row[], context: Context) {
     else {
       const ids = new Set<string>();
       for (const work of context.works)
-        if (work.id === input.workId) ids.add(work.project_id);
+        if (work.id === input.workId && work.project_id) ids.add(work.project_id);
       for (const agent of context.agents)
         if (agent.threadId === input.threadId && agent.projectId &&
           (!input.environmentId || agent.environmentId === input.environmentId)) ids.add(agent.projectId);

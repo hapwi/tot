@@ -33,7 +33,7 @@ export function chatWorking(state: ChatSessionState) {
   return Boolean(message || state.optimistic.some((item) => item.command.messageId === state.accepted!.messageId));
 }
 
-export function activeChatRun(projection: ChatThreadState["projection"]) {
+export function activeChatRun(projection: Pick<NonNullable<ChatThreadState["projection"]>, "runs"> | null) {
   return (
     projection?.runs.findLast((run) =>
       ["preparing", "starting", "running", "waiting"].includes(run.status),
@@ -235,7 +235,8 @@ export class ChatSession {
       await this.thread.dispatch(command);
       this.acknowledge(command, draft);
     } catch (error) {
-      if (dispatched && this.state.pending?.command.commandId !== command.commandId) return;
+      // Re-read: the dispatch above can replace the pending send.
+      if (dispatched && (this.state as ChatSessionState).pending?.command.commandId !== command.commandId) return;
       if (this.state.accepted?.messageId === command.messageId) return;
       if (dispatched && error instanceof ChatAcceptanceUnknown)
         this.save({ command, phase: "unconfirmed", draft });

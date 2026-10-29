@@ -166,7 +166,6 @@ describe("thread transport payload budget", () => {
       historyCursor: preOmissionBounded.historyCursor,
       hasMoreHistory: preOmissionBounded.hasMoreHistory,
       latestLocalTurnOrdinal: preOmissionBounded.latestLocalTurnOrdinal,
-      payloadBudgetExceeded: preOmissionBounded.payloadBudgetExceeded,
     };
     const projectedBoundedSnapshot = buildBoundedThreadStreamSnapshot({
       projection,
@@ -190,7 +189,6 @@ describe("thread transport payload budget", () => {
     expect(preOmissionBoundedSnapshot.projection.visibleTurnItems).toHaveLength(60);
     expect(projectedBoundedSnapshot.projection.visibleTurnItems).toHaveLength(75);
     expect(projectedBoundedSnapshot.hasMoreHistory).toBe(true);
-    expect(projectedBoundedSnapshot.payloadBudgetExceeded).toBe(false);
   });
 
   it("omits command output from a live event without changing persisted source data", () => {

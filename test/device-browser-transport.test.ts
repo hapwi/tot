@@ -13,7 +13,7 @@ test("a burst of CDP events drains in order without losing command replies", asy
   const delivered: number[] = [];
   let finish!: () => void;
   const done = new Promise<void>(r => { finish = r; });
-  t.mock.method(bridge, "post", async (input) => {
+  t.mock.method(bridge, "post", async (input: any) => {
     await new Promise(r => setImmediate(r));
     for (const event of input.events as { index: number }[]) delivered.push(event.index);
     if (delivered.length === 1500) finish();
@@ -76,7 +76,7 @@ test("late CDP replies never cross into a new connection generation", async (t) 
     });
     bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
     const replies: unknown[] = [];
-    t.mock.method(bridge, "send", (value) => {
+    t.mock.method(bridge, "send", (value: any) => {
       replies.push(value);
     });
     bridge
@@ -127,7 +127,7 @@ test("native viewport snapshots resize copied pixels without CDP capture or view
     bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
     let reply!: (value: Record<string, unknown>) => void;
     const done = new Promise<Record<string, unknown>>((resolve) => { reply = resolve; });
-    t.mock.method(bridge, "send", (value) => { reply(JSON.parse(value.message as string)); });
+    t.mock.method(bridge, "send", (value: any) => { reply(JSON.parse(value.message as string)); });
     bridge.relay(bridge.attached.get("page")!).receive(JSON.stringify({
       id: 11, sessionId: "t3-preview-page", method: "Page.captureScreenshot",
       params: { format: "png", fromSurface: false },

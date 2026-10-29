@@ -30,7 +30,7 @@ test("Tot's chat answer settles a finished run's report so it is not re-sent", (
   assert.equal(report.phase, "dismissed");
   assert.equal(report.summary, "I found the cause.");
   assert.equal(report.acknowledgement?.kind, "answered-result");
-  assert.equal((store.get("worker-wake:finished" as never) as { phase: string }).phase, "delivered");
+  assert.equal((store.get("worker-wake:finished" as never) as unknown as { phase: string }).phase, "delivered");
   assert.equal(acknowledgeAnsweredResult(store, key, "again"), false, "settles once");
 });
 

@@ -26,7 +26,7 @@ test("native startup can cancel a suspended bootstrap, then recover the same con
   const { openNativeConversation } = await import("../web/src/lib/native-bootstrap.ts");
   let phase = "suspended";
   const identity = { environmentId: "existing-host", threadId: "existing-thread" };
-  t.mock.method(globalThis, "fetch", async (_url, options) => {
+  t.mock.method(globalThis, "fetch", async (_url: any, options: any) => {
     assert.equal(options?.credentials, "same-origin");
     assert.ok(options.signal instanceof AbortSignal);
     if (phase === "suspended") return new Promise<Response>((_resolve, reject) => {
@@ -43,5 +43,5 @@ test("native startup can cancel a suspended bootstrap, then recover the same con
   await assert.rejects(openNativeConversation(), error => (error as { status: number }).status === 401);
   phase = "reachable";
   const recovered = await openNativeConversation();
-  assert.deepEqual(recovered?.coordinator.session, identity);
+  assert.deepEqual(recovered?.coordinator?.session, identity);
 });

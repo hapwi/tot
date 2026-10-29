@@ -10,7 +10,7 @@ export function projectRegistrationTool(tool: McpTool): McpTool {
     inputSchema: {
       ...tool.inputSchema,
       required: [...new Set([
-        ...(Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []),
+        ...(Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : []),
         "workspaceRoot",
       ])],
     },

@@ -273,7 +273,7 @@ function Demo() {
           </section>
           <section aria-label="Worker result cards" className="flex flex-col gap-1">
             <h2 className="font-medium">Worker result cards</h2>
-            {workerReports.map((update) => <WorkerUpdateCard key={update.title} update={update} />)}
+            {workerReports.map((update) => <WorkerUpdateCard key={update.title} update={update} onReply={() => {}} />)}
           </section>
           <section aria-label="Catch-up" className="flex flex-col gap-2">
             <h2 className="font-medium">Catch-up above the composer</h2>

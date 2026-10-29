@@ -123,7 +123,7 @@ async function fixture(
       fetchAsset: async (name) => {
         requested.push(name);
         return name in assets
-          ? new Response(assets[name], {
+          ? new Response(assets[name] as unknown as BodyInit, {
               headers: { "content-length": String(Buffer.byteLength(assets[name])) },
             })
           : new Response("no", { status: 404 });

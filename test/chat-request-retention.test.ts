@@ -71,7 +71,7 @@ function fixture(t: test.TestContext) {
   };
   const control = async () => {
     let sent: any;
-    t.mock.method(chat, "dispatch", async (work, events) => {
+    t.mock.method(chat, "dispatch", async (work: any, events: any) => {
       sent = { work, events };
     });
     assert.equal(chat.recoverRequests(), true);
@@ -281,7 +281,7 @@ test("one durable review survives coordinator replacement without duplicate send
   );
   t.after(() => replacement.close());
   let sends = 0;
-  t.mock.method(replacement, "dispatch", async (work, events) => {
+  t.mock.method(replacement, "dispatch", async (work: any, events: any) => {
     sends++;
     assert.equal(work.thread_id, session.threadId);
     assert.equal(events?.length, 1);
@@ -485,7 +485,7 @@ test("the real dispatcher sends one agent notification on the same thread, not a
   overlap();
   finish();
   const commands: any[] = [];
-  t.mock.method(chat, "command", async (command) => {
+  t.mock.method(chat, "command", async (command: any) => {
     commands.push(command);
     return { sequence: 1 };
   });
@@ -554,7 +554,7 @@ test("three requests survive a question during follow-through and a restart whil
   try {
     t.mock.method(restarted, "refreshInstructions", async () => {});
     let sent: any;
-    t.mock.method(restarted, "dispatch", async (work, events) => {
+    t.mock.method(restarted, "dispatch", async (work: any, events: any) => {
       sent = { work, events };
     });
     assert.equal(restarted.recoverRequests(), true);

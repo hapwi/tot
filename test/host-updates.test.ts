@@ -114,7 +114,7 @@ test("an installed host stays in progress until the updated interface finishes, 
     else complete();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(statuses.length, 1);
-    assert.equal(statuses[0]?.phase, fails ? "error" : undefined);
-    if (fails) assert.equal(statuses[0]?.reason, "Reload failed");
+    assert.equal((statuses[0] as any)?.phase, fails ? "error" : undefined);
+    if (fails) assert.equal((statuses[0] as any)?.reason, "Reload failed");
   }
 });

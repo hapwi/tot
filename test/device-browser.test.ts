@@ -47,7 +47,7 @@ function fixture(t: test.TestContext) {
       },
       destroy() {
         this.destroyed = true;
-        this.emit("close");
+        (this as any).emit("close");
       },
     });
     t.after(() => res.destroy());
@@ -102,7 +102,7 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
     content: [{ type: "text", text: JSON.stringify({ tabs: [tab, { tabId: "other-device" }] }) }],
   });
   const result = await browsers.call(mac.clientId, "parent", "preview_status", {}, invoke);
-  assert.equal(JSON.parse(result.content[0]!.text as string).tabs.length, 1);
+  assert.equal(JSON.parse(result.content![0]!.text as string).tabs.length, 1);
   await assert.rejects(
     browsers.call(linux.clientId, "parent", "preview_snapshot", { tabId: tab.tabId }, invoke),
     /requesting computer/,
@@ -134,7 +134,7 @@ test("a compound browser target preserves a completed action but rejects observa
     return { structuredContent: { completed: true } };
   };
   const action = await target.run("preview_click", {}, invoke);
-  assert.equal(action.structuredContent?.completed, true);
+  assert.equal((action.structuredContent as any)?.completed, true);
   await assert.rejects(target.run("preview_snapshot", {}, invoke), /disconnected/);
   assert.deepEqual(calls, ["preview_click"]);
   assert.equal(
@@ -156,7 +156,7 @@ test("open waits for the attached page's backend status without creating another
   const frame = mac.frames.find((frame) => frame.type === "open")!;
   await browsers.event(mac.clientId, mac.auth, { type: "attached", threadId: "parent", tabId: frame.tabId, localTabId: "local-page" });
   const result = await pending;
-  assert.equal(result.structuredContent?.available, true);
+  assert.equal((result.structuredContent as any)?.available, true);
   assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
   assert.equal(calls.length, 2);
   assert.ok(calls.every((call) => call.name === "preview_status" && call.input.tabId === frame.tabId));
@@ -188,8 +188,8 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
       assert.equal(requests.filter((request) => request.name === "preview.open").length, 2);
     } else if (operation === "preview_status") {
       const value = await pending;
-      assert.equal(value.structuredContent?.tabId, null);
-      assert.equal(value.structuredContent?.available, true);
+      assert.equal((value.structuredContent as any)?.tabId, null);
+      assert.equal((value.structuredContent as any)?.available, true);
       assert.deepEqual(calls, []);
     } else await rejected;
   }
@@ -257,7 +257,7 @@ test("pin reattaches one known detached tab without a blank page or a second ope
     ...tab,
     localTabId: "local-1",
   });
-  assert.equal((await running).structuredContent?.ok, true);
+  assert.equal(((await running).structuredContent as any)?.ok, true);
   await second;
   assert.deepEqual(calls, ["preview_click"]);
   assert.equal(mac.frames.filter((frame) => frame.type === "open" && !("url" in frame)).length, 1);

@@ -191,7 +191,7 @@ export class RoutineScheduler {
       CREATE TABLE IF NOT EXISTS tot_routine_runs (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, scheduled_for TEXT NOT NULL, value TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS tot_routine_runs_owner ON tot_routine_runs(routine_id, scheduled_for);`);
   }
-  private list(): Routine[] {
+  list(): Routine[] {
     return this.store
       .statement("SELECT value FROM tot_routines ORDER BY rowid")
       .all()

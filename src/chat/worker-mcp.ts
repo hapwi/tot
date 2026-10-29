@@ -766,12 +766,11 @@ export class WorkerMcp {
       if (ordered && (launch || send)) assertOrderedContinuation(store, sourceWorkId);
       if (worker.connection()?.environmentId !== environmentId)
         throw new Error("The connected worker environment changed.");
+      const callerMode = chat.requireSession().selection.runtimeMode ?? "";
       if (
         peerHandoff &&
         target &&
-        (!modes.includes(chat.requireSession().selection.runtimeMode) ||
-          modes.indexOf(target.runtimeMode) >
-            modes.indexOf(chat.requireSession().selection.runtimeMode))
+        (!modes.includes(callerMode) || modes.indexOf(target.runtimeMode) > modes.indexOf(callerMode))
       )
         throw new Error("The peer handoff exceeds the current caller runtime mode.");
       if (send && owner) {

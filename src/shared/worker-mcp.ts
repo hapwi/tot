@@ -10,7 +10,7 @@ export interface DeveloperBrief {
   contract?: TaskContract;
   peerHandoff?: PeerHandoffSelection;
   sourceWorkId: string;
-  source?: WorkSource;
+  source?: WorkSource | null;
   assignmentWorkId: string;
   projectId?: string;
   environmentId?: string;

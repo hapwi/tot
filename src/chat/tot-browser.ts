@@ -49,7 +49,9 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
       if (!tool.name.startsWith(BACKEND_PREFIX)) return tool;
       // Results gain Tot routing fields, so the backend output schema no longer describes them.
       const { outputSchema: _output, ...definition } = tool as McpTool & { outputSchema?: unknown };
-      const annotations = isRecord(definition.annotations) ? definition.annotations : undefined;
+      const annotations = isRecord((definition as { annotations?: unknown }).annotations)
+        ? ((definition as { annotations?: unknown }).annotations as Record<string, unknown>)
+        : undefined;
       const title = typeof annotations?.title === "string" ? annotations.title : undefined;
       return {
         ...definition,
@@ -82,7 +84,7 @@ export function totBrowserResult<T extends { content?: unknown; structuredConten
           ),
         }
       : item;
-  const isError = isRecord(value) && value.isError === true;
+  const isError = isRecord(value) && (value as { isError?: unknown }).isError === true;
   return {
     ...value,
     ...(value.structuredContent ? { structuredContent: omitted(value.structuredContent) } : {}),

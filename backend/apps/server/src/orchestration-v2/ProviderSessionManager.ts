@@ -1355,6 +1355,8 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
+        // No caller passes this yet, so MCP preparation sees no cwd here.
+        readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterV2SessionRuntime | undefined;

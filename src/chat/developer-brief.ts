@@ -190,7 +190,7 @@ export function prepareDeveloperBrief(
     : null;
   const project = matches[0]?.project;
   const contract =
-    project &&
+    project?.workspaceRoot &&
     checkedTaskContract(
       {
         version: 1,

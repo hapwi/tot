@@ -366,7 +366,7 @@ test("earlier history merges without overwriting newer streamed entries and igno
     createdAt: "2026-10-21T00:00:00Z",
     updatedAt: "2026-10-21T00:00:00Z",
   });
-  const row = (id: string, text: string, ordinal: number, position: number) => ({
+  const row = (id: string, text: string, ordinal: number, position: number): any => ({
     position,
     visibility: "local",
     sourceThreadId: "thread",

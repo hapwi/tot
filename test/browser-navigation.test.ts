@@ -10,8 +10,8 @@ test("Browser opens directly without selecting or inheriting a project", () => {
   assert.equal(isDirectAdd("browser"), true);
   runDirect("browser", {
     projectId: "selected-project",
-    newBrowser: (project) => opened.push(project),
-  } as Parameters<typeof runDirect>[1]);
+    newBrowser: (project: string | null) => opened.push(project),
+  } as unknown as Parameters<typeof runDirect>[1]);
   assert.deepEqual(opened, [null]);
 });
 

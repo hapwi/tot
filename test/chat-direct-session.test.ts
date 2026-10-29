@@ -315,6 +315,7 @@ test("retry checks streamed visible messages too and does not resend an already 
     nativeProjection({
       visibleTurnItems: [
         {
+          position: 0,
           sourceThreadId: "thread",
           sourceItemId: "item",
           visibility: "local",
@@ -477,7 +478,7 @@ test("a message is visible synchronously; response activity starts when it is se
     projection: nativeProjection({
       messages: [nativeMessage(command.messageId)],
       visibleTurnItems: [
-        { sourceThreadId: "thread", sourceItemId: "turn", visibility: "local", item },
+        { position: 0, sourceThreadId: "thread", sourceItemId: "turn", visibility: "local", item },
       ],
       runs: [nativeRun("run", "thread", "completed", { userMessageId: command.messageId })],
     }),
@@ -601,7 +602,7 @@ test("a send stages before the first attachment upload and joins that queue with
     prepare: async () => ({ attachments: await awaitAttachments(["local"], {
       current: () => photos,
       subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    }) }),
+    }) }) as never,
   });
   assert.equal(f.session.getState().pending?.phase, "uploading");
   assert.deepEqual(f.session.getState().optimistic[0].localAttachments, [local]);
@@ -609,7 +610,7 @@ test("a send stages before the first attachment upload and joins that queue with
   assert.equal(chatWorking(f.session.getState()), false);
   await assert.rejects(f.session.send(command), /previous message/);
   const photo = { ...local, id: "native", url: "/saved.png" };
-  photos = [{ ...photos[0], photo }] as typeof photos;
+  photos = [{ ...photos[0], photo }] as unknown as typeof photos;
   for (const listener of listeners) listener();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(listeners.size, 0);

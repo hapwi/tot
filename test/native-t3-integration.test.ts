@@ -184,7 +184,7 @@ test("regular MCP schemas and launch inputs are reused; caller model inheritance
   const bridge = new WorkerMcp(chat),
     binding = { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" };
   assert.deepEqual(
-    (await bridge.tools())[0].inputSchema?.properties?.workspaceStrategy,
+    ((await bridge.tools())[0].inputSchema?.properties as any)?.workspaceStrategy,
     descriptor.inputSchema.properties.workspaceStrategy,
   );
   const input = {
@@ -204,8 +204,8 @@ test("regular MCP schemas and launch inputs are reused; caller model inheritance
   assert.ok(isRecord(calls[0].arguments));
   assert.deepEqual(calls[0].arguments.workspaceStrategy, input.workspaceStrategy);
   assert.deepEqual(calls[0].arguments.modelSelection, chat.modelSelection(session.selection));
-  assert.ok(isRecord(accepted?.structuredContent));
-  assert.equal(store.get("workers:user", [])[0].runId, accepted.structuredContent.runId);
+  assert.ok(isRecord((accepted as any)?.structuredContent));
+  assert.equal(store.get("workers:user", [])[0].runId, (accepted as any).structuredContent.runId);
   await assert.rejects(
     bridge.call(binding, descriptor.name, { ...input, runtimeMode: "full-access" }),
     /exceeds/,
@@ -784,8 +784,8 @@ test("native follow-up uses its exact accepted owner even when a goal points at 
     "t3_thread_send",
     { threadId: "worker", message: prepared(chat, "user", "Continue the exact task.") },
   );
-  assert.ok(isRecord(result?.structuredContent));
-  assert.equal(result.structuredContent.threadId, "worker");
+  assert.ok(isRecord((result as any)?.structuredContent));
+  assert.equal((result as any).structuredContent.threadId, "worker");
   assert.equal(store.get("goal:user")?.ownerWorkId, "user");
   assert.equal(chat.work("user").status, "waiting_for_workers");
 });
@@ -864,7 +864,7 @@ test("an earlier accepted request can be assessed in the same live native turn w
     status: "completed",
     evidence: "Verified the local Tot result. No shipment.",
   });
-  assert.ok(outcome && "status" in outcome);
+  assert.ok(outcome && typeof outcome === "object" && "status" in outcome);
   assert.equal(outcome.status, "completed");
   assert.equal(chat.work("user").status, "completed");
   assert.equal(chat.work("hapstack").status, "running");
@@ -1222,10 +1222,10 @@ for (const delivery of ["launch", "send"])
       assertCurrent() {},
     }));
     const paused = await chat.tool("session", "tot_tasks", { query: "README" });
-    assert.ok(paused && "items" in paused);
-    assert.equal(paused.items.length, 1);
-    assert.equal(paused.items[0].id, "readme");
-    assert.equal(paused.items[0].state, "held");
+    assert.ok(paused && typeof paused === "object" && "items" in paused);
+    assert.equal((paused.items as any).length, 1);
+    assert.equal((paused.items as any)[0].id, "readme");
+    assert.equal((paused.items as any)[0].state, "held");
     chat.worker.roles = { provider: chat } as never;
     await updateTaskActivity(
       store,
@@ -1283,9 +1283,9 @@ for (const delivery of ["launch", "send"])
     });
     assert.match(brief.message, /Task readme remains paused/);
     const listed = await chat.tool("session", "tot_tasks", { query: "README" });
-    assert.ok(listed && "items" in listed);
-    assert.equal(listed.items[0].id, "readme");
-    assert.equal(listed.items[0].label, "Applying change");
+    assert.ok(listed && typeof listed === "object" && "items" in listed);
+    assert.equal((listed.items as any)[0].id, "readme");
+    assert.equal((listed.items as any)[0].label, "Applying change");
     const bridge = new WorkerMcp(chat),
       binding = { workId: "user", sourceWorkId: "user", coordinatorRunId: "run" };
     const args =
@@ -1334,10 +1334,10 @@ for (const delivery of ["launch", "send"])
     });
     assert.equal(workSummary(store).items.find((row) => row.id === "readme")?.state, "held");
     const after = await chat.tool("session", "tot_tasks", { query: "README" });
-    assert.ok(after && "items" in after);
-    assert.equal(after.items.length, 1);
-    assert.equal(after.items[0].id, "readme");
-    assert.equal(after.items[0].state, "held");
+    assert.ok(after && typeof after === "object" && "items" in after);
+    assert.equal((after.items as any).length, 1);
+    assert.equal((after.items as any)[0].id, "readme");
+    assert.equal((after.items as any)[0].state, "held");
     assert.deepEqual(store.get("ordered-work"), before);
     assert.equal(store.get("task-lifecycle:readme"), null);
   });

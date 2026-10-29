@@ -126,12 +126,12 @@ function icon(data: IconSvgElement, name: string) {
   const Component = forwardRef<
     SVGSVGElement,
     SVGProps<SVGSVGElement> & { size?: number | string; absoluteStrokeWidth?: boolean }
-  >((props, ref) => (
+  >(({ size = 16, strokeWidth = 1.75, ...props }, ref) => (
     <HugeiconsIcon
       ref={ref}
       icon={data}
-      size={16}
-      strokeWidth={1.75}
+      size={typeof size === "number" ? size : Number.parseFloat(size) || 16}
+      strokeWidth={typeof strokeWidth === "number" ? strokeWidth : Number.parseFloat(strokeWidth) || 1.75}
       aria-hidden="true"
       {...props}
     />

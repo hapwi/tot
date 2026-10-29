@@ -453,7 +453,7 @@ export class NativeMcp {
       environmentId: session.environmentId,
       threadId: session.threadId,
       sourceWorkId,
-      parentRunId: child.runId,
+      ...(child.runId ? { parentRunId: child.runId } : {}),
     };
     if (child.status === "completed" && child.result !== null)
       receipt.projectionResult = child.result;

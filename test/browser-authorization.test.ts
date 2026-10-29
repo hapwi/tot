@@ -35,7 +35,7 @@ test("paired browser transport accepts control devices through cookies and beare
   const full = await approve("control");
   const read = await approve("read");
   for (const mode of ["cookie", "bearer"] as const) {
-    const headers = (device: typeof full) => mode === "cookie"
+    const headers = (device: typeof full): Record<string, string> => mode === "cookie"
       ? { cookie: `tot-device=${device.accessToken}` }
       : { authorization: `Bearer ${device.accessToken}`, "x-tot-instance": pairing.instanceId };
     for (const [method, path] of [["POST", "/api/desktop-browser"], ["GET", "/api/desktop-browser/stream"]]) {

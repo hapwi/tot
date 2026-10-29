@@ -71,7 +71,7 @@ test("project browser reads actual files and git changes and rejects escaped/sec
     store.set(`connection:${archive}`, { endpoint: "http://127.0.0.1:3773", environmentId: "previous" });
     store.set(`discovery:${archive}`, { environmentId: "previous",
       projects: [{ id: "p", title: "Fixture", workspaceRoot: root }] });
-    assert.equal((await projectFile(store, "p", "src/a.ts")).text, file.text);
+    assert.equal(((await projectFile(store, "p", "src/a.ts")) as any).text, file.text);
     const inventory = await changedProjects(store);
     assert.equal(inventory.items[0]?.projectId, "p");
     assert.deepEqual(inventory.unavailable, []);

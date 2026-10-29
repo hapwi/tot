@@ -183,7 +183,7 @@ export class PrivateThreadSettlement {
       return;
     }
     const id = this.store.get("chat-background-session"),
-      session = id && this.store.get(`chat-session:${id}`);
+      session = id ? this.store.get(`chat-session:${id}`) : null;
     const clear = () => {
       const current = id && this.store.get(`chat-session:${id}`);
       return Boolean(

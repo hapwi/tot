@@ -79,7 +79,7 @@ test("worker activity uses the supported T3 read arguments and retains exact-run
     threadId: "thread",
     runId: "run",
   });
-  assert.ok(result && "items" in result && Array.isArray(result.items));
+  assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].text, "Done");
 });
@@ -172,7 +172,7 @@ test("accepted thread read includes newer provider runs without changing the acc
     recent: true,
   });
   assert.equal(calls[1].afterPosition, 21);
-  assert.ok(result && "items" in result && Array.isArray(result.items));
+  assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
   assert.ok("runId" in result && "latestRunId" in result);
   assert.equal(result.runId, "original");
   assert.equal(result.latestRunId, "new-provider");
@@ -260,7 +260,7 @@ test("an advanced task rejects its superseded run, names the current accepted ru
     runId: "run2",
     scope: "thread",
   });
-  assert.ok(result && "items" in result && Array.isArray(result.items));
+  assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
   assert.deepEqual(
     result.items.map((item: { text: string }) => item.text),
     ["First run", "Follow-up run"],
@@ -478,7 +478,7 @@ test("restart preserves original owners while a scoped background coordinator in
   let nativeReads = 0, workerReads = 0;
   const child = { id: "child-task", origin: "app_owned", threadId: parent.threadId, runId: "original-run",
     childThreadId: "child-thread", status: "completed", result: "Original child result" };
-  t.mock.method(chat.rpc, "request", async (_tag, args) => {
+  t.mock.method(chat.rpc, "request", async (_tag: any, args: any) => {
     nativeReads++;
     if (args.threadId === parent.threadId) return nativeProjection({ thread: nativeThread(parent.threadId), subagents: [child] as never });
     assert.equal(args.threadId, background.threadId);
@@ -486,7 +486,7 @@ test("restart preserves original owners while a scoped background coordinator in
   });
   t.mock.method(chat.nativeMcp, "client", () => { throw new Error("Background credentials must not impersonate the parent"); });
   t.mock.method(worker, "connection", () => ({ environmentId: "env" }));
-  t.mock.method(worker, "call", async (name, args) => {
+  t.mock.method(worker, "call", async (name: any, args: any) => {
     workerReads++; assert.equal(name, "t3_thread_read"); assert.equal(args.threadId, owner.threadId);
     return { thread: { threadId: owner.threadId, projectId: owner.projectId, itemCount: 1 },
       items: [{ itemId: "result", position: 0, runId: owner.runId, type: "assistant_message", status: "completed", text: "Original worker result" }],
@@ -495,7 +495,7 @@ test("restart preserves original owners while a scoped background coordinator in
   const binding = { workId: "task", sourceWorkId: "control", coordinatorRunId: "control-run" };
   assert.doesNotThrow(() => chat.source(binding).assertCurrent());
   const activity = await chat.tool(background.id, "tot_worker_activity", { workId: "task", threadId: owner.threadId, runId: owner.runId });
-  assert.ok(activity && "items" in activity && Array.isArray(activity.items));
+  assert.ok(activity && typeof activity === "object" && "items" in activity && Array.isArray(activity.items));
   assert.equal(activity.items[0].text, "Original worker result");
   assert.deepEqual(chat.nativeMcp.requestChildren("task", "control").items, [{ taskId: "child-task", childThreadId: "child-thread" }]);
   const claims = { environmentId: "env", threadId: background.threadId };

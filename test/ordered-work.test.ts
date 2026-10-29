@@ -506,7 +506,7 @@ test("the live tool saves exact user ordering idempotently; notification authori
   f.store.set("provider-input:user", { workId: "user" });
   const input = { version: 0, evidence: request, items: [task("next", "check")] };
   const receipt = await f.chat.tool("chat", "tot_followthrough", input);
-  assert.ok(receipt && "version" in receipt);
+  assert.ok(receipt && typeof receipt === "object" && "version" in receipt);
   assert.equal(receipt.version, 1);
   assert.deepEqual(await f.chat.tool("chat", "tot_followthrough", input), receipt);
   await assert.rejects(
@@ -535,7 +535,7 @@ test("the live tool saves exact user ordering idempotently; notification authori
     /current user/,
   );
   const saved = await f.chat.tool("chat", "tot_followthrough", {});
-  assert.ok(saved && "items" in saved && Array.isArray(saved.items) && saved.items.every(isRecord));
+  assert.ok(saved && typeof saved === "object" && "items" in saved && Array.isArray(saved.items) && saved.items.every(isRecord));
   assert.equal(saved.items[0].gate, "check");
 });
 
@@ -728,7 +728,7 @@ test("a successful route binds its accepted owner without a receipt phase on the
     intent: "new",
     message: "Complete next",
   });
-  assert.ok(result && "threadId" in result);
+  assert.ok(result && typeof result === "object" && "threadId" in result);
   assert.equal(result.threadId, "accepted-owner");
   assert.equal(orderedWork(f.store).items[0].workId, "user");
   assert.equal(orderedWork(f.store).items[1].gate, "deferred");
@@ -747,7 +747,7 @@ test("compact task reads and single gate changes preserve other scope and reject
   assert.ok(JSON.stringify(index).length < 6000);
   const detail = readOrderedWork(f.store, undefined, "ordered:task-4");
   assert.equal(detail.items.length, 1);
-  assert.equal(detail.items[0].request, "r".repeat(4000));
+  assert.equal((detail.items[0] as any).request, "r".repeat(4000));
   const input = {
     version: before.version,
     evidence: request,

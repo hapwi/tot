@@ -96,7 +96,7 @@ test("a historical task-reference steer cannot disconnect current-session contro
   assert.equal(chat.requireSession().activeInputId, current.id);
   assert.equal(chat.requireSession().activeRunId, "current-run");
   const context = await chat.tool("session", "tot_context", { kind: "current" });
-  assert.ok(context && "sourceWorkId" in context);
+  assert.ok(context && typeof context === "object" && "sourceWorkId" in context);
   assert.equal(context.sourceWorkId, current.id);
   const brief = await chat.tool("session", "tot_prepare_brief", {
     projectId: "project",
@@ -104,11 +104,11 @@ test("a historical task-reference steer cannot disconnect current-session contro
     context: "Continue the same saved conversation",
     acceptanceCriteria: ["Retain exact ownership"],
   });
-  assert.ok(brief && "sourceWorkId" in brief && "runId" in brief);
+  assert.ok(brief && typeof brief === "object" && "sourceWorkId" in brief && "runId" in brief);
   assert.equal(brief.sourceWorkId, current.id);
   assert.equal(brief.runId, "current-run");
   assert.equal("message" in brief, false, "the model receives a brief reference, not its serialized contract");
-  const saved = preparedBriefForId(store, brief.briefId);
+  const saved = preparedBriefForId(store, (brief as any).briefId);
   assert.match(saved.message, /Acceptance criteria\n- Retain exact ownership/);
   assert.equal(preparedBriefForMessage(store, saved.message)?.content, saved.message);
   await assert.rejects(
