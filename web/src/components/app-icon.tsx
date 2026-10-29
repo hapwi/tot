@@ -19,23 +19,37 @@ export function AppIcon({
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const brand = icon ? brandIcons[icon] : undefined;
+  const usable = source && failed !== source ? source : null;
+  // A catalog logo is a designed app tile: it fills the whole tile, the way app stores show it.
+  // A small site icon (inlined favicon) sits inset, behind any vendored brand mark.
+  const tile = usable?.startsWith("https:") ? usable : null;
+  const favicon = !tile && !brand ? usable : null;
   return (
     <span
       aria-hidden
       className={cn(
-        "flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/70 ring-1 ring-border/60 ring-inset",
+        "flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl",
+        tile ? "bg-muted/40" : "bg-muted/70 ring-1 ring-border/60 ring-inset",
         className,
       )}
     >
-      {/* A vendored brand mark beats a site icon; a site icon that fails falls back to the monogram. */}
-      {!brand && source && failed !== source ? (
+      {tile ? (
         <img
-          src={source}
+          src={tile}
           alt=""
-          className="size-7 object-contain"
+          className="size-full object-contain"
           loading="lazy"
           referrerPolicy="no-referrer"
-          onError={() => setFailed(source)}
+          onError={() => setFailed(tile)}
+        />
+      ) : favicon ? (
+        <img
+          src={favicon}
+          alt=""
+          className="size-[70%] object-contain"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(favicon)}
         />
       ) : brand ? (
         <svg

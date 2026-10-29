@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import { SurfaceHeader } from "@/components/workbench/surface-header";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -106,10 +105,23 @@ function RoutineGroups({
           </EmptyMedia>
           <EmptyTitle>No routines yet</EmptyTitle>
           <EmptyDescription>
-            Ask Tot to set one up, such as a daily 9 AM overview of recent work and open tasks. Tot
-            keeps the schedule and reports here in your conversation.
+            Ask Tot in the conversation, or start from one of these. Tot keeps the schedule, runs it
+            on time and reports back in your conversation.
           </EmptyDescription>
         </EmptyHeader>
+        <div className="flex w-full max-w-md flex-col gap-1.5">
+          {ROUTINE_IDEAS.map((idea) => (
+            <button
+              key={idea.title}
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("tot-compose", { detail: idea.prompt }))}
+              className="flex flex-col items-start gap-0.5 rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
+            >
+              <span className="font-medium">{idea.title}</span>
+              <span className="text-xs text-muted-foreground">{idea.prompt}</span>
+            </button>
+          ))}
+        </div>
       </Empty>
     );
   return (
@@ -120,6 +132,21 @@ function RoutineGroups({
     </ul>
   );
 }
+
+const ROUTINE_IDEAS = [
+  {
+    title: "Morning briefing",
+    prompt: "Every weekday at 9 AM, send me my calendar for the day and anything in my email that needs a reply.",
+  },
+  {
+    title: "Open work check-in",
+    prompt: "Every morning at 9 AM, summarize what changed in my projects yesterday and what is still open.",
+  },
+  {
+    title: "Pull request watch",
+    prompt: "Every afternoon at 4 PM, tell me which of my pull requests are waiting on review or have failing checks.",
+  },
+];
 
 export function Routines({
   onClose,
@@ -154,19 +181,22 @@ export function Routines({
   const refresh = () => void load(true);
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background">
+    // In Settings it reads like every other page there: the section header and the dialog's own surface.
+    <div className={cn("flex min-w-0 flex-col", embedded ? "gap-2.5" : "h-full min-h-0 w-full bg-background")}>
       {embedded && (
-        <SurfaceHeader
-          icon={<CalendarClockIcon />}
-          title="Routines"
-          actions={<RefreshButton variant="ghost" loading={loading} onRefresh={refresh} />}
-        />
+        <div className="flex min-h-7 items-center justify-between gap-4 px-1">
+          <h3 className="flex min-w-0 items-center gap-2 text-sm text-foreground/70 [&_svg]:size-4 [&_svg]:shrink-0">
+            <CalendarClockIcon />
+            <span className="truncate">Routines</span>
+          </h3>
+          <RefreshButton variant="ghost" loading={loading} onRefresh={refresh} />
+        </div>
       )}
-      <div className={cn("min-h-0 flex-1 overflow-y-auto", embedded ? "px-4" : "px-5 sm:px-6")}>
+      <div className={cn(embedded ? "" : "min-h-0 flex-1 overflow-y-auto px-5 sm:px-6")}>
         <div
           className={cn(
-            "mx-auto flex w-full max-w-3xl flex-col gap-6 pb-8",
-            embedded ? "pt-4" : "pt-24",
+            "mx-auto flex w-full max-w-3xl flex-col gap-6",
+            embedded ? "" : "pt-24 pb-8",
           )}
         >
           {!embedded && (

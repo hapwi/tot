@@ -337,8 +337,20 @@ export class ProviderPlugins {
     ];
   }
   private codexCatalogs = new Map<string, CodexCatalog>();
+  // A plugin's page changes rarely; reopening it should not wait on Codex again.
+  private details = new Map<string, Promise<Awaited<ReturnType<ProviderPlugins["readDetail"]>>>>();
+  detail(instanceId: string, id: string) {
+    const key = `${instanceId}\u0000${id}`;
+    let pending = this.details.get(key);
+    if (!pending) {
+      pending = this.readDetail(instanceId, id);
+      pending.catch(() => this.details.delete(key));
+      this.details.set(key, pending);
+    }
+    return pending;
+  }
   /** One plugin's full page: description, starter prompts, the apps and skills it brings, links. */
-  async detail(instanceId: string, id: string) {
+  private async readDetail(instanceId: string, id: string) {
     const p = await this.profile(instanceId);
     if (p.provider.driver !== "codex") fail(400, "Plugin details come from Codex's catalog.");
     const catalog = this.codexCatalogs.get(this.profileKey(p)) ?? (await codexCatalog(p));
@@ -842,8 +854,9 @@ export class ProviderPlugins {
     }
   }
   async change(input: ExtensionRequest, local: boolean): Promise<ExtensionResult> {
-    // An install or removal changes what both listings show.
+    // An install or removal changes what both listings and the plugin's page show.
     this.listings.clear();
+    this.details.clear();
     if (!local)
       fail(
         403,

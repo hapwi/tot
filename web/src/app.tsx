@@ -805,6 +805,17 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     (text: string) => insertIntoComposer(composerRef.current, text, true),
     [],
   );
+  // Settings pages can offer a ready request: it lands in the composer for the user to send.
+  useEffect(() => {
+    const compose = (event: Event) => {
+      const text = (event as CustomEvent<unknown>).detail;
+      if (typeof text !== "string" || !text.trim()) return;
+      setSettingsOpen(false);
+      requestAnimationFrame(() => insertIntoComposer(composerRef.current, text, true));
+    };
+    window.addEventListener("tot-compose", compose);
+    return () => window.removeEventListener("tot-compose", compose);
+  }, []);
   // One derived activity value drives both the header companion and the chat's working line.
   const working = useTotWorking();
   const projects = useDiscoveryProjects();
