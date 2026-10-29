@@ -127,9 +127,10 @@ export async function syncPullRequests(
   } = {},
 ) {
   const now = Date.now();
-  if (now - (checks(store).get(work.id) ?? 0) < 30000) return;
+  if (now - (checks(store).get(work.id) ?? 0) < 30000) return false;
   checks(store).set(work.id, now);
-  const cards = store.get("pull-request-cards", []);
+  const saved = store.get("pull-request-cards", []);
+  const cards = [...saved];
   const source = store.get(`work-source:${work.id}`);
   const threads: {
     threadId: string;
@@ -294,11 +295,21 @@ export async function syncPullRequests(
           card.error = "Live GitHub status unavailable; showing T3’s last known snapshot.";
         }
       }
+      // A re-read that found nothing new keeps the saved card; its read time refreshes every 10 minutes.
+      if (
+        previous &&
+        now - Date.parse(previous.checkedAt ?? "") < 600000 &&
+        JSON.stringify({ ...card, checkedAt: null }) ===
+          JSON.stringify({ ...previous, checkedAt: null })
+      )
+        continue;
       const index = cards.findIndex((card: { id: string }) => card.id === id);
       if (index < 0) cards.push(card);
       else cards[index] = card;
     }
   }
-  store.set("pull-request-cards", cards);
+  const changed = JSON.stringify(cards) !== JSON.stringify(saved);
+  if (changed) store.set("pull-request-cards", cards);
   if (sharedRead) store.set("unassigned-pull-requests", [...unassigned.values()]);
+  return changed;
 }

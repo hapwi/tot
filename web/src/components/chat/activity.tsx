@@ -30,6 +30,8 @@ export function isActivityItem(item: TurnItem): boolean {
     case "subagent":
       return true;
     case "error":
+      // A provider retry that recovered is noise once the turn went on.
+      if (item.retry && item.status === "completed") return false;
       return !(item.status === "cancelled" && item.failure.code === "workspace_preparation_failed");
     default:
       return false;
@@ -37,8 +39,11 @@ export function isActivityItem(item: TurnItem): boolean {
 }
 
 function label(item: TurnItem): string {
-  if (item.type === "error")
+  if (item.type === "error") {
+    if (item.retry && item.status === "running")
+      return `Reconnecting${item.retry.maxAttempts ? ` ${item.retry.attempt}/${item.retry.maxAttempts}` : ""}…`;
     return item.failure.code === "serverOverloaded" ? "Model at capacity" : item.failure.message;
+  }
   const title = item.title?.trim();
   if (title) return title;
   switch (item.type) {
@@ -70,7 +75,7 @@ function label(item: TurnItem): string {
 function failed(item: TurnItem) {
   return (
     item.status === "failed" ||
-    item.type === "error" ||
+    (item.type === "error" && !(item.retry && item.status === "running")) ||
     (item.type === "command_execution" &&
       (item.outputIndicatesFailure === true || (item.exitCode ?? 0) !== 0))
   );
@@ -90,7 +95,7 @@ function summary(rows: Row[]) {
     else if (item.type === "file_search" || item.type === "web_search") count.search++;
     else if (item.type === "dynamic_tool" || item.type === "subagent") count.tool++;
     else if (item.type === "approval_request" || item.type === "user_input_request") count.ask++;
-    else if (item.type === "error") count.error++;
+    else if (item.type === "error" && failed(item)) count.error++;
     else count.thought++;
   }
   const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;

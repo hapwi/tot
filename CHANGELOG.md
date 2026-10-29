@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When a provider's connection drops mid-reply and it retries, the chat shows a quiet "Reconnecting 3/5…" step instead of a red "stream disconnected" error, and the step disappears once the reply recovers. Only a retry that gives up still shows as an error.
+- Tot's host stopped its last idle writes: the desktop updater's heartbeat, project details that blinked out each minute while the backend refreshed them, and pull request cards rewritten every minute just to bump their read time. The host now saves only real changes.
 - Tot replies once per message instead of announcing what it's about to do and then saying it again.
 - A thread that had to start in its own worktree because another thread was still changing the project now merges its changes back into the main checkout and removes the worktree when it finishes, so your running preview shows them without asking.
 - Tot's host does almost nothing while idle. Its recovery checks now run only when something has changed, with a 30-second safety check, instead of every 5 seconds.
