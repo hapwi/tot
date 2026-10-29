@@ -60,6 +60,7 @@ import type { Store } from "../store.ts";
 
 const STALE_PROGRESS_MS = 10 * 60_000;
 const STALE_WAKE_MS = 24 * 60 * 60_000;
+const PROGRESS_TURN_MS = 5 * 60_000;
 type WorkerCoordinator = Pick<
   Coordinators,
   "active" | "pending" | "canRetryReport" | "work" | "retainedEventWork" | "session" | "dispatch"
@@ -1735,6 +1736,18 @@ export class WorkerStream {
         ) {
           this.store.set(row.key, { ...saved, phase: "delivered" });
           continue;
+        }
+        // Progress pings started most of Tot's background turns, which then said nothing. Wake for
+        // progress only when the user wants progress updates, and at most once per task per window;
+        // results, failures and questions still wake at once.
+        if (event.update?.kind === "progress") {
+          const turnKey = `progress-turn:${event.workId}` as const;
+          const last = Date.parse(this.store.get<string>(turnKey) ?? "");
+          if (this.store.get("preferences")?.progressUpdates === false || Date.now() - last < PROGRESS_TURN_MS) {
+            this.store.set(row.key, { ...saved, event, phase: "coalesced" });
+            continue;
+          }
+          this.store.set(turnKey, new Date().toISOString());
         }
         // Every wake has a separate system control, including same-session work.
         // A monitoring turn must not overwrite the original user request/run.
