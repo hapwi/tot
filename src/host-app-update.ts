@@ -25,6 +25,9 @@ export class HostAppUpdates {
   private version: string;
   private latest: () => Promise<{ version: string | null }>;
   private now: () => number;
+  // The desktop pings every few seconds. Its liveness stays in memory; the store changes only when
+  // the owner or the request does, so a ping never counts as new data.
+  private seen: { id: string; at: number } | null = null;
   constructor(
     store: Pick<Store, "get" | "set">,
     version: string,
@@ -37,7 +40,16 @@ export class HostAppUpdates {
     this.now = now;
   }
   state(): HostAppUpdateState {
-    return this.store.get("host-app-update") ?? {};
+    const state: HostAppUpdateState = this.store.get("host-app-update") ?? {};
+    return state.controller && this.seen?.id === state.controller.id
+      ? {
+          ...state,
+          controller: {
+            ...state.controller,
+            seenAt: Math.max(state.controller.seenAt, this.seen.at),
+          },
+        }
+      : state;
   }
   view() {
     const state = this.state();
@@ -45,7 +57,9 @@ export class HostAppUpdates {
       instanceId: this.store.get("pairing:instanceId") ?? "",
       backendVersion: this.version,
       appVersion: state.controller?.version ?? null,
-      available: Boolean(state.controller && this.now() - state.controller.seenAt < 45000),
+      available: Boolean(
+        state.controller && this.now() - state.controller.seenAt < 45000,
+      ),
       request: state.request ?? null,
     };
   }
@@ -59,7 +73,10 @@ export class HostAppUpdates {
       return this.view();
     }
     if (!this.view().available)
-      reject(409, "Open Tot on the hosting computer to enable its coordinated updater.");
+      reject(
+        409,
+        "Open Tot on the hosting computer to enable its coordinated updater.",
+      );
     const offered = await this.latest();
     if (
       offered.version !== version ||
@@ -88,7 +105,10 @@ export class HostAppUpdates {
       state.controller &&
       state.controller.id !== input.id &&
       this.now() - state.controller.seenAt < 45000 &&
-      !(state.request?.phase === "installing" && state.request.version === input.version)
+      !(
+        state.request?.phase === "installing" &&
+        state.request.version === input.version
+      )
     )
       reject(409, "Another hosting desktop owns the updater.");
     const request = state.request ? { ...state.request } : undefined;
@@ -99,7 +119,10 @@ export class HostAppUpdates {
       this.now() - state.controller.seenAt >= 45000
     ) {
       if (request.phase === "downloading") request.phase = "queued";
-      else if (request.phase === "installing" && request.version !== input.version) {
+      else if (
+        request.phase === "installing" &&
+        request.version !== input.version
+      ) {
         request.phase = "error";
         request.error =
           "The hosting app did not reopen at the requested version. Its saved update can be retried.";
@@ -110,7 +133,8 @@ export class HostAppUpdates {
       input.requestId === request.id &&
       !["completed", "error"].includes(request.phase)
     ) {
-      if (typeof input.detail === "string") request.detail = input.detail.slice(0, 300);
+      if (typeof input.detail === "string")
+        request.detail = input.detail.slice(0, 300);
       if (input.phase === "error") {
         request.phase = "error";
         request.error =
@@ -119,7 +143,10 @@ export class HostAppUpdates {
             : "The host desktop update failed.";
       } else if (input.phase === "downloading" && request.phase === "queued")
         request.phase = "downloading";
-      else if (input.phase === "installing" && request.phase === "downloading") {
+      else if (
+        input.phase === "installing" &&
+        request.phase === "downloading"
+      ) {
         request.phase = "installing";
         delete request.detail;
       }
@@ -133,10 +160,21 @@ export class HostAppUpdates {
       delete request.error;
       delete request.detail;
     }
-    this.store.set("host-app-update", {
-      controller: { id: input.id, version: input.version, seenAt: this.now() },
-      ...(request ? { request } : {}),
-    });
+    const saved: HostAppUpdateState = this.store.get("host-app-update") ?? {};
+    this.seen = { id: input.id, at: this.now() };
+    if (
+      saved.controller?.id !== input.id ||
+      saved.controller.version !== input.version ||
+      JSON.stringify(saved.request) !== JSON.stringify(request)
+    )
+      this.store.set("host-app-update", {
+        controller: {
+          id: input.id,
+          version: input.version,
+          seenAt: this.now(),
+        },
+        ...(request ? { request } : {}),
+      });
     return this.view();
   }
 }
