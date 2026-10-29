@@ -391,9 +391,18 @@ export class WorkerMcp {
     delete args.briefId;
     if (selectedBrief) args.message = selectedBrief.message;
     // The backend requires a title, and models often omit it; a missing one failed every first launch.
+    // Threads are listed by title, so prefer Tot's short label or the brief's goal over the user's
+    // whole message.
     if (launch && (typeof args.title !== "string" || !args.title.trim())) {
       const request = this.chat.work(selectedBrief?.assignmentWorkId ?? binding.workId)?.request ?? "";
-      args.title = request.trim() ? conciseTaskTitle(request) : "Tot task";
+      const goal = selectedBrief?.contract?.goal ?? "";
+      args.title = label
+        ? label
+        : goal.trim()
+          ? conciseTaskTitle(goal, 60)
+          : request.trim()
+            ? conciseTaskTitle(request, 60)
+            : "Tot task";
     }
     const preparedAuthorities = selectedBrief
       ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
