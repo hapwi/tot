@@ -2810,6 +2810,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: TrimmedNonEmptyString,
+    // A user-role fact records the user's message to an Act As persona without starting a run.
+    role: Schema.optional(Schema.Literals(["assistant", "user"])),
     attachments: Schema.optional(Schema.Array(ChatAttachment).check(Schema.isMaxLength(4))),
     proof: TrimmedNonEmptyString,
   }),

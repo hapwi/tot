@@ -1,6 +1,9 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
+import { nudgePersonas, usePersonas, withActAs } from "@/lib/act-as";
+import { PersonaIcon } from "@/components/act-as";
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { localAttachment } from "@/lib/chat/attachment-draft";
 import { usePreferences } from "@/components/preferences";
@@ -38,7 +41,8 @@ import {
   taskMessage,
 } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
-import { ListChecksIcon, ReplyIcon, XIcon } from "@/components/icons";
+import { ListChecksIcon, MaskTheaterIcon, ReplyIcon, XIcon } from "@/components/icons";
+import { cn } from "@/lib/utils";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
 import { isPasteAsTextShortcut } from "@/lib/text-paste";
@@ -158,6 +162,39 @@ export function DirectComposer({
   } | null>(null);
   const pasteAsTextUntil = useRef(0);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
+  const personas = usePersonas();
+  // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
+  const [invoked, setInvoked] = useState<string | null>(null);
+  const [caret, setCaret] = useState<number | null>(null);
+  const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
+  const beforeCaret = draft.slice(0, caret ?? draft.length);
+  const slashToken = busy ? null : /(^|\s)\/([a-z0-9-]*)$/i.exec(beforeCaret);
+  const slashQuery =
+    slashToken && `${slashToken.index}:${slashToken[2]}` !== dismissedSlash ? slashToken[2]!.toLowerCase() : null;
+  const slashOptions =
+    slashQuery === null
+      ? []
+      : [
+          { id: "actas", name: "Create a persona", persona: null as (typeof personas)[number] | null },
+          ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona })),
+        ].filter((option) => option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery));
+  const [slashIndex, setSlashIndex] = useState(0);
+  const slashPick = slashOptions[Math.min(slashIndex, slashOptions.length - 1)];
+  const invokedPersona = invoked && invoked !== "actas" ? personas.find((persona) => persona.id === invoked) : null;
+  const chooseSlash = (id: string) => {
+    if (!slashToken) return;
+    const start = slashToken.index + slashToken[1]!.length;
+    const after = draft.slice(caret ?? draft.length);
+    const next = (draft.slice(0, start) + after.replace(/^\s+/, "")).replace(/\s+$/, after.trim() ? "" : " ");
+    update(next.trim() ? next : "");
+    setInvoked(id);
+    setSlashIndex(0);
+    setCaret(start);
+    requestAnimationFrame(() => {
+      editorRef.current?.focus();
+      editorRef.current?.setSelectionRange(start, start);
+    });
+  };
   const sendStarted = useRef(false);
   const active = activeChatRun(state.projection);
   const working = Boolean(active) || chatWorking(state);
@@ -346,10 +383,35 @@ export function DirectComposer({
     sendStarted.current = true;
     const sent = latest.current;
     let submitted = false;
+    // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
+    // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
+    const typed = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(draft)?.[1]?.toLowerCase();
+    const target = personas.find((persona) => persona.id === (invoked && invoked !== "actas" ? invoked : typed));
+    if (target && !photos.length) {
+      const text = (invoked ? draft : draft.replace(new RegExp(`(^|\\s)/${target.id}\\b\\s*`, "i"), "$1")).trim();
+      try {
+        setBusy(true);
+        await post("/api/act-as/message", { id: target.id, text: text || draft.trim(), messageId: crypto.randomUUID() });
+        flushDraft();
+        update("");
+        changeTasks([]);
+        changeRecords([]);
+        setInvoked(null);
+        nudgePersonas();
+        onSubmitted();
+        void shell.refresh();
+      } catch (error) {
+        report(error);
+      } finally {
+        sendStarted.current = false;
+        setBusy(false);
+      }
+      return;
+    }
     try {
       const command = chatMessageCommand({
         thread: state.projection.thread,
-        text: attachTaskReferences(withReplyLink(draft, records), tasks),
+        text: withActAs(attachTaskReferences(withReplyLink(draft, records), tasks), personas, invoked),
         attachments: [],
         projection: state.projection,
       });
@@ -374,6 +436,8 @@ export function DirectComposer({
         flushDraft();
         setBusy(true);
       }
+      if (invoked && invoked !== "actas") nudgePersonas();
+      setInvoked(null);
       const delivery = session.send(command, {
         text: draft,
         photoIds: photos.map((photo) => photo.id),
@@ -593,6 +657,7 @@ export function DirectComposer({
       )}
       <form
         data-chat-composer-form
+        className="relative"
         onKeyDown={(event) => {
           if (
             (event.ctrlKey || event.metaKey) &&
@@ -629,6 +694,52 @@ export function DirectComposer({
           aria-label="Upload photos or files"
           onChange={(event) => void attach(event.target.files)}
         />
+        {/* Portaled: the composer shell scrolls and would clip a list floating above it. */}
+        <Popover open={slashOptions.length > 0}>
+          <PopoverAnchor className="pointer-events-none absolute top-0 left-0 size-px" />
+          <PopoverContent
+            side="top"
+            align="start"
+            sideOffset={8}
+            className="w-72 p-1"
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            onEscapeKeyDown={() => slashToken && setDismissedSlash(`${slashToken.index}:${slashToken[2]}`)}
+            onInteractOutside={(event) => {
+              if (editorRef.current?.contains(event.target as Node)) event.preventDefault();
+              else if (slashToken) setDismissedSlash(`${slashToken.index}:${slashToken[2]}`);
+            }}
+          >
+            <ul role="listbox" aria-label="Personas" className="flex flex-col gap-0.5">
+              {slashOptions.map((option) => (
+                <li key={option.id} role="option" aria-selected={option === slashPick}>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setSlashIndex(slashOptions.indexOf(option))}
+                    onClick={() => chooseSlash(option.id)}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors",
+                      option === slashPick && "bg-accent",
+                    )}
+                  >
+                    {option.persona ? (
+                      <PersonaIcon persona={option.persona} className="size-7 rounded-lg" />
+                    ) : (
+                      <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                        <MaskTheaterIcon className="size-4" />
+                      </span>
+                    )}
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate text-sm font-medium">{option.persona ? option.name : "Create a persona"}</span>
+                      <span className="truncate text-xs text-muted-foreground">/{option.id}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </PopoverContent>
+        </Popover>
         <InputGroup
           data-chat-composer-main-surface
           className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
@@ -762,7 +873,11 @@ export function DirectComposer({
             ref={editorRef}
             value={busy ? "" : draft}
             readOnly={busy}
-            onChange={(event) => update(event.target.value)}
+            onChange={(event) => {
+              update(event.target.value);
+              setCaret(event.target.selectionStart);
+            }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
             onBlur={flushDraft}
             rows={1}
             enterKeyHint={mobile ? "enter" : "send"}
@@ -774,6 +889,27 @@ export function DirectComposer({
                 isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))
               )
                 pasteAsTextUntil.current = Date.now() + 1000;
+              if (slashPick && event.key === "Escape") {
+                event.preventDefault();
+                setDismissedSlash(`${slashToken!.index}:${slashToken![2]}`);
+                return;
+              }
+              if (invoked && event.key === "Backspace" && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
+                event.preventDefault();
+                setInvoked(null);
+                return;
+              }
+              if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+                event.preventDefault();
+                const at = slashOptions.indexOf(slashPick) + (event.key === "ArrowDown" ? 1 : -1);
+                setSlashIndex((at + slashOptions.length) % slashOptions.length);
+                return;
+              }
+              if (slashPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
+                event.preventDefault();
+                chooseSlash(slashPick.id);
+                return;
+              }
               if (composerEnterSubmits(event.nativeEvent, mobile)) {
                 event.preventDefault();
                 void send();
@@ -800,6 +936,33 @@ export function DirectComposer({
             }}
           />
           <ComposerToolbar
+            leading={
+              invoked && (
+                <span
+                  data-slot="composer-act-as"
+                  className="ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-muted/50 pr-0.5 pl-1 text-xs"
+                >
+                  {invokedPersona ? (
+                    <PersonaIcon persona={invokedPersona} className="size-5 rounded-full" />
+                  ) : (
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                      <MaskTheaterIcon className="size-3" />
+                    </span>
+                  )}
+                  <span className="truncate font-medium">{invokedPersona ? invokedPersona.name : "Create a persona"}</span>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Remove persona"
+                    className="size-5 shrink-0 rounded-full text-muted-foreground"
+                    onClick={() => setInvoked(null)}
+                  >
+                    <XIcon />
+                  </Button>
+                </span>
+              )
+            }
             extra={
               <PromptStash
                 canSave={canStash}

@@ -17,6 +17,7 @@ import {
   ScrollTextIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  MaskTheaterIcon,
   SunIcon,
   SunMoonIcon,
 } from "@/components/icons";
@@ -31,6 +32,7 @@ import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useHasActiveWork, useMeta, useDiscoveryProjects } from "@/state/selectors";
 import { Routines } from "@/components/routines";
+import { ActAsSettings } from "@/components/act-as";
 import { mobileWorkbenchQuery } from "@/lib/workbench";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
@@ -66,6 +68,7 @@ export type SettingsTab =
   | "hapstack"
   | "browser"
   | "routines"
+  | "actas"
   | "updates";
 
 const settingsPages = [
@@ -77,6 +80,7 @@ const settingsPages = [
   { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
   { tab: "connection", label: "Connections", icon: NetworkIcon },
   { tab: "routines", label: "Routines", icon: CalendarClockIcon },
+  { tab: "actas", label: "Act As", icon: MaskTheaterIcon },
   { tab: "browser", label: "Browser", icon: GlobeIcon },
   { tab: "updates", label: "Updates", icon: DownloadIcon },
 ] as const;
@@ -237,6 +241,7 @@ export function SettingsDialog({
           )}
           {page("connection", <HostConnections onError={onError} />)}
           {page("routines", open && tab === "routines" ? <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} /> : null)}
+          {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
           {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
           {page("workers", <ProjectSettings onError={onError} />)}
           {page(

@@ -1,4 +1,5 @@
 import { specialistCommand } from "../specialists.ts";
+import type { ActAs } from "../act-as.ts";
 import { taskRunReceipt } from "../task-run-receipt.ts";
 import { workerResultRead } from "../worker-result-read.ts";
 import { taskRecoveryContext } from "../task-recovery-context.ts";
@@ -89,6 +90,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   checkVerifier?: TaskCheckVerifier;
   routines?: RoutineScheduler;
   processes?: Processes;
+  actAs?: ActAs;
   store: Store;
   worker: T3;
   dataDir: string;
@@ -284,6 +286,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         authority.assertCurrent();
       }
       return specialistCommand(this.store, rawArgs);
+    }
+    if (rawName === "tot_act_as") {
+      if (!this.actAs) throw new Error("Act As is unavailable on this host.");
+      if (!["list", "get"].includes(String(rawArgs.action))) {
+        if (
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
+          typeof rawArgs.evidence !== "string" ||
+          !rawArgs.evidence.trim() ||
+          !work.request.includes(rawArgs.evidence)
+        )
+          throw new Error("Act As changes need the exact current user's instruction.");
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+      }
+      return this.actAs.command(rawArgs);
     }
     if (rawName === "tot_routine") {
       if (!this.routines) throw new Error("Tot routines are unavailable on this host.");

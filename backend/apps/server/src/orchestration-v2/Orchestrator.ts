@@ -10532,6 +10532,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: command.messageId,
           text: command.text,
           ...(command.attachments === undefined ? {} : { attachments: command.attachments }),
+          ...(command.role === "user" ? { role: "user" as const } : {}),
         },
         command.proof,
       ),
@@ -10549,18 +10550,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    const user = command.role === "user";
     yield* emitEvent({
       type: "message.updated",
       threadId: command.threadId,
       occurredAt: now,
       payload: {
-        createdBy: "agent",
+        createdBy: user ? "user" : "agent",
         creationSource: "server",
         id: command.messageId,
         threadId: command.threadId,
         runId: null,
         nodeId: null,
-        role: "assistant",
+        role: user ? "user" : "assistant",
         text: command.text,
         attachments: command.attachments ?? [],
         streaming: false,
@@ -10587,11 +10589,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         startedAt: now,
         completedAt: now,
         updatedAt: now,
-        type: "assistant_message",
-        messageId: command.messageId,
-        text: command.text,
-        ...(command.attachments?.length ? { attachments: command.attachments } : {}),
-        streaming: false,
+        ...(user
+          ? {
+              type: "user_message" as const,
+              createdBy: "user" as const,
+              creationSource: "server" as const,
+              messageId: command.messageId,
+              inputIntent: "turn_start" as const,
+              text: command.text,
+              attachments: command.attachments ?? [],
+            }
+          : {
+              type: "assistant_message" as const,
+              messageId: command.messageId,
+              text: command.text,
+              ...(command.attachments?.length ? { attachments: command.attachments } : {}),
+              streaming: false,
+            }),
       },
     });
   });

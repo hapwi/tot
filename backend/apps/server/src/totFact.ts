@@ -13,6 +13,7 @@ export interface TotFactClaim {
   readonly messageId: string;
   readonly text: string;
   readonly attachments?: ReadonlyArray<TotFactAttachment>;
+  readonly role?: "assistant" | "user";
 }
 
 // Only Tot's service holds the gateway key, so a browser session cannot author facts.
@@ -35,6 +36,7 @@ export function totFactProof(claim: TotFactClaim, secret: string): string {
                 .digest("hex"),
             ]
           : []),
+        ...(claim.role === "user" ? ["user"] : []),
       ]),
     )
     .digest("base64url");

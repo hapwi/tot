@@ -11,6 +11,33 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { useDirectChat } from "./chat-context";
 import { ChatAttachment } from "./assets";
 import { MessageTask } from "./message-extras";
+import { actAsNote, usePersonas } from "@/lib/act-as";
+import { PersonaIcon } from "@/components/act-as";
+import { MaskTheaterIcon } from "@/components/icons";
+
+/** A quiet marker above a message that called a persona, or started making one. */
+function ActAsMarker({ text }: { text: string }) {
+  const note = actAsNote(text);
+  const personas = usePersonas();
+  if (!note) return null;
+  const persona = "invoke" in note ? personas.find((item) => item.id === note.invoke) : null;
+  return (
+    <span className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+      {persona ? (
+        <PersonaIcon persona={persona} className="size-4 rounded-[5px]" />
+      ) : (
+        <MaskTheaterIcon className="size-3.5" />
+      )}
+      {"invoke" in note ? (
+        <span>
+          To <span className="font-medium text-foreground/80">{persona?.name ?? note.name}</span>
+        </span>
+      ) : (
+        <span>Creating a persona</span>
+      )}
+    </span>
+  );
+}
 
 /** The same bubble, Markdown and controls survive server acceptance of a local send. */
 export const UserMessageRow = memo(function UserMessageRow({
@@ -37,6 +64,7 @@ export const UserMessageRow = memo(function UserMessageRow({
       data-user-message-id={messageId}
     >
       <MessageTask item={item} text={text} />
+      <ActAsMarker text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
         <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">
           {visibleText && (

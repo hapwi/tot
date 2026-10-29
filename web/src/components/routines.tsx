@@ -1,5 +1,7 @@
 // Tot owns these routines. Chat manages them; this surface shows their saved schedules and status.
 import { useCallback, useEffect, useState } from "react";
+import { usePersonas } from "@/lib/act-as";
+import { PersonaIcon } from "@/components/act-as";
 import {
   ArrowLeftIcon,
   CalendarClockIcon,
@@ -31,6 +33,17 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+
+/** A routine that runs in an Act As persona's own thread. */
+function RunsAs({ id }: { id: string }) {
+  const persona = usePersonas().find((item) => item.id === id);
+  return (
+    <span className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground">
+      {persona && <PersonaIcon persona={persona} className="size-4 rounded-[5px]" />}
+      Runs as <span className="font-medium text-foreground/80">{persona?.name ?? `/${id}`}</span>
+    </span>
+  );
+}
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -358,6 +371,7 @@ function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise
           <p className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}>
             {task.title}
           </p>
+          {task.actAs && <RunsAs id={task.actAs} />}
           <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span className="text-foreground/80">{cadence(task.schedule)}</span>
             {next && !Number.isNaN(next.getTime()) ? (

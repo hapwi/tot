@@ -850,6 +850,9 @@ export function retryWake(
 }
 
 export function taskReference(store: Store, text: string): { text: string; taskId: string | null } {
+  // The Act As note rides after any task reference; it is for Tot, not part of the request.
+  const actAs = text.match(/\s*<tot-act-as>[^\n]{1,16000}<\/tot-act-as>\s*$/);
+  if (actAs) text = text.slice(0, actAs.index).trimEnd();
   // Several attached tasks inform Tot through the message itself; none of them becomes the one
   // routed task, because a message about several tasks cannot continue a single task's owner.
   const list = text.match(/\s*<tot-task-references>([^\n]{1,64000})<\/tot-task-references>\s*$/);

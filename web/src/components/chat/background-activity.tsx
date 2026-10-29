@@ -1,6 +1,8 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
 import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { usePersonas } from "@/lib/act-as";
+import { PersonaIcon } from "@/components/act-as";
 import { PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
@@ -83,6 +85,7 @@ export function BackgroundActivity() {
   const incoming = local
     ? (chat?.pending?.command.messageId ?? chat?.accepted?.messageId)
     : undefined;
+  const personas = usePersonas();
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   if (coordinator && local && !run) Object.assign(coordinator, { label: `${name} is working` });
@@ -107,6 +110,18 @@ export function BackgroundActivity() {
         animate={animate}
         mood={mood}
       />
+      {personas.map((persona) => (
+        <WorkingCard
+          key={`act-as:${persona.id}`}
+          visible={Boolean(persona.working)}
+          name={persona.name}
+          label={`${persona.name} is working`}
+          attention={false}
+          animate={animate}
+          mood={mood}
+          avatar={<PersonaIcon persona={persona} className="ml-0.5 size-5 rounded-md" />}
+        />
+      ))}
       <BackgroundActivityCards
       rows={rows.filter((row) => !row.id.startsWith("coordinator:"))}
       animate={animate}

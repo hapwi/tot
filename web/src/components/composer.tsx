@@ -311,6 +311,7 @@ export function ComposerToolbar({
   label,
   editorRef,
   extra,
+  leading,
 }: {
   locked: string | null;
   modelLocked?: string | null;
@@ -329,6 +330,8 @@ export function ComposerToolbar({
   label: string;
   editorRef: RefObject<HTMLTextAreaElement | null>;
   extra?: ReactNode;
+  /** Shown after the model and settings controls, such as an attached Act As persona. */
+  leading?: ReactNode;
 }) {
   const meta = useChatModelMeta();
   const selection = meta.selection;
@@ -373,6 +376,7 @@ export function ComposerToolbar({
           onError={onError}
           onChanged={onSent}
         />
+        {leading}
       </div>
       <div data-tot-composer-actions="" className="ml-auto flex shrink-0 items-center gap-1">
         {extra}

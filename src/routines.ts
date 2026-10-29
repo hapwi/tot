@@ -23,6 +23,8 @@ export type RoutineRun = {
   scheduledFor: string;
   status: RunStatus;
   error: string | null;
+  /** The Act As persona whose thread runs this occurrence. */
+  actAs?: string;
 };
 export type Routine = {
   id: string;
@@ -37,6 +39,8 @@ export type Routine = {
   lastError: string | null;
   sourceWorkId: string;
   deletedAt?: string;
+  /** Runs in this Act As persona's own thread instead of Tot's. */
+  actAs?: string;
 };
 export type RoutineRunner = {
   ready: () => boolean;
@@ -126,7 +130,7 @@ export const routineTools = [
   {
     name: "tot_routine",
     description:
-      "Manage Tot-owned recurring routines, never T3 scheduled tasks. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat; they can inspect T3 through normal tools, with existing action permissions. Report the returned timezone and nextRunAt.",
+      "Manage Tot-owned recurring routines, never T3 scheduled tasks. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat; they can inspect T3 through normal tools, with existing action permissions. For an Act As persona's recurring job, set actAs to its /command: the routine then runs in that persona's thread and its reply appears under its name. Report the returned timezone and nextRunAt.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -140,6 +144,7 @@ export const routineTools = [
         evidence: { type: "string" },
         title: { type: "string", maxLength: 120 },
         prompt: { type: "string", maxLength: 6000 },
+        actAs: { type: "string", description: "Act As persona /command that runs this routine in its own thread; an empty string returns it to Tot." },
         timeZone: { type: "string" },
         schedule: {
           oneOf: [
@@ -173,6 +178,9 @@ export class RoutineScheduler {
   private ticking = false;
   readonly store: Store;
   readonly runner: RoutineRunner;
+  /** Runs persona-bound occurrences in the persona's own thread. */
+  personaRunner?: RoutineRunner;
+  personaExists?: (id: string) => boolean;
   readonly clock: () => number;
   constructor(store: Store, runner: RoutineRunner, clock = Date.now) {
     this.store = store;
@@ -234,9 +242,18 @@ export class RoutineScheduler {
         lastError: run.error,
       });
   }
+  private runnerOf(run: RoutineRun) {
+    return run.actAs && this.personaRunner ? this.personaRunner : this.runner;
+  }
+  private persona(value: unknown) {
+    if (value === undefined || value === "" || value === null) return undefined;
+    const id = text(value, "actAs", 40);
+    if (!this.personaExists?.(id)) throw new Error("Choose an existing Act As persona /command for actAs.");
+    return id;
+  }
   private cancelPending(routine: Routine) {
     const run = this.history(routine.id)[0];
-    if (!run || terminal(run.status) || this.runner.inspect(run).status !== "pending") return;
+    if (!run || terminal(run.status) || this.runnerOf(run).inspect(run).status !== "pending") return;
     this.saveRun({ ...run, status: "cancelled", error: null });
     routine.lastRunAt = run.scheduledFor;
     routine.lastRunStatus = "cancelled";
@@ -274,6 +291,7 @@ export class RoutineScheduler {
         timeZone = text(args.timeZone, "timeZone", 100);
       new Intl.DateTimeFormat("en", { timeZone }).format();
       const schedule = scheduleOf(args.schedule);
+      const actAs = this.persona(args.actAs);
       const prior = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);
       if (prior) {
         const saved = this.get(id);
@@ -300,6 +318,7 @@ export class RoutineScheduler {
         lastRunAt: null,
         lastRunStatus: "never",
         lastError: null,
+        ...(actAs ? { actAs } : {}),
       };
       this.save(routine);
       return routine;
@@ -332,6 +351,11 @@ export class RoutineScheduler {
         new Intl.DateTimeFormat("en", { timeZone: routine.timeZone }).format();
       }
       if (args.schedule !== undefined) routine.schedule = scheduleOf(args.schedule);
+      if (args.actAs !== undefined) {
+        const actAs = this.persona(args.actAs);
+        if (actAs) routine.actAs = actAs;
+        else delete routine.actAs;
+      }
       if (priorSchedule !== JSON.stringify([routine.schedule, routine.timeZone])) {
         this.cancelPending(routine);
         routine.nextRunAt = routine.enabled
@@ -355,7 +379,7 @@ export class RoutineScheduler {
         .all();
       for (const row of deletedRuns) {
         const run: RoutineRun = JSON.parse(String(row.value));
-        this.saveRun({ ...run, ...this.runner.inspect(run) });
+        this.saveRun({ ...run, ...this.runnerOf(run).inspect(run) });
       }
       for (let routine of this.list()) {
         const row = this.store
@@ -365,7 +389,7 @@ export class RoutineScheduler {
           .get(routine.id);
         let run: RoutineRun | null = row ? JSON.parse(String(row.value)) : null;
         if (run && !terminal(run.status)) {
-          run = { ...run, ...this.runner.inspect(run) };
+          run = { ...run, ...this.runnerOf(run).inspect(run) };
           this.saveRun(run);
           // Like T3, an interval waits a full cadence after the preceding run finishes.
           const current = this.get(routine.id);
@@ -397,6 +421,7 @@ export class RoutineScheduler {
             routineId: routine.id,
             title: routine.title,
             prompt: specialistRoutinePrompt(this.store, routine.id, routine.prompt),
+            ...(routine.actAs ? { actAs: routine.actAs } : {}),
             timeZone: routine.timeZone,
             scheduledFor,
             // T3 skips fixed-time deliveries over ten minutes late; avoid stale morning reports.
@@ -420,14 +445,14 @@ export class RoutineScheduler {
           this.saveRun({ ...run, status: "skipped" });
           continue;
         }
-        if (run?.status !== "pending" || !this.runner.ready()) continue;
+        if (run?.status !== "pending" || !this.runnerOf(run).ready()) continue;
         this.saveRun({ ...run, status: "running" });
         try {
-          await this.runner.start(run);
+          await this.runnerOf(run).start(run);
         } catch {
           /* Inspect the durable dispatch journal before retrying. */
         }
-        this.saveRun({ ...run, ...this.runner.inspect(run) });
+        this.saveRun({ ...run, ...this.runnerOf(run).inspect(run) });
       }
     } finally {
       this.ticking = false;
