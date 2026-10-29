@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import type { WorkRow } from "../src/shared/records.ts";
-import { syncPullRequests, githubSnapshot, pullRequestIdentity } from "../src/pull-requests.ts";
+import { forgetPullRequestCheck, syncPullRequests, githubSnapshot, pullRequestIdentity } from "../src/pull-requests.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-pr-")),
@@ -72,7 +72,7 @@ test("PR references dedupe by host/repository/number, persist ownership and refr
     failed: 0,
     pending: 1,
   });
-  store.set("pr-check:request-a", null);
+  forgetPullRequestCheck(store, "request-a");
   state = "MERGED";
   await syncPullRequests(store, t3, request, options);
   assert.equal(store.get("pull-request-cards", [])[0].state, "merged");

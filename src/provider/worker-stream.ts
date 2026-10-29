@@ -1525,7 +1525,8 @@ export class WorkerStream {
       .prepare(
         `UPDATE worker_wakes SET value=json_set(value,'$.phase','historical') WHERE phase='pending' AND key NOT GLOB 'worker-wake:ordered-*'
          AND ((julianday(?) - julianday(observed_at)) * 86400000 > ?
-           OR (json_extract(value,'$.status') IN ('activity','running') AND (julianday(?) - julianday(observed_at)) * 86400000 > ?))`,
+           OR (json_extract(value,'$.status') IN ('activity','running') AND json_extract(value,'$.event.reportKey') IS NULL
+             AND (julianday(?) - julianday(observed_at)) * 86400000 > ?))`,
       )
       .run(at, STALE_WAKE_MS, at, STALE_PROGRESS_MS);
     // Settled wakes are kept a week for diagnosis, then removed so the table stays small.
@@ -1727,7 +1728,8 @@ export class WorkerStream {
       const age = Date.now() - Date.parse(saved.observedAt ?? "");
       if (
         age > STALE_WAKE_MS ||
-        (age > STALE_PROGRESS_MS && ["activity", "running"].includes(saved.status))
+        // A bare progress ping goes stale fast; a wake carrying a saved report is a real result.
+        (age > STALE_PROGRESS_MS && ["activity", "running"].includes(saved.status) && !saved.event?.reportKey)
       ) {
         this.store.set(row.key, { ...saved, phase: "historical" });
         continue;
