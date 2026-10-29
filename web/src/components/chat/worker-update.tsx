@@ -16,7 +16,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { plainSummary } from "@/lib/outcomes";
 import { ProjectFavicon } from "@/components/agent-task";
-import { useDiscoveryProjects } from "@/state/selectors";
+import { useKnownProjects } from "@/state/selectors";
 
 export function WorkerFilesCard({
   caption,
@@ -59,7 +59,7 @@ export function WorkerUpdateCard({
   actions?: ReactNode;
 }) {
   const { project, task } = splitWorkerTitle(update.title);
-  const projects = useDiscoveryProjects();
+  const projects = useKnownProjects();
   const projectRecord = project ? projects.find((item) => item.title === project) : undefined;
   const unreported = !narrative && update.unreported;
   const Icon = update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;

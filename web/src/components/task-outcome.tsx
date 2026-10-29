@@ -47,7 +47,7 @@ import { LocalBrowserLink } from "@/components/workbench/local-navigation";
 import { StateMark, useWorkSummary } from "@/components/work-summary";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { useDiscoveryProjects, usePendingInputs, useStoreSelector } from "@/state/selectors";
+import { useDiscoveryProjects, useKnownProjects, usePendingInputs, useStoreSelector } from "@/state/selectors";
 import { toggleWorkSummary } from "@/state/ui-store";
 import { cn } from "@/lib/utils";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -460,12 +460,15 @@ const openLabel = (output: OutcomeOutput | null) =>
 export function CatchUpPanel({
   entries,
   questionTasks,
+  taskProjects,
   onOpen,
   onReply,
   onDismiss,
   onMore,
 }: {
   entries: CatchUpEntry[];
+  /** Each task's project, so a row can show that project's icon and name. */
+  taskProjects?: ReadonlyMap<string, { id: string | null; title: string }>;
   /** Tasks whose questions the pending-input panel already shows in full. */
   questionTasks: ReadonlySet<string>;
   onOpen?: (entry: CatchUpEntry) => void;
@@ -473,6 +476,7 @@ export function CatchUpPanel({
   onDismiss: () => void;
   onMore?: () => void;
 }) {
+  const discovered = useKnownProjects();
   if (!entries.length) return null;
   const visible = entries.slice(0, CATCH_UP_LIMIT);
   const waiting = entries.filter((entry) => entry.outcome.needsYou).length;
@@ -492,11 +496,11 @@ export function CatchUpPanel({
     <section
       aria-label="While you were away"
       data-slot="catch-up"
-      className="pointer-events-auto flex min-h-0 min-w-0 shrink flex-col rounded-xl border border-border bg-(--tot-composer-surface) p-1 text-xs"
+      className="pointer-events-auto flex min-h-0 min-w-0 shrink flex-col rounded-xl border border-border bg-(--tot-composer-surface) p-1 text-xs shadow-xs"
     >
-      <div className="flex min-w-0 shrink-0 items-center gap-2 py-0.5 pr-0.5 pl-2">
-        <span className="font-medium text-foreground/80">While you were away</span>
-        <span className="text-muted-foreground" aria-label={summary}>{entries.length}</span>
+      <div className="flex min-w-0 shrink-0 items-center gap-2 py-1 pr-0.5 pl-2.5">
+        <span className="shrink-0 text-ui font-medium text-foreground">While you were away</span>
+        <span className="min-w-0 truncate text-muted-foreground">{summary}</span>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -509,27 +513,49 @@ export function CatchUpPanel({
           <XIcon />
         </Button>
       </div>
-      <ul className="flex max-h-[clamp(5.5rem,calc(var(--tot-viewport-height,100svh)*0.25),8.5rem)] min-h-0 flex-col overflow-y-auto overscroll-contain">
+      <ul className="flex max-h-[clamp(6rem,calc(var(--tot-viewport-height,100svh)*0.28),11rem)] min-h-0 flex-col gap-px overflow-y-auto overscroll-contain">
         {visible.map((entry) => {
           const detail = catchUpDetail(entry, questionTasks.has(entry.taskId));
           const { outcome } = entry;
+          const project = taskProjects?.get(entry.taskId);
           return (
             <li
               key={entry.taskId}
-              className="min-w-0 shrink-0 border-t border-border/50 first:border-0"
+              className="min-w-0 shrink-0"
             >
               <details className="group/catch-up">
-                <summary className="grid min-h-12 cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2 rounded-md px-2 py-2 outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
-                  <span className="flex h-5 items-center"><StateMark state={outcome.state} /></span>
+                <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2 py-2 outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
+                  {/* The project's icon names the work; the corner badge says how it stands. */}
+                  <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
+                    {project ? (
+                      <ProjectFavicon
+                        project={discovered.find((item) => item.id === project.id)}
+                        className="size-4"
+                      />
+                    ) : (
+                      <StateMark state={outcome.state} className="size-4" />
+                    )}
+                    {project && (
+                      <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full bg-(--tot-composer-surface)">
+                        <StateMark state={outcome.state} className="size-3.5" />
+                      </span>
+                    )}
+                  </span>
                   <span className="min-w-0">
-                    <span className="block text-[0.8125rem] leading-5 text-foreground [overflow-wrap:anywhere]">{outcome.title}</span>
-                    <span className={cn("mt-0.5 block leading-4", tone[outcome.state] ?? "text-muted-foreground")}>
-                      {catchUpStatus(outcome)}
+                    <span className="block truncate text-ui leading-5 font-medium text-foreground" title={outcome.title}>
+                      {outcome.title}
+                    </span>
+                    <span className="mt-0.5 flex min-w-0 items-center gap-1.5 leading-4">
+                      {project?.title && <span className="truncate text-muted-foreground">{project.title}</span>}
+                      {project?.title && <span aria-hidden className="text-muted-foreground">·</span>}
+                      <span className={cn("shrink-0", tone[outcome.state] ?? "text-muted-foreground")}>
+                        {catchUpStatus(outcome)}
+                      </span>
                     </span>
                   </span>
-                  <ChevronRightIcon aria-hidden className="mt-1 size-3 shrink-0 text-muted-foreground transition-transform group-open/catch-up:rotate-90 motion-reduce:transition-none" />
+                  <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/catch-up:rotate-90 motion-reduce:transition-none" />
                 </summary>
-                <div className="space-y-2 px-7 pb-2 text-muted-foreground [overflow-wrap:anywhere]">
+                <div className="space-y-2 pr-2 pb-2 pl-[3.25rem] text-muted-foreground [overflow-wrap:anywhere]">
                   {outcome.status !== catchUpStatus(outcome) && <p>{outcome.status}</p>}
                   {detail && <p>{detail}</p>}
                   {outcome.waiting.length > 1 && <ul className="list-disc space-y-1 pl-4">
@@ -588,10 +614,15 @@ export function CatchUp() {
         .map((item) => item.id),
     );
   }, [items, pending]);
+  const taskProjects = useMemo(
+    () => new Map(items.map((item) => [item.id, { id: item.projectId, title: item.project }])),
+    [items],
+  );
   return (
     <CatchUpPanel
       entries={withOutput}
       questionTasks={questionTasks}
+      taskProjects={taskProjects}
       onOpen={
         navigation
           ? (entry) => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The While you were away card is easier to scan: a one-line summary in its header, and each task with its project's icon, a status badge, a one-line title and its project and status underneath.
 - Handing work to a project thread takes one step instead of three. Tot names the project and writes the brief in the same call, so work starts sooner.
 - The task list keeps up. A task shows Waiting for review as soon as its result card appears, instead of sitting on Checking result until Tot formally assessed it.
 - Tot wastes far fewer background turns. Progress updates from project threads wake Tot at most once every five minutes per task, or never when progress updates are off; results, failures and questions still wake it at once. Before, most background turns ended with nothing to say.
