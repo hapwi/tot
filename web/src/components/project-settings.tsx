@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { FolderIcon, PlusIcon } from "@/components/icons";
+import { FolderIcon, PlusIcon, TriangleAlertIcon } from "@/components/icons";
 import { post, type Project } from "@/lib/api";
-import { desktopBridge } from "@/lib/workbench-bridge";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { AddProjectDialog, shortPath } from "@/components/add-project-dialog";
+import { ProjectFavicon } from "@/components/agent-task";
+import { useKnownProjects } from "@/state/selectors";
 
 type ImportResult = { imported: string[]; unavailable: { title: string; reason: string }[] };
 type Projects = {
@@ -18,25 +18,10 @@ type Projects = {
 
 export function ProjectSettings({ onError }: { onError: (message: string) => void }) {
   const view = useSetting<Projects>(settingsSources.projects, (error) => onError(error.message));
-  const [workspaceRoot, setRoot] = useState("");
-  const [title, setTitle] = useState("");
+  const known = useKnownProjects();
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [canChoose, setCanChoose] = useState(false);
-  useEffect(() => {
-    let active = true;
-    const bridge = desktopBridge();
-    if (bridge?.chooseProjectFolder)
-      void bridge
-        .getState()
-        .then((state) => {
-          if (active) setCanChoose(state.previewHost?.locality === "service-host");
-        })
-        .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+  const [home, setHome] = useState<string | null>(null);
   async function action(run: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -49,110 +34,61 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
       setBusy(false);
     }
   }
-  const showForm = adding || Boolean(view?.ready && !view.projects.length);
+  // The host's home folder, so rows can show `~/github/tot` instead of the full path.
+  const hasProjects = Boolean(view?.projects.length);
+  useEffect(() => {
+    if (!hasProjects || home !== null) return;
+    void post<{ home: string }>("/api/projects/browse", { path: "" })
+      .then((result) => setHome(result.home))
+      .catch(() => setHome(""));
+  }, [hasProjects, home]);
   return (
     <SettingsSection
       title="Projects"
       icon={<FolderIcon />}
       action={
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || !view?.ready}
-          aria-expanded={showForm}
-          onClick={() => setAdding((value) => !value)}
-        >
+        <Button size="sm" variant="outline" disabled={busy || !view?.ready} onClick={() => setAdding(true)}>
           <PlusIcon /> Add project
         </Button>
       }
     >
+      <AddProjectDialog
+        open={adding}
+        onOpenChange={setAdding}
+        onAdd={async (input) => {
+          await post("/api/projects/add", input);
+          await loadSetting<Projects>(settingsSources.projects);
+        }}
+      />
       {view?.error && (
-        <p className="px-4 py-3 text-sm text-destructive" role="status">
+        <p className="flex items-start gap-2 px-4 py-3 text-sm text-muted-foreground" role="status">
+          <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-(--tot-waiting)" />
           {view.error}
         </p>
       )}
-      {showForm && (
-        <form
-          className="flex flex-col gap-4 px-4 py-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void action(async () => {
-              await post("/api/projects/add", { workspaceRoot, title });
-              setRoot("");
-              setTitle("");
-              setAdding(false);
-            });
-          }}
-        >
-          <p className="text-sm font-medium">Add a repository folder</p>
-          <Field>
-            <FieldLabel htmlFor="tot-project-folder">Project folder</FieldLabel>
-            <div className="flex gap-2">
-              <Input
-                id="tot-project-folder"
-                autoFocus
-                value={workspaceRoot}
-                onChange={(event) => setRoot(event.target.value)}
-                placeholder="Absolute folder path on the Tot host"
-                required
-                disabled={busy || !view?.ready}
-              />
-              {canChoose && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={busy || !view?.ready}
-                  onClick={() =>
-                    void action(async () => {
-                      const path = await desktopBridge()?.chooseProjectFolder?.();
-                      if (path) setRoot(path);
-                    })
-                  }
-                >
-                  Browse…
-                </Button>
-              )}
-            </div>
-            <FieldDescription>
-              Use an existing folder on the Tot host. The code stays in that folder.
-            </FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="tot-project-name">Name (optional)</FieldLabel>
-            <Input
-              id="tot-project-name"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              disabled={busy || !view?.ready}
-            />
-          </Field>
-          <div className="flex items-center gap-2">
-            <Button type="submit" disabled={busy || !view?.ready || !workspaceRoot.trim()}>
-              Add project
-            </Button>
-            {view?.projects.length ? (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => setAdding(false)}
-              >
-                Cancel
-              </Button>
-            ) : null}
-          </div>
-        </form>
+      {view?.ready && !view.projects.length && (
+        <div className="flex flex-col items-start gap-2 px-4 py-4 text-sm">
+          <p className="text-muted-foreground">No projects yet. Add a folder from the Tot host to start.</p>
+          <Button size="sm" onClick={() => setAdding(true)}>
+            <PlusIcon /> Add project
+          </Button>
+        </div>
       )}
       {view?.projects.map((project) => (
         <SettingsRow
           key={project.id}
           title={
-            <span className="flex items-center gap-2">
-              <FolderIcon className="size-4 shrink-0 text-muted-foreground" />
+            <span className="flex items-center gap-2.5">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50">
+                <ProjectFavicon
+                  project={known.find((item) => item.id === project.id) ?? project}
+                  className="size-4"
+                />
+              </span>
               {project.title}
             </span>
           }
-          description={project.workspaceRoot}
+          description={<span className="font-mono text-xs">{shortPath(project.workspaceRoot ?? "", home)}</span>}
         />
       ))}
       <details className="px-4 py-3 text-sm">

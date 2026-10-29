@@ -378,8 +378,8 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
             <Button
-              variant="ghost"
-              size="icon-sm"
+              variant="floating"
+              size="floating"
               className="shrink-0"
               aria-label="Add to work area"
               aria-keyshortcuts="Control+Shift+T Meta+Shift+T"

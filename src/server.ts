@@ -800,6 +800,10 @@ const server = createServer(async (req, res) => {
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
+      if (url.pathname === "/api/projects/browse") {
+        if (!deviceControls) return json(res, 403, { error: "Browsing folders requires control access." });
+        return json(res, 200, await browseFolders(typeof input.path === "string" ? input.path : ""));
+      }
       if (url.pathname === "/api/projects/import") {
         if (!deviceControls) return json(res, 403, { error: "Importing projects requires control access." });
         const result = await projects.importProjects();
@@ -1347,6 +1351,8 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/coordinator/status")
       return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
+    if (url.pathname === "/api/provider-plugins/detail")
+      return json(res, 200, await providerPlugins.detail(url.searchParams.get("instanceId") ?? "", url.searchParams.get("id") ?? ""));
     if (url.pathname === "/api/provider-plugins") {
       const instanceId = url.searchParams.get("instanceId") ?? "";
       return json(res, 200, await providerPlugins.list(instanceId, url.searchParams.get("discover") === "1"));
@@ -1767,7 +1773,7 @@ try {
       await projects.initialize();
       store.set("tot-project-error", null);
     } catch (error) {
-      store.set("tot-project-error", errorMessage(error));
+      store.set("tot-project-error", projectError(error));
     }
   if (chatProvider.active()) await chatProvider.discover();
   await backgroundWork.initialize();
@@ -1789,6 +1795,44 @@ server.listen(port, "127.0.0.1", () => {
     notify();
   });
 });
+/**
+ * Folders on the Tot host, for picking a project from any device: names only, never file contents.
+ * Hidden folders are left out; a folder with .git is marked as a repository.
+ */
+async function browseFolders(path: string) {
+  const { readdir, stat } = await import("node:fs/promises");
+  const { join, resolve, dirname, isAbsolute } = await import("node:path");
+  const home = homedir();
+  const target = resolve(path && isAbsolute(path) ? path : path ? join(home, path) : home);
+  const entries = await readdir(target, { withFileTypes: true }).catch(() => {
+    throw Object.assign(new Error("That folder can't be opened on the Tot host."), { status: 400 });
+  });
+  const folders = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map(async (entry) => {
+        const fullPath = join(target, entry.name);
+        const repository = await stat(join(fullPath, ".git")).then(() => true, () => false);
+        return { name: entry.name, path: fullPath, repository };
+      }),
+  );
+  folders.sort((a, b) => Number(b.repository) - Number(a.repository) || a.name.localeCompare(b.name));
+  return {
+    path: target,
+    parent: target === dirname(target) ? null : dirname(target),
+    home,
+    repository: await stat(join(target, ".git")).then(() => true, () => false),
+    machine: hostname(),
+    folders: folders.slice(0, 500),
+  };
+}
+/** A backend that is still starting reports a bare network error; say what is actually happening. */
+function projectError(error: unknown) {
+  const message = errorMessage(error);
+  return /fetch failed|ECONNREFUSED|socket hang up/i.test(message)
+    ? "Tot's project backend isn't reachable yet. It retries on its own."
+    : message;
+}
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
 const stopThread = chatProvider.live.subscribe((frame) => {
@@ -1800,7 +1844,11 @@ const heartbeat = setInterval(() => {
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
 const recovery = setInterval(() => {
-  void projects.recover().catch(error => store.set("tot-project-error", errorMessage(error)));
+  // A recovery that succeeds clears an earlier failure, such as one from the backend still starting.
+  void projects
+    .recover()
+    .then(() => store.get("tot-project-error") && store.set("tot-project-error", null))
+    .catch((error) => store.set("tot-project-error", projectError(error)));
   void backgroundWork.initialize().catch(error => store.set("chat-background-error", errorMessage(error)));
   void backgroundWork.flush().catch(error => store.set("chat-background-error", errorMessage(error)));
   void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
