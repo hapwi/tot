@@ -57,6 +57,9 @@ import { handoffForRun } from "../worker-handoff.ts";
 import { latestProgress } from "../worker-reporting.ts";
 import type { Coordinators } from "../chat/coordinators.ts";
 import type { Store } from "../store.ts";
+
+const STALE_PROGRESS_MS = 10 * 60_000;
+const STALE_WAKE_MS = 24 * 60 * 60_000;
 type WorkerCoordinator = Pick<
   Coordinators,
   "active" | "pending" | "canRetryReport" | "work" | "retainedEventWork" | "session" | "dispatch"
@@ -1653,6 +1656,16 @@ export class WorkerStream {
       )
         continue;
       if (saved.nextAttemptAt && Date.parse(saved.nextAttemptAt) > Date.now()) continue;
+      // A wake that waited too long describes a moment that has passed: progress is replaced by later
+      // events within minutes, and nothing a day old should start a turn. Keep it as history instead.
+      const age = Date.now() - Date.parse(saved.observedAt ?? "");
+      if (
+        age > STALE_WAKE_MS ||
+        (age > STALE_PROGRESS_MS && ["activity", "running"].includes(saved.status))
+      ) {
+        this.store.set(row.key, { ...saved, phase: "historical" });
+        continue;
+      }
       // Each environment's stream delivers only its own wakes; another computer's thread is not ours.
       const owner = this.worker.roles?.workerEnvironmentClient(saved.environmentId);
       if (owner && owner !== this.worker) continue;

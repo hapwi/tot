@@ -447,7 +447,7 @@ test("the launch schema names an environment only when additional computers are 
   (connections.worker as unknown as { rpc: unknown }).rpc = async () => ({ tools: [base] });
   const mcp = new WorkerMcp({ worker: connections.worker, store } as never);
   const [single] = await mcp.tools();
-  assert.deepEqual(Object.keys(single.inputSchema.properties as Record<string, unknown>), ["projectId", "specialistId"]);
+  assert.deepEqual(Object.keys(single.inputSchema.properties as Record<string, unknown>), ["projectId", "briefId", "label", "then", "specialistId"]);
   assert.deepEqual(Object.keys(base.inputSchema.properties), ["projectId"], "the T3 schema is not mutated");
   addRemote("mac-env", [project("p-mac", "/Users/me/app")]);
   const [launch] = await mcp.tools();
@@ -455,7 +455,7 @@ test("the launch schema names an environment only when additional computers are 
     additionalProperties: boolean;
     properties: Record<string, unknown>;
   };
-  assert.deepEqual(Object.keys(schema.properties), ["projectId", "specialistId", "environmentId"]);
+  assert.deepEqual(Object.keys(schema.properties), ["projectId", "briefId", "label", "then", "specialistId", "environmentId"]);
   assert.equal(schema.additionalProperties, false);
   assert.equal(
     (base.inputSchema.properties as Record<string, unknown>).environmentId,
