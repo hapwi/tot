@@ -787,9 +787,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       const client = environmentClient(this.worker, worker.environmentId);
       if (!client || client.connection()?.environmentId !== worker.environmentId)
         throw new Error("The accepted worker environment has no authorized connection.");
+      // A read needs only a current reading turn; workerResultRead already scopes what it may see.
+      // Requiring ownership of the target task refused routine status checks on finished work.
+      const reader = { ...binding, workId: binding.sourceWorkId ?? binding.workId };
       const readWorker = async (read: T3ToolInput<"t3_thread_read">) => {
         const page = await client.call("t3_thread_read", read);
-        this.source(binding).assertCurrent();
+        this.source(reader).assertCurrent();
         if (client.connection()?.environmentId !== worker.environmentId)
           throw new Error("The accepted worker environment changed during the read.");
         access.assertCurrent();

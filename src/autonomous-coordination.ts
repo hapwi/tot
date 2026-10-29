@@ -242,10 +242,14 @@ export function reserveFocusedScope(
       previous.scope.integrationOwnerWorkId !== scope.integrationOwnerWorkId
     )
       throw new Error("All focused tracks must retain one integration owner.");
-    if (canonicalTaskId(store, previous.workId) === id && previous.scope.key === scope.key)
+    if (canonicalTaskId(store, previous.workId) === id && previous.scope.key === scope.key) {
+      const owner = store.get<Receipt>(previous.receiptKey)?.accepted?.threadId;
       throw new Error(
-        "This unfinished focused scope already has an owner. Continue its accepted thread.",
+        owner
+          ? `This task already has a worker. Send the change to it instead: worker_t3_thread_send with threadId ${owner}.`
+          : "This unfinished focused scope already has an owner. Continue its accepted thread.",
       );
+    }
     if (
       !idle &&
       previous.projectId === input.projectId &&
