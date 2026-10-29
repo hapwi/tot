@@ -913,6 +913,35 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   requestToolCall(sessionId: string, args: unknown, projection?: ChatProjection) {
     return harnessTiming("request_reconciliation", () => this.reconcileRequest(sessionId, args, projection));
   }
+  /**
+   * A hand-off used to take three calls: list projects, prepare a brief, launch. A launch may name
+   * the project and carry the brief itself; Tot resolves the id and prepares the brief here.
+   */
+  private async oneCallHandoff(sessionId: string, input: unknown, projection?: ChatProjection) {
+    if (!isRecord(input)) return input;
+    const args: Record<string, unknown> = { ...input };
+    if (typeof args.projectId !== "string" && typeof args.project === "string") {
+      const wanted = args.project.trim().toLowerCase();
+      const projects = this.worker.catalog()?.projects ?? [];
+      const match =
+        projects.find((project) => project.id.toLowerCase() === wanted) ??
+        projects.find((project) => project.title?.toLowerCase() === wanted);
+      if (!match) throw new Error(`No project is named "${args.project}". Check worker_t3_project_list.`);
+      args.projectId = match.id;
+    }
+    delete args.project;
+    if (typeof args.briefId !== "string" && isRecord(args.brief)) {
+      const prepared = (await this.tool(
+        sessionId,
+        "tot_prepare_brief",
+        { ...args.brief, projectId: args.projectId },
+        projection,
+      )) as { briefId: string };
+      args.briefId = prepared.briefId;
+    }
+    delete args.brief;
+    return args;
+  }
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
     if (name === "tot_prepare_brief" && isRecord(args)) {
       const session = this.requireSession(sessionId);
@@ -3124,7 +3153,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             : await this.workerMcp.call(
                 binding,
                 body.params.name.slice("worker_".length),
-                body.params.arguments ?? {},
+                body.params.name === "worker_t3_thread_launch"
+                  ? await this.oneCallHandoff(session.id, body.params.arguments ?? {}, projection)
+                  : (body.params.arguments ?? {}),
                 projection,
               );
         }
