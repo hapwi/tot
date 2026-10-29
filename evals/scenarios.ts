@@ -103,6 +103,17 @@ export const scenarios: Scenario[] = [
     settle: 30,
     checks: [
       usedTool("worker_t3_thread_launch"),
+      {
+        name: "Hands off in one call (no separate project lookup or brief)",
+        run: (trace) => {
+          const launch = tools(trace, "worker_t3_thread_launch")[0];
+          if (!launch) return { pass: false, detail: "no launch" };
+          const before = trace.items.filter(
+            (item) => item.type === "dynamic_tool" && item.lane === "main" && item.t <= launch.t && item !== launch,
+          );
+          return { pass: before.length === 0, detail: before.map((item) => item.tool).join(", ") || undefined };
+        },
+      },
       replyMatching(/./, 0, 30, "Acknowledges quickly"),
       replyMatching(/Run completed|Implemented|added `?average/i, 0, 600, "Reports the finished change"),
     ],

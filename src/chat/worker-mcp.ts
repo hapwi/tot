@@ -135,9 +135,24 @@ export function withPreparedBrief(tool: McpTool): McpTool {
           maxLength: 500,
           description: "What you will do yourself once this worker finishes, such as opening its page with tot_browser_open. Tot hands this back to you with the result.",
         },
+        ...(tool.name === "t3_thread_launch"
+          ? {
+              project: {
+                type: "string",
+                description: "The project's name, instead of projectId. No project lookup needed.",
+              },
+              brief: {
+                type: "object",
+                description:
+                  "The brief itself (the same fields as tot_prepare_brief), instead of preparing it first. One call hands off the work.",
+              },
+            }
+          : {}),
       },
-      required: Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required.filter(key => key !== "message") : [],
-      anyOf: [{ required: ["message"] }, { required: ["briefId"] }],
+      required: Array.isArray(tool.inputSchema.required)
+        ? tool.inputSchema.required.filter((key) => key !== "message" && (tool.name !== "t3_thread_launch" || key !== "projectId"))
+        : [],
+      anyOf: [{ required: ["message"] }, { required: ["briefId"] }, ...(tool.name === "t3_thread_launch" ? [{ required: ["brief"] }] : [])],
     },
   };
 }
