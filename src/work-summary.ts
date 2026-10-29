@@ -285,11 +285,12 @@ export function workSummary(
     .all()
     .map((row) => JSON.parse(String(row.value)) as WorkerWake);
   const reports = new Map<string, ReportSummary>();
-  // Finished runs Tot answered in chat; their task waits on the user rather than on checking.
+  // Finished runs Tot answered in chat, or whose result card is already showing: their task waits
+  // on the user. "Checking" is only for a result nobody can see yet; Tot's own assessment is extra.
   const answeredWork = new Set(
     store.db
       .prepare(
-        "SELECT json_extract(value,'$.event.workId') AS workId FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.acknowledgement.kind')='answered-result'",
+        "SELECT json_extract(value,'$.event.workId') AS workId FROM settings WHERE key GLOB 'worker-report:*' AND (json_extract(value,'$.acknowledgement.kind')='answered-result' OR (json_extract(value,'$.fact.phase')='visible' AND json_extract(value,'$.event.update.kind')='completed'))",
       )
       .all()
       .map((row) => String(row.workId)),

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The task list keeps up. A task shows Waiting for review as soon as its result card appears, instead of sitting on Checking result until Tot formally assessed it.
+- Tot wastes far fewer background turns. Progress updates from project threads wake Tot at most once every five minutes per task, or never when progress updates are off; results, failures and questions still wake it at once. Before, most background turns ended with nothing to say.
 - Tot gets refused by its own rules less often. A hand-off without a workspace uses the project's own checkout, incomplete hand-off details are filled in instead of rejected, a duplicate worker refusal names the thread to continue, and checking a worker's activity no longer needs ownership of its task.
 - Apps & connections opens instantly and reads clearly. Installed and Browse are separate views, each split into Apps & plugins, MCP servers and Skills, with category filters only while browsing. Installed apps show their real names, descriptions and icons instead of ids, and catalog entries with no name are summarized instead of listed.
 - The work-area tabs and the new-tab button now match the header buttons' size and alignment.
