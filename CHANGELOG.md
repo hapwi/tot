@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Apps & connections opens instantly and reads clearly. Installed and Browse are separate views, each split into Apps & plugins, MCP servers and Skills, with category filters only while browsing. Installed apps show their real names, descriptions and icons instead of ids, and catalog entries with no name are summarized instead of listed.
+- The work-area tabs and the new-tab button now match the header buttons' size and alignment.
+- The composer's text matches the conversation's text size on desktop.
 - A second change to a project no longer gets refused while another change is writing there. It waits and starts when the first one finishes, and Tot says it is queued instead of blocked.
 - Old worker events no longer replay. Progress older than ten minutes, and anything older than a day, is kept as history instead of starting a Tot turn, so installing the fix for stuck results does not replay weeks of old updates.
 - "Tot is working" is now a card above the composer, always first, instead of a line in the conversation. It slides in and out, and the row above the composer grows and shrinks smoothly instead of jumping.

@@ -27,14 +27,14 @@ export function AppIcon({
         className,
       )}
     >
-      {source && failed !== source ? (
+      {/* A vendored brand mark beats a site icon; a site icon that fails falls back to the monogram. */}
+      {!brand && source && failed !== source ? (
         <img
           src={source}
           alt=""
           className="size-7 object-contain"
           loading="lazy"
           referrerPolicy="no-referrer"
-          crossOrigin="anonymous"
           onError={() => setFailed(source)}
         />
       ) : brand ? (

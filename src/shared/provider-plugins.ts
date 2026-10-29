@@ -14,6 +14,9 @@ export type ProviderExtension = {
   name?: string;
   description?: string;
   icon?: string;
+  /** The provider's own category for the app, such as "Productivity". */
+  category?: string;
+  developer?: string;
   kind: ExtensionKind;
   scope: ExtensionScope;
   state: ExtensionState;

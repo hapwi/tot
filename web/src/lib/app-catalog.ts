@@ -150,6 +150,19 @@ const kindNoun: Record<ExtensionKind, string> = {
   skill: "Skill",
 };
 
+/** The provider's own category, mapped onto Tot's filters. */
+function providerCategory(value: string | undefined): Category | null {
+  const name = value?.trim().toLowerCase() ?? "";
+  if (!name) return null;
+  if (/productiv|business|finance|education|writing|documents/.test(name)) return "Productivity";
+  if (/communicat|social|messag|mail|chat/.test(name)) return "Communication";
+  if (/develop|code|coding|engineer/.test(name)) return "Code";
+  if (/design|creativ|media|photo|video/.test(name)) return "Design";
+  if (/data|cloud|analytic|database|storage/.test(name)) return "Cloud & data";
+  if (/monitor|observab|security|ops/.test(name)) return "Monitoring";
+  return "Other";
+}
+
 export function describeApp(entry: ProviderExtension, index: number): CatalogApp {
   const slug = appSlug(entry.id);
   const match = entry.kind === "skill" ? undefined : knownApps[slug];
@@ -161,9 +174,15 @@ export function describeApp(entry: ProviderExtension, index: number): CatalogApp
   return {
     key: `${entry.kind}-${entry.scope}-${entry.id}-${index}`,
     entry,
-    name: entry.name ?? match?.name ?? (titleCase(slug) || entry.id),
-    description: entry.description ?? match?.description ?? fallback,
-    category: match?.category ?? (entry.kind === "skill" ? "Skills" : "Other"),
+    // A provider name that is only the raw id ("github") reads worse than the known name ("GitHub").
+    name:
+      (entry.name && !(match && /^[a-z0-9._-]+$/.test(entry.name)) ? entry.name : undefined) ??
+      match?.name ??
+      (titleCase(slug) || entry.id),
+    description:
+      entry.description ?? match?.description ?? (entry.developer ? `By ${entry.developer}` : fallback),
+    category:
+      match?.category ?? providerCategory(entry.category) ?? (entry.kind === "skill" ? "Skills" : "Other"),
     icon: match?.icon || null,
     nativeIcon: entry.icon ?? null,
     recognized: Boolean(match),
