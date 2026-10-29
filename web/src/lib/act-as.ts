@@ -35,23 +35,24 @@ const TAG = /\n*<tot-act-as>[\s\S]*?<\/tot-act-as>\s*$/;
 export const stripActAsTag = (text: string) => text.replace(TAG, "");
 
 /**
- * The hidden note Tot reads when a message creates a persona (`/actas`) or calls one, by its
- * /command or by name. The message itself stays as typed.
+ * The hidden note Tot reads when a message creates a persona (`/actas`) or calls one by its
+ * /command; otherwise it lists the personas so Tot can route by context. The message stays as typed.
  */
 export function withActAs(text: string, list: readonly PersonaSummary[], invoked: string | null = null) {
   const json = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const tag = (value: unknown) => `${text}\n\n<tot-act-as>${json(value)}</tot-act-as>`;
   const command = invoked ?? /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text)?.[1]?.toLowerCase();
   if (command === "actas" || command === "act-as") return tag({ create: true });
-  const lower = text.toLowerCase();
-  const persona =
-    (command && list.find((item) => item.id === command)) ||
-    (!invoked &&
-      list.find((item) => {
-        const name = item.name.toLowerCase();
-        return (name.length >= 4 && lower.includes(name)) || lower.includes(item.id.replaceAll("-", " "));
-      }));
-  if (persona) return tag({ invoke: persona.id, name: persona.name, threadId: persona.threadId ?? null });
+  const persona = command ? list.find((item) => item.id === command) : undefined;
+  if (persona)
+    return tag({
+      invoke: persona.id,
+      name: persona.name,
+      threadId: persona.threadId ?? null,
+      do: persona.threadId
+        ? `Send this message to ${persona.name} now with t3_thread_send to threadId, then relay its reply. Do not answer it yourself.`
+        : `Run this message in ${persona.name} now with delegate_task actAsId "${persona.id}", then relay its reply. Do not answer it yourself.`,
+    });
   // Otherwise Tot sees which personas exist, so a request that fits one can go to it.
   if (!list.length) return text;
   return tag({
