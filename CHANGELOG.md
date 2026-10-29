@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In the expanded work area, the composer no longer folds away or flickers while Tot works. It stays open or hidden the way you left it as Tot opens and switches pages, and resets only when the work area stops covering the chat.
 - Scrolling and moving the mouse in the host browser no longer lag after you take control. Trackpad scrolling is sent once per frame instead of as a flood of tiny events that queued up on the host.
 - Routines have a new look. Each card shows its schedule in plain words ("Weekdays · 9:00 AM"), when it runs next, its last result and a history of runs, with a switch to turn it on or off. You can delete a routine from its card, and the list refreshes on its own as routines run.
 - Providers in Settings are now cards with each provider's icon, version, sign-in status and an on/off switch, with Apps & connections, Update and Settings one click away.
