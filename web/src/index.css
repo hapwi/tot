@@ -75,9 +75,10 @@
   opacity: 1;
 }
 /* Popup expansion widens the native view, not the composer. Keep its text independent of
-   viewport breakpoints so opening activity details never changes font size or line height. */
+   viewport breakpoints so opening activity details never changes font size or line height.
+   It matches the conversation's text size; iOS keeps its separate 16px focus-zoom guard below. */
 .tot-composer-main textarea {
-  font-size: 1rem;
+  font-size: 0.875rem;
 }
 .dark .tot-composer-main[data-slot="input-group"] {
   border-color: rgb(255 255 255 / 8%);

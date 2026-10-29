@@ -40,10 +40,13 @@ import type {
   PluginManagerView,
 } from "../../../src/shared/provider-plugins.ts";
 
-type State =
-  | { phase: "loading" }
-  | { phase: "error"; message: string }
-  | { phase: "ready"; view: PluginManagerView };
+/** What the provider has installed, then its full catalog; each shows as soon as it arrives. */
+type Listing = { installed?: PluginManagerView; catalog?: PluginManagerView; error?: string };
+const kindSections: { kind: ExtensionKind; title: string }[] = [
+  { kind: "plugin", title: "Apps & plugins" },
+  { kind: "mcp", title: "MCP servers" },
+  { kind: "skill", title: "Skills" },
+];
 const labels: Record<ExtensionAction, string> = {
   install: "Install",
   remove: "Remove",
@@ -53,6 +56,8 @@ const labels: Record<ExtensionAction, string> = {
 };
 const kindLabel = { plugin: "Plugins", mcp: "MCP servers", skill: "Skills" };
 const RENDER_LIMIT = 120;
+// Build suffixes like 0.1.13-77c10e110b37 add noise; show the release number.
+const displayVersion = (version: string) => version.replace(/[-+][0-9a-f]{7,}$/i, "");
 
 function RowStatus({ app }: { app: CatalogApp }) {
   const { entry } = app;
@@ -90,15 +95,10 @@ function AppRow({
           <span className="truncate" title={entry.id}>
             {app.name}
           </span>
-          {entry.kind === "mcp" && (
-            <span className="shrink-0 rounded bg-muted px-1 text-[0.65rem] leading-4 font-medium text-muted-foreground">
-              MCP
-            </span>
-          )}
         </p>
         <p className="line-clamp-2 text-xs text-muted-foreground">
           {app.description}
-          {entry.version ? ` · ${entry.version}` : ""}
+          {entry.version ? ` · ${displayVersion(entry.version)}` : ""}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
@@ -172,11 +172,13 @@ export function AppsConnections({
   const selected = providers.find((row) => row.instanceId === instanceId) ?? providers[0] ?? null;
   const selectedId = selected?.instanceId ?? null;
 
-  const [states, setStates] = useState<Record<string, State>>({});
+  const [states, setStates] = useState<Record<string, Listing>>({});
+  const [refreshing, setRefreshing] = useState(false);
   const [pending, setPending] = useState(false);
   const [review, setReview] = useState<Omit<ExtensionRequest, "reviewed"> | null>(null);
   const [trusted, setTrusted] = useState(false);
   const [message, setMessage] = useState("");
+  const [tab, setTab] = useState<"installed" | "browse">("installed");
   const [filter, setFilter] = useState<CatalogFilter>({ query: "", category: "all" });
   const epoch = machineEpoch();
   const reviewRef = useRef<HTMLDivElement>(null);
@@ -193,44 +195,52 @@ export function AppsConnections({
   useEffect(() => {
     setReview(null);
     setMessage("");
-    setFilter((current) => ({ ...current, category: "all" }));
+    setFilter({ query: "", category: "all" });
   }, [selectedId]);
   useEffect(() => {
     if (active && selectedId && !states[selectedId]) {
-      setStates((current) => ({ ...current, [selectedId]: { phase: "loading" } }));
-      void load(selectedId);
+      setStates((current) => ({ ...current, [selectedId]: {} }));
+      void loadAll(selectedId);
     }
   }, [active, selectedId, states]);
   useEffect(() => {
     if (review) reviewRef.current?.focus();
   }, [review]);
 
-  async function load(target: string, discover = true) {
+  async function load(target: string, discover: boolean) {
     const started = machineEpoch();
-    setPending(true);
-    setMessage("");
-    setReview(null);
     try {
       const view = await getJson<PluginManagerView>(
         `/api/provider-plugins?instanceId=${encodeURIComponent(target)}${discover ? "&discover=1" : ""}`,
       );
       if (started === machineEpoch())
-        setStates((current) => ({ ...current, [target]: { phase: "ready", view } }));
+        setStates((current) => ({
+          ...current,
+          [target]: { ...current[target], [discover ? "catalog" : "installed"]: view, error: undefined },
+        }));
     } catch (error) {
       if (started === machineEpoch())
         setStates((current) => ({
           ...current,
           [target]: {
-            phase: "error",
-            message: error instanceof Error ? error.message : "Native listing unavailable.",
+            ...current[target],
+            error: error instanceof Error ? error.message : "The provider's apps are unavailable.",
           },
         }));
-    } finally {
-      if (started === machineEpoch()) setPending(false);
     }
   }
-  const state = selectedId ? states[selectedId] : undefined;
-  const view = state?.phase === "ready" ? state.view : null;
+  // Installed first: it is small and shows at once. The catalog follows for Browse.
+  async function loadAll(target: string) {
+    setRefreshing(true);
+    try {
+      await load(target, false);
+      await load(target, true);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  const listing = selectedId ? states[selectedId] : undefined;
+  const view = listing?.catalog ?? listing?.installed ?? null;
 
   function choose(action: ExtensionAction, entryKind: ExtensionKind, entryId: string) {
     setTrusted(false);
@@ -256,13 +266,8 @@ export function AppsConnections({
         reviewed: true,
       });
       if (started !== machineEpoch()) return;
-
       setReview(null);
-      setStates((current) => {
-        const { [target]: _stale, ...rest } = current;
-        return result.view ? { ...rest, [target]: { phase: "ready", view: result.view } } : rest;
-      });
-      await load(target);
+      await loadAll(target);
       setMessage(`${result.outcome === "unconfirmed" ? "Unconfirmed. " : ""}${result.message}`);
     } catch (error) {
       if (started === machineEpoch()) {
@@ -278,29 +283,65 @@ export function AppsConnections({
     }
   }
 
-  const apps = view?.entries.map(describeApp) ?? [];
-  const matches = filterApps(apps, filter);
-  const shown = matches
-    .toSorted(
-      (a, b) => Number(isAdded(b.entry)) - Number(isAdded(a.entry)) || a.name.localeCompare(b.name),
-    )
-    .slice(0, RENDER_LIMIT);
-  const chips: { value: CatalogFilter["category"]; label: string }[] = [
+  const installedApps = (view?.entries ?? []).filter(isAdded).map(describeApp);
+  // Some catalogs list apps only by an opaque id; with no name there is nothing to choose from.
+  const opaque = (app: CatalogApp) => /^app-[0-9a-f]{16,}$/i.test(app.name);
+  const fullCatalog = (listing?.catalog?.entries ?? [])
+    .filter((entry) => !isAdded(entry))
+    .map(describeApp);
+  const catalogApps = fullCatalog.filter((app) => !opaque(app));
+  const unnamed = fullCatalog.length - catalogApps.length;
+  const browsing = tab === "browse";
+  const pool = browsing ? catalogApps : installedApps;
+  // Apps the provider describes properly (a real name and icon) lead; bare catalog ids follow.
+  const described = (app: CatalogApp) => (app.recognized || app.nativeIcon ? 0 : 1);
+  const matches = filterApps(pool, browsing ? filter : { ...filter, category: "all" }).toSorted(
+    (a, b) => (browsing ? described(a) - described(b) : 0) || a.name.localeCompare(b.name),
+  );
+  const categoryChips: { value: CatalogFilter["category"]; label: string }[] = [
     { value: "all", label: "All" },
-    ...(apps.some((app) => isAdded(app.entry))
-      ? [{ value: "added" as const, label: "Installed" }]
-      : []),
-    ...groupApps(apps).map(({ category }) => ({ value: category, label: category })),
+    ...groupApps(catalogApps.filter((app) => app.entry.kind !== "skill")).map(({ category }) => ({
+      value: category,
+      label: category,
+    })),
   ];
   const providerName = selected ? selected.name : "this provider";
+  const sections = kindSections
+    .map((section) => {
+      const rows = matches.filter((app) => app.entry.kind === section.kind);
+      return { ...section, total: rows.length, rows: rows.slice(0, RENDER_LIMIT) };
+    })
+    .filter((section) => section.total > 0);
 
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
-      <div className="flex flex-col gap-1">
-        <h3 className="text-base font-medium">Apps &amp; connections</h3>
-        <p className="text-sm text-muted-foreground">
-          Browse apps supported by your provider. Install and manage them here on this Tot host.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h3 className="text-base font-medium">Apps &amp; connections</h3>
+          <p className="text-sm text-muted-foreground">
+            What {providerName} can use. Tot uses these in its own work on this host.
+          </p>
+        </div>
+        {providers.length > 1 && (
+          <RadioGroupPrimitive.Root
+            aria-label="Provider"
+            value={selectedId ?? ""}
+            disabled={pending}
+            onValueChange={onInstanceChange}
+            className="flex shrink-0 rounded-lg bg-muted p-0.5"
+          >
+            {providers.map((row) => (
+              <RadioGroupPrimitive.Item
+                key={row.instanceId}
+                value={row.instanceId}
+                className="flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60 data-[state=checked]:bg-background data-[state=checked]:text-foreground data-[state=checked]:shadow-xs"
+              >
+                <ProviderIcon driverKind={row.driver} className="size-3.5" />
+                {row.name}
+              </RadioGroupPrimitive.Item>
+            ))}
+          </RadioGroupPrimitive.Root>
+        )}
       </div>
 
       {snapshot.phase === "ready" && providers.length === 0 && (
@@ -319,64 +360,65 @@ export function AppsConnections({
 
       {providers.length > 0 && (
         <>
-          <RadioGroupPrimitive.Root
-            aria-label="Provider"
-            value={selectedId ?? ""}
-            disabled={pending}
-            onValueChange={onInstanceChange}
-            className="flex flex-wrap gap-2"
-          >
-            {providers.map((row) => (
-              <RadioGroupPrimitive.Item
-                key={row.instanceId}
-                value={row.instanceId}
-                className="flex h-9 items-center gap-2 rounded-lg border border-border/60 bg-card/40 px-3 text-sm text-muted-foreground outline-none transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60 data-[state=checked]:border-primary data-[state=checked]:bg-primary/5 data-[state=checked]:font-medium data-[state=checked]:text-foreground"
-              >
-                <ProviderIcon driverKind={row.driver} className="size-4" />
-                {row.name}
-              </RadioGroupPrimitive.Item>
-            ))}
-          </RadioGroupPrimitive.Root>
-
           <div className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-full flex-1 @md:min-w-48">
+            <div className="flex items-center gap-2">
+              <div role="tablist" aria-label="Apps view" className="flex shrink-0 rounded-lg bg-muted p-0.5">
+                {(
+                  [
+                    ["installed", "Installed", installedApps.length],
+                    ["browse", "Browse", listing?.catalog ? catalogApps.length : null],
+                  ] as const
+                ).map(([value, label, count]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === value}
+                    onClick={() => setTab(value)}
+                    className="flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs"
+                  >
+                    {label}
+                    {count !== null && <span className="tabular-nums text-muted-foreground">{count}</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="relative min-w-0 flex-1">
                 <SearchIcon
                   aria-hidden
-                  className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
                 />
                 <Input
                   type="search"
-                  aria-label={`Search apps for ${providerName}`}
-                  placeholder="Search apps and skills"
+                  aria-label={`Search ${browsing ? "the catalog" : "installed apps"} for ${providerName}`}
+                  placeholder={browsing ? "Search the catalog" : "Search installed"}
                   value={filter.query}
                   onChange={(event) => setFilter({ ...filter, query: event.target.value })}
-                  className="h-10 pl-9"
+                  className="h-8 pl-8 text-sm"
                 />
               </div>
               <Button
-                size="icon"
-                variant="outline"
+                size="icon-sm"
+                variant="ghost"
                 aria-label="Refresh apps"
-                disabled={pending || !selectedId}
-                onClick={() => selectedId && void load(selectedId)}
+                disabled={refreshing || pending}
+                onClick={() => selectedId && void loadAll(selectedId)}
               >
-                {pending ? <Spinner /> : <RefreshCwIcon />}
+                {refreshing ? <Spinner /> : <RefreshCwIcon />}
               </Button>
             </div>
-            {chips.length > 1 && (
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Categories">
-                {chips.map((chip) => (
+            {browsing && categoryChips.length > 2 && (
+              <div className="scrollbar-none -mx-1 flex gap-1 overflow-x-auto px-1" role="group" aria-label="Categories">
+                {categoryChips.map((chip) => (
                   <button
                     key={chip.value}
                     type="button"
                     aria-pressed={filter.category === chip.value}
                     onClick={() => setFilter({ ...filter, category: chip.value })}
                     className={cn(
-                      "h-7 rounded-md px-3 text-xs font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
+                      "h-6 shrink-0 rounded-full px-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
                       filter.category === chip.value
                         ? "bg-foreground text-background"
-                        : "bg-muted text-muted-foreground hover:bg-accent hover:text-foreground",
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground",
                     )}
                   >
                     {chip.label}
@@ -386,26 +428,28 @@ export function AppsConnections({
             )}
           </div>
 
-          <div aria-live="polite" className="flex flex-col gap-2 empty:hidden">
-            {pending && (
-              <p role="status" className="flex items-center gap-2 text-sm">
-                <Spinner className="size-3" />
-                {review ? "Applying native change…" : "Reading native provider…"}
-              </p>
-            )}
-            {message && (
-              <p role="status" className="text-sm whitespace-pre-wrap">
-                {message}
-              </p>
-            )}
-          </div>
-          {state?.phase === "error" && (
+          {(message || pending) && (
+            <div aria-live="polite" className="flex flex-col gap-2">
+              {pending && (
+                <p role="status" className="flex items-center gap-2 text-sm">
+                  <Spinner className="size-3" />
+                  Applying the change…
+                </p>
+              )}
+              {message && (
+                <p role="status" className="text-sm whitespace-pre-wrap">
+                  {message}
+                </p>
+              )}
+            </div>
+          )}
+          {listing?.error && !view && (
             <p role="alert" className="text-sm text-destructive">
-              {state.message}
+              {listing.error}
             </p>
           )}
           {view && !local && (
-            <p className="text-xs">View only. Make changes from Tot on the host computer.</p>
+            <p className="text-xs text-muted-foreground">View only. Make changes from Tot on the host computer.</p>
           )}
 
           {view && review && (
@@ -464,52 +508,57 @@ export function AppsConnections({
             </div>
           )}
 
-          {state?.phase === "loading" && !pending && (
-            <p className="text-sm text-muted-foreground">Reading native provider…</p>
+          {!view && !listing?.error && (
+            <div className="flex flex-col gap-2" aria-hidden>
+              {[0, 1, 2].map((row) => (
+                <div key={row} className="flex items-center gap-3 py-2">
+                  <span className="size-9 shrink-0 animate-pulse rounded-lg bg-muted motion-reduce:animate-none" />
+                  <span className="h-3 w-40 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+                </div>
+              ))}
+            </div>
           )}
           {view && (
-            <div className="flex flex-col gap-6" aria-label="Native extensions">
-              {apps.length === 0 && (
-                <p className="text-sm text-muted-foreground">
-                  No extensions were reported by this provider. Check its catalog support below or
-                  refresh to try again.
+            <div className="flex flex-col gap-6" aria-label={browsing ? "Catalog" : "Installed"}>
+              {browsing && !listing?.catalog && (
+                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Spinner className="size-3" />
+                  Loading {providerName}'s catalog…
                 </p>
               )}
-              {apps.length > 0 && matches.length === 0 && (
+              {(!browsing || listing?.catalog) && sections.length === 0 && (
                 <p className="text-sm text-muted-foreground">
                   {filter.query.trim()
-                    ? `No apps match “${filter.query.trim()}”. Tot lists only what ${providerName} reports.`
-                    : "Nothing in this category yet."}
+                    ? `Nothing matches “${filter.query.trim()}”.`
+                    : browsing
+                      ? "Nothing more to add in this category."
+                      : `${providerName} has nothing installed yet. Browse to add apps.`}
                 </p>
               )}
-              {[
-                { title: "Installed", rows: shown.filter((app) => isAdded(app.entry)) },
-                { title: "Available", rows: shown.filter((app) => !isAdded(app.entry)) },
-              ]
-                .filter((group) => group.rows.length > 0)
-                .map((group) => (
-                  <section key={group.title} className="space-y-2" aria-label={group.title}>
-                    <h4 className="text-xs font-medium text-muted-foreground">
-                      {group.title} <span className="ml-1 tabular-nums">{group.rows.length}</span>
-                    </h4>
-                    <ul className="divide-y divide-border/60">
-                      {group.rows.map((app) => (
-                        <AppRow
-                          key={app.key}
-                          app={app}
-                          disabled={!local || pending}
-                          onChoose={choose}
-                        />
-                      ))}
-                    </ul>
-                  </section>
-                ))}
-              {matches.length > RENDER_LIMIT && (
-                <p className="text-xs text-muted-foreground">
-                  Showing the first {RENDER_LIMIT} of {matches.length} extensions. Search by name to
-                  find another.
-                </p>
-              )}
+              {sections.map((section) => (
+                <section key={section.kind} className="space-y-1" aria-label={section.title}>
+                  <h4 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    {section.title}
+                    <span className="tabular-nums">{section.total}</span>
+                  </h4>
+                  <ul className="divide-y divide-border/60">
+                    {section.rows.map((app) => (
+                      <AppRow key={app.key} app={app} disabled={!local || pending} onChoose={choose} />
+                    ))}
+                  </ul>
+                  {section.total > section.rows.length && (
+                    <p className="pt-1 text-xs text-muted-foreground">
+                      Showing {section.rows.length} of {section.total}. Search to find another.
+                    </p>
+                  )}
+                  {browsing && section.kind === "plugin" && unnamed > 0 && (
+                    <p className="pt-1 text-xs text-muted-foreground">
+                      Plus {unnamed.toLocaleString()} apps {providerName} lists without names. Add those from{" "}
+                      {providerName} itself.
+                    </p>
+                  )}
+                </section>
+              ))}
             </div>
           )}
 

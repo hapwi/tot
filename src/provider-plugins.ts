@@ -2,6 +2,8 @@ import {
   marketplacePresentation,
   packagePresentation,
   pluginPresentation,
+  cachedPluginPresentation,
+  inlineSiteIcon,
 } from "./provider-plugin-metadata.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -137,6 +139,7 @@ export const runNative: CommandRunner = async ({ binary, args, cwd, env }) => {
 };
 
 /** A single owner for native profile access. No regular T3 worker settings or credential store is read. */
+const LISTING_FRESH_MS = 60_000;
 export class ProviderPlugins {
   host: PluginHost;
   locks = new Set<string>();
@@ -332,8 +335,32 @@ export class ProviderPlugins {
       },
     ];
   }
+  // The last listing per provider and mode. Settings open on it at once and refresh quietly.
+  private listings = new Map<string, { at: number; view?: PluginManagerView; pending?: Promise<PluginManagerView> }>();
   async list(instanceId: string, discover = false): Promise<PluginManagerView> {
-    return this.view(await this.profile(instanceId), discover);
+    const key = `${instanceId}:${discover ? "discover" : "installed"}`;
+    const cached = this.listings.get(key);
+    const refresh = () => {
+      const pending = this.profile(instanceId)
+        .then((p) => this.view(p, discover))
+        .then((view) => {
+          this.listings.set(key, { at: Date.now(), view });
+          return view;
+        })
+        .catch((error) => {
+          // A failed refresh keeps the last good listing; the next request tries again.
+          if (cached?.view) this.listings.set(key, { at: 0, view: cached.view });
+          else this.listings.delete(key);
+          throw error;
+        });
+      this.listings.set(key, { at: cached?.at ?? 0, view: cached?.view, pending });
+      return pending;
+    };
+    if (cached?.view) {
+      if (Date.now() - cached.at > LISTING_FRESH_MS && !cached.pending) void refresh().catch(() => {});
+      return cached.view;
+    }
+    return cached?.pending ?? refresh();
   }
   async view(p: Profile, discover = false): Promise<PluginManagerView> {
     const entries: ProviderExtension[] = [];
@@ -677,6 +704,20 @@ export class ProviderPlugins {
         /* Presentation is optional; native listing/action contracts remain authoritative. */
       }
     }
+    if (driver === "codex")
+      await Promise.all(
+        result
+          // The native listing often repeats the id as the name; only a cached manifest names it.
+          .filter((entry) => entry.id.includes("@") && (!entry.name || entry.name === entry.id.split("@")[0]))
+          .map(async (entry) => {
+            const [name, marketplace] = entry.id.split("@") as [string, string];
+            const presentation = await cachedPluginPresentation(p.home, marketplace, name);
+            if (presentation.icon?.startsWith("https:"))
+              presentation.icon = await inlineSiteIcon(presentation.icon);
+            if (!presentation.icon) delete presentation.icon;
+            Object.assign(entry, presentation);
+          }),
+      );
     return result;
   }
   async configFile(p: Profile) {
@@ -730,6 +771,8 @@ export class ProviderPlugins {
     }
   }
   async change(input: ExtensionRequest, local: boolean): Promise<ExtensionResult> {
+    // An install or removal changes what both listings show.
+    this.listings.clear();
     if (!local)
       fail(
         403,

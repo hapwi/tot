@@ -1,7 +1,13 @@
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-export type PluginPresentation = { name?: string; description?: string; icon?: string };
+export type PluginPresentation = {
+  name?: string;
+  description?: string;
+  icon?: string;
+  category?: string;
+  developer?: string;
+};
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -122,4 +128,79 @@ export async function marketplacePresentation(root: string, names?: Set<string>)
     result.set(name, presentation);
   }
   return result;
+}
+
+/**
+ * Codex keeps each installed remote app's manifest in its plugin cache. The native listing names
+ * those apps only by id, so read the newest cached version for a readable name, summary, maker and
+ * category. These manifests carry no logo; the app's own site icon stands in, and the client falls
+ * back to a monogram when it does not load.
+ */
+export async function cachedPluginPresentation(
+  home: string,
+  marketplace: string,
+  name: string,
+): Promise<PluginPresentation> {
+  if (!/^[\w.-]{1,200}$/.test(marketplace) || !/^[\w.-]{1,200}$/.test(name)) return {};
+  const root = join(home, "plugins", "cache", marketplace, name);
+  let versions: string[];
+  try {
+    versions = (await readdir(root, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  } catch {
+    return {};
+  }
+  if (!versions[0]) return {};
+  const manifest = await nativePluginJson(join(root, versions[0]), ".codex-plugin/plugin.json");
+  const result = pluginPresentation(manifest),
+    ui = object(manifest.interface);
+  const category = text(ui.category, 60);
+  const developer = text(ui.developerName ?? object(manifest.author).name, 120);
+  if (!result.icon && typeof ui.websiteURL === "string") {
+    try {
+      const icon = nativeIconUrl(`https://${new URL(ui.websiteURL).hostname}/favicon.ico`);
+      if (icon) result.icon = icon;
+    } catch {
+      /* No usable website leaves the monogram. */
+    }
+  }
+  return { ...result, ...(category ? { category } : {}), ...(developer ? { developer } : {}) };
+}
+
+const iconCache = new Map<string, Promise<string | undefined>>();
+/**
+ * Fetches a site icon once on the host and returns it inline. Sites often refuse or challenge an
+ * icon request made straight from a page, and the client then shows an empty tile; a verified
+ * inline image always draws, and anything else falls back to the monogram.
+ */
+export function inlineSiteIcon(url: string) {
+  let cached = iconCache.get(url);
+  if (!cached) {
+    cached = (async () => {
+      try {
+        const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(4000) });
+        if (!response.ok) return undefined;
+        const bytes = Buffer.from(await response.arrayBuffer());
+        if (!bytes.length || bytes.length > 96 * 1024) return undefined;
+        const mime = bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))
+          ? "image/x-icon"
+          : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+            ? "image/png"
+            : bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+              ? "image/jpeg"
+              : bytes.toString("ascii", 0, 4) === "GIF8"
+                ? "image/gif"
+                : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP"
+                  ? "image/webp"
+                  : null;
+        return mime ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    iconCache.set(url, cached);
+  }
+  return cached;
 }
