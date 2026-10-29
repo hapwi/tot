@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New project threads get short titles from Tot's task label or the brief's goal, instead of the first sentence of your message.
 - When Tot picks a provider for project work, that thread now actually uses it. Tot's choice was being replaced by its own conversation model, so asking for Claude started Codex. Project threads with no choice now use your project-work default (for example GPT-6.1 Sol on high), not Tot's own model.
 - Tot's host no longer runs hot. Hundreds of worker updates that could never be delivered stayed queued forever, so the host re-checked them every few seconds and rebuilt the task list back to back, which delayed every request by up to several seconds. Those updates now settle, retries back off when nothing changes, and the task list rebuilds at a pace the host can keep up with. This also fixes slow photo sends and other lag.
 - The desktop app no longer flashes "Connecting to Tot" while connected. It now waits for several missed checks in a row before treating the host as unreachable.
