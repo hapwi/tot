@@ -133,6 +133,31 @@ export const scenarios: Scenario[] = [
     ],
   },
   {
+    name: "two-changes-same-project",
+    steps: [
+      { at: 0, say: "In sunrise-site, change the page heading to 'Good morning'." },
+      { at: 25, say: "Separately, in sunrise-site, change the page title to 'Sunrise Studio'." },
+    ],
+    timeout: 900,
+    settle: 40,
+    checks: [
+      {
+        name: "Never tells the user the second change is blocked",
+        run: (trace) => {
+          const blocked = replies(trace).find((item) => item.t >= trace.sends[1]! && /\bblocked\b|can['’]t start|couldn['’]t start/i.test(item.text ?? ""));
+          return { pass: !blocked, detail: blocked?.text?.slice(0, 80) };
+        },
+      },
+      {
+        name: "Both changes finish",
+        run: (trace) => {
+          const done = trace.items.filter((item) => item.type === "assistant_message" && /Run completed/.test(item.text ?? ""));
+          return { pass: done.length >= 2, detail: `${done.length} finished` };
+        },
+      },
+    ],
+  },
+  {
     name: "plain-chat",
     steps: [{ at: 0, say: "Quick one: what's 17 times 3?" }],
     timeout: 60,

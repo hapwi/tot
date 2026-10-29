@@ -67,6 +67,7 @@ import {
   canonicalTaskId,
   continuationGate,
   reserveAvailableScope,
+  WriterBusyError,
 } from "../autonomous-coordination.ts";
 import { taskLifecycle } from "../task-lifecycle.ts";
 import { projectOwner } from "../project-routing.ts";
@@ -289,6 +290,16 @@ export class WorkerMcp {
     };
   }
   async call(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
+    try {
+      return await this.dispatchCall(binding, name, input, invocationProjection);
+    } catch (error) {
+      // A busy checkout is a wait, not a failure: the change starts when the current writer finishes.
+      if (!(error instanceof WriterBusyError) || !["t3_thread_launch", "t3_thread_send"].includes(name) || !isRecord(input))
+        throw error;
+      return queueBehindWriter(this.chat.store, error.blockingWorkId, name, input);
+    }
+  }
+  private async dispatchCall(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
     if (["create_threads", "delegate_task"].includes(name))
       throw new Error(
         "Project workers require a prepared task contract and t3_thread_launch; native research uses Tot's own backend.",
@@ -439,7 +450,12 @@ export class WorkerMcp {
         "This paused-task change already has its contributor. Continue that exact worker instead of launching another.",
       );
     const notification = store.get(`work-kind:${sourceWorkId}`) === "provider-control";
-    if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name))
+    // A change the user asked for that waited behind this checkout may start now; nothing else new.
+    const queuedLaunch =
+      name === "t3_thread_launch" && typeof input.briefId === "string"
+        ? store.get(`queued-launch:${input.briefId}`)
+        : null;
+    if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name) && !queuedLaunch)
       throw new Error(
         "A worker notification cannot start independent work. Continue only its accepted assignment.",
       );
@@ -801,6 +817,8 @@ export class WorkerMcp {
         const workId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
         store.transaction(() => {
           store.set(key, { ...store.get(key), phase: "accepted", accepted, result });
+          if (launch && typeof input.briefId === "string" && store.get(`queued-launch:${input.briefId}`))
+            store.set(`queued-launch:${input.briefId}`, null);
           const taskId = store.get(`work-goal:${workId}`) ?? workId;
           if (label || launch)
             store.set(`task-current:${taskId}`, {
@@ -876,4 +894,33 @@ export class WorkerMcp {
       this.pending.delete(slot);
     }
   }
+}
+
+/** Hands a blocked change to the task that holds the checkout, as a step its result turn performs. */
+function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: string, name: string, input: Record<string, unknown>) {
+  const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
+  const { then: _then, ...args } = input;
+  if (name === "t3_thread_launch" && typeof args.briefId === "string")
+    store.set(`queued-launch:${args.briefId}`, { blockingWorkId, recordedAt: new Date().toISOString() });
+  const step =
+    name === "t3_thread_launch"
+      ? `Start the change that was waiting for this checkout, even if this worker failed: worker_t3_thread_launch ${JSON.stringify(args)}.`
+      : `Send the follow-up that was waiting for this checkout, even if this worker failed: worker_t3_thread_send ${JSON.stringify(args)}.`;
+  const existing = store.get(`task-then:${taskId}`);
+  store.set(`task-then:${taskId}`, {
+    then: existing?.then ? `${existing.then} Then: ${step}` : step,
+    sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,
+    recordedAt: new Date().toISOString(),
+  });
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          queued: true,
+          note: "Another change is writing in this project's checkout. This one is queued and you will start it when that change finishes. Tell the user it is queued, not blocked.",
+        }),
+      },
+    ],
+  };
 }
