@@ -647,14 +647,33 @@ export class WorkerMcp {
         throw new Error("The version and task title must fit 160 characters.");
       const catalog = await worker.call("orchestrator_capabilities");
       const session = chat.requireSession();
-      // "Ask Claude to…" picks Claude even when the launch names no model; otherwise inherit Tot's.
+      // A project worker's model, in order: Tot's explicit choice (modelSelection, or the target it
+      // names), the provider the user asked for ("ask Claude to…"), then the user's project-work
+      // default. Never Tot's own conversation model just because nothing else was given.
+      if (!args.modelSelection && isRecord(args.target)) {
+        const instanceId = args.target.providerInstanceId ?? args.target.instanceId;
+        if (typeof instanceId === "string" && instanceId)
+          args.modelSelection = {
+            instanceId,
+            model: typeof args.target.model === "string" ? args.target.model : null,
+            ...(Array.isArray(args.target.options) ? { options: args.target.options } : {}),
+          };
+      }
       if (!args.modelSelection) {
         const request = [requestWorkId, sourceWorkId]
           .map((id) => store.all("work", "id=?", id)[0]?.request ?? "")
           .find((text) => text.trim());
-        const own = chat.modelSelection(session.selection);
         const requested = request ? requestedModelSelection(store, request) : null;
-        args.modelSelection = requested && requested.instanceId !== own.instanceId ? requested : own;
+        const projectDefault = store.get("selection");
+        args.modelSelection =
+          requested ??
+          (projectDefault?.providerId && projectDefault.modelId
+            ? {
+                instanceId: projectDefault.providerId,
+                model: projectDefault.modelId,
+                options: Object.entries(projectDefault.options ?? {}).map(([id, value]) => ({ id, value })),
+              }
+            : chat.modelSelection(session.selection));
       }
       args.runtimeMode ??= session.selection.runtimeMode;
       const ceiling = catalog.runtimeMode ?? "approval-required";
