@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { getJson } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
 
-export type PersonaSummary = Persona & { threadId?: string | null };
+export type PersonaSummary = Persona & { threadId?: string | null; working?: boolean };
 
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
 let personas: PersonaSummary[] = [];
@@ -13,6 +13,7 @@ export function refreshPersonas() {
     .then((result) => {
       personas = result.personas;
       for (const listener of listeners) listener();
+      syncPoll();
     })
     .catch(() => {})
     .finally(() => {
@@ -20,12 +21,29 @@ export function refreshPersonas() {
     });
   return loading;
 }
+// While a persona works, the list refreshes so its card and reply state stay current.
+let poll: ReturnType<typeof setInterval> | null = null;
+function syncPoll() {
+  const wanted = listeners.size > 0 && personas.some((item) => item.working);
+  if (wanted && !poll) poll = setInterval(() => void refreshPersonas(), 3000);
+  if (!wanted && poll) {
+    clearInterval(poll);
+    poll = null;
+  }
+}
+/** After a message calls a persona, look again soon so its working card appears. */
+export function nudgePersonas() {
+  for (const delay of [1200, 3500]) setTimeout(() => void refreshPersonas(), delay);
+}
 export function usePersonas() {
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       if (listeners.size === 1) void refreshPersonas();
-      return () => listeners.delete(listener);
+      return () => {
+        listeners.delete(listener);
+        syncPoll();
+      };
     },
     () => personas,
   );
@@ -44,15 +62,7 @@ export function withActAs(text: string, list: readonly PersonaSummary[], invoked
   const command = invoked ?? /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text)?.[1]?.toLowerCase();
   if (command === "actas" || command === "act-as") return tag({ create: true });
   const persona = command ? list.find((item) => item.id === command) : undefined;
-  if (persona)
-    return tag({
-      invoke: persona.id,
-      name: persona.name,
-      threadId: persona.threadId ?? null,
-      do: persona.threadId
-        ? `Send this message to ${persona.name} now with t3_thread_send to threadId, then relay its reply. Do not answer it yourself.`
-        : `Run this message in ${persona.name} now with delegate_task actAsId "${persona.id}", then relay its reply. Do not answer it yourself.`,
-    });
+  if (persona) return tag({ invoke: persona.id, name: persona.name });
   // Otherwise Tot sees which personas exist, so a request that fits one can go to it.
   if (!list.length) return text;
   return tag({

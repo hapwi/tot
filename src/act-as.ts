@@ -34,13 +34,14 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description:
-      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. A user message may end with a hidden <tot-act-as> note. {create:true} (the user typed /actas) starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which sites or accounts it uses (if a site needs a sign-in, say they can sign in once from the browser and the persona will reuse it); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Create personas only from /actas. {invoke:id} means the user called that persona, by /command or by name: run their request in its thread with delegate_task actAsId=id, or when threadId is given continue that thread with t3_thread_send. {available:[...]} lists the user's personas: when the request clearly falls within one's job (for example an update on their fantasy team when a fantasy manager exists), run it in that persona the same way; otherwise answer as Tot. Relay the persona's answer starting with [[act-as:id]] on its own, then its reply in your words; keep its proposals and questions intact so the user can confirm. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions are the skill body in Markdown (role, what it checks, what it does after confirmation, how it answers, what it never does, which signed-in sites it uses). files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. The persona thread shares Tot's browser and its sign-ins.",
+      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. A user message may end with a hidden <tot-act-as> note. {create:true} (the user typed /actas) starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which sites or accounts it uses (if a site needs a sign-in, say they can sign in once from the browser and the persona will reuse it); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Create personas only from /actas. {invoke:id} means the user called that persona by /command: the host has already delivered the message to its thread and will post its reply under its name, so reply with nothing. {available:[...]} lists the user's personas: when a request clearly falls within one's job (for example an update on their fantasy team when a fantasy manager exists), or the user is answering a persona's last reply, use send with that persona's id and the user's words, then reply with at most a few words; its reply appears under its name. Otherwise answer as Tot. Tot owns every persona: read shows any persona's thread (its recent messages and whether it is working) so you can answer questions about what it did. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions are the skill body in Markdown (role, what it checks, what it does after confirmation, how it answers, what it never does, which signed-in sites it uses). files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. The persona thread shares Tot's browser and its sign-ins.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["action"],
       properties: {
-        action: { enum: ["list", "get", "save", "delete"] },
+        action: { enum: ["list", "get", "save", "delete", "send", "read"] },
+        message: { type: "string", description: "send: the message for the persona, in the user's words." },
         id: string,
         evidence: string,
         name: string,
@@ -49,6 +50,7 @@ export const actAsTools = [
         icon: { enum: PERSONA_ICON_KEYS, description: "The icon that best fits the persona. An uploaded picture is kept unless replaced." },
         color: { enum: PERSONA_COLORS, description: "Its icon tile's color." },
         routineIds: { type: "array", items: string, maxItems: 20 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
         files: {
           type: "object",
           description: "Reference notes to write beside SKILL.md, by file name (.md, .txt or .json). An empty string removes one.",
@@ -93,8 +95,16 @@ function frontmatter(source: string) {
   return { fields: { ...fields, ...metadata }, body: match[2]!.trim() };
 }
 
+export interface PersonaDelivery {
+  send(id: string, text: string, sourceMessageId?: string): Promise<unknown>;
+  read(id: string, limit?: number): Promise<unknown>;
+  working(id: string): boolean;
+}
+
 export class ActAs {
   readonly root: string;
+  /** The host's persona threads; set once the conversation runtime exists. */
+  delivery: PersonaDelivery | null = null;
   private readonly store: Pick<Store, "statement" | "get" | "set">;
 
   constructor(dataDir: string, store: Pick<Store, "statement" | "get" | "set">) {
@@ -266,7 +276,19 @@ export class ActAs {
 
   command(args: Record<string, unknown>) {
     if (args.action === "list")
-      return { personas: this.list().map(({ instructions: _instructions, ...rest }) => ({ ...rest, threadId: this.threadOf(rest.id) })) };
+      return {
+        personas: this.list().map(({ instructions: _instructions, ...rest }) => ({
+          ...rest,
+          threadId: this.threadOf(rest.id),
+          working: this.delivery?.working(rest.id) ?? false,
+        })),
+      };
+    if (args.action === "send" || args.action === "read") {
+      if (!this.delivery) throw new Error("Persona threads are unavailable until Tot Chat is connected.");
+      const persona = this.get(args.id);
+      if (args.action === "read") return this.delivery.read(persona.id, typeof args.limit === "number" ? args.limit : 20);
+      return this.delivery.send(persona.id, text(args.message, "The message", 20000));
+    }
     if (args.action === "get") return this.detail(args.id);
     if (args.action === "delete") return this.delete(args.id);
     if (args.action === "save") return this.detail(this.save(args).id);
@@ -280,16 +302,7 @@ export class ActAs {
 
   /** The private thread's standing brief: the persona's skill, then the user's request. */
   brief(persona: Persona) {
-    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Follow this skill for everything in this thread:\n\n${persona.instructions}\n\nYour notes live in ${this.folderOf(persona.id)} (${["SKILL.md", ...this.files(persona.id)].join(", ")}); read them when useful and keep reference notes there. You share Tot's browser and the user's sign-ins: open the sites your skill names in your own tabs and check whether you are already signed in before asking the user to sign in. Propose changes and wait for the user's confirmation before acting on their accounts, unless your skill pre-approves that action; then confirm what you did. Stay in this role. Your replies go to Tot, who relays them to the user, so write them for the user, briefly. Preserve all user permissions, stops and approval gates; this persona grants no extra authority.\n\nRequest:\n`;
+    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Follow this skill for everything in this thread:\n\n${persona.instructions}\n\nYour notes live in ${this.folderOf(persona.id)} (${["SKILL.md", ...this.files(persona.id)].join(", ")}); read them when useful and keep reference notes there. You have a browser: use your browser tools whenever the task needs the web, your skill names a site, or the user asks, and say so if you are unsure whether you may. It shares the user's sign-ins, so open the sites you need in your own tabs and check whether you are already signed in before asking the user to sign in. Propose changes and wait for the user's confirmation before acting on their accounts, unless your skill pre-approves that action; then confirm what you did. Stay in this role. Your replies are posted straight into the user's conversation under your name, so write them for the user, briefly. Tot, the assistant you work within, can read this thread. Preserve all user permissions, stops and approval gates; this persona grants no extra authority.\n\nRequest:\n`;
   }
 }
 
-let registered: ActAs | null = null;
-/** delegate_task and thread sends resolve actAsId through the host's one persona store. */
-export function registerActAs(instance: ActAs) {
-  registered = instance;
-  return instance;
-}
-export function registeredActAs() {
-  return registered;
-}

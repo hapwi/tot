@@ -1,11 +1,11 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Companion } from "@/components/companion";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
 
 const EXIT_MS = 280;
 
-/** Tot's own status card. It always leads the cards above the composer and slides in and out. */
+/** A status card above the composer: Tot's own leads, then any working Act As persona. Slides in and out. */
 export function WorkingCard({
   visible,
   name,
@@ -13,6 +13,7 @@ export function WorkingCard({
   attention,
   animate,
   mood,
+  avatar,
 }: {
   visible: boolean;
   name: string;
@@ -20,6 +21,8 @@ export function WorkingCard({
   attention: boolean;
   animate: boolean;
   mood: CompanionMood;
+  /** Replaces Tot's companion, as for an Act As persona's card. */
+  avatar?: ReactNode;
 }) {
   const [mounted, setMounted] = useState(visible);
   const [open, setOpen] = useState(visible && !animate);
@@ -53,7 +56,7 @@ export function WorkingCard({
           aria-label={visible ? `${name}: ${label}` : undefined}
           className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
         >
-          <Companion className="size-6 shrink-0" mood={mood} label={name} />
+          {avatar ?? <Companion className="size-6 shrink-0" mood={mood} label={name} />}
           <span
             className={cn(
               "truncate",

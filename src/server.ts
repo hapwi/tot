@@ -76,7 +76,8 @@ import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler } from "./routines.ts";
-import { ActAs, registerActAs } from "./act-as.ts";
+import { ActAs } from "./act-as.ts";
+import { PersonaThreads } from "./chat/persona-threads.ts";
 import { Processes } from "./processes.ts";
 import { RoutineChatRunner } from "./chat/routines.ts";
 import { readThreadWindow } from "./thread-window.ts";
@@ -196,8 +197,13 @@ chatProvider.routines = routines;
 chatProvider.processes = new Processes(store, dataDir);
 // Worker results are handled in the background session, which finishes the same requests.
 backgroundWork.coordinator.processes = chatProvider.processes;
-const actAs = registerActAs(new ActAs(dataDir, store));
+const actAs = new ActAs(dataDir, store);
 nativeProvider.actAs = chatProvider.actAs = backgroundWork.coordinator.actAs = actAs;
+// Each persona is its own thread; a /command message goes straight to it, not through Tot.
+const personaThreads = new PersonaThreads(chatProvider, actAs, notify);
+actAs.delivery = personaThreads;
+chatProvider.onActAsInvoke = (id, text, messageId) =>
+  void personaThreads.send(id, text, messageId).catch((error) => console.error("Act As delivery failed:", error));
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
@@ -1587,7 +1593,13 @@ const server = createServer(async (req, res) => {
       );
     }
     if (url.pathname === "/api/act-as")
-      return json(res, 200, { personas: actAs.list().map((persona) => ({ ...persona, threadId: actAs.threadOf(persona.id) })) });
+      return json(res, 200, {
+        personas: actAs.list().map((persona) => ({
+          ...persona,
+          threadId: actAs.threadOf(persona.id),
+          working: personaThreads.working(persona.id),
+        })),
+      });
     if (url.pathname === "/api/act-as/picture") {
       const picture = actAs.picture(url.searchParams.get("id"));
       if (!picture) return json(res, 404, { error: "This persona has no picture." });

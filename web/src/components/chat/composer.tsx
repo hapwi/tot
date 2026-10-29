@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
-import { usePersonas, withActAs } from "@/lib/act-as";
+import { nudgePersonas, usePersonas, withActAs } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
@@ -411,6 +411,7 @@ export function DirectComposer({
         flushDraft();
         setBusy(true);
       }
+      if (invoked && invoked !== "actas") nudgePersonas();
       setInvoked(null);
       const delivery = session.send(command, {
         text: draft,

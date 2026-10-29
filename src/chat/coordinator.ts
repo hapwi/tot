@@ -122,6 +122,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   appConnections?: AppConnections;
   backgroundCoordinator?: T3ChatCoordinator;
   readonly background: boolean;
+  /** Delivers a /command message to its Act As persona's own thread. */
+  onActAsInvoke?: (personaId: string, text: string, messageId: string) => void;
   onBackgroundResult?: (workId: string, text: string, messageId: string) => void;
 
   constructor(
@@ -1686,6 +1688,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const run = message.runId ? this.store.get(`chat-run:${session.id}:${message.runId}`) : null;
     const steering = run && run.userMessageId !== message.id;
     const reference = taskReference(this.store, message.text);
+    // A message that calls a persona by /command goes straight to that persona's thread.
+    const actAsNote = !this.background && /<tot-act-as>([^\n]{1,16000})<\/tot-act-as>\s*$/.exec(message.text);
+    if (actAsNote)
+      try {
+        const note = JSON.parse(actAsNote[1]!) as { invoke?: unknown };
+        if (typeof note.invoke === "string") {
+          const invoke = note.invoke;
+          queueMicrotask(() => this.onActAsInvoke?.(invoke, reference.text, message.id));
+        }
+      } catch {
+        /* A malformed note is ordinary text for Tot. */
+      }
     const work = {
       id: message.id,
       project_id: "__workspace__",
