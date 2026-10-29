@@ -123,6 +123,9 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     );
     return { pendingRoots, queue } satisfies EnrichmentWorkLane;
   });
+  // The identity cache expires every minute so remote changes show up; until a refresh lands, readers
+  // keep the last resolved identity instead of seeing it disappear.
+  const lastRepositoryIdentity = new Map<string, RepositoryIdentity | null>();
   const repositoryIdentityLane = yield* makeWorkLane;
   const faviconLane = yield* makeWorkLane;
   const changes = yield* Effect.acquireRelease(
@@ -167,6 +170,8 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       yield* logFailure(workspaceRoot, "repositoryIdentity", repositoryIdentity);
       const faviconPath = yield* Cache.getSuccess(faviconCache, workspaceRoot);
       const repositoryIdentityResolved = Exit.isSuccess(repositoryIdentity);
+      if (Exit.isSuccess(repositoryIdentity))
+        lastRepositoryIdentity.set(workspaceRoot, repositoryIdentity.value);
       yield* PubSub.publish(changes, {
         workspaceRoot,
         repositoryIdentityResolved,
@@ -240,10 +245,13 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       ] as const,
       { concurrency: "unbounded" },
     );
+    const resolved = isSuccessfullyResolved(repositoryIdentity);
     return {
-      repositoryIdentity: availableValue(repositoryIdentity),
+      repositoryIdentity: resolved
+        ? availableValue(repositoryIdentity)
+        : (lastRepositoryIdentity.get(workspaceRoot) ?? null),
       faviconPath: availableValue(faviconPath),
-      repositoryIdentityResolved: isSuccessfullyResolved(repositoryIdentity),
+      repositoryIdentityResolved: resolved || lastRepositoryIdentity.has(workspaceRoot),
     };
   });
 
@@ -281,6 +289,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       (workspaceRoot) =>
         Effect.all(
           [
+            Effect.sync(() => lastRepositoryIdentity.delete(workspaceRoot)),
             Cache.invalidate(repositoryIdentityCache, workspaceRoot),
             Cache.invalidate(faviconCache, workspaceRoot),
           ],
