@@ -228,7 +228,14 @@ function taskState({
       label: shipment ? `Blocked after ${shipment.version ?? "shipping"}` : "Blocked",
     };
   if (latest?.status === "failed") return { state: "failed", label: "Failed" };
-  if (owners.some((row) => row.outcome?.status !== "completed"))
+  const unassessed = owners.filter((row) => row.outcome?.status !== "completed");
+  // The task list mirrors activity: a completed run whose result is showing in chat is done. It
+  // needs no separate sign-off; a correction starts new work. Only a run that did not complete
+  // still waits on someone.
+  if (
+    unassessed.length &&
+    !(answered && unassessed.every((row) => row.workers.every((worker) => worker.status === "completed")))
+  )
     return answered
       ? { state: "ready-to-test", label: "Waiting for review" }
       : { state: "checking", label: "Checking result" };
@@ -285,8 +292,8 @@ export function workSummary(
     .all()
     .map((row) => JSON.parse(String(row.value)) as WorkerWake);
   const reports = new Map<string, ReportSummary>();
-  // Finished runs Tot answered in chat, or whose result card is already showing: their task waits
-  // on the user. "Checking" is only for a result nobody can see yet; Tot's own assessment is extra.
+  // Finished runs Tot answered in chat, or whose result card is already showing. "Checking" is only
+  // for a result nobody can see yet; Tot's own assessment is extra.
   const answeredWork = new Set(
     store.db
       .prepare(
@@ -829,7 +836,7 @@ export function workSummary(
         ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.updatedAt.localeCompare(a.updatedAt),
     );
   const finished = items
-    .filter((item) => FINISHED.has(item.state) && (includeHistory || now - Date.parse(item.finishedAt ?? item.updatedAt) < RECENT_MS))
+    .filter((item) => FINISHED.has(item.state) && (includeHistory || now - Date.parse(item.finishedAt || item.updatedAt) < RECENT_MS))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, includeHistory ? undefined : RECENT_FINISHED);
   return { items: [...open, ...finished] };

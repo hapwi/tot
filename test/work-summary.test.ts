@@ -358,7 +358,7 @@ test("task lookup matches the label and blocker shown in the task bar", () => {
   assert.equal(taskMatches(item, "missing"), false);
 });
 
-test("a finished run Tot answered in chat waits for review instead of looking like it is still being checked", (t) => {
+test("a completed run whose result is showing in chat is done without a separate review", (t) => {
   const { store } = fixture(t);
   assert.equal(task(store, "login").state, "checking");
   store.set("worker-report:answered", {
@@ -367,7 +367,7 @@ test("a finished run Tot answered in chat waits for review instead of looking li
     acknowledgement: { kind: "answered-result", acknowledgedAt: "2026-10-20T04:59:00Z" },
   } as never);
   const answered = task(store, "login");
-  assert.deepEqual([answered.state, answered.label], ["ready-to-test", "Waiting for review"]);
-  store.set("provider-outcome:login", { status: "completed", assessedAt: "2026-10-20T04:59:30Z" });
-  assert.equal(task(store, "login").state, "done", "a recorded outcome still decides the task");
+  assert.deepEqual([answered.state, answered.label], ["done", "Done"]);
+  store.set("provider-outcome:login", { status: "failed", assessedAt: "2026-10-20T04:59:30Z" });
+  assert.equal(task(store, "login").state, "failed", "a recorded outcome still decides the task");
 });
