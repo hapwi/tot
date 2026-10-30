@@ -272,6 +272,7 @@ const cleanupFixture = (
     let openSessionCwd: string | null = null;
     let sessionLive = true;
     let pullRequest: GitManager.GitBranchPullRequest | null = null;
+    let commitDeliveries: { headSha: string; mergeCommitSha: string; baseRefName: string }[] = [];
     let fullStatusCalls = 0;
     let snapshotReads = 0;
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
@@ -374,6 +375,7 @@ const cleanupFixture = (
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
         branchPullRequest: () => Effect.sync(() => pullRequest),
+        mergedPullRequestsForCommit: () => Effect.sync(() => commitDeliveries),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         subscribeMetadata: () => Effect.succeed(() => {}),
@@ -388,6 +390,7 @@ const cleanupFixture = (
       },
       moveRefBeforeDeletion: () => { moveRefBeforeDeletion = true; },
       setPullRequest: (value: GitManager.GitBranchPullRequest) => { pullRequest = value; },
+      setCommitDeliveries: (value: typeof commitDeliveries) => { commitDeliveries = value; },
       fs,
       worktree,
       config,
@@ -1847,6 +1850,41 @@ it.live.each(["thread.settled", "stopped", "ready"] as const)(
         expect(fixture.snapshotReads()).toBe(1);
       }),
     ),
+);
+
+it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra-commit"] as const)(
+  "intermediate release checkout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const f = yield* cleanupFixture();
+    f.disable();
+    yield* f.command(f.repo, ["remote", "add", "origin", f.repo]);
+    yield* f.command(f.repo, ["fetch", "origin", "main"]);
+    yield* f.command(f.repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    const original = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
+    yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "release work\n");
+    yield* f.command(f.worktree, ["commit", "-am", "Intermediate release commit"]);
+    const checkout = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+    const source = (yield* f.command(f.repo, ["commit-tree", `${checkout}^{tree}`, "-p", checkout, "-m", "Final release head"])).stdout.trim();
+    yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "release work\n");
+    yield* f.command(f.repo, ["commit", "-am", "Squashed release"]);
+    const published = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
+    f.setCommitDeliveries([{ headSha: scenario === "wrong-source" ? original : source,
+      mergeCommitSha: scenario === "unpublished" ? source : published,
+      baseRefName: scenario === "wrong-base" ? "other" : "main" }]);
+    if (scenario === "extra-commit") {
+      yield* f.fs.writeFileString(`${f.worktree}/unique.txt`, "keep this\n");
+      yield* f.command(f.worktree, ["add", "."]);
+      yield* f.command(f.worktree, ["commit", "-m", "Unique work after release"]);
+    }
+    const expectedHead = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+    const owner = shell({ branch: "feature", worktreePath: f.worktree, status: "completed" });
+    f.setThreads([owner]);
+    const report = yield* f.service.runWorktree({ projectId: owner.projectId, path: f.worktree, branch: "feature",
+      expectedHead, deliveredCommit: published, threadIds: [owner.id] });
+    expect(report.entries[0]?.outcome).toBe(scenario === "published" ? "removed" : "kept");
+    expect(yield* f.fs.exists(f.worktree)).toBe(scenario !== "published");
+    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
+  })),
 );
 
 it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(

@@ -368,6 +368,13 @@ function repositoryCloneUrls(
 }
 
 const decodeViewerLogin = decodeJsonResult(Schema.Struct({ login: TrimmedNonEmptyString }));
+const cleanupCommitSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
+const decodeCommitDeliveries = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Schema.Struct({
+  merged_at: Schema.NullOr(Schema.String),
+  merge_commit_sha: Schema.NullOr(cleanupCommitSha),
+  head: Schema.Struct({ sha: cleanupCommitSha }),
+  base: Schema.Struct({ ref: TrimmedNonEmptyString }),
+}))));
 
 type PullRequestListState = "open" | "closed" | "merged" | "all";
 
@@ -920,6 +927,21 @@ export const make = Effect.gen(function* () {
           providerError("listChangeRequests", input.cwd, { reference: input.headSelector }),
         ),
       ),
+    mergedChangeRequestsForCommit: (input) =>
+      Effect.gen(function* () {
+        const locator = yield* resolveRepository(input);
+        const response = yield* rest({
+          host: locator.host,
+          operation: "mergedChangeRequestsForCommit",
+          path: `repos/${encodeURIComponent(locator.owner)}/${encodeURIComponent(locator.name)}/commits/${encodeURIComponent(input.commitSha)}/pulls?per_page=100`,
+        });
+        if (response.truncated) return yield* failure("Commit delivery response was truncated.");
+        const records = yield* decodeCommitDeliveries(response.body).pipe(
+          Effect.mapError(cause => failure("Invalid commit delivery response.", cause)),
+        );
+        return records.flatMap(record => record.merged_at && record.merge_commit_sha
+          ? [{ headSha: record.head.sha, mergeCommitSha: record.merge_commit_sha, baseRefName: record.base.ref }] : []);
+      }).pipe(Effect.mapError(providerError("mergedChangeRequestsForCommit", input.cwd))),
     getChangeRequest: (input) =>
       readPullRequest({ ...input, host: contextHost(input.context) }).pipe(
         Effect.map(toChangeRequest),

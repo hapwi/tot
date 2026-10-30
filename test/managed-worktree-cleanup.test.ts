@@ -77,7 +77,7 @@ test("routine cleanup refuses an unrecorded owner", async t => {
   assert.equal(f.calls.length, 0);
 });
 
-for (const scenario of ["merged", "open", "running", "held", "external", "changed-head", "private-files", "shared-unknown"] as const) {
+for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "external", "changed-head", "private-files", "shared-unknown"] as const) {
   test(`automatic merged worktree closeout (${scenario})`, async t => {
     const f = fixture(t);
     const card = { id: "pr", workId: "implementation", host: "github.com", repository: "fixture/repo", number: 1,
@@ -85,19 +85,21 @@ for (const scenario of ["merged", "open", "running", "held", "external", "change
       headBranch: "feature", headCommit: f.target.expectedHead, mergeCommit: f.target.deliveredCommit,
       source: "github_live", checkedAt: new Date().toISOString() };
     f.store.set("pull-request-cards", [card] as never);
+    if (scenario === "no-own-pr") f.store.set("pull-request-cards", []);
     if (scenario === "held") f.store.set("ordered-work", { version: 1, items: [{ workId: "implementation", gate: "check" }] } as never);
     if (scenario === "external") f.store.set("connection", { owner: "external", environmentId: "owned" } as never);
     const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
       status: scenario === "running" ? "running" : "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
     const threads = scenario === "shared-unknown" ? [thread, { ...thread, id: "unknown" }] : [thread];
-    const rpc = { shellSnapshot: async () => ({ threads, archivedThreads: [] }) };
-    if (scenario === "private-files" || scenario === "changed-head")
+    const rpc = { shellSnapshot: async () => ({ threads, archivedThreads: [], projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
+    const inspect = async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit });
+    if (scenario === "private-files" || scenario === "changed-head" || scenario === "open")
       f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: scenario } as never;
-    const service = new MergedWorktreeCleanup(f.store, rpc as never);
+    const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect);
     await Promise.all([service.reconcile(), service.reconcile()]);
-    const shouldCall = ["merged", "changed-head", "private-files"].includes(scenario);
+    const shouldCall = ["merged", "no-own-pr", "open", "changed-head", "private-files"].includes(scenario);
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
-    const restarted = new MergedWorktreeCleanup(f.store, rpc as never);
+    const restarted = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect);
     await restarted.reconcile();
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
     if (shouldCall) assert.deepEqual(f.calls[0], ["server.runStorageCleanup", { worktree: f.target }, { mutation: true, timeoutMs: 300000 }]);

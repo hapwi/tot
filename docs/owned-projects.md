@@ -6,6 +6,8 @@ Repository folders stay outside Tot's private state. For example, `/home/hapwi/g
 
 ## Thread boundaries
 
+Automatic closeout inventories Tot's recorded native worktree bindings, including read-only threads without their own PR card. It reads their exact checkout/default-branch tips and sends them to the native verifier. For intermediate commits in a squash-merged release, the provider must identify a merged PR whose source history contains the checkout and whose merge commit is included in the delivered main history; a similar file diff is insufficient.
+
 Managed worktree closeout uses `tot_cleanup` with an exact target, or the recorded shipment closeout route. Tot's existing PR refresh automatically closes recorded project worktrees after a live-verified merge and completed owners, with persisted results and bounded retries. Routine closeout does not require the user to repeat approval wording in each follow-up. Every owner must belong to Tot's saved project execution; stops, holds and active work remain protected. The host advertises `totManagedWorktreeCleanup` only with its path-scoped native operation. It verifies delivery and files, releases eligible idle sessions and historical bindings, and removes the exact checkout and local branch while preserving thread history. Ordinary T3 storage sweeps retain their existing behavior; older or external backends are never sent a global sweep as a substitute. A failed or retained item remains explicit rather than being reported as removed.
 
 - The main Tot conversation receives genuine user messages and reports results.
