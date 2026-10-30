@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Several threads can work in one project at once. A follow-up to an existing thread, such as a read-only investigation, now starts right away even while another thread is changing the same checkout, instead of queuing until that thread finishes. The thread is told another one is working there so it leaves those files alone.
 - Merging a task's pull request marks the task done ("Merged") in the Tasks bar, unless a thread is still working on it, it needs your input or it's on hold. A task with another pull request still open stays open.
 - The Tasks bar follows what's actually happening. A task whose thread finished and whose result is in the chat now shows Done, instead of sitting on "Waiting for review" until you sign off. A correction starts new work as usual. Runs that fail, stop or need input still show that.
 - Telling Tot a result worked ("perfect, it worked") now closes that task in the same reply, instead of Tot answering "you're welcome" and leaving it open until you ask.
