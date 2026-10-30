@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot's Codex conversation publishes the final reply without also showing the preliminary acknowledgement, preventing two near-identical updates for one request. Native project workers and private research threads retain their normal commentary.
+
 - Hovering over Show/Hide composer keeps the floating composer visible; its help text no longer opens a page overlay. Selecting a thread from its activity popover closes the popover as the thread opens in the work area.
 
 - Overlapping project changes now queue in the shared checkout instead of automatically creating worktrees and promising a merge and removal that Tot cannot guarantee. Completed changes stay together for review. Queued launches retain their original request and follow-up steps across the writer's completion; a finished worker does not authorize merging.
