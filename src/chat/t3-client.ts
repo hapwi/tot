@@ -1,5 +1,9 @@
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { ManagedWorktreeCleanup, ManagedWorktreeCleanupReport } from "../shared/managed-worktree-cleanup.ts";
+type NativeMethods = ChatMethods & {
+  "server.runStorageCleanup": { input: { worktree: ManagedWorktreeCleanup }; output: ManagedWorktreeCleanupReport; event: never };
+};
 import type { StoredPhoto } from "../shared/settings.ts";
 type PendingRpc = {
   socket: WebSocket;
@@ -311,11 +315,11 @@ export class T3ChatClient {
       socket.close();
     }
   }
-  request<K extends keyof ChatMethods>(
+  request<K extends keyof NativeMethods>(
     tag: K,
-    payload: ChatMethods[K]["input"],
-    options: RequestOptions<ChatMethods[K]["event"]> = {},
-  ): Promise<ChatMethods[K]["output"]> {
+    payload: NativeMethods[K]["input"],
+    options: RequestOptions<NativeMethods[K]["event"]> = {},
+  ): Promise<NativeMethods[K]["output"]> {
     if (options.onItem) return this.requestUntimed(tag, payload, options);
     const identity = payload as { threadId?: string; runId?: string };
     return timeHandoffRpc(
@@ -328,17 +332,17 @@ export class T3ChatClient {
       () => this.requestUntimed(tag, payload, options),
     );
   }
-  async requestUntimed<K extends keyof ChatMethods>(
+  async requestUntimed<K extends keyof NativeMethods>(
     tag: K,
-    payload: ChatMethods[K]["input"],
-    { onItem, mutation = false, timeoutMs = 30000 }: RequestOptions<ChatMethods[K]["event"]> = {},
-  ): Promise<ChatMethods[K]["output"]> {
+    payload: NativeMethods[K]["input"],
+    { onItem, mutation = false, timeoutMs = 30000 }: RequestOptions<NativeMethods[K]["event"]> = {},
+  ): Promise<NativeMethods[K]["output"]> {
     await this.connect();
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN)
       throw new Error("The Tot T3 stream disconnected before the request was sent.");
     const id = String(++this.counter);
-    return new Promise<ChatMethods[K]["output"]>((resolve, reject) => {
+    return new Promise<NativeMethods[K]["output"]>((resolve, reject) => {
       const timer = onItem
         ? null
         : setTimeout(() => {
@@ -361,10 +365,10 @@ export class T3ChatClient {
       this.requests.set(id, {
         socket,
         tag,
-        resolve: (value) => resolve(value as ChatMethods[K]["output"]),
+        resolve: (value) => resolve(value as NativeMethods[K]["output"]),
         reject,
         timer,
-        onItem: onItem ? (item) => onItem(item as ChatMethods[K]["event"]) : undefined,
+        onItem: onItem ? (item) => onItem(item as NativeMethods[K]["event"]) : undefined,
         mutation,
       });
       try {

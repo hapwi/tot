@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot can remove an exact clean, delivered managed worktree through its own cleanup tool, release its completed idle thread bindings and remove the local branch. It reuses the native cleanup guards rather than treating every thread binding as a permanent blocker. Active work, changed or private files, unverified delivery and unrelated checkouts remain protected; unsupported backends never fall back to a global sweep.
+
 - Tot's Codex conversation publishes the final reply without also showing the preliminary acknowledgement, preventing two near-identical updates for one request. Native project workers and private research threads retain their normal commentary.
 
 - Hovering over Show/Hide composer keeps the floating composer visible; its help text no longer opens a page overlay. Selecting a thread from its activity popover closes the popover as the thread opens in the work area.

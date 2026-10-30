@@ -6,6 +6,8 @@ Repository folders stay outside Tot's private state. For example, `/home/hapwi/g
 
 ## Thread boundaries
 
+Managed worktree closeout uses `tot_cleanup` with an exact target and the current user's cleanup instruction, or the recorded shipment closeout route. The host advertises `totManagedWorktreeCleanup` only with its path-scoped native operation. It verifies delivery, files and every bound owner, releases eligible idle sessions and historical bindings, and removes the exact checkout and local branch while preserving thread history. Ordinary T3 storage sweeps retain their existing behavior; older or external backends are never sent a global sweep as a substitute. A failed or retained item remains explicit rather than being reported as removed.
+
 - The main Tot conversation receives genuine user messages and reports results.
 - A private background coordination thread processes validated worker updates and unfinished-request checks. Delegated controls retain their original conversation epoch and exact task scope. They do not move user messages or canonical tasks, gain permissions, cancel work, or release holds. Final useful results enter the main conversation through the existing signed factual-message path without starting another foreground model turn.
 - Project implementation runs in ordinary Tot project threads bound to the registered repository and requested workspace. Native tools, provider selection and permissions belong to Tot's backend. These workers receive project-worker guidance and native credentials rather than the coordinator gateway and identity.

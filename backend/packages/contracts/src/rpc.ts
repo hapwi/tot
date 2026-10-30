@@ -327,6 +327,7 @@ import {
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
   StorageCleanupReport,
+  ManagedWorktreeCleanup,
   DatabaseStorageStatus,
   ServerSettings,
   ServerSettingsError,
@@ -728,7 +729,7 @@ const WsServerCommitDesktopUpdateRpc = Rpc.make(WS_METHODS.serverCommitDesktopUp
 });
 
 const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({ worktree: Schema.optional(ManagedWorktreeCleanup) }),
   success: StorageCleanupReport,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });

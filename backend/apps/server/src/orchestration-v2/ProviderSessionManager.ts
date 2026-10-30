@@ -179,6 +179,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly threadId: ThreadId;
     readonly detail?: string;
     readonly revokeMcpCredential?: boolean;
+    /** Explicit checkout closeout may release the runtime once no attachment or turn uses it. */
+    readonly releaseIfUnused?: boolean;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
 }
 
@@ -925,6 +927,7 @@ export const layerWithOptions = (
       const removeLiveEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly onlyIfIdleGeneration?: number;
+        readonly onlyIfUnattached?: boolean;
       }): Effect.Effect<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> =>
         Effect.gen(function* () {
           const key = sessionKey(input.providerSessionId);
@@ -937,6 +940,12 @@ export const layerWithOptions = (
               const existing = current.get(key);
               if (existing !== candidate) {
                 return [existing === undefined ? "gone" : "changed", current] as const;
+              }
+              if (
+                input.onlyIfUnattached === true &&
+                (existing.attachedThreadIds.size > 0 || existing.busyTurns.size > 0)
+              ) {
+                return ["kept", current] as const;
               }
               if (
                 input.onlyIfIdleGeneration !== undefined &&
@@ -1003,6 +1012,7 @@ export const layerWithOptions = (
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
+        readonly onlyIfUnattached?: boolean;
         readonly gracefulSubscribers?: boolean;
       }) =>
         Effect.acquireUseRelease(
@@ -2478,6 +2488,15 @@ export const layerWithOptions = (
                   );
                 }),
               );
+            }
+            if (input.releaseIfUnused === true) {
+              yield* releaseEntry({
+                providerSessionId: input.providerSessionId,
+                reason: "manual_shutdown",
+                onlyIfUnattached: true,
+                detachedThreadId: input.threadId,
+                ...(input.detail === undefined ? {} : { detail: input.detail }),
+              });
             }
             yield* scheduleIdleRelease(input.providerSessionId);
           }).pipe(

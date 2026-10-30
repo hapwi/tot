@@ -1,4 +1,5 @@
 import { specialistCommand } from "../specialists.ts";
+import { cleanupManagedWorktree } from "../managed-worktree-cleanup.ts";
 import type { ActAs } from "../act-as.ts";
 import { taskRunReceipt } from "../task-run-receipt.ts";
 import { workerResultRead } from "../worker-result-read.ts";
@@ -556,6 +557,18 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
 
     if (name === "tot_cleanup") {
+      if (args.target) {
+        if (args.releaseId || !args.evidence?.trim() || !work.request.includes(args.evidence) ||
+            this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("Direct worktree cleanup needs the current user's exact cleanup instruction; background news grants no deletion authority.");
+        if (this.worker.connection()?.owner !== "tot" ||
+            this.worker.connection()?.environmentId !== this.store.get("chat-t3-runtime")?.environmentId)
+          throw new Error("Managed worktree cleanup is available only in Tot's own connected backend.");
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+        return cleanupManagedWorktree(this.store, args.target);
+      }
       const release = closeoutSubjects(this.store).find((release) => release.id === args.releaseId);
       if (!release || !this.shipmentCleanup)
         throw new Error(
