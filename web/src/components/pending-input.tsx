@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -98,7 +99,7 @@ export function PendingInputPanel({
     <section
       ref={section}
       aria-label="Questions from your work"
-      className="pointer-events-auto flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border/80 bg-background shadow-sm"
+      className="pointer-events-auto flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-background shadow-[0_8px_24px_-12px_rgb(0_0_0/0.35)]"
     >
       {notice && (
         <div
@@ -117,38 +118,37 @@ export function PendingInputPanel({
           </Button>
         </div>
       )}
-      {current && open.length > 1 && (
-        <div className="flex items-center gap-1 border-b px-2 py-1">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
-            aria-label="Previous question"
-            disabled={position <= 0}
-            onClick={() => setSelected(open[position - 1].key)}
-          >
-            <ChevronLeftIcon />
-          </Button>
-          <p className="min-w-0 flex-1 truncate text-center text-xs text-muted-foreground">
-            {position + 1} of {open.length}
-            {current.projectTitle ? ` · ${current.projectTitle}` : ""}
-          </p>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
-            aria-label="Next question"
-            disabled={position >= open.length - 1}
-            onClick={() => setSelected(open[position + 1].key)}
-          >
-            <ChevronRightIcon />
-          </Button>
-        </div>
-      )}
       {current && (
         <QuestionCard
           key={`${current.key}:${current.schemaHash}`}
           request={current}
+          nav={
+            open.length > 1 ? (
+              <span className="flex shrink-0 items-center text-xs text-muted-foreground tabular-nums">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="min-h-11 min-w-9 md:min-h-7 md:min-w-7"
+                  aria-label="Previous question"
+                  disabled={position <= 0}
+                  onClick={() => setSelected(open[position - 1].key)}
+                >
+                  <ChevronLeftIcon />
+                </Button>
+                {position + 1}/{open.length}
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="min-h-11 min-w-9 md:min-h-7 md:min-w-7"
+                  aria-label="Next question"
+                  disabled={position >= open.length - 1}
+                  onClick={() => setSelected(open[position + 1].key)}
+                >
+                  <ChevronRightIcon />
+                </Button>
+              </span>
+            ) : null
+          }
           onChanged={onChanged}
           onAnswered={(status) => {
             acknowledged.current.add(current.key);
@@ -166,10 +166,12 @@ export function PendingInputPanel({
 
 function QuestionCard({
   request,
+  nav,
   onChanged,
   onAnswered,
 }: {
   request: PendingInput;
+  nav: ReactNode;
   onChanged: () => Promise<void>;
   onAnswered: (status: string) => void;
 }) {
@@ -237,6 +239,7 @@ function QuestionCard({
     >
       <QuestionHeader
         request={request}
+        nav={nav}
         index={index}
         collapsed={collapsed}
         onToggle={() => setCollapsed(!collapsed)}
@@ -267,36 +270,37 @@ function QuestionCard({
 
 function QuestionHeader({
   request,
+  nav,
   index,
   collapsed,
   onToggle,
 }: {
   request: PendingInput;
+  nav: ReactNode;
   index: number;
   collapsed: boolean;
   onToggle: () => void;
 }) {
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-2 px-3 py-2">
-      <div className="min-w-0 flex-1 text-xs text-muted-foreground">
-        <p className="line-clamp-2 wrap-anywhere text-sm font-medium text-foreground md:truncate md:text-xs">
-          {request.title}
-        </p>
-        <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-1">
-          {request.projectTitle && (
-            <p className="min-w-0 flex-1 truncate">{request.projectTitle}</p>
-          )}
-          {request.questions.length > 1 && (
-            <span className="shrink-0">
-              Question {index + 1} of {request.questions.length}
-            </span>
-          )}
-        </div>
-      </div>
+    <div className="flex min-w-0 shrink-0 items-center gap-1.5 py-1 pr-1 pl-3">
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+      <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+        {request.projectTitle && (
+          <span className="font-medium text-foreground">{request.projectTitle}</span>
+        )}
+        {request.projectTitle && " · "}
+        <span title={request.title}>{request.title}</span>
+      </p>
+      {request.questions.length > 1 && (
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          Q{index + 1}/{request.questions.length}
+        </span>
+      )}
+      {nav}
       <Button
         variant="ghost"
-        size="icon-sm"
-        className="min-h-11 min-w-11 md:min-h-10 md:min-w-10"
+        size="icon-xs"
+        className="min-h-11 min-w-11 rounded-full text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-muted md:min-h-7 md:min-w-7"
         aria-label={collapsed ? "Show question" : "Minimize question"}
         aria-expanded={!collapsed}
         onClick={onToggle}
@@ -447,6 +451,15 @@ function QuestionForm({
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
+      onKeyDown={(event) => {
+        // Number keys pick an option, as in a command palette; typing in the note is left alone.
+        const target = event.target as HTMLElement;
+        if (blocked || event.metaKey || event.ctrlKey || event.altKey || /^(TEXTAREA|INPUT)$/.test(target.tagName) && (target as HTMLInputElement).type !== "radio" && (target as HTMLInputElement).type !== "checkbox") return;
+        const option = question.options[Number(event.key) - 1];
+        if (!/^[1-9]$/.test(event.key) || !option) return;
+        event.preventDefault();
+        onChange(pickOption(question, answer, option.value ?? option.label));
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (
@@ -466,14 +479,14 @@ function QuestionForm({
             target = event.target;
           requestAnimationFrame(() => revealQuestionControl(scroller, target));
         }}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 [scroll-padding-block:0.5rem]"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-2 [scroll-padding-block:0.5rem]"
       >
         {notices}
-        <fieldset disabled={blocked} className="flex min-w-0 flex-col gap-2 md:gap-1.5">
+        <fieldset disabled={blocked} className="flex min-w-0 flex-col gap-1.5 md:gap-1">
           <legend
             ref={heading}
             tabIndex={-1}
-            className="mb-3 w-full wrap-anywhere text-base leading-snug font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60 md:mb-2 md:text-sm"
+            className="mb-2 w-full wrap-anywhere text-[15px] leading-snug font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 md:mb-1.5 md:text-sm"
           >
             {question.question}
           </legend>
@@ -485,108 +498,106 @@ function QuestionForm({
           />
         </fieldset>
       </div>
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 px-3 py-2">
+      <div className="flex shrink-0 items-end gap-1.5 px-3 pt-1 pb-3">
         {request.questions.length > 1 && (
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            className="min-h-11 px-4 md:min-h-10"
+            size="icon-sm"
+            className="min-h-11 min-w-11 rounded-full text-muted-foreground md:min-h-9 md:min-w-9"
+            aria-label="Back"
             disabled={!index || submitting}
             onClick={onBack}
           >
-            Back
+            <ChevronLeftIcon />
           </Button>
         )}
-        {last ? (
-          <Button
-            type="submit"
-            size="sm"
-            className="min-h-11 flex-1 md:ml-auto md:min-h-10 md:flex-none"
-            disabled={blocked || !complete}
-          >
-            {submitting && <LoaderCircleIcon className="animate-spin" />}
-            {submitting ? "Sending answer…" : "Send answer"}
-          </Button>
+        {question.allowCustomAnswer !== false ? (
+          <CustomAnswer question={question} answer={answer} disabled={blocked} onChange={onChange} />
         ) : (
-          <Button
-            type="submit"
-            size="sm"
-            className="min-h-11 flex-1 md:ml-auto md:min-h-10 md:flex-none"
-            disabled={
-              blocked || (resolveAnswer(question, answer) === null && question.required !== false)
-            }
-          >
-            Continue
-          </Button>
+          <span className="flex-1" />
         )}
+        <Button
+          type="submit"
+          size="sm"
+          className="min-h-11 shrink-0 rounded-full px-4 md:min-h-9"
+          disabled={
+            last
+              ? blocked || !complete
+              : blocked || (resolveAnswer(question, answer) === null && question.required !== false)
+          }
+        >
+          {submitting && <LoaderCircleIcon className="animate-spin" />}
+          {last ? (submitting ? "Sending…" : "Send") : "Continue"}
+        </Button>
       </div>
     </form>
+  );
+}
+
+/** Picking an option keeps any typed text as a note sent with it. */
+function pickOption(
+  question: PendingInput["questions"][number],
+  answer: QuestionDrafts[string] | undefined,
+  value: string,
+) {
+  const note = question.initialAnswer === undefined && Boolean(answer?.customAnswer?.trim());
+  return selectOption(
+    question,
+    note ? { ...answer, combineWithSelection: true } : answer,
+    value,
   );
 }
 
 function CustomAnswer({
   question,
   answer,
+  disabled,
   onChange,
 }: {
   question: PendingInput["questions"][number];
   answer: QuestionDrafts[string] | undefined;
+  disabled: boolean;
   onChange: (value: NonNullable<QuestionDrafts[string]>) => void;
 }) {
   const selected = answer?.selectedOptionValues ?? [];
-  const combined = answer?.combineWithSelection ?? false;
+  // With a choice made, typed text is a note sent with it; with none, it is the answer itself.
+  const note = question.options.length > 0 && selected.length > 0 && question.initialAnswer === undefined;
   const customLimit = Math.max(
     0,
-    24000 - (combined && selected.length ? [...new Set(selected)].join("\n").length + 2 : 0),
+    24000 - (note ? [...new Set(selected)].join("\n").length + 2 : 0),
   );
-  const label = combined
-    ? "Explanation"
-    : question.options.length
-      ? "Your own answer instead"
-      : "Your answer";
+  const label = note ? "Add a note (optional)" : question.options.length ? "Type your own answer" : "Your answer";
   return (
-    <div className="mt-1 flex flex-col gap-2 text-sm text-muted-foreground md:text-xs">
-      {question.options.length > 0 && (
-        <label className="flex min-h-10 cursor-pointer items-center gap-2 text-foreground">
-          <input
-            type="checkbox"
-            checked={combined}
-            onChange={(event) =>
-              onChange({ ...answer, combineWithSelection: event.target.checked })
-            }
-            className="size-5 accent-primary"
-          />
-          Add explanation to selected choices
-        </label>
-      )}
-      <span>{label}</span>
-      {combined && (
-        <p className="text-xs">
-          Selected choices and your explanation will be sent together as text.
-        </p>
-      )}
+    <div className="flex min-w-0 flex-1 flex-col gap-1">
       {(answer?.customAnswer?.length ?? 0) > customLimit && (
-        <p role="alert" className="text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           Shorten your answer to {customLimit.toLocaleString()} characters before continuing.
         </p>
       )}
       <Textarea
         aria-label={label}
+        placeholder={label}
+        rows={1}
+        disabled={disabled}
         value={answer?.customAnswer ?? ""}
+        onKeyDown={(event) => {
+          // Enter sends, Shift+Enter adds a line, as in the composer.
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.currentTarget.form?.requestSubmit();
+        }}
         maxLength={customLimit}
         onChange={(event) =>
           onChange({
             ...answer,
             customAnswer: event.target.value,
-            selectedOptionValues: combined
-              ? answer?.selectedOptionValues
-              : question.initialAnswer !== undefined || event.target.value.trim()
-                ? []
-                : answer?.selectedOptionValues,
+            combineWithSelection: note,
+            selectedOptionValues:
+              note || !event.target.value.trim() ? answer?.selectedOptionValues : [],
           })
         }
-        className="max-h-[min(9rem,var(--question-body-height,9rem))] min-h-[min(5rem,var(--question-body-height,5rem))] resize-none text-foreground md:max-h-32 md:min-h-16 md:resize-y"
+        className="max-h-32 min-h-11 resize-none rounded-[1.375rem] border-border/70 bg-muted/30 px-3.5 py-2.5 text-base text-foreground md:min-h-9 md:rounded-[1.125rem] md:py-[0.45rem] md:text-sm dark:bg-muted/20"
       />
     </div>
   );
@@ -608,23 +619,30 @@ function QuestionOptions({
     <>
       {question.options.map((option, optionIndex) => {
         const value = option.value ?? option.label;
+        const checked = selected.has(value);
         return (
           <label
             key={`${optionIndex}:${value}`}
-            className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-border/70 px-3 py-3 hover:bg-muted/60 focus-within:ring-2 focus-within:ring-ring/60 has-checked:border-primary/60 has-checked:bg-muted has-disabled:cursor-default has-disabled:opacity-60 md:gap-2 md:border-transparent md:px-2 md:py-2"
+            className="group flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border border-border/60 px-2.5 py-2 transition-colors hover:border-border hover:bg-muted/50 focus-within:ring-2 focus-within:ring-ring/60 has-checked:border-primary/70 has-checked:bg-primary/8 has-disabled:cursor-default has-disabled:opacity-60 md:min-h-9 md:py-1.5"
           >
             <input
               type={question.multiSelect ? "checkbox" : "radio"}
               name={`${request.key}:${question.id}`}
               value={value}
-              checked={selected.has(value)}
-              onChange={() => onChange(selectOption(question, answer, value))}
-              className="mt-0.5 size-5 shrink-0 accent-primary md:size-4"
+              checked={checked}
+              onChange={() => onChange(pickOption(question, answer, value))}
+              className="sr-only"
             />
-            <span className="min-w-0 wrap-anywhere text-base leading-snug md:text-sm">
+            <span
+              aria-hidden
+              className="mt-px flex size-5 shrink-0 items-center justify-center rounded-md border border-border/80 text-[11px] font-medium text-muted-foreground tabular-nums group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground"
+            >
+              {checked ? <CheckIcon className="size-3" /> : optionIndex < 9 ? optionIndex + 1 : ""}
+            </span>
+            <span className="min-w-0 wrap-anywhere text-[15px] leading-snug md:text-sm">
               <span>{option.label}</span>
               {option.description && option.description.trim() !== option.label.trim() && (
-                <span className="mt-1 block text-sm leading-relaxed text-muted-foreground md:mt-0.5 md:text-xs">
+                <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground md:text-xs">
                   {option.description}
                 </span>
               )}
@@ -632,9 +650,6 @@ function QuestionOptions({
           </label>
         );
       })}
-      {question.allowCustomAnswer !== false && (
-        <CustomAnswer question={question} answer={answer} onChange={onChange} />
-      )}
     </>
   );
 }

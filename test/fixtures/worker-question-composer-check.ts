@@ -23,11 +23,6 @@ export async function checkQuestionComposerBoundary() {
   const mainDraft = composer.textContent;
   const initialCount = count();
   assert(!document.querySelector("form form"), "question and composer forms are siblings");
-  const combine = document.querySelector<HTMLInputElement>('input[type="checkbox"]');
-  if (combine?.checked) {
-    combine.click();
-    await tick();
-  }
   const answer = find<HTMLTextAreaElement>("textarea");
   answer.scrollIntoView({ block: "center" });
   const tap = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
@@ -67,25 +62,25 @@ export async function checkQuestionComposerBoundary() {
   response.value = "error";
   response.dispatchEvent(new Event("change", { bubbles: true }));
   await tick();
-  button("Send answer").click();
+  button("Send").click();
   await tick();
   assert(
-    button("Sending answer…")?.disabled === true && count() === initialCount,
+    button("Sending…")?.disabled === true && count() === initialCount,
     "sending answer never submits composer",
   );
   await new Promise((resolve) => setTimeout(resolve, 1300));
   await tick();
   assert(
-    !!document.querySelector('[role="alert"]') && button("Send answer").disabled,
+    !!document.querySelector('[role="alert"]') && button("Send").disabled,
     "unverified error retains answer and requires recheck",
   );
   button("Check again").click();
   await tick();
-  assert(!button("Send answer").disabled, "verified retry becomes available");
+  assert(!button("Send").disabled, "verified retry becomes available");
   response.value = "success";
   response.dispatchEvent(new Event("change", { bubbles: true }));
   await tick();
-  button("Send answer").click();
+  button("Send").click();
   await new Promise((resolve) => setTimeout(resolve, 1300));
   await tick();
   const payload = JSON.parse(
@@ -138,9 +133,6 @@ export async function checkMixedQuestionAnswer() {
   const choice = document.querySelector<HTMLInputElement>('input[type="radio"]')!;
   choice.click();
   await tick();
-  const combined = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  if (!combined.checked) combined.click();
-  await tick();
   const text = document.querySelector<HTMLTextAreaElement>("textarea")!;
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
     text,
@@ -152,7 +144,7 @@ export async function checkMixedQuestionAnswer() {
   button("Continue").click();
   await tick();
   assert(
-    !document.querySelector("textarea") && !document.body.textContent?.includes("Add explanation"),
+    !document.querySelector("textarea"),
     "choice-only schema offers no custom or combined control",
   );
   const multi = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
@@ -164,11 +156,11 @@ export async function checkMixedQuestionAnswer() {
   response.value = "error";
   response.dispatchEvent(new Event("change", { bubbles: true }));
   await tick();
-  button("Send answer").click();
+  button("Send").click();
   await new Promise((resolve) => setTimeout(resolve, 1300));
-  button("Back").click();
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.getAttribute("aria-label") === "Back")!.click();
   await tick();
-  button("Back").click();
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.getAttribute("aria-label") === "Back")!.click();
   await tick();
   assert(
     document.querySelector<HTMLInputElement>('input[type="radio"]')!.checked &&
@@ -184,7 +176,7 @@ export async function checkMixedQuestionAnswer() {
   response.value = "success";
   response.dispatchEvent(new Event("change", { bubbles: true }));
   await tick();
-  button("Send answer").click();
+  button("Send").click();
   await new Promise((resolve) => setTimeout(resolve, 1300));
   const payload = JSON.parse(
     document.querySelector('[aria-label="Synthetic answer payload"]')!.textContent!,
