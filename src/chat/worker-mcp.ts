@@ -55,12 +55,12 @@ function acceptance(value: unknown): NativeMcpAcceptance {
     ...(selection ? { modelSelection: selection } : {}),
   };
 }
-import { preparedBriefForId, preparedBriefForMessage } from "./developer-brief.ts";
+import { preparedBriefForId, preparedBriefForMessage, preparedBriefId } from "./developer-brief.ts";
 import { requestedModelSelection } from "./requested-provider.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { rememberNativePullRequests } from "./result-cards.ts";
 import { ensureGoal } from "../goal-progress.ts";
 import {
@@ -311,30 +311,17 @@ export class WorkerMcp {
     } catch (error) {
       if (!(error instanceof WriterBusyError) || !["t3_thread_launch", "t3_thread_send"].includes(name) || !isRecord(input))
         throw error;
-      // Several threads can work on one project at once: a new thread that would share a busy
-      // checkout starts in its own worktree and branch instead of waiting.
-      const strategy = isRecord(input.workspaceStrategy) ? input.workspaceStrategy : null;
-      if (name === "t3_thread_launch" && (!strategy || strategy.type === "root")) {
-        const label = String(input.title ?? input.label ?? "task");
-        const branch = `tot/${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "task"}-${randomUUID().slice(0, 6)}`;
-        // Parallel work rejoins the main checkout when it finishes, so the running preview shows it
-        // and no worktree is left behind.
-        const rejoin = `Have this thread merge branch ${branch} into the main checkout's current branch, then remove its worktree, so the running preview shows the changes.`;
-        const then = typeof input.then === "string" && input.then.trim() ? `${rejoin} Then: ${input.then.trim()}` : rejoin;
-        try {
-          const result = await this.dispatchCall(
-            binding,
-            name,
-            { ...input, then, workspaceStrategy: { type: "worktree", branch, baseRef: "HEAD", startFromOrigin: false } },
-            invocationProjection,
-          );
-          return withNote(result, `Another thread is writing in this project's checkout, so this thread runs in its own worktree on branch ${branch}. When it finishes it is merged into the main checkout and its worktree removed.`);
-        } catch (isolated) {
-          if (!(isolated instanceof WriterBusyError)) throw isolated;
+      // Keep the requested checkout: overlap does not authorize a worktree or guarantee that
+      // its eventual merge and managed removal are available. Start after the writer hands off.
+      const queuedInput = { ...input };
+      if (name === "t3_thread_launch" && typeof input.message === "string") {
+        const brief = preparedBriefForMessage(this.chat.store, input.message);
+        if (brief) {
+          queuedInput.briefId = preparedBriefId(brief);
+          delete queuedInput.message;
         }
       }
-      // A busy checkout is a wait, not a failure: the change starts when the current writer finishes.
-      return queueBehindWriter(this.chat.store, error.blockingWorkId, name, input, binding.workId);
+      return queueBehindWriter(this.chat.store, error.blockingWorkId, name, queuedInput, binding.workId);
     }
   }
   private async dispatchCall(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
@@ -392,6 +379,16 @@ export class WorkerMcp {
       ? preparedBriefForId(store, args.briefId)
       : (launch || send) && typeof args.message === "string"
         ? preparedBriefForMessage(store, args.message) : null;
+    const queuedLaunchKey = launch && typeof input.briefId === "string"
+      ? `queued-launch:${input.briefId}` as const : null;
+    const queuedLaunch = queuedLaunchKey ? store.get(queuedLaunchKey) : null;
+    // Only the blocking task's live control turn may replay this exact previously authorized call.
+    // Its original brief remains pinned, even though the user's initial turn has ended.
+    const queuedContinuation = Boolean(
+      queuedLaunch?.inputHash === hash(input) &&
+      canonicalTaskId(store, queuedLaunch.blockingWorkId) === canonicalTaskId(store, binding.workId) &&
+      store.get(`work-kind:${sourceWorkId}`) === "provider-control",
+    );
     delete args.briefId;
     if (selectedBrief) args.message = selectedBrief.message;
     // The backend requires a title, and models often omit it; a missing one failed every first launch.
@@ -408,7 +405,7 @@ export class WorkerMcp {
             ? conciseTaskTitle(request, 60)
             : "Tot task";
     }
-    const preparedAuthorities = selectedBrief
+    const preparedAuthorities = selectedBrief && !queuedContinuation
       ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
           chat.source({ ...binding, workId }),
         )
@@ -418,7 +415,7 @@ export class WorkerMcp {
       const preparedSource = store.get(`work-source:${selectedBrief.sourceWorkId}`);
       const preparedSession = chat.session(preparedSource?.sessionId);
       if (
-        selectedBrief.runId !== binding.coordinatorRunId ||
+        (!queuedContinuation && selectedBrief.runId !== binding.coordinatorRunId) ||
         (preparedSource?.backend === "tot-t3" &&
           (!preparedSession ||
             preparedSource.epoch !== preparedSession.epoch ||
@@ -427,12 +424,20 @@ export class WorkerMcp {
         (selectedBrief.source &&
           hash(selectedBrief.source) !==
             hash(store.get(`work-source:${selectedBrief.sourceWorkId}`))) ||
-        selectedBrief.feedbackIds.some((id) => store.get(`stop:${id}`))
+        selectedBrief.feedbackIds.some((id) => store.get(`stop:${id}`)) ||
+        store.get(`stopped-run:${selectedBrief.runId}`)
       )
         throw new Error(
           "The prepared brief source changed or stopped. Prepare it again from valid accepted feedback.",
         );
-      for (const preparedAuthority of preparedAuthorities) preparedAuthority.assertCurrent();
+      if (queuedContinuation) {
+        if (hash(store.get(queuedLaunchKey!)) !== hash(queuedLaunch))
+          throw new Error("The queued launch changed before dispatch.");
+        const gate = continuationGate(store, selectedBrief.assignmentWorkId);
+        if (gate) throw new Error(gate);
+      } else {
+        for (const preparedAuthority of preparedAuthorities) preparedAuthority.assertCurrent();
+      }
     };
     assertPrepared();
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
@@ -498,11 +503,7 @@ export class WorkerMcp {
       );
     const notification = store.get(`work-kind:${sourceWorkId}`) === "provider-control";
     // A change the user asked for that waited behind this checkout may start now; nothing else new.
-    const queuedLaunch =
-      name === "t3_thread_launch" && typeof input.briefId === "string"
-        ? store.get(`queued-launch:${input.briefId}`)
-        : null;
-    if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name) && !queuedLaunch)
+    if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name) && !queuedContinuation)
       throw new Error(
         "A worker notification cannot start independent work. Continue only its accepted assignment.",
       );
@@ -908,8 +909,7 @@ export class WorkerMcp {
         const workId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
         store.transaction(() => {
           store.set(key, { ...store.get(key), phase: "accepted", accepted, result });
-          if (launch && typeof input.briefId === "string" && store.get(`queued-launch:${input.briefId}`))
-            store.set(`queued-launch:${input.briefId}`, null);
+          // Keep the queued capability: the accepted receipt makes its exact replay idempotent.
           const taskId = store.get(`work-goal:${workId}`) ?? workId;
           if (label || launch)
             store.set(`task-current:${taskId}`, {
@@ -987,17 +987,6 @@ export class WorkerMcp {
   }
 }
 
-/** Hands a blocked change to the task that holds the checkout, as a step its result turn performs. */
-/** Adds a short explanation for Tot to a tool result without changing its native fields. */
-function withNote<T>(result: T, note: string): T {
-  if (!isRecord(result)) return result;
-  const content = Array.isArray(result.content) ? result.content : [];
-  return {
-    ...result,
-    ...(isRecord(result.structuredContent) ? { structuredContent: { ...result.structuredContent, note } } : {}),
-    content: [...content, { type: "text", text: note }],
-  } as T;
-}
 /** A follow-up a user's request queued for one thread behind a busy checkout, and that request's work. */
 const queuedKey = (threadId: unknown) =>
   `queued-send:${createHash("sha256").update(JSON.stringify([threadId])).digest("hex")}` as const;
@@ -1018,9 +1007,9 @@ function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: st
   if (name === "t3_thread_send" && typeof input.threadId === "string")
     store.set(queuedKey(input.threadId), { requestWorkId, blockingWorkId, recordedAt: new Date().toISOString() });
   const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
-  const { then: _then, ...args } = input;
+  const args = { ...input };
   if (name === "t3_thread_launch" && typeof args.briefId === "string")
-    store.set(`queued-launch:${args.briefId}`, { blockingWorkId, recordedAt: new Date().toISOString() });
+    store.set(`queued-launch:${args.briefId}`, { blockingWorkId, inputHash: hash(args), recordedAt: new Date().toISOString() });
   const step =
     name === "t3_thread_launch"
       ? `Start the change that was waiting for this checkout, even if this worker failed: worker_t3_thread_launch ${JSON.stringify(args)}.`

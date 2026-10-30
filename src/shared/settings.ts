@@ -480,7 +480,7 @@ export interface Settings {
   [key: `task-questions:${string}`]: { questions: string[]; sourceWorkId: string; recordedAt: string };
   [key: `task-then:${string}`]: { then: string; sourceWorkId: string; recordedAt: string };
   [key: `task-current:${string}`]: { label: string; threadId: string; recordedAt: string };
-  [key: `queued-launch:${string}`]: { blockingWorkId: string; recordedAt: string } | null;
+  [key: `queued-launch:${string}`]: { blockingWorkId: string; inputHash?: string; recordedAt: string } | null;
   [key: `native-mcp:${string}`]: NativeMcpReceipt;
   [key: `native-mcp-pending:${string}`]: `native-mcp:${string}`;
   "work-area-actions": WorkAreaRecord[];

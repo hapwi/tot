@@ -494,7 +494,7 @@ test("a saved brief dispatches by reference without echoing context or forwardin
   const schema = withPreparedBrief({ name: "t3_thread_launch", inputSchema: {
     type: "object", properties: { message: { type: "string" }, projectId: { type: "string" } }, required: ["message", "projectId"],
   } }).inputSchema!;
-  assert.deepEqual(schema.required, ["projectId"]);
+  assert.deepEqual(schema.required, []);
   assert.ok(schema.properties && typeof schema.properties === "object" && "briefId" in schema.properties);
 });
 
@@ -560,3 +560,63 @@ test("short follow-ups renew exact-run reporting without replaying policy or acc
   assert.throws(() => workerForCapability(f.store, "tot", previousToken, "worker-A"), /earlier brief/);
   assert.doesNotMatch(message, /Worker handoff|Task contract|tot-workflow-context/);
 });
+
+for (const strategy of [undefined, { type: "root" }])
+  test(`a busy ${strategy ? "explicit" : "default"} checkout queues without creating a worktree`, async t => {
+    const f = fixture(t, true);
+    f.launch.workspaceStrategy = strategy;
+    await f.dispatch();
+    const second = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+      feedbackIds: ["B"], projectId: "project", intendedBehavior: "Apply the second change.",
+      context: "Keep both changes together for review.", acceptanceCriteria: ["Both changes are visible."],
+    });
+    let idle = false;
+    t.mock.method(f.chat.worker, "call", async (name: string) => {
+      if (name === "t3_project_read") return { id: "project", workspaceRoot: "/project" };
+      if (name === "orchestrator_capabilities") return { runtimeMode: "approval-required" };
+      if (name === "t3_thread_read") return {
+        thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run",
+          activeRunId: idle ? null : "worker-run", pendingRequestCount: 0, worktreePath: null },
+        recentRuns: [{ runId: "worker-run", status: idle ? "completed" : "running" }],
+      };
+      if (name === "t3_pending_request_list") return { requestIds: [] };
+      if (name === "t3_queue_list") return { items: [], nextCursor: null };
+      throw Error(`Unexpected ${name}`);
+    });
+    const queued = await f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
+      projectId: "project", message: second.message, workspaceStrategy: strategy,
+      then: "Open the combined preview", title: "Second change",
+    });
+    assert.match(JSON.stringify(queued), /queued/);
+    assert.equal(f.calls.length, 1, "no isolated launch bypasses the busy checkout");
+    const step = f.store.get("task-then:A")!.then;
+    assert.match(step, /Open the combined preview/);
+    assert.doesNotMatch(step, /merge branch|remove its worktree/);
+    const args = JSON.parse(step.slice(step.indexOf("worker_t3_thread_launch ") + "worker_t3_thread_launch ".length, -1));
+    assert.equal(args.briefId, preparedBriefId(second));
+    idle = true;
+    const next = nativeRun("next-run", "thread", "running", { userMessageId: "C" });
+    f.chat.receiveRun(next);
+    f.chat.adoptNativeMessage(nativeMessage("C", { role: "user", createdBy: "user", creationSource: "web",
+      runId: "next-run", text: "Scoped completion update", createdAt: "2026-10-20T02:00:00Z" }));
+    f.store.set("work-kind:C", "provider-control");
+    f.store.set("work-goal:C", "A");
+    t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ runs: [next] }));
+    const binding = { workId: "C", coordinatorRunId: "next-run" };
+    await assert.rejects(f.bridge.call(binding, "t3_thread_launch", { ...args, title: "Changed scope" }), /source changed or stopped|exact active/);
+    f.store.set("stop:B", true);
+    await assert.rejects(f.bridge.call(binding, "t3_thread_launch", args), /source changed or stopped|exact active/);
+    f.store.set("stop:B", null);
+    f.store.set("work-goal:C", "unrelated");
+    await assert.rejects(f.bridge.call(binding, "t3_thread_launch", args), /source changed or stopped|exact active/);
+    f.store.set("work-goal:C", "A");
+    assert.equal(f.calls.length, 1, "stops and unrelated notifications cannot start the queued work");
+    await f.bridge.call({ workId: "C", coordinatorRunId: "next-run" }, "t3_thread_launch", args);
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.store.get("workers:B")?.[0].threadId, "worker-A");
+    assert.equal(f.store.get("task-then:B")?.then, "Open the combined preview");
+    const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+    assert.deepEqual(sent.workspaceStrategy, strategy);
+    await f.bridge.call({ workId: "C", coordinatorRunId: "next-run" }, "t3_thread_launch", args);
+    assert.equal(f.calls.length, 2, "accepted queued replay does not dispatch twice");
+  });
