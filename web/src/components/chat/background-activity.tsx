@@ -225,6 +225,7 @@ function ActivityCard({
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef<string | null>(null);
   const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
   const act = async (member: BackgroundActivityItem) => {
     if (!member.agent || !onAgentAction || pendingRef.current) return;
     pendingRef.current = member.id;
@@ -271,7 +272,7 @@ function ActivityCard({
   return (
     <li className="flex shrink-0 list-none flex-col items-start gap-1">
       <div className="inline-flex h-7 min-w-0 items-center rounded-lg border border-border bg-card">
-        <Popover>
+        <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -369,7 +370,11 @@ function ActivityCard({
                       <button
                         type="button"
                         disabled={!member.agent || !onOpenAgent}
-                        onClick={() => member.agent && onOpenAgent?.(member.agent)}
+                        onClick={() => {
+                          if (!member.agent || !onOpenAgent) return;
+                          setOpen(false);
+                          onOpenAgent(member.agent);
+                        }}
                         className="text-left break-words text-foreground outline-none enabled:hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {member.title}

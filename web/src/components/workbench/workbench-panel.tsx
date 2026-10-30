@@ -257,21 +257,19 @@ export function WorkbenchPanel({
         {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
         <div className="flex items-center gap-1.5 self-start pt-2.5">
           {overlay && onToggleComposer && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="floating"
-                  size="floating"
-                  aria-label={composerHidden ? "Show composer" : "Hide composer"}
-                  aria-controls="tot-composer-dock"
-                  aria-expanded={!composerHidden}
-                  onClick={onToggleComposer}
-                >
-                  <MessageSquareTextIcon />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{composerHidden ? "Show composer" : "Hide composer"}</TooltipContent>
-            </Tooltip>
+            // A DOM tooltip invokes the native-overlay barrier and hides the floating composer.
+            // Keep hover help native so only clicking this button changes visibility.
+            <Button
+              variant="floating"
+              size="floating"
+              aria-label={composerHidden ? "Show composer" : "Hide composer"}
+              title={composerHidden ? "Show composer" : "Hide composer"}
+              aria-controls="tot-composer-dock"
+              aria-expanded={!composerHidden}
+              onClick={onToggleComposer}
+            >
+              <MessageSquareTextIcon />
+            </Button>
           )}
           {!narrow && (
             <Tooltip>
