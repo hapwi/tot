@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The "Needs your answer" card is redesigned to be compact. A one-line header shows the project and question, with arrows when several are waiting. Choices are tidy rows with number keys (press 1–9 to pick). The checkbox and big text box are gone: one rounded field sits next to Send, reading "Type your own answer", or "Add a note" once you've picked a choice, and the note is sent with it. Enter sends.
 - A follow-up that was waiting for another thread is now delivered when that thread finishes. Before, Tot's own check rejected it with "prepare a task contract" and the change never started.
 - Several threads can work in one project at once. A follow-up to an existing thread, such as a read-only investigation, now starts right away even while another thread is changing the same checkout, instead of queuing until that thread finishes. The thread is told another one is working there so it leaves those files alone.
 - Merging a task's pull request marks the task done ("Merged") in the Tasks bar, unless a thread is still working on it, it needs your input or it's on hold. A task with another pull request still open stays open.
