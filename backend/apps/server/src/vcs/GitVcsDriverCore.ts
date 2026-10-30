@@ -3873,6 +3873,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const deleteLocalBranch: GitVcsDriver.GitVcsDriver["Service"]["deleteLocalBranch"] = Effect.fn(
     "deleteLocalBranch",
   )(function* (input) {
+    if (input.expectedHead !== undefined) {
+      yield* executeGit("GitVcsDriver.deleteLocalBranch", input.cwd,
+        ["update-ref", "-d", `refs/heads/${input.refName}`, input.expectedHead],
+        { timeoutMs: 10_000, fallbackErrorDetail: "delivered branch changed before deletion" });
+      return;
+    }
     yield* executeGit(
       "GitVcsDriver.deleteLocalBranch",
       input.cwd,

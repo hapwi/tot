@@ -160,3 +160,21 @@ it.layer(layerTest)("DispatchModeLimit", (it) => {
     }),
   );
 });
+
+it.layer(layerTest)("Managed worktree binding guard", (it) => {
+  it.effect("does not clear an owner without completed work", () => Effect.gen(function* () {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:cleanup-unsettled");
+    yield* createThread(threadId);
+    yield* engine.dispatch({ type: "thread.metadata.update", commandId: CommandId.make("bind-cleanup-fixture"),
+      threadId, worktreePath: "/managed/feature", branch: "feature" });
+    const error = yield* engine.dispatch({ type: "thread.metadata.update", commandId: CommandId.make("release-cleanup-fixture"),
+      threadId, expectedWorktreePath: "/managed/feature", expectedBranch: "feature", expectedIdle: true,
+      worktreePath: null, branch: null }).pipe(Effect.flip);
+    assert.equal(error._tag, "OrchestratorDispatchError");
+    const current = yield* projections.getThreadShell(threadId);
+    assert.equal(current?.worktreePath, "/managed/feature");
+    assert.equal(current?.branch, "feature");
+  }));
+});

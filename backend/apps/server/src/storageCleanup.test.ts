@@ -268,8 +268,10 @@ const cleanupFixture = (
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
     let editBeforeRemoval = false;
+    let moveRefBeforeDeletion = false;
     let openSessionCwd: string | null = null;
     let sessionLive = true;
+    let pullRequest: GitManager.GitBranchPullRequest | null = null;
     let fullStatusCalls = 0;
     let snapshotReads = 0;
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
@@ -277,6 +279,13 @@ const cleanupFixture = (
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
+        deleteLocalBranch: (input) => Effect.gen(function* () {
+          if (moveRefBeforeDeletion) {
+            const changed = (yield* command(repo, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "concurrent commit"])).stdout.trim();
+            yield* command(repo, ["update-ref", `refs/heads/${input.refName}`, changed]);
+          }
+          return yield* git.deleteLocalBranch(input);
+        }),
         execute: (input) =>
           Effect.gen(function* () {
             if (editBeforeRemoval && input.args.includes("remove"))
@@ -318,12 +327,23 @@ const cleanupFixture = (
           ),
         getThreadShell: (threadId: ThreadId) =>
           Effect.sync(() => threads.find((thread) => thread.id === threadId) ?? null),
+        getThreadProviderContext: () => Effect.sync(() => ({ providerSessions: openSessionCwd
+          ? [{ id: ProviderSessionId.make("session-1"), cwd: openSessionCwd }] : [] })),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
         isLive: () => Effect.sync(() => sessionLive),
+        detach: () => Effect.sync(() => { sessionLive = false; }),
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamDomainEvents: Stream.suspend(() => events),
+        dispatch: (input: { threadId: ThreadId; expectedWorktreePath: string; expectedBranch: string; expectedIdle: boolean; worktreePath: null; branch: null }) => Effect.sync(() => {
+          const thread = threads.find(thread => thread.id === input.threadId)!;
+          expect(input.expectedIdle).toBe(true);
+          expect(thread.worktreePath).toBe(input.expectedWorktreePath);
+          expect(thread.branch).toBe(input.expectedBranch);
+          threads = threads.map(thread => thread.id === input.threadId ? { ...thread, worktreePath: null, branch: null } : thread);
+          return { sequence: 1 };
+        }),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(SqlClient.SqlClient, ((strings: TemplateStringsArray) =>
         Effect.sync(() =>
@@ -353,6 +373,7 @@ const cleanupFixture = (
         )) as unknown as SqlClient.SqlClient),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
+        branchPullRequest: () => Effect.sync(() => pullRequest),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         subscribeMetadata: () => Effect.succeed(() => {}),
@@ -365,6 +386,8 @@ const cleanupFixture = (
       editBeforeRemoval: () => {
         editBeforeRemoval = true;
       },
+      moveRefBeforeDeletion: () => { moveRefBeforeDeletion = true; },
+      setPullRequest: (value: GitManager.GitBranchPullRequest) => { pullRequest = value; },
       fs,
       worktree,
       config,
@@ -1824,4 +1847,59 @@ it.live.each(["thread.settled", "stopped", "ready"] as const)(
         expect(fixture.snapshotReads()).toBe(1);
       }),
     ),
+);
+
+it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head"] as const)(
+  "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const f = yield* cleanupFixture();
+    if (scenario !== "unrelated") f.disable();
+    yield* f.command(f.repo, ["remote", "add", "origin", f.repo]);
+    yield* f.command(f.repo, ["fetch", "origin", "main"]);
+    yield* f.command(f.repo, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    const root = shell({ branch: "feature", worktreePath: f.worktree, status: "completed", settledAt: at(-10 * DAY_MS) });
+    const other = shell({ id: ThreadId.make("other"), branch: "feature", worktreePath: f.worktree,
+      status: "completed", settledAt: at(-10 * DAY_MS) });
+    const owners = scenario === "shared-idle" || scenario === "unlisted-owner" ? [root, other] : [root];
+    if (scenario === "unrelated") {
+      yield* f.command(f.repo, ["worktree", "add", "-b", "unrelated", `${f.worktree}-other`]);
+      owners.push({ ...other, branch: "unrelated", worktreePath: `${f.worktree}-other` });
+    }
+    if (scenario === "completed-unsettled") owners[0] = { ...root, settledAt: null };
+    if (scenario === "running") owners[0] = { ...root, status: "running", activeRunId: RunId.make("new-run") };
+    if (scenario === "input") owners[0] = { ...root, pendingRuntimeRequest: { kind: "user_input" } as typeof root.pendingRuntimeRequest };
+    f.setThreads(owners);
+    if (scenario === "idle-session") f.setOpenSessionCwd(f.worktree);
+    let head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
+    if (scenario === "dirty") yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "keep this edit\n");
+    if (scenario === "ignored") yield* f.fs.writeFileString(`${f.worktree}/.env`, "keep audit material\n");
+    const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head"].includes(scenario);
+    if (newWork) {
+      yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "unmerged\n");
+      yield* f.command(f.worktree, ["commit", "-am", "unmerged work"]);
+    }
+    const expectedHead = newWork ? (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim() : head;
+    if (scenario === "squash" || scenario === "squash-wrong-head") {
+      yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "unmerged\n");
+      yield* f.command(f.repo, ["commit", "-am", "squashed delivery"]);
+      head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
+      f.setPullRequest({ number: 1, title: "Delivery", url: "https://example.test/pull/1",
+        state: "merged", headRef: "feature", baseRef: "main", updatedAt: null, repositoryKey: null,
+        headSha: scenario === "squash" ? expectedHead : "b".repeat(40) });
+    }
+    if (scenario === "late-edit") f.editBeforeRemoval();
+    if (scenario === "late-ref") f.moveRefBeforeDeletion();
+    const report = yield* f.service.runWorktree({ projectId: root.projectId,
+      path: scenario === "other-path" ? `${f.worktree}-unrelated` : f.worktree,
+      branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
+      deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) : [root.id] });
+    const removed = ["clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash"].includes(scenario);
+    expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
+    expect(report.entries).toHaveLength(1);
+    expect(report.entries[0]?.outcome).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");
+    expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe(removed ? "" : scenario === "late-ref" ? "feature" : "+ feature");
+    if (scenario === "unrelated") expect(yield* f.fs.exists(`${f.worktree}-other`)).toBe(true);
+    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(head);
+    expect(yield* f.fs.exists(f.repo)).toBe(true);
+  })),
 );

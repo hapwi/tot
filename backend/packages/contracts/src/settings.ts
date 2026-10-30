@@ -1019,6 +1019,17 @@ export const StorageCleanupReport = Schema.Struct({
 });
 export type StorageCleanupReport = typeof StorageCleanupReport.Type;
 
+/** Explicit closeout of one delivered checkout; never a global storage sweep. */
+export const ManagedWorktreeCleanup = Schema.Struct({
+  projectId: ProjectId,
+  path: Schema.String,
+  branch: Schema.String,
+  expectedHead: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  deliveredCommit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  threadIds: Schema.NonEmptyArray(ThreadId),
+});
+export type ManagedWorktreeCleanup = typeof ManagedWorktreeCleanup.Type;
+
 export const StorageCleanupSettings = Schema.Struct({
   worktreeKeepWhen: WorktreeKeepWhen.pipe(
     Schema.withDecodingDefault(Effect.succeed("uncommitted-changes")),

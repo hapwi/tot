@@ -171,6 +171,8 @@ export interface GitDeleteLocalBranchInput {
   readonly cwd: string;
   readonly refName: string;
   readonly force?: boolean;
+  /** A delivered closeout deletes only this exact tip, even if the branch moves concurrently. */
+  readonly expectedHead?: string;
 }
 
 export interface GitPushResult {

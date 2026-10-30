@@ -326,12 +326,17 @@ const tools = [
   {
     name: "tot_cleanup",
     description:
-      "Queue background closeout for an exact shipment or failed recording attempt; pass its release/closeout ID. For another user-selected task pass workId and exact user evidence. May register included accepted implementation owners. Returns delivery recording, thread settlement, worktree and separate local/remote branch outcomes, blockers and next actions. Finish independent checks. Audits bindings/files but cannot remove managed trees without T3's scoped guarded lifecycle. Shipment/settlement is not cleanup success. Queued is unfinished; acknowledge and end the turn, never poll.",
+      "Tot owns cleanup; do not send it to a coding worker. For a current explicit cleanup request, pass target plus exact user evidence to remove ONE clean delivered managed checkout, release its completed idle thread bindings and delete its integrated local branch through the native lifecycle. Inspect its exact path/branch/HEAD, delivered commit and all bound thread IDs first. The operation releases eligible idle sessions and bindings itself; no raw thread mutation or separate shipment record is needed for an explicit cleanup request. Changed files, ignored artifacts, active work and open terminals are retained. No force or remote-ref deletion. Alternatively pass releaseId to queue shipment closeout; queued is unfinished. Never use a global sweep or filesystem deletion as a substitute.",
     inputSchema: schema(
       {
         releaseId: string,
         workId: string,
         evidence: string,
+        target: schema({ projectId: string, path: string, branch: string,
+          expectedHead: { type: "string", pattern: "^[a-f0-9]{40}$" },
+          deliveredCommit: { type: "string", pattern: "^[a-f0-9]{40}$" },
+          threadIds: { type: "array", minItems: 1, maxItems: 20, items: string } },
+          ["projectId", "path", "branch", "expectedHead", "deliveredCommit", "threadIds"]),
         workers: {
           type: "array",
           maxItems: 20,
@@ -342,7 +347,7 @@ const tools = [
           ]),
         },
       },
-      ["releaseId"],
+      [],
     ),
   },
   {

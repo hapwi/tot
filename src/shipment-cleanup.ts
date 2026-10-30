@@ -20,6 +20,7 @@ import { realpath, lstat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import type { Store } from "./store.ts";
+import { cleanupManagedWorktree } from "./managed-worktree-cleanup.ts";
 
 const execute = promisify(execFile);
 const stamp = () => new Date().toISOString();
@@ -214,7 +215,7 @@ export async function inspectCleanupCandidate(
     files,
     status: "blocked",
     reason:
-      "The connected T3 API has no supported path-scoped managed removal and idle shared-binding release operation. Raw vcs.removeWorktree and server.runStorageCleanup cannot satisfy these gates.",
+      "Inspection is complete. Removal requires the advertised native path-scoped cleanup lifecycle; inspection alone never removes files or bindings.",
     nextAction,
   };
 }
@@ -228,6 +229,7 @@ export class ShipmentCleanup {
   inspect: typeof inspectCleanupCandidate;
   inspectRemoved: typeof inspectRemovedCleanupCandidate;
   inspectRootBranch: typeof inspectRootCleanupBranch;
+  removeManaged: typeof cleanupManagedWorktree;
   inflight = new Map<string, Promise<CleanupReceipt>>();
 
   constructor(
@@ -238,6 +240,7 @@ export class ShipmentCleanup {
       inspect = inspectCleanupCandidate,
       inspectRemoved = inspectRemovedCleanupCandidate,
       inspectRootBranch = inspectRootCleanupBranch,
+      removeManaged = cleanupManagedWorktree,
     } = {},
   ) {
     this.store = store;
@@ -246,6 +249,7 @@ export class ShipmentCleanup {
     this.inspect = inspect;
     this.inspectRemoved = inspectRemoved;
     this.inspectRootBranch = inspectRootBranch;
+    this.removeManaged = removeManaged;
     this.inflight = new Map();
   }
   register(releaseId: string, scope: CleanupOwner[]) {
@@ -556,6 +560,19 @@ export class ShipmentCleanup {
         }
       }
       for (const candidate of candidates) {
+        if (ownership() !== before) throw new Error("Cleanup ownership changed before native removal.");
+        if (t3.connection()?.owner === "tot" &&
+            environmentId === store.get("chat-t3-runtime")?.environmentId &&
+            !retained.has(candidate.path) && candidate.observedHead && candidate.owners.length &&
+            candidate.owners.every(owner => verified.has(`${owner.workId}:${owner.threadId}:${owner.runId}`))) {
+          const result = await this.removeManaged(store, { projectId: release.projectId, path: candidate.path,
+            branch: candidate.branchRef.replace(/^refs\/heads\//, ""), expectedHead: candidate.observedHead,
+            deliveredCommit: release.commit, threadIds: candidate.owners.map(owner => owner.threadId) });
+          const entry = result.entries.find(entry => entry.path === candidate.path);
+          candidate.worktree = { status: entry?.outcome === "removed" ? "completed" : "retained",
+            reason: entry?.reason ?? "Native cleanup returned no exact checkout result.", nextAction };
+          if (entry?.outcome === "removed") candidate.localBranch = { status: "completed", reason: "Removed by the guarded native closeout." };
+        }
         if (
           !candidate.owners.length ||
           !candidate.owners.every((owner) =>

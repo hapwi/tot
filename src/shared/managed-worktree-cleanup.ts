@@ -1,0 +1,12 @@
+export interface ManagedWorktreeCleanup {
+  projectId: string;
+  path: string;
+  branch: string;
+  expectedHead: string;
+  deliveredCommit: string;
+  threadIds: string[];
+}
+
+export interface ManagedWorktreeCleanupReport {
+  entries: { path: string | null; outcome: "removed" | "kept" | "failed"; reason: string }[];
+}

@@ -134,7 +134,15 @@ type ChatRecord9 = {
   checks: Array<string>;
 };
 type ChatRecord10 = {
-  releaseId: string;
+  releaseId?: string;
+  target?: {
+    projectId: string;
+    path: string;
+    branch: string;
+    expectedHead: string;
+    deliveredCommit: string;
+    threadIds: Array<string>;
+  };
   workId?: string;
   evidence?: string;
   workers?: Array<{ workId: string; threadId: string; runId: string }>;

@@ -1,4 +1,5 @@
 import { verifyTotFactProof } from "../totFact.ts";
+import { threadHasQueuedTurnStart } from "./ThreadSettlementService.ts";
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -2509,6 +2510,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${command.threadId} branch changed before the metadata update could be applied.`,
       });
+    }
+    if (command.type === "thread.metadata.update" && command.expectedIdle === true) {
+      const shell = yield* projectionStore.getThreadShell(command.threadId).pipe(mapDispatchError(command));
+      if (!shell || shell.status !== "completed" || shell.activeRunId !== null ||
+          shell.pendingRuntimeRequest !== null || (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
+          threadHasQueuedTurnStart(shell, DateTime.toEpochMillis(yield* DateTime.now)))
+        return yield* new OrchestratorDispatchError({ commandId: command.commandId, commandType: command.type,
+          cause: "The worktree owner is no longer completed and idle. Its binding was preserved." });
     }
     if (command.type === "thread.metadata.update" && command.expectedEmpty === true) {
       const records = yield* projectionStore
