@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Hovering over Show/Hide composer keeps the floating composer visible; its help text no longer opens a page overlay. Selecting a thread from its activity popover closes the popover as the thread opens in the work area.
+
 - Overlapping project changes now queue in the shared checkout instead of automatically creating worktrees and promising a merge and removal that Tot cannot guarantee. Completed changes stay together for review. Queued launches retain their original request and follow-up steps across the writer's completion; a finished worker does not authorize merging.
 
 - The "Needs your answer" card is redesigned to be compact. A one-line header shows the project and question, with arrows when several are waiting. Choices are tidy rows with number keys (press 1–9 to pick). The checkbox and big text box are gone: one rounded field sits next to Send, reading "Type your own answer", or "Add a note" once you've picked a choice, and the note is sent with it. Enter sends.
