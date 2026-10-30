@@ -510,6 +510,7 @@ export class WorkerMcp {
     if (selectedBrief?.peerHandoff && !send)
       throw new Error("A peer handoff inspection can only continue its exact accepted worker.");
     let scopedSend = false;
+    let sharedCheckout = false;
     let owner: WorkRow | null | undefined,
       target: T3ToolOutput<"t3_thread_read">["thread"] | undefined;
     if (send) {
@@ -572,7 +573,7 @@ export class WorkerMcp {
         scopedSend = Boolean(change && canonicalTaskId(store, owner.id) === change.taskId);
         const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
         if (gate) throw new Error(gate);
-        await assertWriterAvailable(store, owner.id, threadId!, worker);
+        sharedCheckout = await otherWriter(store, owner.id, threadId!, worker);
         const selection = selectedBrief?.peerHandoff;
         const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
         const inspected = await projectOwner(
@@ -712,6 +713,8 @@ export class WorkerMcp {
     let dispatchBrief: DeveloperBrief | null = selectedBrief;
     if ((launch || send) && typeof args.message === "string") {
       let content = selectedBrief?.content ?? args.message;
+      if (send && sharedCheckout)
+        content = `${content}\n\nAnother thread is also working in this checkout right now. Leave files it is changing alone and check git status before committing.`;
       // Preparing a first correction can precede its canonical goal association. Bind the report
       // capability to the accepted owner, not that temporary source identity.
       const reportToken = content.match(
@@ -846,7 +849,7 @@ export class WorkerMcp {
           throw new Error("The bounded paused-task change expired before dispatch.");
         const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
         if (gate) throw new Error(gate);
-        await assertWriterAvailable(store, owner.id, threadId!, worker);
+        sharedCheckout ||= await otherWriter(store, owner.id, threadId!, worker);
       }
       if (freshChange && !taskChangeCurrent(store, requestWorkId, referencedTask!))
         throw new Error("The bounded paused-task change expired before dispatch.");
@@ -992,6 +995,17 @@ function withNote<T>(result: T, note: string): T {
 /** A follow-up a user's request queued for one thread behind a busy checkout, and that request's work. */
 const queuedKey = (threadId: unknown) =>
   `queued-send:${createHash("sha256").update(JSON.stringify([threadId])).digest("hex")}` as const;
+/** Several threads may work in one project at once. A follow-up to an existing thread goes out even
+ *  while another thread writes in the same checkout; true tells the thread to stay clear of it. */
+async function otherWriter(...args: Parameters<typeof assertWriterAvailable>) {
+  try {
+    await assertWriterAvailable(...args);
+    return false;
+  } catch (error) {
+    if (error instanceof WriterBusyError) return true;
+    throw error;
+  }
+}
 function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: string, name: string, input: Record<string, unknown>, requestWorkId: string) {
   // The queued send runs later from the blocking task's notification turn. Record that the user's
   // own request authorized one follow-up to this exact thread, so that turn may deliver it once.
