@@ -511,6 +511,7 @@ export class WorkerMcp {
       throw new Error("A peer handoff inspection can only continue its exact accepted worker.");
     let scopedSend = false;
     let sharedCheckout = false;
+    let queuedRequest: string | null = null;
     let owner: WorkRow | null | undefined,
       target: T3ToolOutput<"t3_thread_read">["thread"] | undefined;
     if (send) {
@@ -568,7 +569,10 @@ export class WorkerMcp {
         (!owner || canonicalTaskId(store, owner.id) !== canonicalTaskId(store, binding.workId))
       )
         throw new Error("A worker notification can continue only its exact accepted assignment.");
-      if (deliversQueued) store.set(queuedKey(threadId), null);
+      if (deliversQueued) {
+        queuedRequest = queued!.requestWorkId;
+        store.set(queuedKey(threadId), null);
+      }
       if (owner) {
         scopedSend = Boolean(change && canonicalTaskId(store, owner.id) === change.taskId);
         const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
@@ -624,8 +628,10 @@ export class WorkerMcp {
       let requirements = selectedBrief?.contract;
       // A genuine follow-up keeps the accepted worker, workspace and durable
       // contract. Only its changed instruction enters the worker's conversation.
-      if (!requirements && send && owner && !change && !notification) {
-        const inputReceipt = store.get(`provider-input:${requestWorkId}`);
+      // A follow-up the user's request queued behind a busy checkout keeps that request's authority
+      // when a later notification turn delivers it.
+      if (!requirements && send && owner && !change && (!notification || queuedRequest)) {
+        const inputReceipt = store.get(`provider-input:${queuedRequest ?? requestWorkId}`);
         const previousWorker = store.get(`workers:${owner.id}`, []).find(item =>
           item.threadId === threadId && item.environmentId === environmentId);
         const previousReceipt = previousWorker?.routingReceipt?.startsWith("native-mcp:")
