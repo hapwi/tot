@@ -265,6 +265,38 @@ const githubContext = (host: string) => ({
   remoteUrl: `git@${host}:acme/web.git`,
 });
 
+describe("GitHubSourceControlProvider intermediate commit delivery", () => {
+  it.effect("returns only published merged delivery checkpoints for the checkout commit", () => {
+    const calls: string[] = [];
+    const commitSha = "a".repeat(40);
+    const headSha = "b".repeat(40);
+    const mergeCommitSha = "c".repeat(40);
+    const record = { merged_at: "2026-10-30T18:00:00Z", merge_commit_sha: mergeCommitSha,
+      head: { sha: headSha }, base: { ref: "main" } };
+    const { layer } = harness({ remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      api: { rest: input => Effect.sync(() => {
+        calls.push(input.path);
+        return restResponse([record, { ...record, merged_at: null, merge_commit_sha: null }]);
+      }) } });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      assert.deepStrictEqual(yield* gh.mergedChangeRequestsForCommit!({ cwd: "/repo", commitSha }),
+        [{ headSha, mergeCommitSha, baseRefName: "main" }]);
+      assert.deepStrictEqual(calls, [`repos/acme/web/commits/${commitSha}/pulls?per_page=100`]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect.each(["invalid", "truncated"] as const)("rejects %s delivery responses", scenario => {
+    const { layer } = harness({ remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      api: { rest: () => Effect.succeed({ ...restResponse(scenario === "invalid" ? [{}] : []), truncated: scenario === "truncated" }) } });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const result = yield* Effect.exit(gh.mergedChangeRequestsForCommit!({ cwd: "/repo", commitSha: "a".repeat(40) }));
+      assert.strictEqual(result._tag, "Failure");
+    }).pipe(Effect.provide(layer));
+  });
+});
+
 describe("GitHubSourceControlProvider repository resolution", () => {
   it.effect("reads the repository gh would pick from the remotes", () => {
     const paths: string[] = [];

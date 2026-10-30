@@ -17,6 +17,12 @@ export interface SourceControlLinkSubject {
   readonly body: string | null;
 }
 
+export interface MergedCommitDelivery {
+  readonly headSha: string;
+  readonly mergeCommitSha: string;
+  readonly baseRefName: string;
+}
+
 /** Return undefined synchronously for unsupported URLs, without starting a lookup. */
 export type ResolveSourceControlLink = (input: {
   readonly cwd: string;
@@ -142,6 +148,11 @@ export class SourceControlProvider extends Context.Service<
       readonly context?: SourceControlProviderContext;
       readonly reference: string;
     }) => Effect.Effect<ChangeRequest, SourceControlProviderError>;
+    /** Delivery may contain a checkout's intermediate commit rather than its branch tip. */
+    readonly mergedChangeRequestsForCommit?: (input: {
+      readonly cwd: string;
+      readonly commitSha: string;
+    }) => Effect.Effect<ReadonlyArray<MergedCommitDelivery>, SourceControlProviderError>;
     readonly createChangeRequest: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;

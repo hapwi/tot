@@ -689,7 +689,26 @@ const make = Effect.gen(function* () {
               if (!pr || pr.state !== "merged" || pr.headSha !== head.commitSha || pr.headRef !== target.branch) return false;
               return pr.baseRef === main;
             }).pipe(Effect.orElseSucceed(() => false));
-            if (!merged) return keep("checkout tip is not included in the delivered commit");
+            if (!merged) {
+              const contained = yield* Effect.gen(function* () {
+                const proofs = yield* gitManager.mergedPullRequestsForCommit({ cwd: project.workspaceRoot, commitSha: head.commitSha });
+                for (const proof of proofs) {
+                  if (proof.baseRefName !== main) continue;
+                  const published = yield* git.execute({ operation: "StorageCleanup.verifyMergedDelivery", cwd: project.workspaceRoot,
+                    args: ["merge-base", "--is-ancestor", proof.mergeCommitSha, target.deliveredCommit], allowNonZeroExit: true });
+                  if (published.exitCode !== 0) continue;
+                  // Deleted source branches can still be fetched by their exact published head.
+                  const knownHead = yield* git.resolveCommit({ cwd: project.workspaceRoot, revision: proof.headSha }).pipe(Effect.option);
+                  if (Option.isNone(knownHead)) yield* git.execute({ operation: "StorageCleanup.fetchDeliveredHead", cwd: project.workspaceRoot,
+                    args: ["fetch", "--no-tags", remote, proof.headSha] });
+                  const includesCheckout = yield* git.execute({ operation: "StorageCleanup.verifyDeliveredSource", cwd: project.workspaceRoot,
+                    args: ["merge-base", "--is-ancestor", head.commitSha, proof.headSha], allowNonZeroExit: true });
+                  if (includesCheckout.exitCode === 0) return true;
+                }
+                return false;
+              }).pipe(Effect.orElseSucceed(() => false));
+              if (!contained) return keep("no verified merged delivery contains this checkout tip");
+            }
           }
           // Completed turns can retain idle sessions. Release only these exact owners after
           // delivery/file checks; a shared session stays alive for its other attachments.

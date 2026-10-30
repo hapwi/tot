@@ -139,6 +139,10 @@ export class GitManager extends Context.Service<
       options?: { readonly refresh?: boolean; readonly freshGitState?: boolean },
     ) => Effect.Effect<GitBranchPullRequest | null, GitManagerServiceError>;
     readonly invalidateLocalStatus: (cwd: string) => Effect.Effect<void, never>;
+    readonly mergedPullRequestsForCommit: (input: {
+      readonly cwd: string;
+      readonly commitSha: string;
+    }) => Effect.Effect<ReadonlyArray<SourceControlProvider.MergedCommitDelivery>, GitManagerServiceError>;
     readonly invalidateRemoteStatus: (cwd: string) => Effect.Effect<void, never>;
     readonly invalidateStatus: (cwd: string) => Effect.Effect<void, never>;
     readonly resolvePullRequest: (
@@ -3091,6 +3095,12 @@ export const make = Effect.gen(function* () {
     remoteStatus,
     status,
     branchPullRequest,
+    mergedPullRequestsForCommit: input => Effect.gen(function* () {
+      const provider = yield* sourceControlProvider(input.cwd);
+      return provider.mergedChangeRequestsForCommit
+        ? yield* provider.mergedChangeRequestsForCommit(input)
+        : [];
+    }),
     invalidateLocalStatus,
     invalidateRemoteStatus,
     invalidateStatus,
