@@ -2,6 +2,7 @@ import { publicAssistantImages, persistAssistantImages } from "../assistantImage
 import { totChatAdditionalContext, totChatCoordinatorConfig, totChatDeveloperInstructions } from "../../totChat.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import { isTotConversationThread } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
   mcpToolPresentation,
@@ -3397,6 +3398,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const finalAnswerItem = (yield* Ref.get(finalAnswerItemIdsByTurn))
                 .get(update.turnId)
                 ?.has(update.itemId);
+              // Tot replies once after dispatch. Keep preliminary Codex commentary out of both
+              // streaming and persisted chat, while ordinary project/child threads retain it.
+              if (isTotConversationThread(context.input.threadId) && !finalAnswerItem) return;
               if (finalAnswerItem) {
                 const finalAnswerItemIds = (yield* Ref.get(finalAnswerItemIdsByTurn)).get(
                   update.turnId,

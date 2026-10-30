@@ -1964,6 +1964,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.void,
     onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
     readChildMetadata?: Parameters<typeof withCodexReplayChildMetadata>[2],
+    appThreadId?: string,
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -2018,7 +2019,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             }),
         },
       });
-      const threadId = ThreadId.make(`thread-${transcript.scenario}`);
+      const threadId = ThreadId.make(appThreadId ?? `thread-${transcript.scenario}`);
       const runtime = yield* adapter.openSession({
         threadId,
         providerSessionId: ProviderSessionId.make(`provider-session-${transcript.scenario}`),
@@ -4264,6 +4265,36 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ],
     });
   };
+
+  for (const prefix of ["tot-chat:", "tot-background:", "project:", "thread:delegated-task:"]) {
+    it.effect(`publishes one acknowledgement for ${prefix} with commentary scoped to native workers`, () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const transcript = finalAnswerTranscript(`tot-single-reply-${prefix.replaceAll(":", "-")}`, [
+            { id: "kickoff", text: "I will check the worktrees.", phase: "commentary", streamed: true },
+            { id: "reply", text: "The cleanup is underway.", streamed: true },
+          ]);
+          const harness = yield* makeCodexReplayHarness(transcript, undefined, undefined, undefined, `${prefix}fixture`);
+          yield* harness.runtime.startTurn(makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-${prefix}single-reply`),
+            text: "Reply with the requested recovery marker.",
+          }));
+          yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
+          const coordinator = prefix === "tot-chat:" || prefix === "tot-background:";
+          assert.deepEqual(assistantMessages(harness.events).map(event => event.message.text),
+            coordinator ? ["The cleanup is underway."] : ["I will check the worktrees.", "The cleanup is underway."]);
+          if (coordinator) {
+            assert.isFalse(harness.events.some(event => event.type === "turn_item.updated" &&
+              event.turnItem.type === "assistant_message" && event.turnItem.text.includes("I will check")),
+            "commentary must never flash in the streaming chat");
+          }
+        }).pipe(Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+      ),
+    );
+  }
 
   it.effect("suppresses a trailing empty final answer after a non-empty final answer", () =>
     Effect.scoped(
