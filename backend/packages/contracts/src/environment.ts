@@ -150,6 +150,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       without a local browser runtime open server tabs here. */
   serverBrowser: Schema.optionalKey(Schema.Boolean),
   totProjectWorkers: Schema.optionalKey(Schema.Boolean),
+  totManagedWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 

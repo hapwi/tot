@@ -14,6 +14,15 @@ const descriptor = {
 } as const;
 
 describe("ExecutionEnvironmentDescriptor", () => {
+  it("preserves managed worktree cleanup in the public descriptor round trip", () => {
+    expect(decodeDescriptor(descriptor).capabilities.totManagedWorktreeCleanup).toBeUndefined();
+    const supported = decodeDescriptor({
+      ...descriptor,
+      capabilities: { ...descriptor.capabilities, totManagedWorktreeCleanup: true },
+    });
+    expect(Schema.encodeSync(ExecutionEnvironmentDescriptor)(supported).capabilities.totManagedWorktreeCleanup).toBe(true);
+  });
+
   it("keeps settled cleanup optional alongside current worktree capabilities", () => {
     expect(decodeDescriptor(descriptor).capabilities.settledWorktreeCleanup).toBeUndefined();
     const capabilities = {
