@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Telling Tot a result worked ("perfect, it worked") now closes that task in the same reply, instead of Tot answering "you're welcome" and leaving it open until you ask.
 - When a provider's connection drops mid-reply and it retries, the chat shows a quiet "Reconnecting 3/5…" step instead of a red "stream disconnected" error, and the step disappears once the reply recovers. Only a retry that gives up still shows as an error.
 - Tot's host stopped its last idle writes: the desktop updater's heartbeat, project details that blinked out each minute while the backend refreshed them, and pull request cards rewritten every minute just to bump their read time. The host now saves only real changes.
 - Tot replies once per message instead of announcing what it's about to do and then saying it again.
