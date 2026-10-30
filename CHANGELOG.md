@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Merging a task's pull request marks the task done ("Merged") in the Tasks bar, unless a thread is still working on it, it needs your input or it's on hold. A task with another pull request still open stays open.
 - The Tasks bar follows what's actually happening. A task whose thread finished and whose result is in the chat now shows Done, instead of sitting on "Waiting for review" until you sign off. A correction starts new work as usual. Runs that fail, stop or need input still show that.
 - Telling Tot a result worked ("perfect, it worked") now closes that task in the same reply, instead of Tot answering "you're welcome" and leaving it open until you ask.
 - When a provider's connection drops mid-reply and it retries, the chat shows a quiet "Reconnecting 3/5…" step instead of a red "stream disconnected" error, and the step disappears once the reply recovers. Only a retry that gives up still shows as an error.
