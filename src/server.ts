@@ -1,4 +1,5 @@
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
+import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { AppConnections } from "./app-connections.ts";
 import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
@@ -156,6 +157,7 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc, () => notify(["work", "agents"]));
 const projects = new TotProjects(store, t3, chatProvider.rpc);
 const backgroundWork = new BackgroundWork(chatProvider, dataDir, origin, notify);
 const privateSettlement = new PrivateThreadSettlement(chatProvider);
@@ -1956,7 +1958,8 @@ const pullRequestRefresh = setInterval(async () => {
     const ids = new Set(
       store
         .get("pull-request-cards", [])
-        .filter((card) => card.state !== "merged" && card.state !== "closed")
+        .filter((card) => card.state !== "closed" && (card.state !== "merged" || card.error ||
+          card.source !== "github_live" || !card.headCommit || !card.mergeCommit))
         .map((card) => card.workId),
     );
     let changed = false;
@@ -1967,11 +1970,13 @@ const pullRequestRefresh = setInterval(async () => {
       if (await syncPullRequests(store, t3, work, { readTotThread })) changed = true;
     }
     if (changed) notify();
+    await mergedWorktreeCleanup.reconcile();
   } finally {
     refreshingPullRequests = false;
   }
 }, 60000);
 function close() {
+  mergedWorktreeCleanup.close();
   stopEnvironments();
   environmentStreams.close();
   taskLifecycle.close();

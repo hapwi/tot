@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Automatically close Tot-owned worktrees after a verified PR merge and finished owners, using the existing PR refresh. Preserve holds, active work and unique files, retain exact cleanup receipts across restarts, and allow routine cleanup across follow-up messages without asking the user to repeat their approval. Squash-merged work can close out after newer commits land on main.
+
 - Preserve the managed-worktree cleanup capability in the public environment descriptor so installed Tot can discover and use the guarded cleanup operation.
 
 - Tot can remove an exact clean, delivered managed worktree through its own cleanup tool, release its completed idle thread bindings and remove the local branch. It reuses the native cleanup guards rather than treating every thread binding as a permanent blocker. Active work, changed or private files, unverified delivery and unrelated checkouts remain protected; unsupported backends never fall back to a global sweep.

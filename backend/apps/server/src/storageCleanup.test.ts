@@ -1849,7 +1849,7 @@ it.live.each(["thread.settled", "stopped", "ready"] as const)(
     ),
 );
 
-it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head"] as const)(
+it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1873,33 +1873,35 @@ it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "
     let head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
     if (scenario === "dirty") yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "keep this edit\n");
     if (scenario === "ignored") yield* f.fs.writeFileString(`${f.worktree}/.env`, "keep audit material\n");
-    const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head"].includes(scenario);
+    const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"].includes(scenario);
     if (newWork) {
       yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "unmerged\n");
       yield* f.command(f.worktree, ["commit", "-am", "unmerged work"]);
     }
     const expectedHead = newWork ? (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim() : head;
-    if (scenario === "squash" || scenario === "squash-wrong-head") {
+    if (scenario === "squash" || scenario === "squash-wrong-head" || scenario === "squash-main-advanced") {
       yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "unmerged\n");
       yield* f.command(f.repo, ["commit", "-am", "squashed delivery"]);
       head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
       f.setPullRequest({ number: 1, title: "Delivery", url: "https://example.test/pull/1",
         state: "merged", headRef: "feature", baseRef: "main", updatedAt: null, repositoryKey: null,
-        headSha: scenario === "squash" ? expectedHead : "b".repeat(40) });
+        headSha: scenario === "squash-wrong-head" ? "b".repeat(40) : expectedHead });
     }
+    if (scenario === "squash-main-advanced") yield* f.command(f.repo, ["commit", "--allow-empty", "-m", "later main work"]);
     if (scenario === "late-edit") f.editBeforeRemoval();
     if (scenario === "late-ref") f.moveRefBeforeDeletion();
+    const primaryHead = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
     const report = yield* f.service.runWorktree({ projectId: root.projectId,
       path: scenario === "other-path" ? `${f.worktree}-unrelated` : f.worktree,
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
       deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) : [root.id] });
-    const removed = ["clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash"].includes(scenario);
+    const removed = ["clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
     expect(report.entries[0]?.outcome).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");
     expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe(removed ? "" : scenario === "late-ref" ? "feature" : "+ feature");
     if (scenario === "unrelated") expect(yield* f.fs.exists(`${f.worktree}-other`)).toBe(true);
-    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(head);
+    expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(primaryHead);
     expect(yield* f.fs.exists(f.repo)).toBe(true);
   })),
 );

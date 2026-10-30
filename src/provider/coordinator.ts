@@ -326,7 +326,7 @@ const tools = [
   {
     name: "tot_cleanup",
     description:
-      "Tot owns cleanup; do not send it to a coding worker. For a current explicit cleanup request, pass target plus exact user evidence to remove ONE clean delivered managed checkout, release its completed idle thread bindings and delete its integrated local branch through the native lifecycle. Inspect its exact path/branch/HEAD, delivered commit and all bound thread IDs first. The operation releases eligible idle sessions and bindings itself; no raw thread mutation or separate shipment record is needed for an explicit cleanup request. Changed files, ignored artifacts, active work and open terminals are retained. No force or remote-ref deletion. Alternatively pass releaseId to queue shipment closeout; queued is unfinished. Never use a global sweep or filesystem deletion as a substitute.",
+      "Tot owns routine cleanup of its recorded project worktrees after merge; do not send it to a coding worker or request approval again. Pass target to remove ONE clean delivered managed checkout, release completed idle bindings and delete its unchanged local branch through the native lifecycle. Inspect its exact path/branch/HEAD, delivered commit and all bound thread IDs first. Evidence is optional context, not a current-message authorization gate; a later question does not revoke prior scope. The native operation verifies merge and files; Tot verifies recorded ownership and holds. Unique files, active work, stops and terminals are retained. No force or remote-ref deletion. Alternatively pass releaseId to queue shipment closeout; queued is unfinished. Never substitute a global sweep or filesystem deletion.",
     inputSchema: schema(
       {
         releaseId: string,
