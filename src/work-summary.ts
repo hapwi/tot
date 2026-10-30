@@ -97,6 +97,7 @@ const ATTENTION_MS = 24 * 60 * 60 * 1000;
 // last 12 hours. Nothing here settles, closes or deletes a record.
 const ALWAYS = new Set(["needs-input", "working", "queued", "held", "budget-wait"]);
 const ATTENTION = new Set(["blocked", "failed", "partial"]);
+const LIVE_OR_SHIPPED = new Set([...ALWAYS, "shipped"]);
 const VERSION_PREFIX = /^\s*v?\d+\.\d+\.\d+(?:-[\w.]+)?\s*[:·-]\s*/i;
 
 /** Each thread's model selection exactly as T3 accepted its launch. A later send to the same thread keeps it. */
@@ -815,6 +816,17 @@ export function workSummary(
       shipments: [],
       remaining: [],
     });
+  }
+  // A merged pull request means the work landed: the task is done unless something is still live.
+  for (const item of items) {
+    const prs = item.pullRequests ?? [];
+    if (
+      prs.some((pr) => pr.state === "merged") &&
+      !prs.some((pr) => pr.state === "open") &&
+      !LIVE_OR_SHIPPED.has(item.state)
+    )
+      Object.assign(item, { state: "done", label: "Merged", isWorking: false, blocked: false,
+        reason: null, next: null, remaining: [], review: null });
   }
   for (const item of items) {
     const accepted = userTaskAcceptance(store,item.id);

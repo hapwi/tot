@@ -371,3 +371,19 @@ test("a completed run whose result is showing in chat is done without a separate
   store.set("provider-outcome:login", { status: "failed", assessedAt: "2026-10-20T04:59:30Z" });
   assert.equal(task(store, "login").state, "failed", "a recorded outcome still decides the task");
 });
+
+test("a merged pull request marks its task done unless work is still live", (t) => {
+  const { store } = fixture(t);
+  const card = (workId: string, state: string, number: number) => ({
+    id: `github.com/acme/app#${number}`, url: `https://github.com/acme/app/pull/${number}`, host: "github.com",
+    repository: "acme/app", number, state, workId, linkedThreadId: `${workId}-thread`, source: "github_live",
+  });
+  assert.equal(task(store, "login").state, "checking");
+  store.set("pull-request-cards", [card("login", "open", 1)] as never);
+  assert.equal(task(store, "login").state, "checking", "an open pull request changes nothing");
+  store.set("pull-request-cards", [card("login", "merged", 1), card("fix", "merged", 2)] as never);
+  assert.deepEqual([task(store, "login").state, task(store, "login").label], ["done", "Merged"]);
+  assert.equal(task(store, "fix").state, "working", "a running thread keeps its task working");
+  store.set("pull-request-cards", [card("login", "merged", 1), card("login", "open", 3)] as never);
+  assert.equal(task(store, "login").state, "checking", "another open pull request keeps the task open");
+});
