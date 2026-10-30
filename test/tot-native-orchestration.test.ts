@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatProjection, ChatSubagent } from "../src/chat/contracts.ts";
 import type { AppConnections, ConnectionIdentity } from "../src/app-connections.ts";
@@ -224,6 +225,32 @@ function projectFixture(t: test.TestContext) {
   return { ...f, discovery, args: { title: "Matt", workspaceRoot: "/projects/matt-0003",
     createWorkspaceRootIfMissing: true } };
 }
+
+test("routine cleanup is advertised and callable through the signed conversation gateway after a follow-up", async t => {
+  const f = fixture(t);
+  f.store.set("connection", { owner: "tot", environmentId: "native" });
+  f.store.set("chat-t3-runtime", { environmentId: "native" } as never);
+  const work = f.store.all("work", "id=?", "input")[0]!;
+  f.store.put("work", { ...work, request: "Are you sure?" });
+  f.store.set("workers:input", [{ environmentId: "native", projectId: "project", threadId: "owner", runId: "finished-run", status: "completed" }]);
+  const target = { projectId: "project", path: "/managed/feature", branch: "feature",
+    expectedHead: "a".repeat(40), deliveredCommit: "b".repeat(40), threadIds: ["owner"] };
+  const calls: unknown[] = [];
+  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({ capabilities: { totManagedWorktreeCleanup: true } }));
+  t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => {
+    calls.push(args);
+    return { entries: [{ path: target.path, outcome: "removed", reason: "Closed out" }] };
+  });
+  const tools = (await f.invoke()).result.tools;
+  const cleanup = tools.find((tool: { name: string }) => tool.name === "tot_cleanup");
+  assert.ok(cleanup.inputSchema.properties.target);
+  assert.ok(!cleanup.inputSchema.required.includes("evidence"));
+  const result = (await f.invoke("tot_cleanup", { target })).result;
+  assert.equal(result.isError, undefined, JSON.stringify(result));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ["server.runStorageCleanup", { worktree: target }, { mutation: true, timeoutMs: 300000 }]);
+  assert.equal(f.workerCalls.length, 0);
+});
 
 test("project registration is advertised and uses the signed native path, then refreshes Tot's list", async t => {
   const f = projectFixture(t);

@@ -682,12 +682,12 @@ const make = Effect.gen(function* () {
           const integrated = yield* git.execute({ operation: "StorageCleanup.verifyDelivery", cwd: project.workspaceRoot,
             args: ["merge-base", "--is-ancestor", head.commitSha, target.deliveredCommit], allowNonZeroExit: true });
           if (integrated.exitCode !== 0) {
-            // Squash/rebase merges need an exact merged-PR head and the current default-branch
-            // commit. A merely similar diff or an older shipment is not delivery proof.
+            // Squash/rebase merges need an exact merged-PR head for this default branch.
+            // The delivery checkpoint was verified above; later main commits do not undo it.
             const merged = yield* Effect.gen(function* () {
               const pr = yield* gitManager.branchPullRequest({ cwd: worktreePath, branch: target.branch }, { refresh: true });
               if (!pr || pr.state !== "merged" || pr.headSha !== head.commitSha || pr.headRef !== target.branch) return false;
-              return pr.baseRef === main && tip.commitSha === target.deliveredCommit;
+              return pr.baseRef === main;
             }).pipe(Effect.orElseSucceed(() => false));
             if (!merged) return keep("checkout tip is not included in the delivered commit");
           }

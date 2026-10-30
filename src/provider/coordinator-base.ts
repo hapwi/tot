@@ -558,9 +558,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
 
     if (name === "tot_cleanup") {
       if (args.target) {
-        if (args.releaseId || !args.evidence?.trim() || !work.request.includes(args.evidence) ||
-            this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
-          throw new Error("Direct worktree cleanup needs the current user's exact cleanup instruction; background news grants no deletion authority.");
+        if (args.releaseId)
+          throw new Error("Select an exact worktree target or a shipment, not both.");
         if (this.worker.connection()?.owner !== "tot" ||
             this.worker.connection()?.environmentId !== this.store.get("chat-t3-runtime")?.environmentId)
           throw new Error("Managed worktree cleanup is available only in Tot's own connected backend.");

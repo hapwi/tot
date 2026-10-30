@@ -49,6 +49,8 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   assert.match(text, /Reply once per turn, after tools; never announce then repeat/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
+  assert.match(text, /Tot automatically closes its recorded project worktrees after verified merge/);
+  assert.match(text, /A follow-up question does not revoke earlier scope/);
   assert.doesNotMatch(text, /Ordered work v9/);
   assert.match(guidance, /Routine completed delivery is done/);
   assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);
