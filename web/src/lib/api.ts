@@ -183,6 +183,7 @@ export type ThreadItem = {
   status?: string | null;
   createdBy?: string | null;
   creationSource?: string | null;
+  senderThreadId?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   runId?: string | null;
@@ -401,6 +402,7 @@ export type WorkSummaryState =
 export type TaskProvider = { instanceId: string; driverKind: string | null; name: string };
 export type TaskThread = {
   threadId: string;
+  environmentId?: string;
   projectId?: string;
   link: string;
   title: string;

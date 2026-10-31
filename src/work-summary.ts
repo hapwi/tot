@@ -711,6 +711,7 @@ export function workSummary(
       })),
       threads: associatedThreads.map((worker) => ({
         threadId: worker.threadId,
+        environmentId: worker.environmentId,
         projectId: worker.projectId,
         title: plain(worker.title ?? taskTitle(goal, workers, owner.request))
           .replace(/\s*\[tot:[^\]]*\]/g, "")

@@ -14,9 +14,15 @@ import { importFramedDraft } from "@/lib/chat/draft";
 import { ChatSession, type ChatSessionState } from "@/lib/chat/session";
 import { SharedBrowserProvider } from "@/components/workbench/shared-browser-context";
 import { watchForeground } from "@/lib/chat/foreground";
+import { useInputClientLink } from "@/hooks/use-input-client-link";
 
 const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
+
+/** A selected native project conversation shares the normal timeline, not a second reader UI. */
+export function ThreadConversationProvider({ session, children }: { session: ChatSession; children: ReactNode }) {
+  return <Context.Provider value={session}>{children}</Context.Provider>;
+}
 
 function ConnectedChat({
   environmentId,
@@ -36,6 +42,7 @@ function ConnectedChat({
       localStorage,
     );
   }, [environmentId, threadId]);
+  useInputClientLink(session);
   const lifecycle = useRef(0);
   useEffect(() => {
     const generation = ++lifecycle.current;

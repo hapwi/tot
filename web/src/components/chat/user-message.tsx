@@ -1,5 +1,5 @@
 // Stable optimistic/confirmed user presentation follows T3's TimelineUserMessageRow (MIT).
-import { memo, type ComponentProps } from "react";
+import { memo, useSyncExternalStore, type ComponentProps } from "react";
 import { CopyButton } from "@/components/copy-button";
 import type { TurnItem } from "@/lib/chat/projection";
 import type { PendingMessage } from "@/lib/chat/session";
@@ -14,6 +14,10 @@ import { MessageTask } from "./message-extras";
 import { actAsNote, usePersonas } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { MaskTheaterIcon } from "@/components/icons";
+import { AgentMessageRow } from "./agent-message";
+import { isAgentMessage } from "@/lib/chat/agent-message";
+
+const noSubscription = () => () => {};
 
 /** A quiet marker above a message that called a persona, or started making one. */
 function ActAsMarker({ text }: { text: string }) {
@@ -57,6 +61,13 @@ export const UserMessageRow = memo(function UserMessageRow({
 }) {
   const session = useDirectChat();
   const visibleText = stripReplyLink(taskMessage(text).text);
+  const source = useSyncExternalStore(session?.subscribe ?? noSubscription,
+    () => session?.getState().projection?.messages.find(message => message.id === messageId),
+    () => undefined);
+  if (isAgentMessage(source)) return <AgentMessageRow text={visibleText}
+    senderThreadId={source?.senderThreadId} environmentId={session?.environmentId}>
+    {attachments.map(attachment => <ChatAttachment key={attachment.id} attachment={attachment} />)}
+  </AgentMessageRow>;
   return (
     <div
       className="group/message flex flex-col items-end pt-3"

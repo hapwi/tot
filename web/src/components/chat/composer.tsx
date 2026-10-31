@@ -12,8 +12,6 @@ import { closeWorkSummary } from "@/state/ui-store";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { post, type Photo, type TaskReference } from "@/lib/api";
 import { LocalNavigationContext } from "@/lib/local-navigation";
-import { linkNativeInput } from "@/lib/native-input-link";
-import { totClientToken } from "@/lib/work-area-client";
 import { chatDraftKeys, nativeDraftPhotos, type NativeDraftPhoto } from "@/lib/chat/draft";
 import {
   ComposerAttachments,
@@ -266,25 +264,6 @@ export function DirectComposer({
       attachRef.current = null;
     };
   }, [attachRef, attach]);
-  useEffect(() => {
-    const accepted = state.accepted;
-    if (!accepted) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let retries = 0;
-    const associate = async () => {
-      const failure = await linkNativeInput(
-        { id: accepted.messageId, threadId: session.thread.threadId, environmentId: session.environmentId },
-        { clientToken: totClientToken, post },
-      );
-      // Linking never resends chat. Brief connection failures recover without inventing a task
-      // or interrupting a conversation whose message was already accepted.
-      if (!disposed && failure && retries < 3)
-        timer = setTimeout(() => void associate(), [1000, 3000, 10000][retries++]);
-    };
-    void associate();
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [state.accepted?.messageId, session]);
   useEffect(() => {
     if (stopping === "pending") {
       if (active) void stopRun(active.id);
