@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove paused and stopped project workers from the active strip above the composer. Keep their task history and resume controls without requiring the user to mark unfinished work complete; genuinely running work and pending questions remain visible.
+
 - Open worker threads from already-loaded task and agent metadata without an extra detail lookup. Warm task and activity links before opening and prepare the first two conversations when their task details or thread popover is visible. Keep a bounded persistent cache of settled messages and replay cursors, and show cached history while native updates synchronize.
 
 - Recognize the Mac browser's available asynchronous Keychain provider when legacy encryption reports unavailable. Preserve the protected-storage requirement and surface the actual desktop page-opening error to Tot without disconnecting its browser channel or replaying the open.
