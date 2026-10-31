@@ -52,8 +52,9 @@ export async function stopAgent(
   if (!run) throw new Error("The selected run could not be verified. Refresh its status.");
   assertCurrent();
   if (request)
-    store.set(`stopped-run:${runId}`, { requestedAt: new Date().toISOString(), threadId });
+    store.set(`stopped-run:${runId}`, { requestedAt: new Date().toISOString(), threadId, stopMode: stopMode ?? "pause" });
   const confirmed = await stopRun(store, t3, { threadId, runId }, request);
+  const intent = store.get(`stopped-run:${runId}`);
   if (confirmed.status === "confirmed")
     rememberStoppedAgent(store, {
       environmentId: t3.connection()?.environmentId,
@@ -74,7 +75,7 @@ export async function stopAgent(
           (provider) => provider.providerInstanceId === data.thread.providerInstanceId,
         )?.driverKind,
       model: data.thread.model,
-    }, stopMode ?? (request ? "pause" : undefined));
+    }, stopMode ?? (typeof intent === "object" ? intent.stopMode : undefined));
   return confirmed;
 }
 export async function resumeAgent(

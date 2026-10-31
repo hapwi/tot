@@ -8,7 +8,7 @@ import { Engine } from "../src/engine.ts";
 import { T3 } from "../src/t3.ts";
 import type { T3ToolName, T3ToolOutput } from "../src/shared/t3-contracts.ts";
 import { agents, workerReferences } from "../src/agents.ts";
-import { controlAgent, resumeAgent } from "../src/job-control.ts";
+import { controlAgent, resumeAgent, stopAgent } from "../src/job-control.ts";
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-requests-"));
@@ -953,4 +953,20 @@ test("pause and stop retain different composer visibility without resuming or co
   assert.equal(f.calls.filter(call => call.name === "t3_thread_send").length, sentBefore, "no continuation starts");
   f.reopen();
   assert.equal(f.store.get("paused-agents", [])[0]?.stopMode, "stop");
+});
+
+test("a pending pause keeps its Play chip intent through stop confirmation after restart", async t => {
+  const f = fixture(t), id = "pending-pause-aaaa";
+  await f.engine.submit("Implement A.", id);
+  await f.start(id);
+  f.runs.set(`run-${id}`, { status: "completed", items: [ordinary] });
+  await f.engine.readWork(f.engine.work(id));
+  const call = f.call;
+  t.mock.method(f.t3, "call", (name: T3ToolName, args: Record<string, unknown>) => name === "t3_thread_wait" && args.threadId === "worker-a"
+    ? Promise.resolve({ status: "running" }) as never : call(name, args) as never);
+  const target = { threadId: "worker-a", runId: "worker-run" };
+  assert.equal((await stopAgent(f.store, f.t3, target)).status, "pending");
+  f.reopen();
+  assert.equal((await stopAgent(f.store, f.t3, target, false)).status, "confirmed");
+  assert.equal(f.store.get("paused-agents", [])[0]?.stopMode, "pause");
 });

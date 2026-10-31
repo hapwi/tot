@@ -750,7 +750,7 @@ export interface Settings {
   [key: `work-source:${string}`]: WorkSource;
   [key: `stop:${string}`]: { requestedAt: string; completed?: boolean; runId?: string };
   [key: `stopped-run:${string}`]:
-    | { requestedAt?: string; observedAt?: string; reason?: string }
+    | { requestedAt?: string; observedAt?: string; reason?: string; threadId?: string; stopMode?: "pause" | "stop" }
     | boolean;
   [key: `release-required:${string}`]: boolean;
   [key: `runtime-retired:${string}`]: boolean | { epoch: string; acknowledgedAt?: string };
