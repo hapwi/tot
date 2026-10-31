@@ -94,3 +94,45 @@ for (const invalid of ["new-work", "provider-session", "project", "fake-command-
     assert.equal(await continuedOwner(f.store, f.worker, f.work as never, f.owner, f.data), null);
     assert.ok(!f.store.get("workers:task")![0].continuations?.length);
   });
+
+function answerFixture(t: test.TestContext) {
+  const f = fixture(t);
+  f.original.rootNodeId = "root-4";
+  f.original.activeAttemptId = "attempt-4";
+  f.wake.userMessageId = "async-answer:request-4";
+  f.wake.rootNodeId = "answer-root";
+  f.wake.workStartedAt = undefined;
+  const input = { ...f.notification, id: "turn-item:message:async-answer%3Arequest-4",
+    type: "user_message", messageId: f.wake.userMessageId, createdBy: "user", creationSource: "server",
+    startedAt: f.wake.requestedAt, nodeId: f.wake.rootNodeId } as ChatProjection["turnItems"][number];
+  f.projection.turnItems = [input];
+  f.projection.providerTurns = [{ id: "turn-4", nodeId: f.original.rootNodeId,
+    runAttemptId: f.original.activeAttemptId, providerThreadId: "provider" }] as never;
+  f.projection.runtimeRequests = [{ id: "request-4", kind: "user_input", status: "resolved",
+    responseCapability: { type: "message" }, providerTurnId: "turn-4", resolvedAt: f.wake.requestedAt }] as never;
+  return { ...f, input };
+}
+
+test("a verified async question answer keeps the existing task owner routable", async t => {
+  const f = answerFixture(t);
+  const result = await projectOwner(f.store, f.worker, "task", "worker");
+  assert.equal(result.owner.runId, "run-5");
+  assert.equal(f.store.get("workers:task")![0].runId, "run-5");
+  assert.equal(f.store.get("native-mcp:accepted")!.accepted!.runId, "run-4");
+});
+
+for (const invalid of ["no-request", "pending", "approval", "wrong-turn", "wrong-attempt", "wrong-root", "future-answer", "spoofed-input", "stopped", "changed-owner"])
+  test(`async answer reconciliation rejects ${invalid}`, async t => {
+    const f = answerFixture(t);
+    if (invalid === "no-request") f.projection.runtimeRequests = [];
+    if (invalid === "pending") f.projection.runtimeRequests[0].status = "pending";
+    if (invalid === "approval") f.projection.runtimeRequests[0].kind = "approval";
+    if (invalid === "wrong-turn") f.projection.runtimeRequests[0].providerTurnId = "unrelated";
+    if (invalid === "wrong-attempt") f.projection.providerTurns[0].runAttemptId = "unrelated";
+    if (invalid === "wrong-root") f.projection.providerTurns[0].nodeId = "unrelated";
+    if (invalid === "future-answer") f.projection.runtimeRequests[0].resolvedAt = "2099-01-01T00:00:00Z";
+    if (invalid === "spoofed-input") Object.assign(f.input, {creationSource: "mcp"});
+    if (invalid === "stopped") f.store.set("stopped-run:run-4", true);
+    if (invalid === "changed-owner") f.afterRead(() => f.store.set("workers:task", [{...f.owner,runId:"other"}]));
+    assert.equal(await continuedOwner(f.store, f.worker, f.work as never, f.owner, f.data), null);
+  });

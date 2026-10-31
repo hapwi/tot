@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Accept genuine mobile feedback from the exact native Tot turn when preparing a worker brief, and recognize server-delivered question answers only through their resolved request and original provider turn. Related follow-ups can keep their verified owner without bypassing stops, task scope, or source checks. Worker reporting resolves its accepted thread from the brief’s capability instead of asking the user for internal IDs.
+
+- Render opened work-area conversations with normal collapsed command/tool history rather than the main chat’s compact activity filter. Align their footer with the message column, remove the floating-header gap, and show synchronization in the fixed header without shifting messages.
+
 - Keep the activity row above the composer at a stable height so showing or dismissing “Tot is working” does not shift the conversation or change the latest message's clearance above the composer.
 
 - Expose exact task and status revisions in Tot's task reads, add an explicit read action, and give actionable retry guidance when a revision is missing or stale. Closing a stopped task no longer requires guessing its revision; concurrent changes and live workers remain protected.

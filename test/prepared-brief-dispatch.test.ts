@@ -368,7 +368,7 @@ test("a brief offers typed reporting where it can be used, with a capability for
     assert.match(message, /put the result and reporting error in your final message/);
     assert.doesNotMatch(message, /Task contract \(requirements/);
     assert.match(message, /Preserve accepted user scope, repository rules, stops and action-specific authority/);
-    assert.match(message, /t3_thread_list with limit 1 and use its currentThreadId/);
+    assert.match(message, /Omit threadId unless it was supplied/);
     assert.equal(message.split("Worker handoff\n").length - 1, 0, "handoff policy is added once at actual worker initialization");
   }
   assert.equal(
@@ -638,3 +638,19 @@ for (const strategy of [undefined, { type: "root" }])
     await f.bridge.call({ workId: "C", coordinatorRunId: "next-run" }, "t3_thread_launch", args);
     assert.equal(f.calls.length, 2, "accepted queued replay does not dispatch twice");
   });
+
+
+test("mobile feedback without nativeClient prepares a brief from its exact accepted turn", t => {
+  const f = fixture(t, true);
+  const receipt = f.store.get("provider-input:A")!;
+  f.store.set("provider-input:A", {...receipt,nativeClient:undefined});
+  assert.deepEqual(f.prepare().feedbackIds,["A"]);
+  for (const invalid of ["notification", "session", "epoch", "environment", "thread", "run"] as const) {
+    const source=f.store.get("work-source:A")!;
+    if(invalid==="notification")f.store.set("provider-input:A",{...receipt,nativeClient:undefined,kind:"notification"} as never);
+    else f.store.set("work-source:A",{...source,[{session:"sessionId",epoch:"epoch",environment:"environmentId",thread:"threadId",run:"runId"}[invalid]!]:"other"});
+    // B has independent verified provenance and cannot import A from an unverified source.
+    assert.throws(()=>prepareDeveloperBrief(f.store,f.chat.work("B"),{feedbackIds:["A"],projectId:"project",intendedBehavior:"Follow up",context:"Same turn only",acceptanceCriteria:["Scoped"]}),/feedback must belong/);
+    f.store.set("work-source:A",source);f.store.set("provider-input:A",{...receipt,nativeClient:undefined});
+  }
+});
