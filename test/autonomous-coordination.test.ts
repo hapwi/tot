@@ -283,6 +283,55 @@ test("focused tracks allow isolated writers and reject duplicate scopes, checkou
   );
 });
 
+test("replacement messages retain the canonical integration owner instead of creating split ownership", t => {
+  const f = fixture(t);
+  f.add("replacement");
+  f.store.set("work-goal:replacement", "task");
+  const scope = { key: "initial", files: ["*"], dependsOn: [], integrationOwnerWorkId: "task" };
+  const input = { workId: "task", projectId: "tot", environmentId: "regular", receiptKey: "route:initial",
+    workspace: { type: "root" as const }, scope };
+  reserveFocusedScope(f.store, input);
+  f.store.set("route:initial", { phase: "accepted", accepted: { threadId: "thread-task", runId: "run-task" } });
+  const replacement = { ...input, workId: "replacement", receiptKey: "route:replacement",
+    scope: { ...scope, key: "replacement", integrationOwnerWorkId: "replacement" } };
+  assert.throws(() => reserveFocusedScope(f.store, replacement), /owns this checkout/);
+  reserveFocusedScope(f.store, replacement, new Set(["route:initial"]));
+  const records = f.store.db.prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'").all()
+    .map(row => JSON.parse(String(row.value)));
+  assert.equal(records.find(row => row.receiptKey === replacement.receiptKey).scope.integrationOwnerWorkId, "task");
+  assert.equal(f.store.get("work-goal:replacement"), "task");
+});
+
+for (const state of ["settled", "archived", "active", "pending", "queued"] as const) {
+  test(`historical reservations need fresh native retirement and idle evidence (${state})`, async t => {
+    const { reserveAvailableScope } = await import("../src/autonomous-coordination.ts");
+    const { T3 } = await import("../src/t3.ts");
+    const f = fixture(t);
+    f.add("replacement");
+    f.store.set("work-goal:replacement", "task");
+    f.store.set("connection", { environmentId: "regular" });
+    const input = { workId: "task", projectId: "tot", environmentId: "regular", receiptKey: "route:initial",
+      workspace: { type: "root" as const },
+      scope: { key: "same-scope", files: ["*"], dependsOn: [], integrationOwnerWorkId: "task" } };
+    reserveFocusedScope(f.store, input);
+    f.store.set("route:initial", { phase: "accepted", accepted: { threadId: "thread-task", runId: "run-task" } });
+    const history = f.store.get("workers:task");
+    const t3 = new T3(f.store);
+    t.mock.method(t3, "call", async (name: string) => name === "t3_pending_request_list"
+      ? { requestIds: state === "pending" ? ["question"] : [] }
+      : name === "t3_queue_list" ? { items: state === "queued" ? [{}] : [], nextCursor: null }
+      : { thread: { threadId: "thread-task", projectId: "tot", latestRunId: "run-task",
+          activeRunId: state === "active" ? "running" : null, pendingRequestCount: 0,
+          settled: state !== "archived", archived: state === "archived" },
+        recentRuns: [{ runId: "run-task", ordinal: 1, status: "completed" }] });
+    const launch = () => reserveAvailableScope(f.store, t3, { ...input, workId: "replacement", receiptKey: "route:replacement" });
+    if (["settled", "archived"].includes(state)) await launch();
+    else await assert.rejects(launch(), /already has a worker|already has an owner|owns this checkout/);
+    assert.deepEqual(f.store.get("workers:task"), history);
+    assert.equal(f.store.get("task-lifecycle:task"), null);
+  });
+}
+
 test("a damaged focused reservation blocks new writers without replacing the saved evidence", (t) => {
   const f = fixture(t);
   const scope: FocusedScope = {

@@ -609,6 +609,10 @@ export class WorkerMcp {
           maxCharsPerItem: 1,
         });
         target = result.thread;
+        if (target?.settled)
+          throw new Error(
+            "This thread is settled history. Start a fresh ordinary project thread for new work; do not resume its merged task.",
+          );
         if (
           target?.threadId !== threadId ||
           !target.projectId ||

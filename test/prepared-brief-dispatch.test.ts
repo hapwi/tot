@@ -538,6 +538,17 @@ for (const status of ["running", "completed"] as const) {
   });
 }
 
+test("an unregistered settled thread is history and cannot receive new project changes", async t => {
+  const f = fixture(t, true);
+  t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+  t.mock.method(f.chat.worker, "call", async (name: string) => name === "t3_thread_read"
+    ? { thread: { threadId: "history", projectId: "project", settled: true, status: "completed", parentThreadId: null } }
+    : { runtimeMode: "approval-required" });
+  await assert.rejects(f.bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_send", { threadId: "history", message: "Implement this new change" }, f.projection), /settled history/);
+  assert.equal(f.calls.length, 0);
+});
+
 
 test("short follow-ups renew exact-run reporting without replaying policy or accepting an old capability", async t => {
   const f = fixture(t, true);

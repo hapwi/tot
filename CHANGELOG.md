@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep one canonical integration owner across follow-up messages and replacement workers, rather than treating each message as a conflicting owner. Native-confirmed settled or archived idle threads release historical scope reservations; unregistered settled threads cannot receive new project changes. Active writers, queues, decisions and task holds remain protected, and replacement guidance retains the original unfinished task.
+
 - Provider updates remain inside Tot's own backend. Native Claude update checks follow its installer release channel rather than npm's independently published latest version, and post-update verification clears cached discovery for accounts sharing the updated provider. Update messages identify Tot and explain an unchanged installation without directing users to T3 Code.
 
 - Recognize worktrees based on intermediate commits inside a squash-merged release. Tot verifies the hosting provider's merged PR source history and published merge commit before cleanup, and discovers finished recorded worktrees even when their own threads never opened a PR. Unique commits and unpublished or unrelated delivery remain protected.
