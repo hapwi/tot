@@ -1,4 +1,4 @@
-import { conciseTaskTitle } from "./shared/task-title.ts";
+import { conciseTaskTitle, incompleteTaskTitle } from "./shared/task-title.ts";
 import { userTaskAcceptance } from "./task-acceptance.ts";
 import { applyTaskStatus } from "./task-status.ts";
 import { taskChangeActivity } from "./task-change.ts";
@@ -838,8 +838,13 @@ export function workSummary(
   for (const item of items) applyTaskStatus(store, item);
   // A long-running task gathers follow-ups; while it works, show which one is in progress.
   for (const item of items) {
-    const current = item.isWorking ? store.get(`task-current:${item.id}`)?.label?.trim() : null;
-    if (current && conciseTaskTitle(current) !== item.title) item.current = conciseTaskTitle(current);
+    const current = store.get(`task-current:${item.id}`)?.label?.trim();
+    // Repair a clipped legacy name from its own accepted outcome label, never another task's
+    // thread title. Preserve meaningful canonical names and explicit user renames.
+    if (current && incompleteTaskTitle(item.title) && !incompleteTaskTitle(current) &&
+        !store.get(`task-title:${item.id}`)) item.title = conciseTaskTitle(current);
+    if (item.isWorking && current && conciseTaskTitle(current) !== item.title)
+      item.current = conciseTaskTitle(current);
   }
   const open = items
     .filter((item) => !FINISHED.has(item.state))

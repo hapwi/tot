@@ -128,6 +128,7 @@ export function withPreparedBrief(tool: McpTool): McpTool {
         briefId: { type: "string", pattern: "^[a-f0-9]{64}$" },
         label: {
           type: "string",
+          minLength: 1,
           maxLength: 60,
           description: "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread, the task list and result cards.",
         },
@@ -150,9 +151,9 @@ export function withPreparedBrief(tool: McpTool): McpTool {
             }
           : {}),
       },
-      required: Array.isArray(tool.inputSchema.required)
+      required: [...new Set([...(Array.isArray(tool.inputSchema.required)
         ? tool.inputSchema.required.filter((key) => key !== "message" && (tool.name !== "t3_thread_launch" || key !== "projectId"))
-        : [],
+        : []), ...(tool.name === "t3_thread_launch" ? ["label"] : [])])],
       anyOf: [{ required: ["message"] }, { required: ["briefId"] }, ...(tool.name === "t3_thread_launch" ? [{ required: ["brief"] }] : [])],
     },
   };
@@ -394,7 +395,8 @@ export class WorkerMcp {
     // The backend requires a title, and models often omit it; a missing one failed every first launch.
     // Threads are listed by title, so prefer Tot's short label or the brief's goal over the user's
     // whole message.
-    if (launch && (typeof args.title !== "string" || !args.title.trim())) {
+    if (launch && label) args.title = label;
+    else if (launch && (typeof args.title !== "string" || !args.title.trim())) {
       const request = this.chat.work(selectedBrief?.assignmentWorkId ?? binding.workId)?.request ?? "";
       const goal = selectedBrief?.contract?.goal ?? "";
       args.title = label

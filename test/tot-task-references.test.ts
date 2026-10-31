@@ -45,10 +45,22 @@ test("a plain message in a new run is not attributed, and a user message never i
   assert.equal(taskOf(reply), null);
 
   references.setTotTaskContext([
-    { reference: task, status: "running", working: true, label: "Working", runs: ["run:2"] },
+    { reference: task, status: "working", working: true, label: "Working", runs: ["run:2"] },
   ]);
   assert.equal(taskOf(reply), "task-1");
   assert.equal(taskOf(plain), null);
+});
+
+test("old message references use the current name without changing their exact task identity", () => {
+  const run = "run:thread:names:ordinal:20";
+  const text = attachTaskReference("I have started the changes.", { ...task, title: "Build a complete" });
+  references.rememberTotTask(message("a-current-title", run, "assistant", text));
+  references.setTotTaskContext([{ reference: { ...task, title: "Redesign trainer app UI" },
+    status: "working", working: true, label: "Working", runs: [run] }]);
+  const value = references.liveTotTask(text, run, "a-current-title")!;
+  assert.equal(value.reference.title, "Redesign trainer app UI");
+  assert.equal(value.reference.taskId, task.taskId);
+  assert.equal(value.live?.status, "working");
 });
 
 test("the draft reference is sent once and a removed draft sends nothing", () => {

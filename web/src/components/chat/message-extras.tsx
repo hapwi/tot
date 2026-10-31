@@ -9,6 +9,7 @@ import { PullRequestCard } from "@/components/pull-request-card";
 import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
 import { useOutcomePreviewIds } from "@/components/task-outcome";
+import { StateMark } from "@/components/work-summary";
 
 export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
@@ -19,21 +20,18 @@ export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
   );
   const navigation = useContext(LocalNavigationContext);
   if (!task) return null;
+  const live = item?.type === "assistant_message" ? task.live : null;
+  const label = live ? `${task.reference.title} · ${live.label}` : task.reference.title;
   return (
     <button
       type="button"
-      title={task.reference.title}
+      title={label}
+      aria-label={label}
       className="mb-1.5 inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 py-0.5 pr-2.5 pl-1.5 text-[0.7rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       onClick={() => navigation?.work(task.reference.taskId)}
     >
-      <ListChecksIcon aria-hidden className="size-3 shrink-0" />
-      <span className="truncate font-medium text-foreground/80">{conciseTaskTitle(task.reference.title, 48)}</span>
-      {item?.type === "assistant_message" && task.live && (
-        <>
-          <span aria-hidden className="size-0.5 shrink-0 rounded-full bg-current opacity-50" />
-          <span className="shrink-0">{task.live.label}</span>
-        </>
-      )}
+      {live ? <StateMark state={live.status} className="size-3" /> : <ListChecksIcon aria-hidden className="size-3 shrink-0" />}
+      <span className="truncate font-medium text-foreground/80">{conciseTaskTitle(task.reference.title)}</span>
     </button>
   );
 }

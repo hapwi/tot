@@ -28,7 +28,7 @@ import {
 } from "@/lib/chat/reply-context";
 import { useWorkSummary } from "@/components/work-summary";
 import { useStoreSelector } from "@/state/selectors";
-import { taskReference, taskStatus, taskWorking } from "@/lib/task-presentation";
+import { taskReference, taskListStatus, taskWorking } from "@/lib/task-presentation";
 import { MessageResults, MessageTask } from "./message-extras";
 import {
   MessageOutcome,
@@ -459,9 +459,9 @@ export function DirectTimeline({
         .map((task) => ({
           reference: taskReference(task),
           runs: task.chatRuns!,
-          status: taskStatus(task),
+          status: taskListStatus(task).state,
           working: taskWorking(task),
-          label: task.label,
+          label: taskListStatus(task).label,
         })),
     );
     // Read every message, including ones the timeline hides: a task reference can arrive on a

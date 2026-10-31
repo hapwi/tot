@@ -494,8 +494,15 @@ test("a saved brief dispatches by reference without echoing context or forwardin
   const schema = withPreparedBrief({ name: "t3_thread_launch", inputSchema: {
     type: "object", properties: { message: { type: "string" }, projectId: { type: "string" } }, required: ["message", "projectId"],
   } }).inputSchema!;
-  assert.deepEqual(schema.required, []);
+  assert.deepEqual(schema.required, ["label"]);
   assert.ok(schema.properties && typeof schema.properties === "object" && "briefId" in schema.properties);
+});
+
+test("a specific outcome label names the native thread as well as the task", async t => {
+  const f = fixture(t);
+  Object.assign(f.launch, { title: "Build a complete", label: "Redesign trainer app UI" });
+  await f.dispatch();
+  assert.equal((f.calls[0] as { arguments: Record<string, unknown> }).arguments.title, "Redesign trainer app UI");
 });
 
 test("brief references retain source/run/stop validation", async t => {

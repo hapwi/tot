@@ -46,6 +46,6 @@ export const taskReference = (item: WorkSummaryItem): TaskReference => ({
   workIds: item.workIds,
   projectId: item.projectId,
   project: item.project,
-  title: item.title,
+  title: item.current ?? item.title,
   threadIds: item.threads.map((thread) => thread.threadId),
 });

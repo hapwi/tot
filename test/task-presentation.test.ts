@@ -64,6 +64,11 @@ test("failure stays red while blocked work continues", () => {
   assert.equal(taskStatus({ ...task, state: "working", blocked: true }), "blocked");
 });
 
+test("an active outcome label gives the compact reference a specific name", () => {
+  assert.equal(taskReference({ ...task, current: "Redesign trainer app UI" }).title, "Redesign trainer app UI");
+  assert.equal(taskReference({ ...task, current: null }).title, task.title);
+});
+
 test("compact task labels distinguish actual review, input and provider gates", () => {
   assert.equal(taskListStatus({ ...task, review: { kind: "device-check", needs: "Check the Mac" } }).label, "Waiting for review");
   assert.equal(taskListStatus({ ...task, state: "needs-input" }).label, "Waiting for you");
