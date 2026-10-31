@@ -213,3 +213,16 @@ Earlier failed attempts remain recorded: stale reasoning-filter expectations wer
 The dedicated compact simulator’s exact original draft was restored from its backup using the current app container. Temporary simulator pairing grants created by completed tests were revoked. The device pairing and phone draft were retained.
 
 Durable visual proof: `tot-proof:93441f1b827c4f45c18e12fc888c097270576c84` contains the handle-free keyboard motion recording and real Google browser screen. Reporting receipts include progress `b35c9950f0bc854088a88fea47c9d1bc` and needs-input `7a8f4e48acc422efdd0ccd7b2118e149`. Some earlier reporting requests returned HTTP 422 (overlength or missing question field); valid later reports and this proof were saved. A report grants no approval and does not complete this task.
+
+
+### Source delivery status
+
+PR: https://github.com/hapwi/tot/pull/284 . Primary implementation commit: `bb1f217803bf30bca6a3df2fbcb39ccaa77e28e6`. The PR is linked to this bound worker thread. GitHub's “Milestone and focused harness” check did not start: its annotation says “The job was not started because an Actions budget is preventing further use.” The run has zero executed steps: https://github.com/hapwi/tot/actions/runs/41198540663 . `gh pr checks 284` returns failure for that infrastructure block. The PR remains open and unmerged; no check bypass, billing change, tag or production activation was attempted.
+
+An additional focused Release browser check passed in 38.266 seconds:
+
+```sh
+TOT_TEST_CONFIGURATION=Release TOT_UI_TEST_FILTER=TotUITests/ReviewBuildTests/testBrowserSearch node apps/native/Tools/verify-ui-host.mjs 'Tot Standard Review' review42-browser-controls
+```
+
+It verifies actual Brave query rendering, expanded-page exit controls, restoration of the address field, Google navigation, back/forward/reload and close. Screens were inspected; controls reserve space above the page and there is no bottom bar. This test-only follow-up does not change the installed app's implementation. The exact final PR head, native item IDs and final delivery status are saved locally in `apps/native/Evidence/FINAL-HANDOFF.md` and the durable handoff report.

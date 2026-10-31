@@ -104,6 +104,27 @@ final class ReviewBuildTests: XCTestCase {
         let query = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "native SwiftUI")).firstMatch
         XCTAssertTrue(query.waitForExistence(timeout: 40), "Brave must render the submitted search, not merely update the address")
         capture("brave-rendered-search-results")
+        app.buttons["Hide browser controls"].tap()
+        XCTAssertFalse(address.exists)
+        XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
+        capture("browser-expanded-page-exit-strip")
+        app.buttons["Show browser controls"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap(); app.buttons["tot.browser-clear"].tap()
+        address.typeText("google.com\n")
+        let back = app.buttons["tot.browser-back"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: back)], timeout: 30), .completed)
+        capture("browser-google-top-glass-controls")
+        back.tap()
+        let brave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'search.brave.com'"), object: address)
+        XCTAssertEqual(XCTWaiter.wait(for: [brave], timeout: 20), .completed)
+        let forward = app.buttons["tot.browser-forward"]
+        XCTAssertTrue(forward.isEnabled); forward.tap()
+        let google = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'google.com'"), object: address)
+        XCTAssertEqual(XCTWaiter.wait(for: [google], timeout: 20), .completed)
+        let reload = app.buttons["tot.browser-reload"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Reload'"), object: reload)], timeout: 30), .completed)
+        reload.tap()
         app.buttons["tot.browser-close"].tap()
     }
 
