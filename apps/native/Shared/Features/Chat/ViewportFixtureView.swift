@@ -65,4 +65,17 @@ struct BrowserFixtureView: View {
             .fullScreenCover(isPresented: $open) { BrowserView(model: browser) }
     }
 }
+
+enum BrowserViewportProbe {
+    static let script = #"""
+    return JSON.stringify({url: location.href, userAgent: navigator.userAgent,
+      platform: navigator.platform, touchPoints: navigator.maxTouchPoints,
+      screenWidth: screen.width, screenHeight: screen.height, pixelRatio: devicePixelRatio,
+      innerWidth, innerHeight, documentWidth: document.documentElement.clientWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      viewportMeta: document.querySelector('meta[name="viewport"]')?.content ?? null,
+      visualWidth: visualViewport?.width, visualHeight: visualViewport?.height,
+      scale: visualViewport?.scale, offsetTop: visualViewport?.offsetTop});
+    """#
+}
 #endif

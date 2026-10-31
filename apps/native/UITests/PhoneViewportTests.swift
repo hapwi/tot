@@ -41,6 +41,19 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, draft, "Force-close and reopen must retain the saved draft")
         XCTAssertFalse(app.secureTextFields["tot.pairing-link"].exists)
         capture("phone-reopened-host-and-draft")
+        app.buttons["tot.browser"].tap()
+        let address = app.textFields["tot.browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap(); address.typeText("https://httpbingo.org/user-agent\n")
+        let agent = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Mozilla/5.0")).firstMatch
+        XCTAssertTrue(agent.waitForExistence(timeout: 30))
+        XCTAssertTrue(agent.label.contains("iPhone") && agent.label.contains("Mobile/"))
+        print("TOT_PHONE_BROWSER_USER_AGENT \(agent.label)")
+        capture("phone-native-mobile-user-agent")
+        app.buttons["Hide browser controls"].tap()
+        XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
+        app.buttons["tot.browser-close"].tap()
+        XCTAssertEqual(composer.value as? String, draft)
     }
 
     private func scrollToLatest(_ app: XCUIApplication) {

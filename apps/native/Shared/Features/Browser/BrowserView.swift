@@ -59,6 +59,22 @@ struct BrowserView: View {
             .padding(.horizontal, 12).padding(.top, 4)
         }
         .tint(.primary)
+        #if DEBUG
+        .task(id: model.page.isLoading) {
+            guard ProcessInfo.processInfo.environment["TOT_UI_BROWSER_DIAGNOSTICS"] == "1",
+                  ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1",
+                  model.started, !model.page.isLoading else { return }
+            let value = try? await model.page.callJavaScript(BrowserViewportProbe.script)
+            model.viewportDiagnostic = (value as? String ?? "") + " nativeContentMode=" + model.diagnosticContentMode + " nativeApplicationName=" + (WKWebViewConfiguration().applicationNameForUserAgent ?? "nil")
+        }
+        .overlay(alignment: .bottomLeading) {
+            if ProcessInfo.processInfo.environment["TOT_UI_BROWSER_DIAGNOSTICS"] == "1" {
+                Text("Browser diagnostics").font(.caption2)
+                    .accessibilityIdentifier("tot.browser-diagnostics")
+                    .accessibilityValue(model.viewportDiagnostic)
+            }
+        }
+        #endif
         .onChange(of: model.page.url) { _, url in
             if !addressFocused, let url { model.address = url.absoluteString }
         }

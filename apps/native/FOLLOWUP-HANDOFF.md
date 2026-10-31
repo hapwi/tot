@@ -96,3 +96,58 @@ The detailed worker sheet still uses the existing supported five-second read pat
 PR #284's required “Milestone and focused harness” check is blocked by the GitHub Actions budget. Run `41199146579`, check `124531309034`, has zero executed steps; its annotation states “The job was not started because an Actions budget is preventing further use.” No billing change, check bypass, prerequisite merge, release publication or host activation was attempted.
 
 Hapstack's Model the Domain principle shaped explicit outcome eligibility, stable message provenance and exact worker references. All work was performed in one agent under the no-subagent instruction. General review and extra validation were omitted. Runtime failing-then-passing UI evidence is retained; an integrated native UI fixture made a separate failing-test-first source commit disproportionate.
+
+
+## Mobile browser follow-up and build 46
+
+PR https://github.com/hapwi/tot/pull/286 was opened with implementation commit `a5ca8baaa0a08acc2929b1e06172fd0f376d86c6`. The subsequent mobile-browser report extends that same PR. Its required check also failed before running any steps because of the Actions budget, run `41227265442`, check `124613912290`.
+
+Measured native WebPage before the fix on the iPhone simulator, on real Brave search and Google pages:
+
+- User agent identified `iPhone` but ended at `(KHTML, like Gecko)` with no `Mobile` token.
+- CSS/visual/document/scroll widths were all 402; screen width 402, DPR 3, visual scale 1 and offsetTop 0. Viewport meta was device-width on both sites. The 874-pixel visible height fills the screen behind the requested floating controls.
+- Navigation content mode was `recommended`. An explicit `mobile` trial left the same UA and viewport. That trial is removed from the final source; forcing content mode did not fix the difference.
+
+Safari was inspected in the same dedicated iPhone simulator, using public pages only. Google rendered its mobile layout; Safari reported `IsLoadedUsingDesktopUserAgent=false`. Its real network user agent from `https://httpbingo.org/user-agent` was:
+
+```text
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1
+```
+
+The public BrowserLeaks JavaScript table, after expanding its observed More control, reported Safari DPR 3, `window.innerWidth` 402, `div.clientWidth` 402 and `window.innerHeight` 714. Safari reserves browser chrome; Tot's requested floating full-screen interface does not. There is no evidence here of a desktop-width viewport or unintended page zoom. The overlay can cover a site's own header; hiding Tot's controls leaves the small floating exit/restore group and preserves the same page frame.
+
+The production fix copies `WKWebViewConfiguration().applicationNameForUserAgent` into `WebPage.Configuration.applicationNameForUserAgent`. On this platform the native getter supplies `Mobile/15E148`. This restores WebKit's own mobile suffix without a hardcoded UA, OS version, Safari token or content-mode override. Both real native pages retain the same 402-pixel viewport and scale 1 after the change. UA-based sites now receive the platform mobile token; no claim is made that every site's browser-detection heuristic has been tested. The supplied screenshot alone was not used as proof of a UA problem.
+
+Browser diagnostics and public-reference tests are DEBUG/test-only. Safari reference cases require explicit `TOT_TEST_SAFARI_REFERENCE=1` and their prepared public domain. They do not inspect another Safari tab, copy Safari sessions into Tot or use any private browsing API. A JavaScript-URL experiment was refused by Safari and left an alert; that experiment was abandoned in favor of the read-only server echo and public diagnostic table. The simulator Safari process was restarted to clear that experiment. The actual phone's Safari and its tabs were not touched.
+
+Focused executed commands, from the Mac staging directory via SSH:
+
+```sh
+xcodebuild -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Debug -destination 'platform=iOS Simulator,name=Tot Standard Review' -derivedDataPath DerivedData -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:TotUITests/BrowserOverlayTests/testNativeMobileViewportMetrics -resultBundlePath Evidence/browser-mobile-diagnosis-9.xcresult test
+```
+
+Baseline measurement passed, 23.372 seconds. Start chunk `d9f92d`, session `66141`; measurements chunk `40bd09`.
+
+```sh
+TEST_RUNNER_TOT_TEST_SAFARI_REFERENCE=1 xcodebuild -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Debug -destination 'platform=iOS Simulator,name=Tot Standard Review' -derivedDataPath DerivedData -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:TotUITests/BrowserOverlayTests/testSafariMobileReference -only-testing:TotUITests/BrowserOverlayTests/testNativeMobileViewportMetrics -only-testing:TotUITests/BrowserOverlayTests/testFloatingControlsOverLightWebsite -resultBundlePath Evidence/browser-mobile-fixed-13.xcresult test
+```
+
+Passed. Floating/light website 26.696 seconds, real native mobile metrics 15.978 seconds, Safari server reference 2.613 seconds. Start chunk `5c0248`, session `35746`; outcomes `ff1633` and `e6b2a6`. Native assertions require iPhone plus the platform Mobile suffix, device-width CSS viewport, scale 1 and no horizontal overflow. Search/navigation/reload/exit and both floating-control modes still pass.
+
+```sh
+TEST_RUNNER_TOT_TEST_SAFARI_REFERENCE=1 xcodebuild -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Debug -destination 'platform=iOS Simulator,name=Tot Standard Review' -derivedDataPath DerivedData -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:TotUITests/BrowserOverlayTests/testSafariViewportReference -resultBundlePath Evidence/safari-viewport-reference-15.xcresult test
+```
+
+Passed, 8.126 seconds. Start chunk `33be64`, session `85605`; measured Safari values and outcome chunk `433cf9`. An earlier query failed because the site's details were collapsed. The corrected reference opens the observed More control before measuring. The latest additional test-only domain guards were not separately rerun; they retain the executed prepared-domain path and skip other domains.
+
+Build 46 uses the same Release signing command documented above. `Evidence/build46-signed.exit` is 0. Native check chunk `9171e7` verified its exit marker, `codesign --verify --deep --strict` and CFBundleVersion 46. No production code after that signed build changed.
+
+Installation command:
+
+```sh
+xcrun devicectl device install app --device iPhone DerivedDataDevice/Build/Products/Release-iphoneos/Tot.app --json-output /tmp/tot-build46-install.json
+```
+
+It failed before transfer because CoreDevice could assert no trusted connectivity/services/power state; chunk `d35335`, log `Evidence/build46-install.log`. Device inventory independently showed the physical iPhone unavailable, chunk `433cf9`. **Build 46 installation and its real-phone UA check remain blocked. Build 45 is the last independently verified installed build.** Its source and earlier native acceptance are recorded above. The signed build 46 and its prepared read-only phone test are ready for the same authorized data-preserving update when the phone reconnects. Do not clear data or pair again.
+
+The needs-input report for this physical prerequisite was rejected by the report endpoint with `{"error":"Context must be text of at most 300 characters."}`. The command returned that error in chunk `f9ff11`. It was not retried. The final handoff must retain this reporting error and the missing installation, rather than treating a saved report as approval or completion.
