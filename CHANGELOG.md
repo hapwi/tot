@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show Tot's live agent cursor and click feedback in desktop and streamed browsers using the native pointer channel. Movement follows real action targets, scales with the streamed viewport, stays fixed while the page scrolls and yields during human input; reduced motion is respected.
+
 - Keep completed shipment receipts valid after a settled, successful cleanup follow-up. Retry registered delivery verification in Tot's closeout service without another model turn or user review, while preserving active work, pending input, incomplete history and genuine verification failures.
 
 - Keep one canonical integration owner across follow-up messages and replacement workers, rather than treating each message as a conflicting owner. Native-confirmed settled or archived idle threads release historical scope reservations; unregistered settled threads cannot receive new project changes. Active writers, queues, decisions and task holds remain protected, and replacement guidance retains the original unfinished task.

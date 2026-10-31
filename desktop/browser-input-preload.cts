@@ -40,6 +40,46 @@ const ANNOTATION_THEME_CHANNEL = 'tot:browser-annotation:theme';
 const ANNOTATION_SEND_ENABLED_CHANNEL = 'tot:browser-annotation:send-enabled';
 const HUMAN_INPUT_CHANNEL = 'tot:browser-human-input';
 const MOUSE_NAVIGATE_CHANNEL = 'tot:browser-mouse-navigate';
+
+// Agent cursor presentation follows T3 Code's AgentBrowserCursor (MIT).
+// It stays in the isolated preload, above the local page, with no input interception.
+let agentCursor: HTMLDivElement | null = null;
+let agentCursorRing: HTMLSpanElement | null = null;
+let agentCursorTimer: ReturnType<typeof setTimeout> | undefined;
+ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
+  clearTimeout(agentCursorTimer);
+  if (!point) {
+    if (agentCursor) agentCursor.style.opacity = "0";
+    return;
+  }
+  if (typeof point !== "object" || !("phase" in point) ||
+      !["move", "click"].includes(String(point.phase)) ||
+      !("x" in point) || typeof point.x !== "number" || !Number.isFinite(point.x) || point.x < 0 ||
+      !("y" in point) || typeof point.y !== "number" || !Number.isFinite(point.y) || point.y < 0 ||
+      !document.documentElement) return;
+  if (!agentCursor) {
+    agentCursor = document.createElement("div");
+    agentCursor.dataset.totAgentBrowserCursor = "";
+    agentCursor.setAttribute("aria-hidden", "true");
+    agentCursor.style.cssText = "all:initial;color:#6198ff;position:fixed;left:0;top:0;width:24px;height:24px;z-index:2147483647;pointer-events:none;transition:transform 150ms ease-out,opacity 150ms ease-out";
+    const shadow = agentCursor.attachShadow({ mode: "closed" });
+    shadow.innerHTML = `<style>
+      svg{position:relative;width:22px;height:22px;filter:drop-shadow(0 1px 2px #0007)}
+      span{position:absolute;left:-6px;top:-6px;width:20px;height:20px;border-radius:50%;background:#6198ff55;opacity:0}
+      @media(prefers-reduced-motion:reduce){:host{transition:none!important}}
+      </style><span></span><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg>`;
+    agentCursorRing = shadow.querySelector("span");
+    document.documentElement.appendChild(agentCursor);
+  }
+  agentCursor.style.transform = `translate3d(${point.x}px,${point.y}px,0)`;
+  agentCursor.style.opacity = "1";
+  if (point.phase === "click" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    agentCursorRing?.getAnimations().forEach(animation => animation.cancel());
+    agentCursorRing?.animate([{ transform: "scale(.5)", opacity: .7 },
+      { transform: "scale(2)", opacity: 0 }], { duration: 450 });
+  }
+  agentCursorTimer = setTimeout(() => { if (agentCursor) agentCursor.style.opacity = ".35"; }, 700);
+});
 /**
  * Id source for picker annotations and their targets, one per page load.
  *
@@ -180,6 +220,9 @@ const reportHumanKeyInput = (event: KeyboardEvent): void => {
 
 window.addEventListener("pointerdown", reportHumanPointerInput, true);
 window.addEventListener("keydown", reportHumanKeyInput, true);
+window.addEventListener("wheel", event => {
+  if (event.isTrusted) ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "wheel" });
+}, { capture: true, passive: true });
 
 const MOUSE_BUTTON_BACK = 3;
 const MOUSE_BUTTON_FORWARD = 4;

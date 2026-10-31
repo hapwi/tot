@@ -70,6 +70,7 @@ test("late CDP replies never cross into a new connection generation", async (t) 
       debugger: debug,
       ipc: new EventEmitter(),
       isDestroyed: () => false,
+      send() {},
       getURL: () => "https://fixture.invalid",
       getTitle: () => "Fixture",
       getUserAgent: () => "Fixture",

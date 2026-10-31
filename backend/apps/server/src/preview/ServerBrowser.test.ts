@@ -199,6 +199,7 @@ const desktopRenders = (tabId: string) => {
 };
 const releasedDesktopTabs: Array<string> = [];
 const desktopConnections: Array<{ endpoint: string; context: ReturnType<typeof makeContext> }> = [];
+const desktopPointers: Array<{ threadId: string; tabId: string; phase: string; x: number; y: number }> = [];
 const testThread = {
   threadId: ThreadId.make("browser-test-thread"),
   providerSessionId: "agent-a",
@@ -257,7 +258,7 @@ const dependencies = Layer.mergeAll(
       Effect.acquireRelease(Effect.succeed(`ws://desktop/${key.tabId}`), () =>
         Effect.sync(() => releasedDesktopTabs.push(key.tabId)),
       ),
-    pointer: () => Effect.void,
+    pointer: (key, pointer) => Effect.sync(() => { desktopPointers.push({ ...key, ...pointer }); }),
   }),
 ).pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-server-browser-" })),
@@ -304,6 +305,7 @@ beforeEach(() => {
   desktopRendersNext = false;
   releasedDesktopTabs.length = 0;
   desktopConnections.length = 0;
+  desktopPointers.length = 0;
 });
 
 it.live("readiness none responds immediately but takeover input waits for navigation commit", () =>
@@ -1355,6 +1357,31 @@ it.live("viewers see the agent's pointer move to its target and click there", ()
       expect(pointers).toEqual([
         expect.objectContaining({ phase: "move", x: 140, y: 50 }),
         expect.objectContaining({ phase: "click", x: 140, y: 50 }),
+      ]);
+      expect(click).toHaveBeenCalledOnce();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("the owning desktop sees the real move and click without a stream viewer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const broker = yield* Broker.PreviewAutomationBroker;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      desktopRendersNext = true;
+      const { tabId } = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+      yield* broker.invoke({ scope, tabId: PreviewTabId.make(tabId), operation: "status", input: {} });
+      const page = desktopConnections[0]!.context.page;
+      const click = vi.fn(async () => {});
+      page.locator.mockReturnValue({
+        scrollIntoViewIfNeeded: async () => {},
+        boundingBox: async () => ({ x: 100, y: 40, width: 80, height: 20 }), click,
+      } as never);
+      yield* broker.invoke({ scope, tabId: PreviewTabId.make(tabId), operation: "click", input: { locator: "#go" } });
+      expect(desktopPointers).toEqual([
+        { threadId: scope.thread.threadId, tabId, phase: "move", x: 140, y: 50 },
+        { threadId: scope.thread.threadId, tabId, phase: "click", x: 140, y: 50 },
       ]);
       expect(click).toHaveBeenCalledOnce();
     }),
