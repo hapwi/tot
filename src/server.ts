@@ -1322,7 +1322,7 @@ const server = createServer(async (req, res) => {
         const result = await stopAgent(
           store,
           t3,
-          strings(input, ["threadId", "runId"], ["environmentId"]),
+          strings(input, ["threadId", "runId"], ["environmentId", "stopMode"]) as { threadId: string; runId: string; environmentId?: string; stopMode?: "pause" | "stop" },
         );
         agentsCache = null;
         engine.recover();

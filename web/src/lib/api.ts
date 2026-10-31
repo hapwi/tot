@@ -154,6 +154,7 @@ export type Agent = {
   environmentId?: string | null;
   targetVersion?: string | null;
   resumable?: boolean;
+  stopMode?: "pause" | "stop";
   /** T3's thread role (for example 'research'), only when T3 reports one. */
   role?: string | null;
   threadId: string;

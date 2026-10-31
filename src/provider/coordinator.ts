@@ -77,8 +77,8 @@ const tools = [
   ...processTools,
   {
     name: "tot_agent_control",
-    description: "Pause/resume one exact project worker. Read current thread/run first; supply exact current user evidence. An actionable request to continue authorizes resume; status questions or notifications do not. Preserve task holds and approvals. Idempotent; never claims completion or changes provider limits.",
-    inputSchema: schema({ action: { enum: ["pause", "resume"] }, threadId: string, runId: string,
+    description: "Pause, stop or resume one exact project worker with current user evidence. Pause keeps its composer chip and Play control; stop removes the chip while preserving task history. An actionable continuation authorizes resume; status questions and notifications do not. Preserve holds/approvals. Idempotent; never claims completion or changes provider limits.",
+    inputSchema: schema({ action: { enum: ["pause", "stop", "resume"] }, threadId: string, runId: string,
       environmentId: string, evidence: string }, ["action", "threadId", "runId", "evidence"]),
   },
   {
@@ -2105,7 +2105,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
           ...target,
           status: result.runStatus,
           completedAt: now(),
-        });
+        }, "stop");
         this.store.set(
           `workers:${id}`,
           this.store

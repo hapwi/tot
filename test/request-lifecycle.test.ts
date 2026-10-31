@@ -929,3 +929,28 @@ test("slow background completion leaves the conversation available and retains o
   assert.deepEqual(store.get(`workers:${owner}`), originalWorkers);
   assert.equal(store.get("workers:new-question"), null);
 });
+
+test("pause and stop retain different composer visibility without resuming or completing the task", async t => {
+  const f = fixture(t), id = "stop-mode-request-aaaa";
+  await f.engine.submit("Implement A.", id);
+  await f.start(id);
+  f.runs.set(`run-${id}`, { status: "completed", items: [ordinary] });
+  await f.engine.readWork(f.engine.work(id));
+  f.store.set(`provider-input:${id}`, { kind: "user" } as never);
+  const sentBefore = f.calls.filter(call => call.name === "t3_thread_send").length;
+  const target = { threadId: "worker-a", runId: "worker-run" };
+  f.store.put("work", { ...f.engine.work(id), request: "Pause this project." });
+  await controlAgent(f.store, f.t3, id, { ...target, action: "pause", evidence: "Pause this project." });
+  assert.equal(f.store.get("paused-agents", [])[0]?.stopMode, "pause");
+  const interrupted = f.calls.filter(call => call.name === "t3_thread_interrupt").length;
+  f.store.put("work", { ...f.engine.work(id), request: "Stop working on this project for now." });
+  await controlAgent(f.store, f.t3, id, { ...target, action: "stop", evidence: "Stop working on this project for now." });
+  const saved = f.store.get("paused-agents", [])[0];
+  assert.equal(saved?.stopMode, "stop");
+  assert.equal(saved?.resumable, true, "history retains its resume ability");
+  assert.equal(f.calls.filter(call => call.name === "t3_thread_interrupt").length, interrupted, "an already stopped run is not interrupted again");
+  assert.notEqual(f.engine.work(id).status, "completed");
+  assert.equal(f.calls.filter(call => call.name === "t3_thread_send").length, sentBefore, "no continuation starts");
+  f.reopen();
+  assert.equal(f.store.get("paused-agents", [])[0]?.stopMode, "stop");
+});

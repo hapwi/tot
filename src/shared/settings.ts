@@ -454,7 +454,7 @@ export interface Settings {
   "hapstack-active": InstalledHapstackBundle;
   "hapstack-previous": InstalledHapstackBundle;
   "hapstack-update": HapstackUpdate;
-  "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean })[];
+  "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean; stopMode?: "pause" | "stop" })[];
   "agent-run-starts": { key: string; startedAt?: string | null; requestedAt?: string | null }[];
   [key: `resume-run:${string}`]: {
     environmentId?: string;
