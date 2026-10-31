@@ -7,6 +7,7 @@ import { machineStorageKey } from "@/lib/machines";
 import { hasCapability } from "@/lib/workbench-bridge";
 import { useDesktop } from "@/state/desktop-store";
 import { useNativeOverlaySurface, useOverlayOpen } from "@/hooks/use-desktop-preview";
+import { REPLY_EVENT } from "@/lib/chat/reply-context";
 
 export const isComposerOverlay = () =>
   typeof location !== "undefined" &&
@@ -47,6 +48,7 @@ type HostMessage =
   | { type: "focus" }
   | { type: "bounds"; seq: number; height: number }
   | { type: "task"; reference: unknown }
+  | { type: "reply"; record: unknown }
   | { type: "opened"; id: string; error?: string };
 /** What the overlay has rendered for a lease. `seq` names its latest popup expansion request. */
 type StatusMessage = {
@@ -332,7 +334,14 @@ export function useComposerOverlayHost(
         reference: (event as CustomEvent).detail,
       } satisfies HostMessage);
     window.addEventListener("tot-task-reference", forward);
-    return () => window.removeEventListener("tot-task-reference", forward);
+    const reply = (event: Event) => channel.current?.postMessage({
+      type: "reply", record: (event as CustomEvent).detail,
+    } satisfies HostMessage);
+    window.addEventListener(REPLY_EVENT, reply);
+    return () => {
+      window.removeEventListener("tot-task-reference", forward);
+      window.removeEventListener(REPLY_EVENT, reply);
+    };
   }, [native]);
 
   return {
@@ -479,6 +488,10 @@ export function useComposerOverlayGuest({
       // The overlay's composer listens for attached tasks in its own document.
       else if (message.type === "task")
         window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: message.reference }));
+      else if (message.type === "reply") {
+        window.dispatchEvent(new CustomEvent(REPLY_EVENT, { detail: message.record }));
+        handlers.current.onFocus();
+      }
       else if (message.type === "opened") {
         const pending = openings.current.get(message.id);
         if (!pending) return;

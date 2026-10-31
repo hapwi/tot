@@ -3,20 +3,17 @@ import type { Agent } from "@/lib/api";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { watchForeground } from "@/lib/chat/foreground";
 import { DirectTimeline } from "@/components/chat/timeline";
-import { ThreadConversationProvider, useDirectChat } from "@/components/chat/chat-context";
+import { ThreadConversationProvider } from "@/components/chat/chat-context";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/provider-icon";
 import { useWorkSummary } from "@/components/work-summary";
-import { taskReference } from "@/lib/task-presentation";
-import { ThreadReply } from "@/components/thread-reply";
 
 export function NativeAgentThread({ agent, environmentId, onBack, embedded }: {
   agent: Agent; environmentId: string; onBack?: () => void; embedded?: boolean;
 }) {
-  const main = useDirectChat();
   const active = useSurfaceActive();
   const session = useMemo(() => nativeThreadSessions.get(environmentId, agent.threadId), [environmentId, agent.threadId]);
   const state = useSyncExternalStore(session.subscribe, session.getState, session.getState);
@@ -47,7 +44,6 @@ export function NativeAgentThread({ agent, environmentId, onBack, embedded }: {
         <span className="truncate">{agent.model || agent.providerInstanceId}</span>
         <span className="truncate">{agent.projectTitle}</span>
       </div>
-      <ThreadReply main={main} agent={{ ...agent, environmentId, title }} reference={task ? taskReference(task) : null} />
     </section>
   </ThreadConversationProvider>;
 }

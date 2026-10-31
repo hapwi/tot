@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use one composer when viewing a worker in the work area. Reply attaches its quote and exact task to Tot's normal composer, including the floating browser composer, instead of showing a second mini-composer inside the worker. Earlier thread drafts are recovered there on the next Reply.
+
 - Forward the desktop browser's authenticated WebSocket through the development interface so Dev Tot can open and control its in-app browser instead of reporting the computer as disconnected.
 
 - Open Tot-owned worker conversations with the same native live timeline as the main chat. Warm bounded snapshots before opening, reuse cached history when switching, and replace the five-second activity-reader polling with cursor-based updates. Agent-sent messages fold into a one-line attributed preview with full content, copying and source-conversation navigation on expansion. Type follow-ups in the opened thread and send them through Tot with the selected task and quoted-message context; drafts and uncertain delivery remain recoverable.

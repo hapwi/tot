@@ -49,6 +49,7 @@ import type { DraftPhoto } from "@/components/composer-attachments";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { composerEnterSubmits } from "@/lib/composer-key";
+import { legacyThreadReplyKey, workerReplyReference } from "@/lib/thread-reply";
 import {
   BrowserReferences,
   browserReferences,
@@ -139,13 +140,29 @@ export function DirectComposer({
   useEffect(() => {
     const receive = (event: Event) => {
       const value = asReplyRecord((event as CustomEvent).detail);
-      if (!value || locked.current || value.payload.threadId !== session.thread.threadId) return;
+      if (!value || locked.current || value.payload.environmentId !== session.environmentId) return;
+      const reference = workerReplyReference(session.environmentId, value, shell.getState().meta?.workSummary?.items ?? []);
+      if (reference) {
+        const current = tasksRef.current;
+        changeTasks([...current.filter(item => item.taskId !== reference.taskId), reference]);
+      }
       changeRecords(withReply(recordsRef.current, value));
+      if (value.payload.threadId !== session.thread.threadId) {
+        const previousKey = legacyThreadReplyKey({ environmentId: session.environmentId, threadId: session.thread.threadId }, value);
+        const previous = machineStorageKey(previousKey);
+        const saved = localStorage.getItem(previous);
+        if (saved) {
+          update(latest.current.draft.trim() ? `${latest.current.draft}\n\n${saved}` : saved);
+          flushDraft();
+          localStorage.removeItem(previous);
+          localStorage.removeItem(machineStorageKey(`${previousKey}:quote`));
+        }
+      }
       editorRef.current?.focus();
     };
     window.addEventListener(REPLY_EVENT, receive);
     return () => window.removeEventListener(REPLY_EVENT, receive);
-  }, [contextKey, session, editorRef]);
+  }, [contextKey, session, editorRef, shell]);
   const [busy, setBusy] = useState(false);
   const [retryingSend, setRetryingSend] = useState(false);
   const locked = useRef(false);
@@ -759,7 +776,7 @@ export function DirectComposer({
                 >
                   <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
                   <span className="shrink-0 text-xs font-medium text-foreground">
-                    Replying to {prefs.nickname || "Tot"}
+                    Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"} {prefs.nickname || "Tot"}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
                     {replyExcerpt(reply)}

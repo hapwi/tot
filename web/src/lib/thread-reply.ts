@@ -1,24 +1,16 @@
-import type { Agent, TaskReference } from "./api.ts";
-import type { Projection } from "./chat/projection.ts";
-import { chatMessageCommand } from "./chat/session.ts";
-import { attachTaskReference } from "./task-context.ts";
+import type { TaskReference, WorkSummaryItem } from "./api.ts";
+import type { ReplyRecord } from "./chat/reply-context.ts";
+import { taskReference } from "./task-presentation.ts";
 
-/** The selected worker supplies context; only Tot's main conversation receives a user command. */
-export function threadReplyCommand(
-  main: { environmentId: string; projection: Projection },
-  agent: Pick<Agent, "threadId" | "environmentId" | "title">,
-  text: string,
-  reference?: TaskReference | null,
-) {
-  if (!text.trim()) throw new Error("Write a follow-up first.");
-  if (agent.environmentId !== main.environmentId || agent.threadId === main.projection.thread.id)
-    throw new Error("This conversation's environment changed. Reopen it before replying.");
-  if (reference && !reference.threadIds.includes(agent.threadId))
-    throw new Error("The selected task no longer owns this conversation.");
-  const context = reference ? { ...reference, threadIds: [agent.threadId] } : null;
-  const label = agent.title.replace(/[\[\]\r\n]/g, " ");
-  const message = context ? attachTaskReference(text, context)
-    : `Regarding [${label}](t3-thread://v1/${agent.threadId})\n\n${text}`;
-  return chatMessageCommand({ thread: main.projection.thread, projection: main.projection,
-    text: message, attachments: [] });
+/** Quoting worker history adds context to Tot; it never dispatches to that worker. */
+export function workerReplyReference(environmentId: string, reply: ReplyRecord, tasks: readonly WorkSummaryItem[]): TaskReference | null {
+  if (reply.payload.environmentId !== environmentId) return null;
+  const task = tasks.find(item => item.threads.some(thread =>
+    thread.threadId === reply.payload.threadId && (!thread.environmentId || thread.environmentId === environmentId)));
+  return task ? { ...taskReference(task), threadIds: [reply.payload.threadId] } : null;
+}
+
+/** Retain drafts from the earlier worker-only composer until their next explicit Reply. */
+export function legacyThreadReplyKey(main: { environmentId: string; threadId: string }, reply: ReplyRecord) {
+  return `tot:thread-reply:${JSON.stringify([main.environmentId, main.threadId, reply.payload.environmentId, reply.payload.threadId])}`;
 }
