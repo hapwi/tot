@@ -10,6 +10,8 @@ Use an isolated demo repository, with no production services or external data. T
 4. Check that the compact task pill names the actual outcome, uses a spinner while working and shows other states through icons. Tooltips and assistive labels retain the state wording.
 5. Watch real browser actions: the agent cursor should move to its targets and show click feedback; scrolling should keep its position aligned. Human input must take priority.
 
+Open each worker conversation and switch between them. Tot-owned threads should use the normal live chat timeline and cached history, without an activity-reader reload or five-second refresh delay. Agent messages should fold into a one-line preview, expand to their complete contents and offer source-conversation navigation. Type a follow-up in the opened thread: it must go through Tot with the correct task and quote context, preserve drafts on switching, and never restart settled work merely because history was opened. Checking an uncertain message receipt must not resend it.
+
 ## Approval and local delivery
 
 6. Before approval, the work must remain reviewable without merging, installing or publishing it. A preview is not shipment.

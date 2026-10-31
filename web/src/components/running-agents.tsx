@@ -2,6 +2,7 @@
 // (MIT, see vendor/t3/LICENSE): one-line header with count and chevron above the composer.
 import { useContext, useEffect, useRef, useState } from "react";
 import { probe } from "@/lib/profile-probe";
+import { useWarmThread } from "@/hooks/use-native-thread";
 import {
   ChevronDownIcon,
   LayersIcon,
@@ -290,12 +291,15 @@ function AgentRow({ layout, ...props }: RowProps & { layout: "dock" | "menu" }) 
 
 /** The header popover's roomier row: task over its project, provider and elapsed time. */
 function MenuRow({ agent, projects, busy, onOpen, onAct }: RowProps) {
+  const warm = useWarmThread();
   const { project, general, research, scope } = dockScope(agent, projects);
   return (
     <li className="group/row flex items-center gap-1 rounded-lg pr-1.5 hover:bg-accent/60">
       <button
         type="button"
         onClick={() => onOpen(agent)}
+        onPointerEnter={() => warm(agent)}
+        onFocus={() => warm(agent)}
         aria-label={`Open ${agent.title}, ${scope}`}
         className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
@@ -337,12 +341,15 @@ function MenuRow({ agent, projects, busy, onOpen, onAct }: RowProps) {
 }
 
 function DockRow({ agent, projects, busy, onOpen, onAct }: RowProps) {
+  const warm = useWarmThread();
   const { project, general, research, scope } = dockScope(agent, projects);
   return (
     <li className="group/row grid min-h-8 grid-cols-[minmax(0,1fr)_1.75rem] [@media(pointer:coarse)]:grid-cols-[minmax(0,1fr)_2.75rem] items-center rounded-md hover:bg-accent/50">
       <button
         type="button"
         onClick={() => onOpen(agent)}
+        onPointerEnter={() => warm(agent)}
+        onFocus={() => warm(agent)}
         aria-label={`Open ${agent.title}, ${scope}`}
         className="grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-1 rounded-md py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >

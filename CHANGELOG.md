@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open Tot-owned worker conversations with the same native live timeline as the main chat. Warm bounded snapshots before opening, reuse cached history when switching, and replace the five-second activity-reader polling with cursor-based updates. Agent-sent messages fold into a one-line attributed preview with full content, copying and source-conversation navigation on expansion. Type follow-ups in the opened thread and send them through Tot with the selected task and quoted-message context; drafts and uncertain delivery remain recoverable.
+
 - Preserve promised post-worker actions, such as opening the combined preview, until the exact coordinator turn succeeds. Failed or interrupted turns and restarts retain the saved steps; a successful older turn cannot consume a newer promise or release a hold.
 
 - Give compact conversation task pills current outcome names and icon-only states, including a working spinner. Preserve full titles and state labels for tooltips and assistive technology, repair clipped legacy titles from their own accepted labels, and request a specific outcome label when starting new work.

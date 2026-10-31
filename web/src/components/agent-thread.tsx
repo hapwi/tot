@@ -52,6 +52,10 @@ import { ProviderIcon } from "@/components/provider-icon";
 import { providerLabel } from "@/lib/provider-label";
 import { cachedThread, cacheThread, threadCacheKey } from "@/lib/agent-thread-cache";
 import { useStoreSelector } from "@/state/selectors";
+import { useNativeThreadEnvironment } from "@/hooks/use-native-thread";
+import { NativeAgentThread } from "@/components/native-agent-thread";
+import { AgentMessageRow } from "@/components/chat/agent-message";
+import { useDirectChat } from "@/components/chat/chat-context";
 
 const threadDisclosures = new Map<string, Set<string>>();
 const POLL_MS = 5000;
@@ -222,7 +226,15 @@ function AgentThreadJump({ showJump, onJump }: { showJump: boolean; onJump: () =
 }
 
 /** T3 turn folds + supported recent-window reads. This view never sends to a worker. */
-export function AgentThreadView({
+export function AgentThreadView(props: {
+  agent: Agent; onBack: () => void; environmentKey: string; embedded?: boolean;
+}) {
+  const native = useNativeThreadEnvironment(props.agent);
+  const main = useDirectChat();
+  return native && main ? <NativeAgentThread agent={props.agent} environmentId={native} onBack={props.onBack} embedded={props.embedded} /> : <LegacyAgentThreadView {...props} />;
+}
+
+function LegacyAgentThreadView({
   agent,
   onBack,
   environmentKey,
@@ -535,39 +547,23 @@ type ThreadItemProps = {
   onToggle: () => void;
 };
 
-function userMessageLong(text: string) {
-  return text.length > 300 || text.split("\n").length > 6;
-}
-
-function UserThreadItem({ item, threadId, onExpanded, open, onToggle }: ThreadItemProps) {
+function UserThreadItem({ item, threadId, onExpanded }: ThreadItemProps) {
+  const environmentId = useContext(ThreadEnvironment);
   const text = item.text?.trim() ?? "";
   const task = isTaskUpdate(item);
-  const clamped = task && !open;
+  if (task) return <AgentMessageRow text={text} senderThreadId={item.senderThreadId} environmentId={environmentId}>
+    <MoreText item={item} threadId={threadId} onExpanded={onExpanded} />
+  </AgentMessageRow>;
   return (
     <Message align="end">
       <MessageContent>
-        {task && (
-          <span className="self-end text-xs text-muted-foreground">Sent by another agent</span>
-        )}
         <Bubble
-          variant={task ? "secondary" : "tinted"}
+          variant="muted"
           align="end"
           className="max-w-[90%] sm:max-w-[85%]"
         >
-          <BubbleContent className="flex flex-col gap-3 rounded-2xl rounded-br-md px-4 py-3 text-[0.95rem] leading-relaxed">
-            <div className={cn("whitespace-pre-wrap break-words", clamped && "line-clamp-6")}>
-              {text}
-            </div>
-            {task && userMessageLong(text) && (
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-expanded={open}
-                className="self-end rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {open ? "Show less" : "Show full message"}
-              </button>
-            )}
+          <BubbleContent className="flex flex-col gap-3 rounded-2xl bg-(--message-surface) px-4 py-3">
+            <Markdown text={text} />
             <MoreText item={item} threadId={threadId} onExpanded={onExpanded} />
           </BubbleContent>
         </Bubble>
