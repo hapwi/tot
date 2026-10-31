@@ -1,6 +1,6 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
-import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { usePersonas } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { PauseIcon, PlayIcon } from "@/components/icons";
@@ -228,6 +228,10 @@ function ActivityCard({
   const pendingRef = useRef<string | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    for (const member of members.slice(0, 2)) if (member.agent) warm(member.agent);
+  }, [open, members, warm]);
   const act = async (member: BackgroundActivityItem) => {
     if (!member.agent || !onAgentAction || pendingRef.current) return;
     pendingRef.current = member.id;

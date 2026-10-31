@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from "react";
+import { useContext, useEffect, type ReactNode } from "react";
 import {
   ChevronRightIcon,
   CircleDashedIcon,
@@ -17,6 +17,7 @@ import { ProjectFavicon } from "@/components/agent-task";
 import { useDiscoveryProjects, useAgentList, useStoreSelector } from "@/state/selectors";
 import { useWarmThread } from "@/hooks/use-native-thread";
 import { knownThreadAgent } from "@/lib/native-thread-agent";
+import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Button } from "@/components/ui/button";
 import { keyedItems } from "@/lib/list-keys";
 
@@ -121,6 +122,14 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
   const agents = useAgentList();
   const primary = useStoreSelector(state => state.meta?.connection?.environmentId);
   const warm = useWarmThread();
+  const active = useSurfaceActive();
+  useEffect(() => {
+    if (!active) return;
+    for (const thread of threads.slice(0, 2)) {
+      const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [task]);
+      if (known) warm(known);
+    }
+  }, [active, threads, task, primary, agents, warm]);
   if (!threads.length) return null;
   return (
     <Section title="Threads" count={threads.length}>
