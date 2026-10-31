@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the activity row above the composer at a stable height so showing or dismissing “Tot is working” does not shift the conversation or change the latest message's clearance above the composer.
+
 - Expose exact task and status revisions in Tot's task reads, add an explicit read action, and give actionable retry guidance when a revision is missing or stale. Closing a stopped task no longer requires guessing its revision; concurrent changes and live workers remain protected.
 
 - Distinguish Pause from Stop working: Pause keeps the project chip and Play control above the composer; Stop removes that chip while preserving the task and its history. Neither control marks unfinished work complete, and genuinely running work and pending questions remain visible.
