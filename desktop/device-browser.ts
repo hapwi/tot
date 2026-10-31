@@ -241,7 +241,10 @@ export class DeviceBrowser {
       this.send({ type: "detached", ...key });
     };
     const input = () => {
-      if (Date.now() - tab.agentAt > 100) tab.humanAt = Date.now();
+      if (Date.now() - tab.agentAt > 100) {
+        tab.humanAt = Date.now();
+        wc.send("tot:browser-agent-pointer", null);
+      }
     };
     const closed = () => {
       this.attached.delete(page.id);
@@ -365,9 +368,22 @@ export class DeviceBrowser {
       return;
     }
     if (!tab || tab.wc.isDestroyed()) return;
+    if (command.type === "pointer") {
+      if (connection !== this.connection || connection?.signal.aborted ||
+          Date.now() - tab.humanAt < 1500 ||
+          !["move", "click"].includes(String(command.phase)) ||
+          typeof command.x !== "number" || !Number.isFinite(command.x) || command.x < 0 ||
+          typeof command.y !== "number" || !Number.isFinite(command.y) || command.y < 0) return;
+      tab.wc.send("tot:browser-agent-pointer", {
+        phase: command.phase, x: command.x, y: command.y,
+      });
+    }
     if (command.type === "cdp" && typeof command.message === "string")
       this.relay(tab).receive(command.message);
-    if (command.type === "release") tab.relay = null;
+    if (command.type === "release") {
+      tab.relay = null;
+      tab.wc.send("tot:browser-agent-pointer", null);
+    }
     if (command.type === "close") await this.closePage(tab.id);
   }
   stop() {

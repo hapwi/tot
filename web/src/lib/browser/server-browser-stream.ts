@@ -161,6 +161,25 @@ export interface PreviewStreamPointer {
   readonly sequence: number;
 }
 
+// Adapted from T3 Code placeAgentCursor (MIT), revision 80a2351fcb90.
+// Frames are contained within the canvas; pointer coordinates are viewport CSS pixels.
+export function previewStreamPointerPlacement(
+  pointer: PreviewStreamPointer,
+  viewport: PreviewStreamViewport,
+  frame: { width: number; height: number },
+  area: { width: number; height: number },
+) {
+  if ([viewport.width, viewport.height, frame.width, frame.height, area.width, area.height]
+      .some(value => !Number.isFinite(value) || value <= 0)) return null;
+  const scale = Math.min(area.width / frame.width, area.height / frame.height);
+  const width = frame.width * scale, height = frame.height * scale;
+  return {
+    phase: pointer.phase, sequence: pointer.sequence,
+    left: (area.width - width) / 2 + pointer.x * width / viewport.width,
+    top: (area.height - height) / 2 + pointer.y * height / viewport.height,
+  };
+}
+
 export const previewStreamModifiers = (event: {
   readonly altKey: boolean;
   readonly ctrlKey: boolean;

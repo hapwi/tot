@@ -1583,13 +1583,18 @@ const make = Effect.gen(function* () {
     async ({ x, y }, phase) => {
       const encoder = tab.recording?.encoder;
 
-      // Tot's DeviceBrowser does not render the desktop pointer channel. Only
-      // stream viewers and recordings need presentation or its pacing.
-      if (tab.viewers.size === 0 && !encoder) return;
+      if (tab.viewers.size === 0 && !encoder && !tab.desktop) return;
       const show = (next: "move" | "click") => {
         const sequence = ++pointerSequence;
         for (const viewer of tab.viewers)
           viewer.push({ _tag: "pointer", phase: next, x, y, sequence });
+        if (tab.desktop)
+          runFork(
+            desktopChannel.pointer(
+              { threadId: tab.threadId, tabId: tab.tabId },
+              { phase: next, x, y },
+            ),
+          );
         void encoder
           ?.evaluate(
             ([px, py, click]) =>

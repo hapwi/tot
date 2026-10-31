@@ -5,6 +5,7 @@ import {
   CameraIcon,
   ExternalLinkIcon,
   RotateCwIcon,
+  MousePointer2Icon,
 } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { SurfaceState } from "./surface-state";
@@ -26,6 +27,7 @@ import {
   createPreviewFramePainter,
   previewStreamControlLabel,
   previewStreamModifiers,
+  previewStreamPointerPlacement,
   uploadPreviewStreamFiles,
   type PreviewStreamClient,
   type PreviewStreamControl,
@@ -119,6 +121,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
   const deviceViewportRef = useRef(deviceViewport);
   deviceViewportRef.current = deviceViewport;
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
+  const [agentCursor, setAgentCursor] = useState<ReturnType<typeof previewStreamPointerPlacement>>(null);
   const [connected, setConnected] = useState(false);
   const [painted, setPainted] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +138,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
   const canInput = connected && control?.controller === "you" && control.canOperate;
   const send = (input: PreviewStreamInput) => client.current?.send(input) ?? false;
   useEffect(() => {
+    setAgentCursor(null);
     if (!active || !canvas.current || !host.current) return;
     setPainted(false);
     setConnected(false);
@@ -160,6 +164,13 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
         onFrame: painter.paint,
         onViewport: (next) => {
           viewport.current = next;
+          setAgentCursor(null);
+        },
+        onPointer: (pointer) => {
+          const page = canvas.current;
+          if (live && page) setAgentCursor(previewStreamPointerPlacement(
+            pointer, viewport.current, page, { width: page.clientWidth, height: page.clientHeight },
+          ));
         },
         onControl: (next) => {
           setControl(next);
@@ -168,6 +179,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
         onConnectedChange: (next) => {
           if (live) {
             setConnected(next);
+            if (!next) setAgentCursor(null);
             if (next) {
               refused.current = 0;
               setError(null);
@@ -216,6 +228,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
     client.current = stream;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const observer = new ResizeObserver(() => {
+      setAgentCursor(null);
       clearTimeout(timer);
       cancelAnimationFrame(moveFrame.current);
       moveFrame.current = 0;
@@ -519,6 +532,9 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
             }
           }}
         />
+        {agentCursor && control?.controller !== "you" && control?.controller !== "another-viewer" && (
+          <AgentBrowserCursor {...agentCursor} />
+        )}
         {!painted && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted-foreground">
             {connected ? "Loading page…" : "Connecting to browser…"}
@@ -605,5 +621,27 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
         </Button>
       )}
     </section>
+  );
+}
+
+// Adapted from T3 Code AgentCursorMark (MIT), revision 80a2351fcb90.
+// Copyright (c) 2026 T3 Tools Inc. See ../../lib/chat/LICENSE.t3.
+function AgentBrowserCursor({ phase, sequence, left, top }: {
+  phase: "move" | "click"; sequence: number; left: number; top: number;
+}) {
+  const [inactive, setInactive] = useState<number | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setInactive(sequence), 700);
+    return () => clearTimeout(timer);
+  }, [sequence]);
+  return (
+    <div aria-hidden="true" data-agent-browser-cursor
+      className="pointer-events-none absolute left-0 top-0 z-40 transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none"
+      style={{ opacity: inactive === sequence ? .35 : 1, transform: `translate3d(${left}px,${top}px,0)` }}>
+      {phase === "click" && inactive !== sequence && <span key={sequence}
+        className="absolute -left-1 -top-1 size-5 animate-ping rounded-full bg-primary/30 motion-reduce:animate-none"
+        style={{ animationDuration: "450ms", animationIterationCount: 1, animationFillMode: "forwards" }} />}
+      <MousePointer2Icon className="relative size-5 fill-background text-primary drop-shadow-sm" />
+    </div>
   );
 }
