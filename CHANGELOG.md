@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Provider updates remain inside Tot's own backend. Native Claude update checks follow its installer release channel rather than npm's independently published latest version, and post-update verification clears cached discovery for accounts sharing the updated provider. Update messages identify Tot and explain an unchanged installation without directing users to T3 Code.
+
 - Recognize worktrees based on intermediate commits inside a squash-merged release. Tot verifies the hosting provider's merged PR source history and published merge commit before cleanup, and discovers finished recorded worktrees even when their own threads never opened a PR. Unique commits and unpublished or unrelated delivery remain protected.
 
 - Automatically close Tot-owned worktrees after a verified PR merge and finished owners, using the existing PR refresh. Preserve holds, active work and unique files, retain exact cleanup receipts across restarts, and allow routine cleanup across follow-up messages without asking the user to repeat their approval. Squash-merged work can close out after newer commits land on main.

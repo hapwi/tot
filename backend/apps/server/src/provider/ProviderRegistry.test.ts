@@ -1887,6 +1887,9 @@ it.layer(
           }
           assert.strictEqual(rebuilt[0]?.checkedAt, rebuiltProvider.checkedAt);
           assert.strictEqual(rebuilt[0]?.workspaceSnapshots, undefined);
+          const beforeUpdate = yield* Ref.get(cacheInvalidations);
+          yield* registry.refreshAfterUpdate!(driver, instanceId);
+          assert.strictEqual(yield* Ref.get(cacheInvalidations), beforeUpdate + 1);
         }).pipe(Effect.provide(runtimeServices));
       }),
     );

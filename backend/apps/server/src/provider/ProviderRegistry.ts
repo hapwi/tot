@@ -62,6 +62,10 @@ export class ProviderRegistry extends Context.Service<
     readonly refreshInstance: (
       instanceId: ProviderInstanceId,
     ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+    readonly refreshAfterUpdate?: (
+      driver: ProviderDriverKind,
+      instanceId: ProviderInstanceId,
+    ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
 
     readonly refreshWorkspaceSnapshot: (input: {
       readonly instanceId: ProviderInstanceId;
@@ -936,6 +940,27 @@ export const layer = Layer.effect(
 
     return {
       getProviders: Ref.get(providersRef),
+      // Adapted from T3's post-update refresh: account instances share an install,
+      // but each must rediscover it with its own environment and credentials.
+      refreshAfterUpdate: (driver, selectedInstanceId) => Effect.gen(function* () {
+        const instances = (yield* instanceRegistry.listInstances).filter(instance =>
+          instance.driverKind === driver && (instance.enabled || instance.instanceId === selectedInstanceId));
+        const refreshed: ProviderInstanceId[] = [];
+        for (const instance of instances) {
+          const result = yield* Effect.exit(Effect.gen(function* () {
+            yield* instance.invalidateCaches ?? Effect.void;
+            yield* instance.snapshot.resolveMaintenance({ fresh: true });
+            yield* refreshOneSource(buildSnapshotSource(instance));
+          }));
+          if (result._tag === "Success") refreshed.push(instance.instanceId);
+          else {
+            if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt;
+            yield* updateProviders(providers => providers.map(candidate => candidate.instanceId === instance.instanceId
+              ? { ...candidate, status: "error", message: "Provider refresh failed after update." } : candidate));
+          }
+        }
+        return (yield* Ref.get(providersRef)).filter(provider => refreshed.includes(provider.instanceId));
+      }),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>
