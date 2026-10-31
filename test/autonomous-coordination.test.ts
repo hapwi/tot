@@ -483,6 +483,50 @@ test("combined release readiness requires every exact accepted track, including 
   await assert.rejects(verifyFocusedReadiness(f.store, t3, "task"), /manual hold/);
 });
 
+test("settled cleanup follow-ups preserve the exact completed shipment and fingerprint the latest run", async (t) => {
+  const { verifyFocusedReadiness } = await import("../src/autonomous-coordination.ts");
+  const f = fixture(t);
+  reserveFocusedScope(f.store, {
+    workId: "task", projectId: "tot", environmentId: "regular", receiptKey: "route:task",
+    workspace: { type: "root" },
+    scope: { key: "ship", files: ["*"], dependsOn: [], integrationOwnerWorkId: "task" },
+  });
+  f.store.set("route:task", { phase: "accepted", accepted: { threadId: "thread-task" } });
+  const page = {
+    thread: { threadId: "thread-task", projectId: "tot", latestRunId: "cleanup",
+      settled: true, activeRunId: null as string | null, pendingRequestCount: 0 },
+    recentRuns: [{ runId: "run-task", ordinal: 2, status: "completed" },
+      { runId: "cleanup", ordinal: 3, status: "completed" }],
+  };
+  let pending: string[] = [], queued: unknown[] = [];
+  const client = {
+    connection: () => ({ environmentId: "regular" }),
+    call: async (name: string) => name === "t3_pending_request_list" ? { requestIds: pending }
+      : name === "t3_queue_list" ? { items: queued, nextCursor: null } : page,
+  };
+  const proof = await verifyFocusedReadiness(f.store, client, "task");
+  for (const change of [
+    () => { page.thread.settled = false; },
+    () => { page.thread.activeRunId = "cleanup"; },
+    () => { page.recentRuns[1].status = "failed"; },
+    () => { page.recentRuns[0].status = "failed"; },
+    () => { page.recentRuns[1].ordinal = 4; },
+    () => { pending = ["question"]; },
+    () => { queued = [{}]; },
+  ]) {
+    change();
+    await assert.rejects(verifyFocusedReadiness(f.store, client, "task"), /Every focused track/);
+    page.thread.settled = true;
+    page.thread.activeRunId = null;
+    page.recentRuns[0].status = page.recentRuns[1].status = "completed";
+    page.recentRuns[1].ordinal = 3;
+    pending = []; queued = [];
+  }
+  page.recentRuns.push({ runId: "acknowledged", ordinal: 4, status: "completed" });
+  page.thread.latestRunId = "acknowledged";
+  assert.notEqual(await verifyFocusedReadiness(f.store, client, "task"), proof);
+});
+
 test("a later PR check regression is a distinct event while repeated observations remain deduped", (t) => {
   const f = fixture(t);
   for (const pending of [1, 0, 1, 1]) {

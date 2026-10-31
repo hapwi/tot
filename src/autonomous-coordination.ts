@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { Store, ReadStore } from "./store.ts";
 import { lifecycleSnapshot, taskLifecycle, taskRows } from "./task-lifecycle.ts";
 import type { T3 } from "./t3.ts";
+import { completedShipmentRun } from "./shipment-closeout.ts";
 
 /** Another change is writing in this checkout. It names that work, so a new change can wait for it. */
 export class WriterBusyError extends Error {
@@ -942,8 +943,9 @@ interface ReadinessClient {
       latestRunId?: string;
       activeRunId?: string | null;
       pendingRequestCount?: number;
+      settled?: boolean;
     };
-    recentRuns?: { runId: string; status: string }[];
+    recentRuns?: { runId: string; status: string; ordinal?: number }[];
     requestIds?: string[];
     items?: unknown[];
     nextCursor?: unknown;
@@ -992,10 +994,9 @@ export async function verifyFocusedReadiness(
     if (
       page.thread?.threadId !== owner.threadId ||
       page.thread.projectId !== owner.projectId ||
-      page.thread.latestRunId !== owner.runId ||
       page.thread.activeRunId ||
       page.thread.pendingRequestCount !== 0 ||
-      page.recentRuns?.find((run) => run.runId === owner.runId)?.status !== "completed" ||
+      !completedShipmentRun(page, owner.runId) ||
       !Array.isArray(pending.requestIds) ||
       pending.requestIds.length ||
       !Array.isArray(queue.items) ||
@@ -1005,7 +1006,10 @@ export async function verifyFocusedReadiness(
       throw new Error(
         "Every focused track must have its exact completed result and no pending input before combined shipment.",
       );
-    evidence.push([track.receiptKey, owner.environmentId, owner.threadId, owner.runId]);
+    evidence.push([
+      track.receiptKey, owner.environmentId, owner.threadId, owner.runId,
+      page.thread.latestRunId ?? owner.runId,
+    ]);
   }
   return digest(evidence);
 }
