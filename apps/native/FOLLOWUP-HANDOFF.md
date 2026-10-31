@@ -151,3 +151,85 @@ xcrun devicectl device install app --device iPhone DerivedDataDevice/Build/Produ
 It failed before transfer because CoreDevice could assert no trusted connectivity/services/power state; chunk `d35335`, log `Evidence/build46-install.log`. Device inventory independently showed the physical iPhone unavailable, chunk `433cf9`. **Build 46 installation and its real-phone UA check remain blocked. Build 45 is the last independently verified installed build.** Its source and earlier native acceptance are recorded above. The signed build 46 and its prepared read-only phone test are ready for the same authorized data-preserving update when the phone reconnects. Do not clear data or pair again.
 
 The needs-input report for this physical prerequisite was rejected by the report endpoint with `{"error":"Context must be text of at most 300 characters."}`. The command returned that error in chunk `f9ff11`. It was not retried. The final handoff must retain this reporting error and the missing installation, rather than treating a saved report as approval or completion.
+
+## Latest browser layout and build 47 (2026-10-31)
+
+This follow-up began at `3c5c0b4734e7bb6cc6d1a69d65d01b445e71a74e` in `/home/hapwi/github/tot`, branch `fix/ios-chat-viewport`. PR #286 remains stacked on PR #284 / `feat/native-ios` base `832036d39616e56e56942f0cf7cd0fe3db1eb500`. The accepted latest browser direction supersedes the earlier top-only controls and always-edge-to-edge normal mode. No agents, worktrees, data clearing, host restarts or release publication were used.
+
+Build 46 was subsequently installed successfully after connectivity returned. Exact installation and acceptance commands (executed from the Mac staging directory through SSH):
+
+```sh
+xcrun devicectl device install app --device iPhone DerivedDataDevice/Build/Products/Release-iphoneos/Tot.app --json-output /tmp/tot-build46-now-install.json
+xcrun devicectl device info apps --device iPhone --filter "bundleIdentifier == 'dev.tot.native'" --json-output /tmp/tot-build46-now-info.json
+xcodebuild -project Tot.xcodeproj -scheme "Tot iOS" -configuration Release -destination "platform=iOS,name=iPhone" -derivedDataPath DerivedDataDevice -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:TotUITests/PhoneViewportTests -resultBundlePath Evidence/build46-now-phone-acceptance.xcresult test-without-building
+xcrun xcresulttool get test-results summary --path Evidence/build46-now-phone-acceptance.xcresult
+```
+
+All exited 0. Install completion chunk `52efcf`, inventory/phone start `bcae10`, acceptance completion `0f9781`, summary `f419e3`. One real-phone test passed, 30.243 seconds, preserving existing host/pairing and draft through keyboard, Home/background, process termination/reopen, plus a real public-site mobile-UA request. This supersedes the previous build-46 connectivity blocker above.
+
+Browser 47 puts back/forward and address/search/reload together in one floating bottom glass row, available in both modes. Full-screen/restore and close float at the top right with 44-point targets. Normal mode respects the top safe area; full-screen extends into it. The website fills the remaining surface without a dedicated control strip. The info button remains removed. Keyboard avoidance, existing search, navigation, reload, website sessions and HTTP confirmation remain.
+
+The reported Google sideways movement was reproduced as horizontal rubber-band bounce, not a desktop viewport or persistent document overflow. Before the fix, Google reported CSS/document/scroll/visual widths 402, scale 1 and native iPhone/Mobile UA, but a horizontal drag produced a maximum native excursion of 109 points. `.scrollBounceBehavior(.basedOnSize, axes: .horizontal)` stops that excursion while preserving horizontal scrolling for wider documents. No CSS overflow suppression, viewport rewriting, pinch-zoom disabling or site-specific workaround is installed. WebKit's outer accessibility frame alone is insufficient to infer its visible content bounds; the native surface expands internally. An explicit container and clip enforce the chosen safe-area boundary. DEBUG fixture-only probes measure both native layout and current page viewport after resize.
+
+Final executed browser acceptance command:
+
+```sh
+xcodebuild -project Tot.xcodeproj -scheme "Tot iOS" -configuration Debug -destination "platform=iOS Simulator,name=Tot Standard Review" -derivedDataPath DerivedData -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:TotUITests/BrowserOverlayTests/testNativeMobileViewportMetrics -only-testing:TotUITests/BrowserOverlayTests/testFloatingControlsOverLightWebsite -resultBundlePath Evidence/browser-acceptance47.xcresult test
+xcrun xcresulttool get test-results summary --path Evidence/browser-acceptance47.xcresult
+xcrun xcresulttool export attachments --path Evidence/browser-acceptance47.xcresult --output-path /tmp/browser-acceptance47-attachments
+```
+
+Passed: 2 tests, 0 failures, 0 runtime warnings. Light-website floating controls 29.716 seconds; mobile viewport metrics 43.419 seconds. Start chunk `d820a1`, session `52012`; completion `1379d2`; native summary/attachments `32d93d`. Actual screenshots inspected from the xcresult: light website normal (`0EF363E7-C242-452F-8346-32FC62617884.png`) and full-screen (`82778A51-CE07-4A31-9AE6-A74C2089452F.png`). No black control header; native glass material retained. Both real Google and Example Domain have native and CSS/visual dimensions 402×812 at top 62 in normal mode and 402×874 at top 0 in full-screen, DPR 3 and scale 1. Both retain document/scroll widths 402 and maximum horizontal excursion 0. An isolated test-only 200vw document retains meaningful horizontal scrolling. Normal/full restore, bottom-row alignment, keyboard clearance, accessible exit, Brave search, back/forward and reload pass.
+
+Diagnostic test history is retained in Mac Evidence. The baseline bounce command used the same single metrics selector with `Evidence/browser-bounce-baseline47.xcresult`; exit 65 / chunk `8a69b8`, measured failing assertion `4755d7`, reproduced 109-point bounce. Earlier `browser-safearea-baseline47`, `browser-safearea-fixed47`, `browser-layout-final47`, `browser-viewport47`, `browser-modes47`, `browser-insets47`, `browser-fresh47` and `browser-container47` runs exited 65 while diagnosing visible bounds and correcting stale/incorrect outer-frame assertions. These are superseded by the executed passing acceptance above. Exact invocation for each was the same Debug destination, DerivedData, no parallel testing/diagnostics flags shown above, with the named result bundle and metrics selector; fixed/layout-final/viewport/modes also selected the floating-controls case. `browser-bottom47` passed before the latest safe-area correction. A trailing whitespace failure from `git diff --check` was corrected; final rerun exited 0, chunk `efad74`.
+
+Signing used the logged-in Mac Terminal to retain existing signing access:
+
+```sh
+bash ~/Developer/Tot-iOS-20261031/Evidence/build47-signed.sh
+```
+
+That script executes exactly:
+
+```sh
+xcodebuild -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Release -destination 'generic/platform=iOS' -derivedDataPath DerivedDataDevice -allowProvisioningUpdates build-for-testing
+```
+
+`Evidence/build47-signed.exit` is 0 / `** TEST BUILD SUCCEEDED **`, chunk `ffdba2`. The following commands passed:
+
+```sh
+codesign --verify --deep --strict DerivedDataDevice/Build/Products/Release-iphoneos/Tot.app
+/usr/libexec/PlistBuddy -c "Print CFBundleVersion" DerivedDataDevice/Build/Products/Release-iphoneos/Tot.app/Info.plist
+xcrun devicectl device install app --device iPhone DerivedDataDevice/Build/Products/Release-iphoneos/Tot.app --json-output /tmp/tot-build47-install.json
+xcrun devicectl device info apps --device iPhone --filter "bundleIdentifier == 'dev.tot.native'" --json-output /tmp/tot-build47-info.json
+```
+
+Build metadata is 47; install completed exit 0, chunk `c0fe4c`, without uninstalling or deleting data. Independent device inventory reports Tot / dev.tot.native / 0.6.0 / 47, chunk `e67d99`. All earlier chat/bubble/card/pill/reconnection/privacy fixes and the platform mobile UA fix are included. Previous source and focused chat/parity/reconnection checks remain recorded above; they were not routinely rerun for this browser-only change. No source changed after signing except documentation and trailing whitespace in a test.
+
+After build-47 installation and independent inventory verification, the authorized Mac cleanup executed:
+
+```sh
+ssh mac 'python3 ~/Developer/Tot-iOS-20261031/Evidence/cleanup-old-mac-tot-backups.py'
+```
+
+Exited 0, start chunk `2146b4`, session `70579`, completion `2c68e1`. The script and exact before/after manifests are retained locally and on the Mac under ignored `apps/native/Evidence/` / `~/Developer/Tot-iOS-20261031/Evidence/`. Each candidate was an exact allowlisted real directory containing only a normal Tot application bundle, bundle ID `com.hapwi.tot`, executable `tot`, version `0.6.0-alpha.37`. No running Tot executable/resource or launch-agent reference used those backups. Siri AI held only read-only directory handles for indexing; no backup executable or resource was open. The deletion script rechecked metadata and open files and rejected any other use before deleting.
+
+Removed only:
+
+- `/Applications/Tot.app.backup-4d5584e8-20261031001811` — allocated 1,150,427,136 bytes.
+- `/Applications/Tot.app.backup-7e04fa92-20261031100734` — allocated 1,120,079,872 bytes.
+- `/Applications/Tot.app.backup-ba665995-20261031003736` — allocated 1,115,963,392 bytes.
+
+Allocated total removed 3,386,470,400 bytes. Actual volume free space rose from 11,166,236,672 to 12,371,046,400 bytes: **1,204,809,728 bytes / 1.20 GB reclaimed**. APFS allocation sharing and concurrent system activity mean summed `du` allocation is not actual free-space gain; the latter is the reported reclaimed amount. All three removals were verified absent.
+
+Retained current running `/Applications/Tot.app`, current `Tot-iOS-20261031` sources/DerivedData/DerivedDataDevice/Evidence, all app data/credentials/drafts. Also retained `~/Developer/Tot-iOS-baseline38` and `~/Developer/TotNative`: these contain source/working material whose redundancy is uncertain. No Tot-named download/desktop artifacts, named Xcode DerivedData or archives were identified in the inspected locations. No broad cache, system, source or evidence cleanup was performed.
+
+Final phone acceptance invocation:
+
+```sh
+xcodebuild -project Tot.xcodeproj -scheme "Tot iOS" -configuration Release -destination "platform=iOS,name=iPhone" -derivedDataPath DerivedDataDevice -parallel-testing-enabled NO -collect-test-diagnostics never -only-testing:TotUITests/PhoneViewportTests -resultBundlePath Evidence/build47-phone-acceptance.xcresult test-without-building
+```
+
+Start chunk `a6430a`, session `62892`. The installed build-47 inventory succeeded before this command. Xcode then reported deviceprep -3, `Unlock iPhone to Continue`, waiting to launch because the physical phone locked. This is not a passing build-47 device acceptance result. The real-phone build-46 acceptance above passed before the browser layout-only follow-up. Needs-input receipt `ecf34d436e1ec5bfab0f327e9f15894b` asks for this physical prerequisite. No unlock bypass, data reset or pairing replacement was attempted.
+
+Provider command-item IDs are not exposed by this session's shell facade. Chunk/session IDs above link the actual native tool transcript and exit statuses; no proof IDs were invented. The latest progress receipts are `ab20f525591a03a392b21d7392f10c56` and `30127cb1a2f929d92bac68c9310060c4`. Earlier rejected report payloads remain documented above; current reports use valid fields and have durable receipts. Review eligibility and task completion remain subject to Tot's independent native evidence and CI checks.

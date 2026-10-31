@@ -48,24 +48,63 @@ final class BrowserOverlayTests: XCTestCase {
         app.launch()
         let address = app.textFields["tot.browser-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
-        for url in ["https://search.brave.com/search?q=google", "https://www.google.com"] {
+        for url in ["https://www.google.com", "https://example.com"] {
             address.tap()
             if app.buttons["tot.browser-clear"].exists { app.buttons["tot.browser-clear"].tap() }
             address.typeText(url + "\n")
             let diagnostics = app.staticTexts["tot.browser-diagnostics"]
             let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", URL(string: url)!.host!), object: diagnostics)
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 40), .completed)
-            let value = diagnostics.value as? String ?? ""
-            let json = value.components(separatedBy: " nativeContentMode=")[0]
-            let metrics = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
-            XCTAssertTrue((metrics["userAgent"] as? String ?? "").contains("iPhone"))
-            XCTAssertTrue((metrics["userAgent"] as? String ?? "").contains("Mobile/"))
-            XCTAssertEqual(metrics["innerWidth"] as? Double, metrics["screenWidth"] as? Double)
-            XCTAssertEqual(metrics["scale"] as? Double, 1)
-            XCTAssertEqual(metrics["scrollWidth"] as? Double, metrics["innerWidth"] as? Double)
-            print("TOT_NATIVE_BROWSER_METRICS \(value)")
-            capture("mobile-viewport-" + URL(string: url)!.host!)
+            for fullScreen in [false, true] {
+                if fullScreen { app.buttons["Enter full screen"].tap() }
+                let mode = fullScreen ? "full-screen" : "normal"
+                let resized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "nativeFullScreen=\(fullScreen)"), object: diagnostics)
+                XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 10), .completed)
+                let page = app.webViews.firstMatch
+                page.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.6))
+                    .press(forDuration: 0.1, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.6)))
+                let previous = (diagnostics.value as? String ?? "").components(separatedBy: " nativeMeasurement=").last?.components(separatedBy: " ").first ?? ""
+                app.buttons["tot.browser-refresh-diagnostics"].tap()
+                let refreshed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    let current = (diagnostics.value as? String ?? "").components(separatedBy: " nativeMeasurement=").last?.components(separatedBy: " ").first ?? ""
+                    return current != previous
+                }, object: diagnostics)
+                XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 5), .completed)
+                let value = diagnostics.value as? String ?? ""
+                let json = value.components(separatedBy: " nativeMeasurement=")[0]
+                let metrics = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+                XCTAssertTrue((metrics["userAgent"] as? String ?? "").contains("iPhone"))
+                XCTAssertTrue((metrics["userAgent"] as? String ?? "").contains("Mobile/"))
+                XCTAssertEqual(metrics["innerWidth"] as? Double, metrics["screenWidth"] as? Double)
+                XCTAssertEqual(metrics["scale"] as? Double, 1)
+                print("TOT_BROWSER_FRESH_METRICS \(value)")
+                let layoutTop = Double(value.components(separatedBy: " nativeLayoutTop=").last?.components(separatedBy: " ").first ?? "") ?? -1
+                let layoutHeight = Double(value.components(separatedBy: " nativeLayoutHeight=").last ?? "") ?? -1
+                if fullScreen {
+                    XCTAssertEqual(layoutTop, 0, accuracy: 1)
+                    XCTAssertEqual(layoutHeight, metrics["screenHeight"] as? Double ?? -1, accuracy: 2)
+                } else {
+                    XCTAssertGreaterThan(layoutTop, 0)
+                    XCTAssertLessThan(layoutHeight, metrics["screenHeight"] as? Double ?? -1)
+                }
+                XCTAssertLessThanOrEqual(metrics["visualHeight"] as? Double ?? 0, layoutHeight + 1)
+                XCTAssertEqual(metrics["scrollWidth"] as? Double, metrics["innerWidth"] as? Double)
+                print("TOT_NATIVE_BROWSER_METRICS mode=\(mode) \(value)")
+                let maximum = Double(value.components(separatedBy: " maxHorizontalOffset=").last?.components(separatedBy: " ").first ?? "") ?? -1
+                XCTAssertEqual(maximum, 0, accuracy: 1, "Fitting pages must not rubber-band sideways")
+                capture("mobile-viewport-" + URL(string: url)!.host! + "-" + mode)
+            }
+            app.buttons["Leave full screen"].tap()
         }
+        app.buttons["tot.browser-test-overflow"].tap()
+        let page = app.webViews.firstMatch
+        page.swipeLeft()
+        let overflow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let value = app.staticTexts["tot.browser-diagnostics"].value as? String ?? ""
+            return (Double(value.components(separatedBy: " maxHorizontalOffset=").last?.components(separatedBy: " ").first ?? "") ?? 0) > 20
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [overflow], timeout: 5), .completed, "Wide content must remain horizontally scrollable")
+        print("TOT_NATIVE_OVERFLOW_METRICS \(app.staticTexts["tot.browser-diagnostics"].value ?? "")")
     }
 
     func testFloatingControlsOverLightWebsite() {
@@ -77,21 +116,35 @@ final class BrowserOverlayTests: XCTestCase {
         let address = app.textFields["tot.browser-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Browser details"].exists)
-        address.tap(); address.typeText("https://example.com\n")
+        address.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(address.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        XCTAssertEqual(address.frame.midY, app.buttons["tot.browser-back"].frame.midY, accuracy: 2)
+        capture("bottom-browser-controls-above-keyboard")
+        address.typeText("https://example.com\n")
         let page = app.webViews.firstMatch
         XCTAssertTrue(page.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Example Domain")).firstMatch.waitForExistence(timeout: 30))
-        XCTAssertEqual(page.frame.minY, app.frame.minY, accuracy: 1)
+        capture("normal-safe-area-before-assertion")
+        print("TOT_BROWSER_FRAME normal=\(page.frame) app=\(app.frame)")
+
         XCTAssertEqual(page.frame.maxY, app.frame.maxY, accuracy: 1)
         XCTAssertGreaterThan(address.frame.minY, page.frame.minY)
+        XCTAssertGreaterThan(address.frame.minY, app.frame.midY)
+        XCTAssertEqual(address.frame.midY, app.buttons["tot.browser-forward"].frame.midY, accuracy: 2)
+        XCTAssertLessThan(app.buttons["Enter full screen"].frame.maxY, app.frame.midY)
         capture("light-website-floating-controls")
         let frame = page.frame
-        app.buttons["Hide browser controls"].tap()
-        XCTAssertFalse(address.exists)
-        XCTAssertEqual(page.frame, frame, "Hiding controls must not resize the website")
-        XCTAssertTrue(app.buttons["Show browser controls"].isHittable)
+        app.buttons["Enter full screen"].tap()
+        XCTAssertTrue(address.isHittable)
+        XCTAssertEqual(page.frame.minY, app.frame.minY, accuracy: 1)
+        XCTAssertEqual(page.frame.maxY, app.frame.maxY, accuracy: 1)
+
+        XCTAssertEqual(page.frame.width, frame.width)
+        XCTAssertTrue(app.buttons["Leave full screen"].isHittable)
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         capture("light-website-full-screen-floating-exit")
-        app.buttons["Show browser controls"].tap()
+        app.buttons["Leave full screen"].tap()
+        XCTAssertEqual(page.frame, frame)
         address.tap(); app.buttons["tot.browser-clear"].tap()
         address.typeText("native SwiftUI\n")
         let query = page.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "native SwiftUI")).firstMatch

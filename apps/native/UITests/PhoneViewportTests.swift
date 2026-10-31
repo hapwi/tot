@@ -50,7 +50,7 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertTrue(agent.label.contains("iPhone") && agent.label.contains("Mobile/"))
         print("TOT_PHONE_BROWSER_USER_AGENT \(agent.label)")
         capture("phone-native-mobile-user-agent")
-        app.buttons["Hide browser controls"].tap()
+        app.buttons["Enter full screen"].tap()
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         app.buttons["tot.browser-close"].tap()
         XCTAssertEqual(composer.value as? String, draft)

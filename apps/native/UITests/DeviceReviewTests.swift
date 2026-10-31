@@ -69,9 +69,9 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [forwardReady], timeout: 15), .completed)
         forward.tap()
         app.buttons["tot.browser-reload"].tap()
-        app.buttons["Hide browser controls"].tap()
+        app.buttons["Enter full screen"].tap()
         capture("phone-fullscreen-web-preview")
-        app.buttons["Show browser controls"].tap()
+        app.buttons["Leave full screen"].tap()
         address.tap(); app.buttons["tot.browser-clear"].tap()
         address.typeText("native SwiftUI\n")
         let search = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "native SwiftUI")).firstMatch

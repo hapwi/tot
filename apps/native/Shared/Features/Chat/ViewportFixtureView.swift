@@ -66,6 +66,15 @@ struct BrowserFixtureView: View {
     }
 }
 
+struct BrowserScrollProbe: Hashable {
+    let x: CGFloat
+    let description: String
+    init(_ geometry: ScrollGeometry) {
+        x = geometry.contentOffset.x
+        description = "x=\(x),content=\(geometry.contentSize),container=\(geometry.containerSize),insets=\(geometry.contentInsets)"
+    }
+}
+
 enum BrowserViewportProbe {
     static let script = #"""
     return JSON.stringify({url: location.href, userAgent: navigator.userAgent,
