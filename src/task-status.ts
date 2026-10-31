@@ -73,7 +73,7 @@ export async function updateTaskStatus(
     return prior;
   }
   if (input.revision !== (prior?.revision ?? 0))
-    throw new Error("The task status changed. Read its current override revision.");
+    throw new Error('Read the current override revision with tot_task_activity action:"read"; pass statusRevision as revision for this status change.');
   await authority.verify();
   authority.assertCurrent();
   if (validate().basis !== user.basis || store.get(key)?.revision !== prior?.revision)

@@ -84,7 +84,7 @@ const tools = [
   {
     name: "tot_tasks",
     description:
-      "Read Tot's Tasks bar and canonical task IDs, outcomes, PRs and recorded commits. For screenshot references inspect unfiltered visible rows first. includeHistory:true includes finished history; follow nextOffset. Unknown delivery stays unknown. Read-only; never resumes or completes work.",
+      "Read Tot's Tasks bar and canonical task IDs, revisions, outcomes, PRs and recorded commits. Use revision for task activity; use statusRevision as revision for override-status/clear-status. For screenshot references inspect unfiltered visible rows first. includeHistory:true includes finished history; follow nextOffset. Unknown delivery stays unknown. Read-only; never resumes or completes work.",
     inputSchema: schema({
       query: string,
       projectId: string,
@@ -95,15 +95,15 @@ const tools = [
   {
     name: "tot_task_activity",
     description:
-      "Manage one canonical task; read first for revision. working/idle tracks this Tot turn, or an accepted live workerThreadId; association transfers no ownership. override-status sets any displayed status from exact current user evidence; clear-status restores inferred status. Neither changes execution, approvals or delivery. accept requires the user's explicit whole-outcome confirmation; closes the todo, not workers or shipment gates. reopen preserves holds. amend authorizes only changeScope on a paused task, retains its pause, then asks whether to resume; default paused. resume releases only this task's manual hold with current user evidence, not worker stops. done requires verified direct-work completion; never completes worker tasks or shipments. Rename preserves request/history. Preserve unrelated scopes, holds, stops and stale-source protection.",
+      "Manage one canonical task. Read with action:read or omit action; use its revision for changes, or statusRevision for override-status/clear-status. On conflict reread; never guess. working/idle tracks this Tot turn, or an accepted live workerThreadId; association transfers no ownership. override-status sets any displayed status from exact current user evidence; clear-status restores inferred status. Neither changes execution, approvals or delivery. accept requires the user's explicit whole-outcome confirmation; closes the todo, not workers or shipment gates. reopen preserves holds. amend authorizes only changeScope on a paused task, retains its pause, then asks whether to resume; default paused. resume releases only this task's manual hold with current user evidence, not worker stops. done requires verified direct-work completion; never completes worker tasks or shipments. Rename preserves request/history. Preserve unrelated scopes, holds, stops and stale-source protection.",
     inputSchema: schema(
       {
         taskId: string,
-        action: { enum: ["working", "idle", "rename", "done", "resume", "amend", "accept", "reopen", "override-status", "clear-status"] },
+        action: { enum: ["read", "working", "idle", "rename", "done", "resume", "amend", "accept", "reopen", "override-status", "clear-status"] },
         status: { enum: ["needs-input", "working", "checking", "queued", "ready-to-test", "blocked", "failed", "partial", "held", "done", "shipped", "budget-wait"] },
         userWorkId: string,
         requestId: string,
-        revision: { type: "integer", minimum: 0 },
+        revision: { type: "integer", minimum: 0, description: "Required for changes. Read with action:read (or omit action); pass revision, or statusRevision for override-status/clear-status. On conflict reread; never guess or increment locally." },
         title: string,
         reason: string,
         evidence: string,

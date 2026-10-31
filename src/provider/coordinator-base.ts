@@ -18,7 +18,7 @@ import {
   environmentClient,
 } from "../shipment-closeout.ts";
 import { workerEnvironment } from "../connections.ts";
-import { updateTaskActivity } from "../task-activity.ts";
+import { taskRevisions, updateTaskActivity } from "../task-activity.ts";
 import { controlAgent } from "../job-control.ts";
 import type { PendingInputConnections } from "../pending-input.ts";
 import type { PendingInput } from "../../web/src/lib/api.ts";
@@ -258,7 +258,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     };
     if (name === "tot_task_update" || name === "tot_tasks" ||
       (name === "tot_outcome" && args.status === "completed" && args.results?.length) ||
-      (name === "tot_task_activity" && (!args.action || ["override-status", "clear-status"].includes(args.action))))
+      (name === "tot_task_activity" && (!args.action || ["read", "override-status", "clear-status"].includes(args.action))))
       binding.workId = work.id;
     if (
       (name === "tot_task_update" ||
@@ -399,6 +399,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         items: matches.slice(offset, offset + 6).map((item) => ({
           visibleInTaskBar: taskVisible(item, now),
           id: item.id,
+          ...taskRevisions(this.store, item.id),
           title: item.title,
           projectId: item.projectId,
           project: item.project,

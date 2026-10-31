@@ -172,6 +172,12 @@ export function taskActivity(store: ReadStore, taskId: string) {
     return null;
   }
 }
+export function taskRevisions(store: ReadStore, taskId: string) {
+  return {
+    revision: store.get(`task-activity:${taskId}`)?.revision ?? 0,
+    statusRevision: store.get(`task-status:${taskId}`)?.revision ?? 0,
+  };
+}
 export async function updateTaskActivity(
   store: Store,
   t3: T3,
@@ -183,10 +189,10 @@ export async function updateTaskActivity(
     input = { ...input, requestId: `accept-${hash([input, binding.coordinatorRunId]).slice(0, 40)}` };
   const scope = target(store, input.taskId);
   const current = store.get(`task-activity:${input.taskId}`);
-  if (!input.action)
+  if (!input.action || input.action === "read")
     return {
       taskId: input.taskId,
-      revision: current?.revision ?? 0,
+      ...taskRevisions(store, input.taskId),
       activity: taskActivity(store, input.taskId),
       title: store.get(`task-title:${input.taskId}`),
       statusOverride: store.get(`task-status:${input.taskId}`),
@@ -240,6 +246,8 @@ export async function updateTaskActivity(
       throw new Error("This task request id has different content.");
     return prior.receipt;
   }
+  if (typeof input.revision !== "number" || !Number.isSafeInteger(input.revision) || input.revision < 0)
+    throw new Error('Read tot_task_activity with action:"read" and this taskId, then pass its revision.');
   const authority = coordinatorSource(store, t3, { ...binding, workId: sourceWorkId, sourceWorkId });
   await authority.verify();
   authority.assertCurrent();
@@ -247,7 +255,7 @@ export async function updateTaskActivity(
     scope.basis !== target(store, input.taskId).basis ||
     input.revision !== (store.get(`task-activity:${input.taskId}`)?.revision ?? 0)
   )
-    throw new Error("The task changed. Read its current revision first.");
+    throw new Error('The task changed. Read its current revision with tot_task_activity action:"read" before retrying.');
   if (input.action === "working" && (scope.held || scope.finished))
     throw new Error("Holds, stops and completed scope cannot become active.");
   if (

@@ -143,7 +143,10 @@ test("an explicit user override can choose every displayed status despite stops 
   const workers = f.store.get("workers:task");
   let revision = 0;
   for (const status of ["needs-input", "working", "checking", "queued", "ready-to-test", "blocked", "failed", "partial", "held", "done", "shipped", "budget-wait"]) {
-    const command = { ...input, status, revision, requestId: `override-${status}` };
+    const read = await f.chat.tool("private", "tot_task_activity", { taskId: "task", action: "read" }) as { revision: number; statusRevision: number };
+    assert.equal(read.revision, 0);
+    assert.equal(read.statusRevision, revision);
+    const command = { ...input, status, revision: read.statusRevision, requestId: `override-${status}` };
     await f.chat.tool("private", "tot_task_activity", command);
     await f.chat.tool("private", "tot_task_activity", command);
     const item = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;

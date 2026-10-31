@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose exact task and status revisions in Tot's task reads, add an explicit read action, and give actionable retry guidance when a revision is missing or stale. Closing a stopped task no longer requires guessing its revision; concurrent changes and live workers remain protected.
+
 - Distinguish Pause from Stop working: Pause keeps the project chip and Play control above the composer; Stop removes that chip while preserving the task and its history. Neither control marks unfinished work complete, and genuinely running work and pending questions remain visible.
 
 - Open worker threads from already-loaded task and agent metadata without an extra detail lookup. Warm task and activity links before opening and prepare the first two conversations when their task details or thread popover is visible. Keep a bounded persistent cache of settled messages and replay cursors, and show cached history while native updates synchronize.
