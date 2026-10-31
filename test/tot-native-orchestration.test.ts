@@ -563,6 +563,26 @@ test("only a verified V2 completion receipt can resume Tot tools, and original s
   );
 });
 
+test("a delegated completion carries promised preview work until the final coordinator turn succeeds", t => {
+  const f = fixture(t);
+  const receipt = { then: "Open the combined local preview", sourceWorkId: "input", recordedAt: "today" };
+  f.store.set("task-then:input", receipt);
+  f.store.set("provider-input:input", { ...f.store.get("provider-input:input"),
+    promisedSteps: [{ taskId: "input", receipt }] });
+  const delivery = { generation: 1, messageId: "completion", taskIds: ["task"] };
+  f.chat.receiveRun(nativeRun("run", "thread", "completed", { userMessageId: "input",
+    delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery } }));
+  assert.deepEqual(f.store.get("task-then:input"), receipt);
+  f.chat.adoptNativeMessage(nativeMessage("completion", {
+    role: "user", createdBy: "agent", creationSource: "server", threadId: "thread",
+    runId: "result-run", text: "Delegated result",
+    delegatedCompletion: { parentRunId: "run", generation: 1, taskIds: ["task"] },
+  }));
+  assert.deepEqual(f.store.get("provider-input:completion")?.promisedSteps, [{ taskId: "input", receipt }]);
+  f.chat.receiveRun(nativeRun("result-run", "thread", "completed", { userMessageId: "completion" }));
+  assert.equal(f.store.get("task-then:input"), null);
+});
+
 test("retained child result reads survive a request check and restart without reopening execution", async (t) => {
   const f = fixture(t);
   f.store.set("chat-run:session:run", { id: "run", userMessageId: "input", status: "completed" });

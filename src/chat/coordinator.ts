@@ -74,7 +74,7 @@ import { supportsAppConnections } from "./app-connection-gateway.ts";
 import { stopOrderedWork } from "../ordered-work.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
 import { backgroundOutcomes } from "./background-outcomes.ts";
-import { pendingThen, thenText, trackedQuestionText } from "./developer-brief.ts";
+import { pendingThen, thenText, trackedQuestionText, capturePromisedSteps, completePromisedSteps } from "./developer-brief.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Store } from "../store.ts";
 
@@ -1187,6 +1187,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       phase: "dispatching",
       kind: eventBatch ? "tool-result" : "user",
       createdAt: now(),
+      ...(eventBatch ? { promisedSteps: capturePromisedSteps(this.store, eventBatch) } : {}),
     };
     this.store.transaction(() => {
       this.store.set(`provider-input:${id}`, input);
@@ -1241,9 +1242,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           command,
         });
       const receipt = await this.command(command);
-      // The accepted turn now carries the promised steps; they run once.
-      if (eventBatch)
-        for (const step of pendingThen(this.store, eventBatch)) this.store.set(`task-then:${step.taskId}`, null);
       const current = this.store.get(`provider-input:${id}`);
       if (current?.phase === "dispatching")
         this.store.set(`provider-input:${id}`, {
@@ -1428,6 +1426,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (input && input.messageId !== run.userMessageId) return;
     if (!input || input.workId !== workId || (input.runId && input.runId !== run.id))
       throw new Error("Tot Chat run acceptance changed.");
+    if (!run.delegatedCompletion || run.delegatedCompletion.disposition === "disposed")
+      completePromisedSteps(this.store, input, run.status);
     const finished = terminal.has(run.status);
     if (this.background && run.status === "completed" && work.result?.trim())
       this.onBackgroundResult?.(work.id, work.result, `background-result:${run.id}`);
@@ -1622,6 +1622,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     )
       return;
     const at = message.createdAt;
+    const parentInputId = this.store.get(`chat-message-input:${session.id}:${parent.userMessageId}`);
+    const parentInput = parentInputId ? this.store.get(`provider-input:${parentInputId}`) : null;
     this.store.transaction(() => {
       this.store.put("work", {
         id: message.id,
@@ -1664,6 +1666,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         phase: "accepted",
         runId: message.runId ?? undefined,
         createdAt: at,
+        ...(parentInput?.promisedSteps ? { promisedSteps: parentInput.promisedSteps } : {}),
       });
     });
   }

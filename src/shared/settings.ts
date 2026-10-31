@@ -195,6 +195,10 @@ export interface InputReceipt {
   rejection?: string;
   rejectedAttempt?: InputReceipt;
   command?: ChatCommand;
+  promisedSteps?: {
+    taskId: string;
+    receipt: { then: string; sourceWorkId: string; recordedAt: string };
+  }[];
 }
 export type StoredPhoto = Omit<Photo, "url"> & {
   path: string;
