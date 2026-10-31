@@ -51,6 +51,8 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
   assert.match(text, /Tot automatically closes its recorded project worktrees after verified merge/);
   assert.match(text, /A follow-up question does not revoke earlier scope/);
+  assert.match(text, /Merged or settled threads are history/);
+  assert.match(text, /A provider replacement retains the unfinished task through feedbackIds/);
   assert.doesNotMatch(text, /Ordered work v9/);
   assert.match(guidance, /Routine completed delivery is done/);
   assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);

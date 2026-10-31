@@ -145,8 +145,12 @@ export function reserveFocusedScope(
   store: Store,
   input: Omit<Reservation, "recordedAt">,
   idleReceipts: Set<string> = new Set(),
+  retiredReceipts: Set<string> = new Set(),
 ): void {
-  const scope = focusedScope(input.scope, input.workId),
+  const scope = {
+      ...focusedScope(input.scope, input.workId),
+      integrationOwnerWorkId: canonicalTaskId(store, input.scope.integrationOwnerWorkId),
+    },
     id = canonicalTaskId(store, input.workId);
   const gate = continuationGate(store, input.workId);
   if (gate) throw new Error(gate);
@@ -234,12 +238,13 @@ export function reserveFocusedScope(
     const idle = idleReceipts.has(previous.receiptKey);
     if (
       idle &&
-      ["done", "shipped", "superseded"].includes(lifecycleStatus(store, previous.workId) ?? "")
+      (retiredReceipts.has(previous.receiptKey) ||
+        ["done", "shipped", "superseded"].includes(lifecycleStatus(store, previous.workId) ?? ""))
     )
       continue;
     if (
       canonicalTaskId(store, previous.workId) === id &&
-      previous.scope.integrationOwnerWorkId !== scope.integrationOwnerWorkId
+      canonicalTaskId(store, previous.scope.integrationOwnerWorkId) !== scope.integrationOwnerWorkId
     )
       throw new Error("All focused tracks must retain one integration owner.");
     if (canonicalTaskId(store, previous.workId) === id && previous.scope.key === scope.key) {
@@ -289,6 +294,7 @@ export function reserveFocusedScope(
 const terminalRun = ["completed", "failed", "interrupted", "cancelled", "rolled_back"];
 interface NativeWriter {
   idle: boolean;
+  retired?: boolean;
   worktreePath?: string | null;
 }
 // A writer is idle only when T3 shows no active run, pending input or queued input and a settled latest run.
@@ -336,13 +342,15 @@ async function nativeWriter(
     t3.call("t3_pending_request_list", { threadId: owner.threadId }),
     t3.call("t3_queue_list", { threadId: owner.threadId, limit: 1 }),
   ]);
+  const idle =
+    Array.isArray(pending.requestIds) &&
+    !pending.requestIds.length &&
+    Array.isArray(queue.items) &&
+    !queue.items.length &&
+    queue.nextCursor == null;
   return {
-    idle:
-      Array.isArray(pending.requestIds) &&
-      !pending.requestIds.length &&
-      Array.isArray(queue.items) &&
-      !queue.items.length &&
-      queue.nextCursor == null,
+    idle,
+    retired: idle && Boolean(page.thread.settled || page.thread.archived),
     worktreePath: page.thread.worktreePath,
   };
 }
@@ -360,6 +368,7 @@ export async function reserveAvailableScope(
       .all(),
   );
   const idle = new Set<string>();
+  const retired = new Set<string>();
   for (const row of store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
     .all()) {
@@ -387,8 +396,9 @@ export async function reserveAvailableScope(
       owners.some((owner) => owner.projectId !== input.projectId || owner.runId !== owners[0].runId)
     )
       continue;
-    if ((await nativeWriter(t3, owners[0], receipt.accepted.runId ?? owners[0].runId)).idle)
-      idle.add(reservation.receiptKey);
+    const status = await nativeWriter(t3, owners[0], receipt.accepted.runId ?? owners[0].runId);
+    if (status.idle) idle.add(reservation.receiptKey);
+    if (status.retired) retired.add(reservation.receiptKey);
   }
   if (
     t3.connection()?.environmentId !== input.environmentId ||
@@ -402,7 +412,7 @@ export async function reserveAvailableScope(
       )
   )
     throw new Error("Checkout ownership changed during native completion verification.");
-  reserveFocusedScope(store, input, idle);
+  reserveFocusedScope(store, input, idle, retired);
 }
 
 export async function assertWriterAvailable(
