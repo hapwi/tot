@@ -1,0 +1,101 @@
+import SwiftUI
+
+struct TaskDetailView: View {
+    @Environment(TotStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    let taskID: String
+
+    private var task: TaskSummary? { store.tasks.first { $0.id == taskID } }
+
+    var body: some View {
+        Group {
+            if let task { content(task) }
+            else { ContentUnavailableView("This task is no longer listed", systemImage: "checklist") }
+        }
+        .navigationTitle("Task").inlineNavigationTitle()
+    }
+
+    private func content(_ task: TaskSummary) -> some View {
+        List {
+            Section {
+                Text(task.title).font(.headline).textSelection(.enabled)
+                LabeledContent("Status", value: task.label)
+                if let project = task.project { LabeledContent("Project", value: project) }
+                if let when = task.updatedAt.flatMap(NativeTimestampParser.parse) {
+                    LabeledContent("Updated") { Text(when, format: .relative(presentation: .named)) }
+                }
+            }
+            if let reason = task.reason { detail("Why", reason) }
+            if let next = task.next { detail("Next", next) }
+            if let progress = task.progress { detail("Progress", progress) }
+            if let activity = task.activity { detail("Activity", activity) }
+            if let result = task.result { detail("Result", result) }
+            if !task.remaining.isEmpty {
+                Section("Still to do") {
+                    ForEach(task.remaining) { step in
+                        VStack(alignment: .leading) {
+                            Text(step.title)
+                            Text(step.gate).font(.caption).foregroundStyle(.secondary)
+                        }.accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            if !task.workers.isEmpty {
+                Section("Worker threads") {
+                    ForEach(task.workers) { worker in
+                        NavigationLink(value: worker.reference) {
+                            VStack(alignment: .leading) {
+                                Text(worker.title)
+                                Text([worker.model, worker.status].compactMap { $0 }.formatted(.list(type: .and, width: .narrow)))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
+            if !task.pullRequests.isEmpty {
+                Section("Pull requests") {
+                    ForEach(task.pullRequests) { pull in
+                        Button { open(pull.url) } label: {
+                            VStack(alignment: .leading) {
+                                Text(pull.title ?? "\(pull.repository) #\(pull.number)")
+                                Text(pullDetail(pull)).font(.caption).foregroundStyle(.secondary)
+                            }.accessibilityElement(children: .combine)
+                        }
+                    }
+                }
+            }
+            if !task.shipments.isEmpty {
+                Section("Shipped") {
+                    ForEach(task.shipments) { shipment in
+                        Button { if let url = shipment.commitUrl { open(url) } } label: {
+                            Label(shipment.version ?? "Delivered", systemImage: "shippingbox")
+                        }.disabled(shipment.commitUrl == nil)
+                    }
+                }
+            }
+        }
+        .refreshable { do { try await store.refresh() } catch { store.error = error.localizedDescription } }
+    }
+
+    private func detail(_ title: LocalizedStringKey, _ text: String) -> some View {
+        Section(title) { Text(text).textSelection(.enabled) }
+    }
+
+    private func pullDetail(_ pull: TaskSummary.PullRequest) -> String {
+        var parts = ["\(pull.repository) #\(pull.number)"]
+        if pull.isDraft == true { parts.append("Draft") } else if let state = pull.state { parts.append(state) }
+        if let checks = pull.checks, checks.total > 0 {
+            parts.append("\(checks.passed) of \(checks.total) checks passed")
+        }
+        return parts.formatted(.list(type: .and, width: .narrow))
+    }
+
+    private func open(_ address: String) {
+        guard let url = URL(string: address), url.scheme?.lowercased() == "https" else {
+            store.error = "This link is not a secure web address."
+            return
+        }
+        openURL(url)
+    }
+}

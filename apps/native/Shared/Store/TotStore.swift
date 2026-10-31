@@ -1,0 +1,634 @@
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+
+@MainActor @Observable
+final class TotStore {
+    private(set) var connection: ConnectionRecord?
+    private(set) var api: BackendClient?
+    private(set) var state: BackendState?
+    private(set) var live = LiveThread()
+    private(set) var phase = "Disconnected"
+    private(set) var draft = ComposerState()
+    private(set) var busy = false
+    private(set) var uploading = false
+    private(set) var sending = false
+    private(set) var deliveryMeasurement = ""
+    @ObservationIgnored private var deliveryStarted: ContinuousClock.Instant?
+    @ObservationIgnored private var optimistic: [String: ChatMessage] = [:]
+    /// When the host last delivered a full state projection; drives the freshness notice.
+    private(set) var lastSynced: Date?
+    /// Increments when an action (reply, task reference) should place the cursor in the composer.
+    private(set) var composerFocusRequest = 0
+    /// A durable message the transcript should scroll to (web `REPLY_JUMP_EVENT`).
+    var jumpTarget: String?
+    var error: String?
+    private(set) var messages: [ChatMessage] = []
+    private(set) var conversationRows: [ConversationRow] = []
+    private var activityByWork: [String: [LiveThread.Activity]] = [:]
+    private(set) var activityStarts: [String: Date] = [:]
+    private var workByID: [String: BackendState.Work] = [:]
+    private var draftSaveTask: Task<Void, Never>?
+    private var projectionTask: Task<Void, Never>?
+    private static var draftRevision: UInt64 = 0
+    private var older: [ChatMessage] = []
+    private var cursor: String?
+    private var foreground = false
+    private var connectionTask: Task<Void, Never>?
+    private var snapshotTask: Task<Void, Never>?
+    private var refreshID: UUID?
+    private var refreshNeeded = false
+    private var streamID: UUID?
+    private var requestAttempts: Set<String> = []
+    private var workerControls: Set<String> = []
+
+    init() {
+        do { if let saved = try CredentialVault.read() { try activate(saved) } }
+        catch { self.error = error.localizedDescription }
+    }
+
+    var nickname: String { state?.preferences.nickname ?? "Tot" }
+    var theme: String { state?.preferences.theme ?? UserDefaults.standard.string(forKey: "Tot.theme") ?? "system" }
+    var appearance: CompanionAppearance { CompanionAppearance(saved: state?.preferences.appearance ?? UserDefaults.standard.string(forKey: "Tot.appearance")) }
+    var accent: CompanionAccent { CompanionAccent.named(state?.preferences.color ?? UserDefaults.standard.string(forKey: "Tot.color")) }
+    func preferences(_ values: [String: Any]) async throws {
+        guard let api else { return }
+        try await api.post("/api/preferences", values)
+        try await refresh()
+    }
+    private func rebuildConversation() {
+        var items = optimistic
+        for message in older + (state?.messages ?? []) { items[message.id] = message }
+        for reply in live.replies { items[reply.id] = reply.message }
+        let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
+        if next != messages { messages = next }
+        let rows = ConversationRow.build(messages: next, activityStarts: activityStarts)
+        if rows != conversationRows { conversationRows = rows }
+    }
+
+    private func scheduleConversation() {
+        guard projectionTask == nil else { return }
+        projectionTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled, let self else { return }
+            self.projectionTask = nil
+            self.rebuildConversation()
+        }
+    }
+
+    private func rebuildActivity() {
+        var byID: [String: LiveThread.Activity] = [:]
+        for item in (state?.work.flatMap { $0.threadActivity ?? [] } ?? []) + live.activity { byID[item.id] = item }
+        var grouped: [String: [LiveThread.Activity]] = [:]
+        var starts: [String: Date] = [:]
+        for item in byID.values where item.isTranscriptActivity {
+            guard let workId = item.workId else { continue }
+            grouped[workId, default: []].append(item)
+            if let at = item.createdAt.flatMap(NativeTimestampParser.parse) { starts[workId] = min(starts[workId] ?? at, at) }
+        }
+        for key in grouped.keys { grouped[key]?.sort { ($0.createdAt ?? "", $0.itemId) < ($1.createdAt ?? "", $1.itemId) } }
+        activityByWork = grouped
+        for work in state?.work ?? [] where work.error != nil && starts[work.id] == nil {
+            if let at = work.updated_at.flatMap(NativeTimestampParser.parse) { starts[work.id] = at }
+        }
+        if starts != activityStarts { activityStarts = starts }
+    }
+    var hasOlder: Bool { cursor != nil }
+    var agents: [Agent] {
+        var byID: [String: Agent] = [:]
+        for agent in state?.agents?.all ?? [] { byID[agent.id] = agent }
+        return byID.values.sorted { ($0.startedAt ?? "", $0.id) < ($1.startedAt ?? "", $1.id) }
+    }
+    var executingAgents: [Agent] { agents.filter(\.isExecuting) }
+    var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
+    var coordinatorActivityLabel: String? {
+        guard phase == "Connected", coordinatorRequests.isEmpty,
+              let run = live.runs.last(where: { ProjectActivity.activeStates.contains($0.status) }),
+              !live.replies.contains(where: { $0.runId == run.id && !$0.text.isEmpty }) else { return nil }
+        return "\(nickname) is working"
+    }
+    var agentErrors: String? {
+        let messages = state?.agents?.errors?.map(\.message) ?? []
+        return messages.isEmpty ? nil : messages.joined(separator: "\n")
+    }
+    func activity(forWork id: String) -> [LiveThread.Activity] { activityByWork[id] ?? [] }
+    /// Whether a request's activity can no longer be running: its work ended, or no record or live run claims it.
+    func settled(_ workId: String?) -> Bool {
+        guard let workId else { return true }
+        if let work = work(workId) { return LiveThread.terminal.contains(work.status) }
+        return !live.runs.contains { $0.workId == workId }
+    }
+    func work(_ id: String?) -> BackendState.Work? {
+        guard let id else { return nil }
+        return workByID[id]
+    }
+    /// Truthful connection state for the transcript: nil while live and current.
+    var connectionNotice: String? {
+        switch phase {
+        case "Connected", "Paused", "Disconnected": nil
+        case "Pairing required": "This device needs a new pairing link."
+        case "Connecting" where state == nil: nil
+        default: state == nil ? "Reconnecting…" : "Reconnecting… Your conversation is retained."
+        }
+    }
+    var running: Bool {
+        guard phase == "Connected" else { return false }
+        let chatRunning = live.runs.contains { ["preparing", "starting", "running", "queued"].contains($0.status) }
+        let restoring = !live.ready && state?.coordinator?.session?.state == "running" &&
+            state?.coordinator?.session?.activeRunId != nil
+        return chatRunning || restoring || executingAgents.contains { $0.ownedByTot == true }
+    }
+    var sendAvailability: SendAvailability {
+        SendAvailability.evaluate(connection: connection, verifiedHost: state?.instanceId == connection?.instanceId && state != nil,
+                                  pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
+                                  pending: draft.pending != nil, text: draft.text, photos: draft.photos.count)
+    }
+    var canSend: Bool { sendAvailability == .ready }
+    var composerProviders: [ComposerConfiguration.Provider] {
+        (state?.coordinator?.backend == "tot-t3" ? state?.coordinator?.composerCatalog : state?.discovery)?.providers ?? []
+    }
+    var composerModel: ComposerConfiguration.Model? {
+        guard let selected = state?.selection else { return nil }
+        return composerProviders.first { $0.id == selected.providerId }?.models.first { $0.id == selected.modelId }
+    }
+    var modelLabel: String { composerModel?.label ?? state?.selection?.modelTitle ?? state?.selection?.modelId ?? "Tot chat" }
+    var modelSettingsBlocker: String? {
+        guard connection?.scopes.contains("settings:write") == true else { return "This device cannot change host settings." }
+        guard state?.coordinator?.backend != "tot-provider" else { return "This host manages its coordinator model in the host settings." }
+        guard live.runs.isEmpty, state?.coordinator?.session?.state != "running", decisionCount == 0 else {
+            return "Finish the current chat turn and decisions before changing its model."
+        }
+        guard phase == "Connected" else { return "Reconnect to the host before changing model settings." }
+        return nil
+    }
+    func selectModel(providerID: String, modelID: String, option: (String, ComposerConfiguration.Value)? = nil) async throws {
+        if let reason = modelSettingsBlocker { throw TotError.message(reason) }
+        guard let api, let model = composerProviders.first(where: { $0.id == providerID })?.models.first(where: { $0.id == modelID }) else {
+            throw TotError.message("This model is no longer advertised by the host. Refresh its catalog.")
+        }
+        var values: [String: Any] = [:]
+        for descriptor in model.options ?? [] {
+            let saved = state?.selection?.providerId == providerID && state?.selection?.modelId == modelID
+                ? state?.selection?.options?[descriptor.id] : nil
+            if let value = saved ?? descriptor.currentValue ?? descriptor.options?.first(where: { $0.isDefault == true }).map({ .text($0.id) }) {
+                values[descriptor.id] = value.json
+            }
+        }
+        if let (id, value) = option {
+            guard let descriptor = model.options?.first(where: { $0.id == id }),
+                  (descriptor.type == "boolean" && (value == .flag(true) || value == .flag(false))) ||
+                    descriptor.options?.contains(where: { .text($0.id) == value }) == true else {
+                throw TotError.message("Choose a setting from the current host catalog.")
+            }
+            values[id] = value.json
+        }
+        var body: [String: Any] = ["providerId": providerID, "modelId": modelID, "options": values]
+        if let mode = state?.selection?.runtimeMode { body["runtimeMode"] = mode }
+        try await api.post(state?.coordinator?.backend == "tot-t3" ? "/api/chat/selection" : "/api/selection", body)
+        try await refresh()
+    }
+    var coordinatorRequests: [PendingRequest] { (state?.coordinator?.pending ?? []).filter { $0.status == "pending" } }
+    var workerRequests: [PendingRequest] { (state?.pendingInputs ?? []).filter { $0.status == "pending" } }
+    var tasks: [TaskSummary] { state?.tasks ?? [] }
+    func visibleTasks(at date: Date) -> [TaskSummary] { tasks.filter { $0.visible(at: date) } }
+    var decisionCount: Int {
+        coordinatorRequests.count(where: { $0.status == "pending" }) + workerRequests.count(where: { $0.status == "pending" })
+    }
+
+    func pair(link: String) async throws {
+        guard !busy else { return }
+        busy = true; defer { busy = false }
+        let record = try await PairingLink.parse(link).exchange()
+        try CredentialVault.save(record)
+        try activate(record)
+    }
+
+    private func activate(_ record: ConnectionRecord) throws {
+        let savedDraft = try ComposerDraft.load(for: record.instanceId)
+        streamID = nil; api?.close(); refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+        connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
+        state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
+        publishPending()
+        workByID = [:]; rebuildActivity(); rebuildConversation()
+        error = nil; lastSynced = nil; refreshNeeded = false
+        phase = "Connecting"
+        reconnect()
+    }
+
+    /// The app lifecycle owns the connection, not a transient SwiftUI view task.
+    func setForeground(_ active: Bool) {
+        foreground = active
+        if active {
+            if connectionTask == nil { reconnect() }
+        } else {
+            persist(immediately: true)
+            streamID = nil
+            connectionTask?.cancel(); connectionTask = nil
+            refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+            if connection != nil { phase = "Paused" }
+        }
+    }
+
+    func reconnect() {
+        streamID = nil
+        connectionTask?.cancel(); connectionTask = nil
+        refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+        guard foreground, api != nil else { return }
+        connectionTask = Task { [weak self] in await self?.run() }
+    }
+
+    func disconnect() {
+        do {
+            try CredentialVault.remove()
+            streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
+            state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]
+            workByID = [:]; rebuildActivity(); rebuildConversation()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    var composerText: String {
+        get { draft.text }
+        set { draft.text = newValue; persist() }
+    }
+
+    /// A message the host has recorded, from the current window or an earlier loaded page.
+    func durableMessage(_ id: String) -> ChatMessage? {
+        state?.messages.first { $0.id == id } ?? older.first { $0.id == id }
+    }
+
+    /// Only a recorded Tot response can be a reply target; the host rejects anything else.
+    func canReply(to message: ChatMessage) -> Bool {
+        message.role == "assistant" && message.streaming != true && draft.pending == nil && connection?.canChat == true &&
+            durableMessage(message.id)?.role == "assistant"
+    }
+
+    /// Web composer `withReply`: one reply at a time, the newest replaces any earlier one.
+    func reply(to message: ChatMessage) {
+        guard canReply(to: message) else { return }
+        let excerpt = message.visibleText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        draft.reply = .init(messageId: message.id, excerpt: String(excerpt.prefix(240)))
+        persist(); composerFocusRequest += 1
+    }
+
+    /// Web `tot-task-reference` event: the draft refers to this task; another task replaces it.
+    func reference(_ task: TaskSummary) {
+        guard draft.pending == nil, connection?.canChat == true else { return }
+        draft.task = task.reference
+        persist(); composerFocusRequest += 1
+    }
+
+    func clearReply() {
+        guard draft.pending == nil else { return }
+        draft.reply = nil; persist(); composerFocusRequest += 1
+    }
+
+    func clearTask() {
+        guard draft.pending == nil else { return }
+        draft.task = nil; persist(); composerFocusRequest += 1
+    }
+
+    private func persist(immediately: Bool = false) {
+        guard let instance = connection?.instanceId else { return }
+        draftSaveTask?.cancel()
+        Self.draftRevision += 1
+        let revision = Self.draftRevision
+        let snapshot = draft.snapshot
+        draftSaveTask = Task { [weak self] in
+            do {
+                if !immediately { try await Task.sleep(for: .milliseconds(200)) }
+                try Task.checkCancellation()
+                try await DraftWriter.shared.save(snapshot, instance: instance, revision: revision)
+            } catch is CancellationError { }
+            catch { self?.error = "Draft could not be saved: \(error.localizedDescription)" }
+        }
+    }
+
+    private func saveRecovery() async throws {
+        guard let instance = connection?.instanceId else { throw TotError.message("Reconnect before sending.") }
+        draftSaveTask?.cancel()
+        Self.draftRevision += 1
+        try await DraftWriter.shared.save(draft.snapshot, instance: instance, revision: Self.draftRevision)
+    }
+
+    private func run() async {
+        guard let api else { return }
+        let id = UUID()
+        streamID = id
+        var delay = 1
+        var streamError: String?
+        var failures = 0
+        defer {
+            if streamID == id {
+                refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+                connectionTask = nil
+            }
+        }
+        while !Task.isCancelled && self.api === api && streamID == id {
+            do {
+                phase = state == nil ? "Connecting" : "Reconnecting"
+                // Preserve the visible transcript and subscribe before fetching state.
+                // The stream starts with an authoritative revision and live snapshot.
+                try await api.events { [weak self] event, data in
+                    try Task.checkCancellation()
+                    guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
+                    if event == "thread" {
+                        let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
+                        guard self.live.apply(frame) else { throw TotError.message("Stream resynchronizing…") }
+                        if frame.type == "activity" || frame.type == "snapshot" { self.rebuildActivity() }
+                        self.scheduleConversation()
+                        if frame.type == "run" || frame.type == "user" { self.scheduleRefresh() }
+                    } else {
+                        // The host's initial unnamed event and subsequent `change` events carry revisions.
+                        let revision = try JSONDecoder().decode(StateRevision.self, from: data)
+                        if (self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState {
+                            self.scheduleRefresh()
+                        }
+                    }
+                    self.phase = "Connected"
+                    if self.error == streamError { self.error = nil }
+                    streamError = nil
+                    failures = 0
+                    delay = 1
+                }
+            } catch is CancellationError { return }
+            catch {
+                guard !Task.isCancelled, self.api === api, streamID == id else { return }
+                if (error as? TotError)?.requiresPairing == true {
+                    phase = "Pairing required"; self.error = error.localizedDescription
+                    return
+                }
+                phase = "Reconnecting"
+                streamError = error.localizedDescription
+                failures += 1
+                // A routine foreground reconnect must not flash a full-width error banner.
+                // Persistent failures and authorization errors still surface explicitly.
+                if failures >= 3 { self.error = streamError }
+                do { try await Task.sleep(for: .seconds(Double(delay) * Double.random(in: 0.8...1.2))) } catch { return }
+                delay = min(delay * 2, 30)
+            }
+        }
+    }
+
+    private struct StateRevision: Decodable {
+        let rev: Int64
+        let topics: [String]?
+        let scopes: [String]?
+        var affectsNativeState: Bool {
+            let changed = scopes ?? topics ?? []
+            if changed.isEmpty { return true }
+            let relevant: Set<String> = ["messages", "work", "agents", "workSummary", "pendingInputs", "preferences", "connection", "discovery"]
+            return !relevant.isDisjoint(with: changed)
+        }
+    }
+
+    private func scheduleRefresh() {
+        refreshNeeded = true
+        guard snapshotTask == nil else { return }
+        let id = UUID()
+        refreshID = id
+        snapshotTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.refreshID == id { self.snapshotTask = nil } }
+            var retryDelay = 1
+            var refreshError: String?
+            // An event arriving during a read requires another read, not a dropped invalidation.
+            while self.refreshNeeded && !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(180))
+                    self.refreshNeeded = false
+                    try await self.refresh()
+                    if self.error == refreshError { self.error = nil }
+                    refreshError = nil
+                    retryDelay = 1
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    refreshError = "Conversation refresh failed. Retrying. \(error.localizedDescription)"
+                    self.error = refreshError
+                    self.refreshNeeded = true
+                    do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
+                    retryDelay = min(retryDelay * 2, 30)
+                }
+            }
+        }
+    }
+
+    func refresh(resetHistory: Bool = false) async throws {
+        guard let api else { return }
+        let next: BackendState = try await api.get("/api/state?messages=150")
+        try Task.checkCancellation()
+        guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
+        if let revision = next.rev, let current = state?.rev, revision < current { return }
+        if state == nil || resetHistory {
+            older = []; cursor = next.history?.cursor
+        } else {
+            let nextIDs = Set(next.messages.map(\.id))
+            older += (state?.messages ?? []).filter { !nextIDs.contains($0.id) && $0.streaming != true }
+            var byID: [String: ChatMessage] = [:]
+            for message in older { byID[message.id] = message }
+            older = Array(byID.values)
+        }
+        state = next
+        workByID = Dictionary(next.work.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        lastSynced = .now
+        UserDefaults.standard.set(next.preferences.theme ?? "system", forKey: "Tot.theme")
+        UserDefaults.standard.set(next.preferences.appearance, forKey: "Tot.appearance")
+        UserDefaults.standard.set(next.preferences.color, forKey: "Tot.color")
+        live.retire(durable: next.messages, work: next.work)
+        for message in next.messages { optimistic.removeValue(forKey: message.id) }
+        rebuildActivity(); rebuildConversation()
+        if let pending = draft.pending, next.messages.contains(where: { $0.id == pending.id }) { accepted() }
+    }
+
+    func loadOlder() async {
+        guard let api, let cursor, !busy else { return }
+        busy = true; defer { busy = false }
+        struct Page: Decodable, Sendable { let messages: [ChatMessage]; let cursor: String? }
+        do {
+            let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            let page: Page = try await api.get("/api/messages?limit=100&before=" + encoded)
+            older = page.messages + older; self.cursor = page.cursor; rebuildConversation()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func send() async {
+        guard canSend else {
+            if let reason = sendAvailability.reason { error = reason }
+            return
+        }
+        let text = TaskReference.attach(draft.text, draft.task)
+        guard text.utf16.count <= 30000 else { error = "Messages can contain at most 30,000 characters."; return }
+        let original = draft.snapshot
+        let outgoingDraft = draft
+        deliveryStarted = .now
+        outgoingDraft.beginSubmission(id: UUID().uuidString)
+        publishPending()
+        deliveryMeasurement = "display=\(elapsedDelivery())ms"
+        do {
+            try await saveRecovery()
+            await retrySubmission()
+        } catch {
+            // A failed recovery write must not discard the message or a newly typed next draft.
+            if outgoingDraft.text.isEmpty && outgoingDraft.photos.isEmpty {
+                outgoingDraft.text = original.text; outgoingDraft.photos = original.photos
+                outgoingDraft.reply = original.reply; outgoingDraft.task = original.task
+                if let id = outgoingDraft.pending?.id { optimistic.removeValue(forKey: id) }
+                outgoingDraft.acceptSubmission(); rebuildConversation()
+            }
+            self.error = "Message was not sent because its recovery record could not be saved."
+        }
+    }
+
+    func retrySubmission() async {
+        guard let api, let pending = draft.pending, !sending else { return }
+        let eligibility = SendAvailability.evaluate(connection: connection,
+            verifiedHost: state?.instanceId == connection?.instanceId && state != nil,
+            pairingRequired: phase == "Pairing required", busy: false, uploading: uploading,
+            pending: false, text: pending.text, photos: pending.photos.count)
+        guard eligibility == .ready else { error = eligibility.reason; return }
+        let outgoingDraft = draft
+        sending = true; defer { sending = false }
+        do {
+            // Retry uses the same saved ID; never dispatch an unpersisted mutation.
+            try await saveRecovery()
+            deliveryMeasurement += " dispatch=\(elapsedDelivery())ms"
+            try await api.post("/api/message", pending.payload)
+            guard self.api === api, self.draft === outgoingDraft else { return }
+            deliveryMeasurement += " ack=\(elapsedDelivery())ms"
+            accepted()
+            // HTTP 202 is the durable intake receipt. A full-history read is independent of
+            // delivery and may be slow/offline; it must never hold the composer spinner.
+            scheduleRefresh()
+        } catch {
+            if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
+            self.error = "Delivery needs confirmation. Your exact message is saved. Refresh before retrying. \(error.localizedDescription)"
+        }
+    }
+
+    private func publishPending() {
+        guard let pending = draft.pending else { return }
+        optimistic[pending.id] = ChatMessage(id: pending.id, role: "user", text: pending.text,
+            work_id: pending.id, run_id: nil, created_at: pending.createdAt ?? Date().ISO8601Format(),
+            photos: pending.photoPreviews, reply_to_message_id: pending.replyTo, localEcho: true)
+        rebuildConversation()
+    }
+
+    private func elapsedDelivery() -> Int {
+        guard let start = deliveryStarted else { return 0 }
+        let elapsed = start.duration(to: .now).components
+        return Int(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+    }
+
+    private func accepted() { draft.acceptSubmission(); persist(immediately: true) }
+
+    func upload(data: Data, name: String, mime: String) async {
+        guard let api, connection?.canChat == true, !uploading, draft.pending == nil,
+              draft.photos.count < 100 else { return }
+        uploading = true; defer { uploading = false }
+        do {
+            guard data.count <= 50 * 1024 * 1024 else { throw TotError.message("Choose a file smaller than 50 MiB.") }
+            let prepared: Data
+            let type: String
+            let filename: String
+            if mime.hasPrefix("image/") {
+                prepared = try await Task.detached(priority: .userInitiated) { try ImagePreparation.jpeg(data) }.value
+                type = "image/jpeg"; filename = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent + ".jpg"
+            } else { prepared = data; type = mime; filename = name }
+            guard !type.hasPrefix("image/") || draft.photos.filter({ $0.type != "file" }).reduce(prepared.count, { $0 + $1.sizeBytes }) <= 80 * 1024 * 1024 else {
+                throw TotError.message("Images in one message must total at most 80 MiB.")
+            }
+            let photo = try await api.upload(prepared, name: filename, mime: type)
+            guard self.api === api else { return }
+            draft.photos.append(photo); persist()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func upload(fileAt url: URL) async {
+        let granted = url.startAccessingSecurityScopedResource()
+        defer { if granted { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
+            guard (values.fileSize ?? Int.max) <= 50 * 1024 * 1024 else { throw TotError.message("Choose a file smaller than 50 MiB.") }
+            let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+            await upload(data: data, name: url.lastPathComponent, mime: values.contentType?.preferredMIMEType ?? "application/octet-stream")
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func remove(_ photo: Photo) async {
+        guard let api, draft.pending == nil, !uploading else { return }
+        uploading = true; defer { uploading = false }
+        do {
+            try await api.post("/api/photo/discard", ["id": photo.id])
+            draft.photos.removeAll { $0.id == photo.id }; persist()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private var stopTarget: (work: String, run: String)? {
+        if let run = live.runs.last, let work = run.workId { return (work, run.id) }
+        guard !live.ready, state?.coordinator?.session?.activeRunId != nil else { return nil }
+        if let workId = state?.coordinator?.session?.activeWorkId,
+           let work = state?.work.first(where: { $0.id == workId }), let run = work.run_id { return (work.id, run) }
+        if let work = state?.work.first(where: {
+            $0.kind == "chat" && ["tot-provider", "tot-t3"].contains($0.source?.backend ?? "") && !LiveThread.terminal.contains($0.status)
+        }), let run = work.run_id { return (work.id, run) }
+        return nil
+    }
+    var canStop: Bool { stopTarget != nil && connection?.scopes.contains("agents:operate") == true }
+    func stop() async {
+        guard let api, canStop, let target = stopTarget else { return }
+        do { try await api.post("/api/interrupt", ["workId": target.work, "runId": target.run]); try await refresh() }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func canControl(_ agent: Agent) -> Bool {
+        phase == "Connected" && connection?.scopes.contains("agents:operate") == true &&
+        agent.ownedByTot == true && agent.runId != nil && !workerControls.contains(agent.id)
+    }
+
+    func control(_ selected: Agent) async throws {
+        guard let api, let runId = selected.runId, canControl(selected),
+              let current = agents.first(where: { $0.id == selected.id }), current.runId == runId,
+              current.resumable == selected.resumable else {
+            throw TotError.message("This worker changed. Refresh its status before acting.")
+        }
+        workerControls.insert(selected.id)
+        defer { workerControls.remove(selected.id) }
+        var body: [String: Any] = ["threadId": selected.threadId, "runId": runId]
+        if let environment = selected.environmentId { body["environmentId"] = environment }
+        if selected.resumable == true {
+            try await api.post("/api/agent/resume", body)
+        } else {
+            struct Receipt: Decodable, Sendable { let status: String }
+            body["stopMode"] = "pause"
+            var receipt: Receipt = try await api.postResult("/api/agent/stop", body)
+            var query = URLComponents()
+            query.path = "/api/agent/stop"
+            query.queryItems = [URLQueryItem(name: "threadId", value: selected.threadId), URLQueryItem(name: "runId", value: runId)]
+            if let environment = selected.environmentId { query.queryItems?.append(.init(name: "environmentId", value: environment)) }
+            let deadline = Date().addingTimeInterval(60)
+            while receipt.status == "pending" && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(1500))
+                guard self.api === api else { throw TotError.message("Reconnect to check this worker's pause receipt.") }
+                receipt = try await api.get(query.string ?? "")
+            }
+            guard receipt.status == "confirmed" else { throw TotError.message("Pause is not confirmed yet. Check this worker on the host before retrying.") }
+        }
+        try await refresh()
+    }
+
+    func attempted(_ request: PendingRequest) -> Bool { requestAttempts.contains(request.key) }
+    func answer(_ request: PendingRequest, worker: Bool, decision: String? = nil, answers: [String: Any] = [:]) async throws {
+        guard let api, let connection, connection.canAnswer, !requestAttempts.contains(request.key) else {
+            throw TotError.message("This answer needs reconciliation before another attempt.")
+        }
+        // Persist attempts before sending; an uncertain permission must never be replayed automatically.
+        let marker = "Tot.request.\(connection.instanceId).\(request.key)"
+        guard !UserDefaults.standard.bool(forKey: marker) else { throw TotError.message("This decision was already attempted. Reconcile it on the host.") }
+        requestAttempts.insert(request.key); UserDefaults.standard.set(true, forKey: marker)
+        var payload: [String: Any] = ["key": request.key]
+        if let decision { payload["decision"] = decision }
+        else { payload["answers"] = answers }
+        if worker { payload["schemaHash"] = request.schemaHash }
+        try await api.post(worker ? "/api/pending-input/answer" : "/api/coordinator/answer", payload)
+        try await refresh()
+    }
+}

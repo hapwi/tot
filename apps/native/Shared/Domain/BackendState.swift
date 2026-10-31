@@ -1,0 +1,98 @@
+import Foundation
+
+/// The parts of Tot's `/api/state` projection this client renders. Optional views of the state
+/// (tasks, decisions, coordinator) never prevent the conversation itself from loading.
+struct BackendState: Decodable, Sendable {
+    let selection: ComposerConfiguration.Selection?
+    let discovery: ComposerConfiguration.Catalog?
+    let rev: Int64?
+    let instanceId: String
+    let messages: [ChatMessage]
+    let history: History?
+    let preferences: Preferences
+    let work: [Work]
+    let coordinator: Coordinator?
+    let pendingInputs: [PendingRequest]
+    let tasks: [TaskSummary]
+    let service: Service?
+    let agents: Agents?
+
+    private enum Key: String, CodingKey {
+        case selection, discovery, rev, instanceId, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        selection = try? container.decodeIfPresent(ComposerConfiguration.Selection.self, forKey: .selection)
+        discovery = try? container.decodeIfPresent(ComposerConfiguration.Catalog.self, forKey: .discovery)
+        rev = try container.decodeIfPresent(Int64.self, forKey: .rev)
+        instanceId = try container.decode(String.self, forKey: .instanceId)
+        messages = try container.decode([Lossy<ChatMessage>].self, forKey: .messages).compactMap(\.value)
+        preferences = try container.decode(Preferences.self, forKey: .preferences)
+        history = try? container.decodeIfPresent(History.self, forKey: .history)
+        work = ((try? container.decodeIfPresent([Lossy<Work>].self, forKey: .work)) ?? []).compactMap(\.value)
+        coordinator = try? container.decodeIfPresent(Coordinator.self, forKey: .coordinator)
+        pendingInputs = ((try? container.decodeIfPresent([Lossy<PendingRequest>].self, forKey: .pendingInputs)) ?? [])
+            .compactMap(\.value)
+        tasks = ((try? container.decodeIfPresent(WorkSummary.self, forKey: .workSummary))?.items ?? []).compactMap(\.value)
+        agents = try? container.decodeIfPresent(Agents.self, forKey: .agents)
+        service = try? container.decodeIfPresent(Service.self, forKey: .service)
+    }
+
+    struct Agents: Decodable, Sendable {
+        let agents: [Lossy<Agent>]
+        let paused: [Lossy<Agent>]?
+        let errors: [Failure]?
+        struct Failure: Decodable, Sendable { let message: String }
+        var all: [Agent] { (agents + (paused ?? [])).compactMap(\.value) }
+    }
+
+    struct History: Decodable, Sendable { let hasOlder: Bool; let cursor: String? }
+
+    struct Preferences: Decodable, Sendable {
+        let nickname: String?
+        let theme: String?
+        let color: String?
+        let appearance: String?
+        let motion: Bool?
+        let customInstructions: String?
+        let detailedReplies: Bool?
+        let progressUpdates: Bool?
+    }
+
+    struct Service: Decodable, Sendable { let version: String? }
+
+    private struct WorkSummary: Decodable, Sendable { let items: [Lossy<TaskSummary>] }
+
+    struct Work: Decodable, Identifiable, Sendable {
+        let id: String
+        let request: String?
+        let kind: String?
+        let source: Source?
+        let run_id: String?
+        let status: String
+        let error: String?
+        let updated_at: String?
+        let activity: [Activity]?
+        let threadActivity: [LiveThread.Activity]?
+        let execution: Execution?
+        struct Execution: Decodable, Sendable { let phase: String }
+        struct Source: Decodable, Sendable { let backend: String? }
+        struct Activity: Decodable, Sendable { let title: String; let status: String? }
+    }
+
+    struct Coordinator: Decodable, Sendable {
+        let backend: String?
+        let composerCatalog: ComposerConfiguration.Catalog?
+        let session: Session?
+        let pending: [PendingRequest]?
+        let error: String?
+        struct Session: Decodable, Sendable {
+            let id: String
+            let state: String
+            let threadId: String?
+            let activeWorkId: String?
+            let activeRunId: String?
+        }
+    }
+}

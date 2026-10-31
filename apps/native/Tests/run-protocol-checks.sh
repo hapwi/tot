@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Compiles and runs the Foundation-only wire checks. Needs a Swift 6 toolchain (Xcode on a Mac).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
+  Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/EventStreamParser.swift \
+  Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
+  Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \
+  Shared/Domain/SendAvailability.swift Shared/Domain/ComposerDraft.swift Shared/Domain/MarkdownDocument.swift \
+  Shared/Domain/ComposerState.swift Shared/Domain/DraftWriter.swift Shared/Domain/BrowserAddress.swift Shared/Domain/DroppedAttachment.swift \
+  Shared/Domain/CompanionMotion.swift Shared/Domain/ComposerConfiguration.swift \
+  Shared/Domain/Agent.swift Shared/Domain/ProjectActivity.swift Shared/Domain/Lossy.swift Shared/Domain/Photo.swift Shared/Domain/ChatMessage.swift \
+  Shared/Domain/LiveThread.swift Shared/Domain/PendingRequest.swift Shared/Domain/WorkerReference.swift \
+  Shared/Upstream/NativeTimestampParser.swift Shared/Domain/TaskSummary.swift Shared/Domain/BackendState.swift \
+  Shared/Domain/CompanionAppearance.swift Shared/Domain/CompanionAccent.swift \
+  Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/ProtocolChecks.swift
+"$out/tot-protocol-checks" "$@"

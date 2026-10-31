@@ -1,0 +1,15 @@
+{
+  "originHash" : "030e43ab8f39174cafb20eb6971ddbe2af84a0066aaf8b655c9e84f31ad356f4",
+  "pins" : [
+    {
+      "identity" : "enriched-markdown-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/software-mansion-labs/enriched-markdown-ios.git",
+      "state" : {
+        "revision" : "52ae77e1ab738443034be6268c24a77d541d23bc",
+        "version" : "0.4.0"
+      }
+    }
+  ],
+  "version" : 3
+}

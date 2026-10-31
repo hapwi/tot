@@ -1,0 +1,36 @@
+# Tot for iPhone
+
+A native SwiftUI client for the user's existing Tot host. Requires iOS 27 and Xcode 27.1 / Swift 6.4. The host retains conversation, projects, provider authentication, tasks and execution. This app starts no service and never connects to a separate T3 installation.
+
+Open Settings → Machines on the Tot host and create an HTTPS pairing link with the intended access. Paste it into the app. Credentials stay in device-only Keychain; protected drafts retain uncertain submissions with the same ID. Disconnecting leaves host history intact. Backgrounding suspends the stream; foregrounding reconnects and refreshes. Offline sending is explicit and never automatically replayed.
+
+The main screen contains the continuing conversation, paginated history, native streamed Markdown, project activity cards, attachments, reply references and task context. The compact glass composer expands from an idle pill into two rows above the keyboard. Its width-constrained UIKit text editor wraps long words, grows to a cap and enables scrolling only for genuine overflow. A native interactive downward drag dismisses the keyboard without a handle or close icon, preserving text selection and the draft. It retains focus on send and keeps the next draft separate from the outgoing receipt. Screenshot PNG, JPEG and HEIC imports, local file drops, the photo library, Files and image paste use the host’s normal attachment API. Native toolbar actions open tasks, workers, decisions and settings. The glass activity dock groups real Tot-owned workers by project and environment, with exact threads, verified questions and guarded pause/resume actions. Stopped and stale task records stay out of the dock; the full Tasks view retains them. The host enforces all scopes and exact request identities. Decisions are never automatically answered or retried. Requests with uncertain answers require host reconciliation.
+
+## Development
+
+Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Copy `Config/Local.xcconfig.example` to the ignored `Config/Local.xcconfig` to select a development team. Do not commit credentials, pairing links, device IDs or local build products. Numeric bundle metadata is development metadata, not release evidence.
+
+On the Mac, from this directory:
+
+```sh
+Tests/run-protocol-checks.sh
+xcodebuild -project Tot.xcodeproj -scheme 'Tot iOS' -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+```
+
+From the repository root, `node apps/native/Tests/check-contract.mjs .` checks the client calls against current Tot route/scopes and companion tables. This is a source contract check, not live acceptance.
+
+## Provenance and scope
+
+The starting source was recovered from the user's retained Tot native work and Mac staging directory on 2026-10-31. It had not been delivered in this checkout. Only the iOS target is included. T3 Checker mobile source was inspected read-only for connection ownership, background subscriptions, transcript following, composer and work disclosure patterns. The T3-derived timestamp parser and image preparation preserve attribution; the bundled `Shared/Upstream/T3-LICENSE.txt` contains the MIT terms.
+
+The design keeps typed connection records, exact pending decisions, stable submission payloads and a single observable connection owner. Hapstack's Model the Domain principle guided those boundaries. Prove It Works requires separate wire checks, real rendered screens and installation evidence. Parallel design exploration and independent review are omitted under the user's no-subagent and focused-validation instructions.
+
+A complete client around the existing Tot projection was selected over importing T3's mobile runtime, which would introduce its separate account and workspace graph. Native controls provide Liquid Glass above opaque content. The current Apple guidance was read at https://developer.apple.com/videos/play/wwdc2026/269/, https://developer.apple.com/videos/play/wwdc2026/8120/, https://developer.apple.com/documentation/TechnologyOverviews/liquid-glass and https://developer.apple.com/design/human-interface-guidelines/materials.
+
+Settings group the existing host preferences into Appearance, Companion, Conversation, Model and Connection pages. Preference saves update only the selected page’s fields. Model changes preserve host execution permissions.
+
+The full-screen WebKit browser uses compact top glass controls for address/search, back, forward, reload and close, with no bottom bar. Its expanded page mode reserves a small exit/control strip above the webpage instead of covering page content. Website cookies persist in this app’s WebKit storage. Safari and desktop sessions are not copied; Tot pairing credentials are never forwarded. Plain text searches use Brave Search. Bare public hosts use HTTPS; loopback addresses and host/port input follow the desktop’s HTTP rules. Unencrypted pages are labeled. Navigation to another HTTP host requires confirmation. Localhost refers to the phone; use an already reachable computer address and port. No server, tunnel or network exposure is created.
+
+Markdown uses Software Mansion’s standalone native `EnrichedMarkdown` core package, pinned to 0.4.0 / `52ae77e1ab738443034be6268c24a77d541d23bc`. The MIT and md4c notices are bundled. Its background renderer coalesces superseded input. Optional math and syntax-highlighting products are not linked; formulas remain literal text and code has native copy/scrolling without colored syntax. The dependency manifest also resolves an optional RaTeX binary artifact, which is not linked into Tot.
+
+Remote desktop browser control, provider installation, push notifications, published HTML/video presentations and arbitrary host file editing are outside this iPhone client. Worker inspection uses supported reads while foregrounded. Some website sign-in popups, external app schemes, downloads, extensions and native APIs need a full browser. Authenticated attachment viewing uses Tot’s same-origin media client, not global Markdown request headers. No unsupported action is simulated.

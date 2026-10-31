@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a native iOS 27 Tot client with secure host pairing, the continuing conversation and live activity, history, tasks, workers, attachments and permission decisions. Native navigation uses Liquid Glass and follows system appearance and accessibility preferences. Revoked access opens re-pairing directly; saved drafts stay hidden until the host confirms the connection. Indexed activity and background decoding keep editing separate from transcript work. The composer preserves focus and subsequent drafts on send, supports screenshot/file transfers and image paste, wraps long text within a bounded native editor, and uses glass project activity cards above it. Settings open in native sections with toggles. A full-screen WebKit browser provides Brave search, compact top glass navigation and persistent website sessions without sharing Tot credentials. Streamed Markdown uses the pinned native EnrichedMarkdown core SDK. Internal tool and reasoning rows stay out of the main transcript, matching desktop; real replies, progress messages and approvals remain. Sending displays the exact user message immediately and releases the delivery indicator on the host receipt.
+
 - Keep the activity row above the composer at a stable height so showing or dismissing “Tot is working” does not shift the conversation or change the latest message's clearance above the composer.
 
 - Expose exact task and status revisions in Tot's task reads, add an explicit read action, and give actionable retry guidance when a revision is missing or stale. Closing a stopped task no longer requires guessing its revision; concurrent changes and live workers remain protected.

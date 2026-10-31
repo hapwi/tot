@@ -1,0 +1,100 @@
+import Foundation
+import UniformTypeIdentifiers
+
+extension ProtocolChecks {
+    @MainActor static func composerRecovery() async throws {
+        var saved = ComposerDraft()
+        saved.text = "Keep this exact message"
+        saved.reply = .init(messageId: "assistant", excerpt: "A reply")
+        let editor = ComposerState(saved)
+        editor.beginSubmission(id: "outgoing-stable-id")
+        check(editor.text.isEmpty && editor.pending?.text == "Keep this exact message")
+        editor.text = "A separate next draft"
+        let recovery = try JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(editor.snapshot))
+        let restored = ComposerState(recovery)
+        check(restored.text == "A separate next draft" && restored.pending?.id == "outgoing-stable-id")
+        restored.acceptSubmission()
+        check(restored.text == "A separate next draft" && restored.pending == nil, "Host acknowledgement must preserve subsequent typing.")
+        saved.pending = .init(id: "legacy", text: saved.text, photos: [], replyTo: "assistant")
+        let legacy = ComposerState(saved)
+        check(legacy.text.isEmpty && legacy.pending?.text == "Keep this exact message", "Old pending recovery records remain retryable.")
+
+        // Desktop main chat excludes ALL tool/execution rows, including these reported labels.
+        for label in ["worker t3 thread send", "t3 worker send", "worker_t3_thread_send", "Working", "tot_requests"] {
+            for status in ["running", "completed"] {
+                let json = try JSONSerialization.data(withJSONObject: ["type": "dynamic_tool", "title": label, "itemId": "internal", "status": status, "workId": "work"])
+                let item = try JSONDecoder().decode(LiveThread.Activity.self, from: json)
+                check(!item.isTranscriptActivity, "Internal tool activity must never become a main-chat row.")
+                let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: JSONSerialization.data(withJSONObject: ["type": "activity", "activity": try JSONSerialization.jsonObject(with: json)]))
+                var stream = LiveThread(); check(stream.apply(frame))
+                check(stream.activity.filter(\.isTranscriptActivity).isEmpty, "Live activity obeys the historical visibility rule.")
+            }
+            let user = ChatMessage(id: "real-user", role: "user", text: label, work_id: nil, run_id: nil, created_at: "", photos: nil)
+            check(user.hasContent && user.visibleText == label, "Never filter genuine user-authored tool names.")
+        }
+        for type in ["approval_request", "user_input_request", "error"] {
+            let json = try JSONSerialization.data(withJSONObject: ["type": type, "title": "Needs attention", "itemId": "notice"])
+            check(try JSONDecoder().decode(LiveThread.Activity.self, from: json).isTranscriptActivity)
+        }
+
+        let instance = UUID().uuidString
+        defer { if let url = try? ComposerDraft.file(for: instance) { try? FileManager.default.removeItem(at: url) } }
+        try await DraftWriter.shared.save(editor.snapshot, instance: instance, revision: 2)
+        try await DraftWriter.shared.save(saved, instance: instance, revision: 1)
+        check(try ComposerDraft.load(for: instance).text == "A separate next draft", "An older queued save cannot overwrite a newer draft.")
+
+        check(try BrowserAddress.parse("dashboard.builtbypete.dev").scheme == "https")
+        check(try BrowserAddress.parse("google.com").absoluteString == "https://google.com")
+        let search = try BrowserAddress.parse("native SwiftUI browser")
+        check(search.host == "search.brave.com" && URLComponents(url: search, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "native SwiftUI browser")
+        check(try BrowserAddress.parse("haplinux:3000").scheme == "http")
+        check(try BrowserAddress.parse("computer.tailnet.ts.net").scheme == "https")
+        check(try BrowserAddress.parse("http://localhost:3000").host == "localhost")
+        check(BrowserAddress.isLoopback(try BrowserAddress.parse("http://127.0.0.1:3000")))
+        for invalid in ["javascript:alert(1)", "file:///etc/passwd", "https://user:password@example.com", "https://", "data:text/html,hello"] {
+            do { _ = try BrowserAddress.parse(invalid); check(false, "Unsafe browser address accepted") }
+            catch { }
+        }
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
+        let image: DroppedAttachment
+        do { image = try await DroppedAttachment(importing: png, contentType: .png) }
+        catch { throw TotError.message("Screenshot PNG transfer failed: \(error)") }
+        check(image.data == png && image.file == nil, "A screenshot PNG must import as image data.")
+        let input = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".txt")
+        try Data("A dropped local file".utf8).write(to: input)
+        defer { try? FileManager.default.removeItem(at: input) }
+        let file: DroppedAttachment
+        do { file = try await DroppedAttachment(importing: input, contentType: .plainText) }
+        catch { throw TotError.message("Local file transfer failed: \(error)") }
+        check(file.file != input && file.data == nil, "A file drop must retain its own copy after the provider releases it.")
+        if let copy = file.file {
+            check(try String(contentsOf: copy, encoding: .utf8) == "A dropped local file")
+            try FileManager.default.removeItem(at: copy.deletingLastPathComponent())
+        }
+        print("Composer recovery, subsequent typing, legacy migration, ordered draft persistence and browser address safety: passed")
+        print("Native Transferable screenshot PNG and file drop import: passed")
+
+        let status = try JSONDecoder().decode(LiveThread.Activity.self, from: Data(#"{"itemId":"reasoning-1","type":"reasoning","title":"Working","status":"running","workId":"work-1"}"#.utf8))
+        let progress = try JSONDecoder().decode(LiveThread.Activity.self, from: Data(#"{"itemId":"tool-1","type":"dynamic_tool","title":"tot_progress","status":"completed","workId":"work-1","text":"Build verified"}"#.utf8))
+        check(!status.isTranscriptActivity && !progress.isTranscriptActivity)
+        let reply = ChatMessage(id: "reply-working", role: "assistant", text: "Working on your requested change.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:00:00Z", streaming: true, photos: nil)
+        check(reply.hasContent, "Legitimate assistant progress text must not be filtered by its words.")
+        print("Main transcript excludes internal tool/reasoning rows and retains genuine progress messages and streamed replies: passed")
+
+        func agent(_ suffix: String, status: String, extra: String = "") throws -> Agent {
+            try JSONDecoder().decode(Agent.self, from: Data("{\"threadId\":\"thread-\(suffix)\",\"title\":\"A worker\",\"status\":\"\(status)\",\"projectId\":\"project\",\"projectTitle\":\"Tot\",\"environmentId\":\"here\",\"ownedByTot\":true,\"runId\":\"run-\(suffix)\"\(extra)}".utf8))
+        }
+        let active = try agent("one", status: "running")
+        let second = try agent("two", status: "waiting", extra: ",\"attention\":\"question\"")
+        let stale = try agent("old", status: "completed")
+        let stopped = try agent("stop", status: "interrupted", extra: ",\"resumable\":true,\"stopMode\":\"stop\"")
+        let paused = try agent("pause", status: "interrupted", extra: ",\"resumable\":true,\"stopMode\":\"pause\"")
+        let groups = ProjectActivity.groups([active, second, stale, stopped])
+        check(groups.count == 1 && groups[0].agents.count == 2 && groups[0].needsAnswer)
+        check(groups[0].label(connected: true) == "Tot · Needs your answer")
+        check(ProjectActivity.groups([active])[0].label(connected: true) == "Working in Tot")
+        check(ProjectActivity.groups([paused])[0].label(connected: true) == "Paused in Tot")
+        check(ProjectActivity.groups([active])[0].label(connected: false) == "Tot · Connection lost")
+        print("Desktop activity semantics: project grouping, live work, verified questions, explicit pause, stopped/stale exclusion: passed")
+    }
+}
