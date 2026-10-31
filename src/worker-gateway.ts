@@ -22,7 +22,7 @@ const TOOLS = [
       type: "object",
       properties: {
         capability,
-        threadId: { type: "string", description: "Your own T3 thread id." },
+        threadId: { type: "string", description: "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability." },
         kind: { enum: ["progress", "needs-input", "handoff-ready"] },
         summary: { type: "string", minLength: 1, maxLength: 2000 },
         question: { type: "string" },
@@ -59,7 +59,7 @@ const TOOLS = [
           description: "Ids returned by tot_proof.",
         },
       },
-      required: ["capability", "threadId"],
+      required: ["capability"],
       additionalProperties: false,
     },
   },
@@ -71,12 +71,12 @@ const TOOLS = [
       type: "object",
       properties: {
         capability,
-        threadId: { type: "string", description: "Your own T3 thread id." },
+        threadId: { type: "string", description: "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability." },
         paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4 },
         caption: { type: "string" },
         prUrl: { type: "string" },
       },
-      required: ["capability", "threadId", "paths"],
+      required: ["capability", "paths"],
       additionalProperties: false,
     },
   },
@@ -86,8 +86,8 @@ const TOOLS = [
  * A small MCP endpoint for regular T3 worker threads to call Tot. T3 issues per-thread credentials
  * only for its own MCP server, so a third-party server cannot learn which thread is calling. Tot
  * therefore trusts no caller identity: every call carries the assignment capability from that
- * worker's brief, and Tot checks the named thread against its own record of accepted, live,
- * unstopped workers for exactly that assignment. There is no shared key. It starts nothing and
+ * worker's brief. Tot verifies a supplied thread ID or resolves one unique accepted, live,
+ * unstopped worker from its routing receipts for exactly that assignment. There is no shared key. It starts nothing and
  * carries no authority.
  */
 export class WorkerGateway {

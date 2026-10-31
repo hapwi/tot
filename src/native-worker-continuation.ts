@@ -9,7 +9,7 @@ import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 const stopped = new Set(["cancelled", "interrupted", "rolled_back"]);
 const notifications = new Set(["background_command", "command", "subagent", "delegated_task", "background_task"]);
 
-/** Native late-command/subagent wakes retain T3's work clock; they are not new assignments. */
+/** Verify native wakes and resolved question answers against the accepted worker, never a new assignment. */
 export async function nativeWorkerContinuation(
   store: Store,
   worker: T3,
@@ -68,14 +68,30 @@ export async function nativeWorkerContinuation(
     if (!previous.providerThreadId || previous.providerThreadId !== run.providerThreadId ||
       previous.providerInstanceId !== run.providerInstanceId ||
       JSON.stringify(previous.modelSelection) !== JSON.stringify(run.modelSelection) ||
-      !previous.startedAt || !run.workStartedAt ||
-      run.workStartedAt !== (previous.workStartedAt ?? previous.startedAt) ||
       run.threadId !== owner.threadId || stopped.has(previous.status) || stopped.has(run.status) ||
       store.get(`stopped-run:${previous.id}`) || store.get(`stopped-run:${run.id}`) ||
-      input?.type !== "notification" || !notifications.has(String((input.source as { kind?: unknown } | null)?.kind ?? "")) ||
-      !run.rootNodeId || input.nodeId !== run.rootNodeId || input.runId !== run.id ||
+      !run.rootNodeId || !input || input.nodeId !== run.rootNodeId || input.runId !== run.id ||
       input.threadId !== owner.threadId || input.providerThreadId !== run.providerThreadId)
       return null;
+    const notification = input.type === "notification" &&
+      notifications.has(String((input.source as { kind?: unknown } | null)?.kind ?? "")) &&
+      previous.startedAt && run.workStartedAt &&
+      run.workStartedAt === (previous.workStartedAt ?? previous.startedAt);
+    // Tot's backend dispatches a resolved async answer as a server-authored user message.
+    // Verify its actual request and predecessor provider turn, not merely the message prefix.
+    const answer = input.type === "user_message" && input.createdBy === "user" &&
+      input.creationSource === "server" && input.startedAt === run.requestedAt &&
+      projection.runtimeRequests.some(request => {
+        if (run.userMessageId !== `async-answer:${request.id}` || request.kind !== "user_input" ||
+          request.status !== "resolved" || request.responseCapability?.type !== "message" ||
+          !request.resolvedAt || !Number.isFinite(Date.parse(request.resolvedAt)) ||
+          Date.parse(request.resolvedAt) > Date.parse(run.requestedAt)) return false;
+        const turn = projection.providerTurns.find(turn => turn.id === request.providerTurnId);
+        return Boolean(turn && previous.rootNodeId && previous.activeAttemptId &&
+          turn.nodeId === previous.rootNodeId && turn.runAttemptId === previous.activeAttemptId &&
+          turn.providerThreadId === previous.providerThreadId);
+      });
+    if (!notification && !answer) return null;
     links.push({ from: previous.id, to: run.id, itemId: String(input.id) });
   }
   return current() ? {

@@ -41,7 +41,7 @@ import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-up
 import { internalBackgroundItem, mainConversationNotice } from "@/lib/chat/background-visibility";
 import { outcomeHosts } from "@/lib/chat/outcome-hosts";
 export { outcomeHosts } from "@/lib/chat/outcome-hosts";
-import { ConversationNotices } from "./activity";
+import { Activity, ConversationNotices, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -142,6 +142,7 @@ export function directTimelineRows(
   resultOnly: ReadonlySet<string> = new Set(),
   optimistic: readonly PendingMessage[] = [],
   messages: Projection["messages"] = [],
+  fullActivity = false,
 ): Row[] {
   const rows: Row[] = [];
   for (const row of mergeOptimisticMessages(items, optimistic, messages)) {
@@ -150,7 +151,7 @@ export function directTimelineRows(
       continue;
     }
     const item = row.item;
-    if (internalBackgroundItem(item)) continue;
+    if (!fullActivity && internalBackgroundItem(item)) continue;
     if (
       item.type === "dynamic_tool" &&
       /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
@@ -174,7 +175,7 @@ export function directTimelineRows(
           kind: "message",
           row,
         });
-    } else if (mainConversationNotice(item)) {
+    } else if (mainConversationNotice(item) || (fullActivity && isActivityItem(item))) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
       else
@@ -366,13 +367,15 @@ const TimelineRow = memo(
     row,
     showResults,
     outcomes,
+    fullActivity = false,
   }: {
     row: Row;
     showResults: boolean;
     outcomes: readonly string[];
+    fullActivity?: boolean;
   }) {
     return (
-      <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
+      <div className="tot-thread-content-lane">
         {row.kind === "optimistic" ? (
           <UserMessageRow
             messageId={row.message.command.messageId}
@@ -395,13 +398,13 @@ const TimelineRow = memo(
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
         ) : (
-          row.kind === "activity" && <ConversationNotices rows={row.rows} />
+          row.kind === "activity" && (fullActivity ? <Activity rows={row.rows} /> : <ConversationNotices rows={row.rows} />)
         )}
       </div>
     );
   },
   (previous, next) => {
-    if (previous.showResults !== next.showResults) return false;
+    if (previous.showResults !== next.showResults || previous.fullActivity !== next.fullActivity) return false;
     if (previous.outcomes.join("\n") !== next.outcomes.join("\n")) return false;
     const a = previous.row,
       b = next.row;
@@ -422,10 +425,12 @@ const TimelineRow = memo(
 );
 
 export function DirectTimeline({
+  surface = "chat",
   composerInset,
   scrollToEndRef,
   onError,
 }: {
+  surface?: "chat" | "work-area";
   composerInset: number;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
   onError: (message: string) => void;
@@ -446,8 +451,8 @@ export function DirectTimeline({
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const rows = useMemo(
-    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages),
-    [items, resultOnly, state.optimistic, state.projection?.messages],
+    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages, surface === "work-area"),
+    [items, resultOnly, state.optimistic, state.projection?.messages, surface],
   );
   const tasks = useWorkSummary();
   // Resolve task labels before painting the measured rows. Adding them in a passive effect
@@ -549,15 +554,17 @@ export function DirectTimeline({
     ({ item }: { item: Row }) => (
       <TimelineRow
         row={item}
+        fullActivity={surface === "work-area"}
         showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
         outcomes={hosts.get(item.key) ?? NO_OUTCOMES}
       />
     ),
-    [lastAssistant, hosts],
+    [lastAssistant, hosts, surface],
   );
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
+      data-timeline-surface={surface}
       aria-label="Conversation"
       aria-busy={initializing}
       onClickCapture={(event) => {
@@ -607,7 +614,7 @@ export function DirectTimeline({
           aria-hidden={initializing || undefined}
           inert={initializing}
           ListHeaderComponent={
-            <div className="pt-[calc(8rem+var(--tot-safe-top))] pb-3 text-center">
+            <div className={cn("pb-3 text-center", surface === "chat" ? "pt-[calc(8rem+var(--tot-safe-top))]" : "pt-3")}>
               {state.history.hasMore && (
                 <Button variant="ghost" size="sm" disabled={loading} onClick={() => void older()}>
                   {loading ? "Loading…" : "Load earlier messages"}
