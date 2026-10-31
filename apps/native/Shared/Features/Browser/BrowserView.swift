@@ -6,13 +6,13 @@ struct BrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var model: BrowserModel
     @FocusState private var addressFocused: Bool
-    @State private var showInfo = false
     @State private var controlsHidden = false
 
     var body: some View {
         Group {
             if model.started {
                 WebView(model.page)
+                    .ignoresSafeArea(.container)
                     .accessibilityIdentifier("tot.browser-page")
             } else {
                 ContentUnavailableView {
@@ -22,38 +22,41 @@ struct BrowserView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 6) {
-                if !controlsHidden { addressBar }
-                HStack(spacing: 6) {
-                    Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
-                        .accessibilityIdentifier("tot.browser-close")
-                    if !controlsHidden {
+        .overlay(alignment: .top) {
+            GlassEffectContainer(spacing: 8) {
+                VStack(spacing: 8) {
+                    if !controlsHidden { addressBar }
+                    HStack(spacing: 8) {
+                        if !controlsHidden {
+                            HStack(spacing: 0) {
+                                Button("Back", systemImage: "chevron.left") {
+                                    if let item = model.page.backForwardList.backList.last { model.go(item) }
+                                }.frame(width: 44, height: 44).disabled(model.page.backForwardList.backList.isEmpty).accessibilityIdentifier("tot.browser-back")
+                                Button("Forward", systemImage: "chevron.right") {
+                                    if let item = model.page.backForwardList.forwardList.first { model.go(item) }
+                                }.frame(width: 44, height: 44).disabled(model.page.backForwardList.forwardList.isEmpty).accessibilityIdentifier("tot.browser-forward")
+                            }
+                            .buttonStyle(FloatingBrowserControlStyle())
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
                         Spacer(minLength: 0)
                         HStack(spacing: 0) {
-                            Button("Back", systemImage: "chevron.left") {
-                                if let item = model.page.backForwardList.backList.last { model.go(item) }
-                            }.frame(width: 44, height: 44).disabled(model.page.backForwardList.backList.isEmpty).accessibilityIdentifier("tot.browser-back")
-                            Button("Forward", systemImage: "chevron.right") {
-                                if let item = model.page.backForwardList.forwardList.first { model.go(item) }
-                            }.frame(width: 44, height: 44).disabled(model.page.backForwardList.forwardList.isEmpty).accessibilityIdentifier("tot.browser-forward")
-                        }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
-                        Spacer(minLength: 0)
-                        Button("Browser details", systemImage: "info.circle") { showInfo = true }
-                        Button("Hide browser controls", systemImage: "arrow.up.left.and.arrow.down.right") {
-                            addressFocused = false; controlsHidden = true
+                            Button(controlsHidden ? "Show browser controls" : "Hide browser controls",
+                                   systemImage: controlsHidden ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                                addressFocused = false; controlsHidden.toggle()
+                            }.frame(width: 44, height: 44)
+                            Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }.frame(width: 44, height: 44)
+                                .accessibilityIdentifier("tot.browser-close")
                         }
-                    } else {
-                        Spacer(minLength: 0)
-                        Text(model.page.url?.host ?? "Tot browser").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button("Show browser controls", systemImage: "arrow.down.right.and.arrow.up.left") { controlsHidden = false }
+                        .buttonStyle(FloatingBrowserControlStyle())
+                        .glassEffect(.regular.interactive(), in: .capsule)
                     }
+                    .labelStyle(.iconOnly)
+                    .font(.body)
                 }
-                .labelStyle(.iconOnly).buttonStyle(BrowserControlStyle())
+                .buttonStyle(FloatingBrowserControlStyle())
             }
-            .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
-            .background(.background)
+            .padding(.horizontal, 12).padding(.top, 4)
         }
         .tint(.primary)
         .onChange(of: model.page.url) { _, url in
@@ -70,22 +73,6 @@ struct BrowserView: View {
             }
         } message: {
             Text(model.confirmation?.absoluteString ?? "")
-        }
-        .sheet(isPresented: $showInfo) {
-            NavigationStack {
-                List {
-                    Section("Reach your development server") {
-                        Text("localhost and 127.0.0.1 point to this iPhone. They do not point to the computer running Tot.")
-                        Text("Use a deployed HTTPS address, or your computer’s reachable Tailscale or Wi-Fi address and port. The server must already listen on that address. Tot does not start servers or expose ports here.")
-                    }
-                    Section("Website sign-in") {
-                        Text("Website cookies are kept in this app’s WebKit storage. You may need to sign in again. Safari and desktop sessions are not copied, and Tot’s pairing credentials are never sent to websites.")
-                        Text("Some external-app sign-ins, downloads, permissions and browser extensions require a full browser. This preview does not emulate native app APIs.")
-                    }
-                }
-                .navigationTitle("Browser details").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { showInfo = false } }
-            }.presentationDetents([.large])
         }
     }
 
@@ -129,10 +116,9 @@ struct BrowserView: View {
     }
 }
 
-private struct BrowserControlStyle: ButtonStyle {
+private struct FloatingBrowserControlStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.frame(width: 44, height: 44)
+        configuration.label.frame(width: 44, height: 44).contentShape(.rect)
             .opacity(configuration.isPressed ? 0.55 : 1)
-            .glassEffect(.regular.interactive(), in: .circle)
     }
 }

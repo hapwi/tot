@@ -4,6 +4,7 @@ struct ConversationView: View {
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
+    @ScaledMetric(relativeTo: .footnote) private var activityRowHeight: CGFloat = 44
     // Following pauses only when the reader scrolls away, not when a message grows.
     @State private var following = true
     @State private var userScrolling = false
@@ -59,7 +60,7 @@ struct ConversationView: View {
                 .contentMargins(.horizontal, 0, for: .scrollContent)
                 .scrollIndicators(.hidden)
                 .onScrollGeometryChange(for: CGSize.self) {
-                    CGSize(width: $0.contentSize.height, height: $0.containerSize.height)
+                    CGSize(width: $0.contentSize.height, height: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom)
                 } action: { _, _ in
                     guard following, !userScrolling else { return }
                     Task { @MainActor in
@@ -70,7 +71,7 @@ struct ConversationView: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 // While following, keyboard, dock and streaming size changes keep the end in view;
                 // while reading history, nothing moves the reader's place.
-                .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+                .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY - geometry.contentInsets.bottom >= geometry.contentSize.height - 40
                 } action: { _, end in
@@ -122,7 +123,26 @@ struct ConversationView: View {
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 8) {
-                        if initialBottomApplied && !atEnd {
+                        ErrorBanner()
+                        decisionControl
+                        VStack(spacing: 0) {
+                            AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
+                                .frame(minHeight: activityRowHeight + 8)
+                            ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
+                        }
+                    }
+                    .frame(maxWidth: 736).frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, _ in
+                        guard following, !userScrolling else { return }
+                        Task { @MainActor in
+                            await Task.yield()
+                            if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if initialBottomApplied && showJump {
                             Button {
                                 following = true
                                 showJump = false
@@ -136,17 +156,9 @@ struct ConversationView: View {
                             .buttonStyle(.plain)
                             .glassEffect(.regular.interactive(), in: .circle)
                             .accessibilityLabel("Scroll to latest message")
-                        }
-                        ErrorBanner()
-                        decisionControl
-                        VStack(spacing: 0) {
-                            AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
-                            ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
+                            .offset(y: -52)
                         }
                     }
-                    .frame(maxWidth: 736).frame(maxWidth: .infinity)
-                    .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -165,6 +177,7 @@ struct ConversationView: View {
         case .user(let message): UserMessageView(message: message)
         case .response(let workId, let messages): ResponseView(workId: workId, messages: messages)
         case .workLog(let workId): WorkLogRowView(workId: workId)
+        case .task(let id): ConversationTaskCard(taskID: id)
         }
     }
 

@@ -1,7 +1,8 @@
 import Foundation
 
 extension ProtocolChecks {
-    static func fidelity() throws {
+    @MainActor static func fidelity() throws {
+        try threadCards()
         let grant = ConnectionRecord(endpoint: "https://tot.example", instanceId: "i", origin: "https://tot.example",
                                      deviceId: "device", accessToken: "fixture-not-a-token", expiresAt: 2000, scopes: ["read", "chat:write"])
         let readOnly = ConnectionRecord(endpoint: grant.endpoint, instanceId: "i", origin: grant.origin,
@@ -79,5 +80,39 @@ extension ProtocolChecks {
         check(state.selection?.options?["fastMode"] == .flag(true))
         check(state.coordinator?.composerCatalog?.providers.first?.models.first?.options?.first?.options?.first?.id == "low")
         print("Composer catalog: exact host model IDs, string and boolean settings: passed")
+    }
+
+    @MainActor static func threadCards() throws {
+        let hash = String(repeating: "a", count: 40)
+        let result = ChatMessage(id: "tot-chat-message:env:tot-fact:\(hash)", role: "assistant", text: "**Worker update** · Run completed · Tot: Native cards\n\nImplemented the native cards.\n\n**Handoff**\nPrivate execution details\n_Reported by the worker._", work_id: "w", run_id: "shared", created_at: "2026-10-31T10:00:00Z", photos: nil)
+        check(result.sourceID == "tot-fact:\(hash)")
+        let card = WorkerResult(result)
+        check(card?.status == "Finished" && card?.result == "Implemented the native cards.")
+        var ordinary = result
+        ordinary.text = "worker t3 thread send is text the user asked about"
+        check(WorkerResult(ordinary) == nil)
+        let plain = ChatMessage(id: "ordinary", role: "assistant", text: result.text, work_id: nil, run_id: nil, created_at: result.created_at, photos: nil)
+        check(WorkerResult(plain) == nil, "Quoted report markup is not a server fact")
+        let task = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"task","title":"Native cards","state":"ready-to-test","result":"Native cards are ready.","chatMessages":["tot-fact:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"chatRuns":["shared"],"threads":[{"threadId":"worker","environmentId":"exact-env","title":"Native cards","status":"completed"}]}"#.utf8))
+        let later = ChatMessage(id: "later", role: "assistant", text: "Unrelated shared-run reply", work_id: nil, run_id: "shared", created_at: "2026-10-31T10:01:00Z", photos: nil)
+        check(task.conversationHost(in: [result, later]) == result.id, "An exact result wins over a shared run")
+        check(task.workers.first?.reference.environmentId == "exact-env")
+        let active = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"active","title":"Active work","state":"working","activity":"Still working","chatRuns":["shared"]}"#.utf8))
+        check(active.conversationHost(in: [result, later]) == nil, "Active work stays in the dock")
+        let fallback = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"fallback","title":"Result","state":"done","result":"Ready","chatRuns":["shared"]}"#.utf8))
+        check(fallback.conversationHost(in: [result]) == fallback.conversationHost(in: [result, later]), "Unrelated later replies must not move a result card")
+        let rows = ConversationRow.build(messages: [result, later], activityStarts: [:], tasks: [task])
+        check(rows.contains { if case .task("task") = $0 { return true }; return false })
+        var live = LiveThread()
+        func apply(_ text: String) throws { check(live.apply(try JSONDecoder().decode(LiveThread.Frame.self, from: Data(text.utf8)))) }
+        try apply(#"{"type":"snapshot","runs":[{"id":"r","status":"running"}],"replies":[],"activity":[]}"#)
+        check(live.coordinatorWorking)
+        try apply(#"{"type":"reply","reply":{"id":"reply","runId":"r","text":"Answer","streaming":false,"createdAt":"2026-10-31T10:00:00Z"}}"#)
+        check(!live.coordinatorWorking)
+        try apply(#"{"type":"activity","activity":{"itemId":"tool","runId":"r","type":"dynamic_tool","title":"worker t3 thread send","createdAt":"2026-10-31T10:00:01Z"}}"#)
+        check(live.coordinatorWorking && live.activity.allSatisfy { !$0.isTranscriptActivity })
+        try apply(#"{"type":"run","run":{"id":"r","status":"completed"}}"#)
+        check(!live.coordinatorWorking)
+        print("Native thread cards: exact result/run ownership, environment, fact provenance and working-pill transitions passed")
     }
 }

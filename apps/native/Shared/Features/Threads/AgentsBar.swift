@@ -23,6 +23,7 @@ struct AgentsBar: View {
                             .padding(.horizontal, 12).frame(minHeight: 44)
                             .glassEffect(.regular, in: .rect(cornerRadius: 16))
                             .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("tot.coordinator-working")
                         }
                         ForEach(groups) { group in
                             HStack(spacing: 0) {

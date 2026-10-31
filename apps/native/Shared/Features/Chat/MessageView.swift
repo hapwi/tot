@@ -25,10 +25,11 @@ struct UserMessageView: View {
                     if let task = message.taskReference { TaskReferenceLabel(task: task) }
                     MessageAttachments(photos: message.photos ?? [])
                     if !text.isEmpty {
-                        Group {
-                            if message.localEcho == true { Text(text).textSelection(.enabled) }
-                            else { MarkdownView(text: text) }
-                        }
+                        // The same synchronous renderer must measure optimistic and saved text.
+                        Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
+                            .font(.subheadline)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxHeight: collapsible && !expanded ? 176 : nil, alignment: .top)
                             .clipped()
                             .mask {
@@ -45,6 +46,7 @@ struct UserMessageView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(TotPalette.muted, in: .rect(cornerRadius: 22))
+                .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
             MessageMeta(text: text, createdAt: message.created_at)
@@ -105,7 +107,9 @@ struct ResponseView: View {
                     let text = message.visibleText
                     VStack(alignment: .leading, spacing: 8) {
                         MessageAttachments(photos: message.photos ?? [])
-                        if !text.isEmpty {
+                        if let result = WorkerResult(message) {
+                            WorkerResultCard(message: message, result: result)
+                        } else if !text.isEmpty {
                             MarkdownView(text: text).foregroundStyle(TotPalette.foreground.opacity(0.9))
                                 .contextMenu {
                                     Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }

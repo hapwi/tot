@@ -8,6 +8,7 @@ enum ConversationRow: Identifiable, Equatable {
     case user(ChatMessage)
     case response(workId: String?, messages: [ChatMessage])
     case workLog(workId: String)
+    case task(String)
 
     var id: String {
         switch self {
@@ -15,6 +16,7 @@ enum ConversationRow: Identifiable, Equatable {
         case .user(let message): "message:\(message.id)"
         case .response(let workId, let messages): workId.map { "response:\($0)" } ?? "message:\(messages[0].id)"
         case .workLog(let workId): "response:\(workId)"
+        case .task(let id): "task:\(id)"
         }
     }
 
@@ -22,13 +24,13 @@ enum ConversationRow: Identifiable, Equatable {
         switch self {
         case .user(let message): message.id == id
         case .response(_, let messages): messages.contains { $0.id == id }
-        case .day, .workLog: false
+        case .day, .workLog, .task: false
         }
     }
 
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
     @MainActor
-    static func build(messages: [ChatMessage], activityStarts: [String: Date]) -> [ConversationRow] {
+    static func build(messages: [ChatMessage], activityStarts: [String: Date], tasks: [TaskSummary] = []) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
         var groups: [String: Int] = [:]
@@ -52,12 +54,16 @@ enum ConversationRow: Identifiable, Equatable {
         entries.sort { ($0.at, $0.order) < ($1.at, $1.order) }
 
         var rows: [ConversationRow] = []
+        let hosts = tasks.compactMap { task in task.conversationHost(in: messages).map { (task.id, $0) } }
         var previousDay: Date?
         for entry in entries {
             let day = Calendar.current.startOfDay(for: entry.at)
             if day != previousDay, entry.at != .distantPast { rows.append(.day(entry.at)) }
             previousDay = day
             rows.append(entry.row)
+            for (taskID, messageID) in hosts where entry.row.contains(message: messageID) {
+                rows.append(.task(taskID))
+            }
         }
         return rows
     }
