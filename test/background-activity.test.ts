@@ -53,7 +53,7 @@ const input = {
   agentsLive: true,
 };
 
-test("project activity retains exact pause/resume identity and reported elapsed-time bounds", () => {
+test("project activity retains active identity and removes stopped workers without changing their resume state", () => {
   const project = { id: "nicolette", title: "nicolette-0002", environmentId: "worker-env" };
   const worker = agent({
     projectId: project.id,
@@ -70,18 +70,21 @@ test("project activity retains exact pause/resume identity and reported elapsed-
   assert.equal(running.agent, worker);
   assert.equal(running.startedAt, worker.startedAt);
   assert.equal(worker.title, "Nicolette: local pay-in-person fee demo");
-  const paused = backgroundActivity({
+  const paused = { ...worker, status: "interrupted", resumable: true, completedAt: "2026-10-26T11:03:00Z" };
+  const pausedRows = backgroundActivity({
     ...input,
     children: [],
     projects: [project],
-    agents: [
-      { ...worker, status: "interrupted", resumable: true, completedAt: "2026-10-26T11:03:00Z" },
-    ],
-  })[0]!;
-  assert.equal(paused.label, "Paused in nicolette-0002");
-  assert.equal(paused.spinning, false);
-  assert.equal(paused.completedAt, "2026-10-26T11:03:00Z");
-  assert.equal(paused.agent?.runId, worker.runId);
+    agents: [paused],
+  });
+  assert.deepEqual(pausedRows, [], "stopped work is not ongoing composer activity");
+  assert.equal(paused.resumable, true, "the task can still be resumed from Tasks");
+  assert.equal(paused.runId, worker.runId);
+  for (const status of ["interrupted", "cancelled", "completed", "failed"]) {
+    assert.deepEqual(backgroundActivity({ ...input, children: [], agents: [{ ...paused, status }] }), []);
+  }
+  const resumed = backgroundActivity({ ...input, children: [], projects: [project], agents: [{ ...paused, status: "running" }] });
+  assert.equal(resumed[0]?.label, "Working in nicolette-0002");
   assert.equal(
     backgroundActivity({
       ...input,

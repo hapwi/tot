@@ -145,7 +145,7 @@ export function backgroundActivity(input: {
     if (
       !agent.ownedByTot ||
       !agent.runId ||
-      (!active.has(agent.status) && !agent.resumable) ||
+      !active.has(agent.status) ||
       childThreads.has(`${agent.environmentId}:${agent.threadId}`)
     )
       continue;
@@ -182,13 +182,7 @@ export function backgroundActivity(input: {
       startedAt: agent.startedAt,
       completedAt: agent.completedAt,
       ...state,
-      ...(agent.resumable
-        ? {
-            label: project ? `Paused in ${project.title}` : "Paused",
-            spinning: false,
-            attention: false,
-          }
-        : project
+      ...(project
           ? {
               label: state.attention
                 ? `${project.title} · ${state.label}`
