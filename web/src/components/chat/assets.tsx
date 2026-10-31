@@ -77,7 +77,9 @@ export function useChatAsset(resource: Resource) {
 
 export function ChatAttachment({
   attachment,
+  variant = "thumbnail",
 }: {
+  variant?: "thumbnail" | "preview";
   attachment: { id: string; name: string; mimeType: string; type: string };
 }) {
   const { url, error } = useChatAsset({
@@ -87,6 +89,20 @@ export function ChatAttachment({
     mimeType: attachment.mimeType,
     disposition: "inline",
   });
+  if (attachment.type === "image" && variant === "preview")
+    return (
+      <div className="aspect-[3/2] w-full max-w-[36rem] overflow-hidden rounded-lg border border-border/80 bg-background/70">
+        {url ? (
+          <ImageView url={url} alt={attachment.name}
+            className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            imageClassName="block size-full object-contain" />
+        ) : (
+          <span role="status" className="flex size-full items-center justify-center px-2 text-center text-xs text-muted-foreground">
+            {error ?? "Loading image…"}
+          </span>
+        )}
+      </div>
+    );
   if (attachment.type === "image")
     return (
       // T3 TimelineUserMessageRow uses a 210px two-column grid with 4:3 attachment tiles.

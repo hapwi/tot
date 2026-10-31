@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Render assistant image attachments from their native message record, including image-only replies and attachments arriving after an activity update. Show readable, expandable inline previews for generated graphics while preserving small user-upload thumbnails.
+
 - Accept genuine mobile feedback from the exact native Tot turn when preparing a worker brief, and recognize server-delivered question answers only through their resolved request and original provider turn. Related follow-ups can keep their verified owner without bypassing stops, task scope, or source checks. Worker reporting resolves its accepted thread from the brief’s capability instead of asking the user for internal IDs.
 
 - Render opened work-area conversations with normal collapsed command/tool history rather than the main chat’s compact activity filter. Align their footer with the message column, remove the floating-header gap, and show synchronization in the fixed header without shifting messages.
