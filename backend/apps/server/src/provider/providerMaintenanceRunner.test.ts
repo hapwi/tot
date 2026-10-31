@@ -244,6 +244,23 @@ const makeTestRunner = (
   );
 
 describe("providerMaintenanceRunner", () => {
+  it.effect("uses the cache-invalidating post-update refresh before version verification", () =>
+    Effect.gen(function* () {
+      const { registry, providersRef } = yield* makeRegistry(baseProvider);
+      let refreshed = false;
+      const updater = yield* makeTestRunner({ ...registry,
+        refreshAfterUpdate: (_driver, instanceId) => Effect.gen(function* () {
+          assert.strictEqual(instanceId, CODEX_INSTANCE_ID);
+          refreshed = true;
+          return yield* Ref.updateAndGet(providersRef, providers => providers.map(provider => ({ ...provider, version: "9.9.9" })));
+        }),
+      });
+      const result = yield* updater.updateProvider(CODEX_DRIVER);
+      assert.isTrue(refreshed);
+      assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+    }).pipe(Effect.provide(Layer.mergeAll(layerNonWindowsPlatform,
+      layerLatestVersionHttpClient("9.9.9"), layerMockSpawner(() => ({ stdout: "updated" }))))),
+  );
   it.effect("runs the allowlisted provider update command and records success", () => {
     const calls: Array<{ command: string; args: ReadonlyArray<string> }> = [];
     return Effect.gen(function* () {
@@ -697,7 +714,8 @@ describe("providerMaintenanceRunner", () => {
         const result = yield* updater.updateProvider(CODEX_DRIVER);
 
         assert.strictEqual(result.providers[0]?.updateState?.status, "unchanged");
-        assert.include(result.providers[0]?.updateState?.message ?? "", "still detects");
+        assert.include(result.providers[0]?.updateState?.message ?? "", "still outdated");
+        assert.notInclude(result.providers[0]?.updateState?.message ?? "", "T3 Code");
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

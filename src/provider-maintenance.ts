@@ -87,7 +87,9 @@ function updateState(provider: Native): ProviderUpdateState | null {
         status: state.status,
         startedAt: state.startedAt,
         finishedAt: state.finishedAt,
-        message: state.message,
+        message: state.status === "unchanged" && provider.versionAdvisory?.status === "current"
+          ? "Already up to date for this provider's update channel."
+          : state.message?.replaceAll("T3 Code", "Tot") ?? null,
         output: state.output,
       }
     : null;

@@ -108,6 +108,19 @@ const ready = (view: ProviderMaintenanceView) => {
   return view;
 };
 
+test("update results use Tot branding and clear a stale warning after the installer channel is current", async () => {
+  const updateState = { status: "unchanged", startedAt: null, finishedAt: null, output: "up to date",
+    message: "Update command completed, but T3 Code still detects an outdated provider version." };
+  const behind = ready(await fixture([native("claudeAgent", { updateState })]).maintenance.view());
+  assert.match(behind.providers[0]!.update!.message!, /Tot still detects/);
+  assert.doesNotMatch(behind.providers[0]!.update!.message!, /T3 Code/);
+  const current = ready(await fixture([native("claudeAgent", { updateState }, {
+    status: "current", latestVersion: "2.1.300", currentVersion: "2.1.300", canUpdate: true,
+  })]).maintenance.view());
+  assert.equal(current.providers[0]!.behindLatest, false);
+  assert.equal(current.providers[0]!.update!.message, "Already up to date for this provider's update channel.");
+});
+
 test("rows carry the exact instance, versions and kept settings", async () => {
   const { maintenance } = fixture([native("claudeAgent"), native("codex", {}, null)], {
     legacyMirrored: ["codex"],
