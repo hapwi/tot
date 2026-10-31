@@ -1,3 +1,8 @@
+/** A clipped determiner/adjective or connector cannot name the work's outcome. */
+export const incompleteTaskTitle = (text: string) =>
+  /\b(?:a|an|the)(?:\s+(?:complete|full|new|modern|polished|entire|better))*$|\b(?:and|or|with|for|to|of|in|on|using)$/i
+    .test(text.replace(/[,;:…]/g, " ").replace(/\s+/g, " ").trim());
+
 /**
  * Turns a request or goal into a short task name: its first sentence and first clause, without an
  * "In <project>," lead-in or a "with Claude" aside, cut at a word boundary.
@@ -21,7 +26,8 @@ export function conciseTaskTitle(text: string, max = 60) {
     const c = title[i]!;
     if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) depth = Math.max(0, depth - 1);
-    else if (!depth && /[,;:]/.test(c) && title.slice(0, i).trim().split(" ").length >= 3) {
+    else if (!depth && /[,;:]/.test(c) && title.slice(0, i).trim().split(" ").length >= 3 &&
+      !incompleteTaskTitle(title.slice(0, i))) {
       title = title.slice(0, i);
       break;
     }

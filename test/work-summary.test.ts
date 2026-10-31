@@ -342,6 +342,18 @@ test("canonical title and hold survive thread rename and settlement", (t) => {
   );
 });
 
+test("a clipped legacy title uses its own outcome label through completion and preserves explicit renames", t => {
+  const { store } = fixture(t);
+  store.set("task-identity:fix", { ...store.get("task-identity:fix"), title: "Build a complete" });
+  store.set("task-current:fix", { label: "Redesign trainer app UI", threadId: "fix-thread", recordedAt: "today" });
+  assert.equal(task(store, "fix").title, "Redesign trainer app UI");
+  store.set("workers:fix", [{ ...store.get("workers:fix")![0], status: "completed" }]);
+  assert.equal(task(store, "fix").title, "Redesign trainer app UI");
+  store.set("task-title:fix", { title: "Build a complete" });
+  assert.equal(task(store, "fix").title, "Build a complete");
+  assert.equal(store.get("task-identity:fix")?.title, "Build a complete", "display repair keeps historical evidence intact");
+});
+
 test("task lookup matches the label and blocker shown in the task bar", () => {
   const item = {
     id: "task-1",

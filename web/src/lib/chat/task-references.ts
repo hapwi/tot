@@ -1,5 +1,5 @@
 import { attachTaskReference, parseTaskReference, taskMessage } from "../task-context.ts";
-import type { TaskReference } from "../api.ts";
+import type { TaskReference, WorkSummaryState } from "../api.ts";
 
 const taskDrafts = new Map<string, TaskReference | null>();
 const taskListeners = new Set<() => void>();
@@ -37,7 +37,7 @@ export function setTotTask(threadId: string, reference: TaskReference | null) {
 const taskRuns = new Map<string, TaskReference>();
 export type TotTaskLive = {
   reference: TaskReference;
-  status: string;
+  status: WorkSummaryState;
   working: boolean;
   label: string;
   runs: string[];
@@ -70,7 +70,7 @@ export function liveTotTask(text: string, runId?: string | null, messageId?: str
       (best, run) => (!best || runOrdinal(run) > runOrdinal(best) ? run : best),
       null,
     );
-  return task ? { reference: task, live: live && latest === runId ? live : null } : null;
+  return task ? { reference: live?.reference ?? task, live: live && latest === runId ? live : null } : null;
 }
 const processed = new Map<string, string>();
 const assistantTasks = new Map<string, { reference: TaskReference | null; inherit: boolean }>();
