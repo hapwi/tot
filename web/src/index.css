@@ -462,15 +462,9 @@
   animation: tot-activity-in 160ms ease-out both;
 }
 
-/* The dock above the composer opens to fit its cards and closes when the last one leaves. */
+/* Reserve one activity row even when empty. Showing or dismissing a working card must not
+   resize the measured composer inset and move the conversation on every animation frame. */
 .tot-activity-dock {
-  grid-template-rows: 0fr;
-  margin-bottom: 0;
-  transition:
-    grid-template-rows 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    margin-bottom 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.tot-activity-dock:has([data-slot="composer-activity-row"] > *) {
   grid-template-rows: 1fr;
   margin-bottom: 0.375rem;
 }
@@ -493,13 +487,11 @@
   opacity: 1;
   transform: none;
 }
-.tot-working-card[data-motion="off"],
-.tot-activity-dock[data-motion="off"] {
+.tot-working-card[data-motion="off"] {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .tot-working-card,
-  .tot-activity-dock {
+  .tot-working-card {
     transition: none;
   }
 }

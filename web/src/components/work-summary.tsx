@@ -284,7 +284,6 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
   );
   const suppressClick = useRef(false);
   const [dragging, setDragging] = useState(false);
-  const { animate } = usePreferences();
   const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
@@ -297,9 +296,8 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
     <section
       aria-label="Background activity"
       data-slot="work-summary"
-      // The row grows and shrinks with its cards instead of popping in, so the composer glides.
+      // Keep the same footprint when empty so activity never moves the message viewport.
       className="tot-activity-dock pointer-events-auto mx-3 grid shrink-0 text-xs sm:mx-5"
-      data-motion={animate ? "on" : "off"}
     >
       <div className="min-h-0 overflow-hidden">
       <div
@@ -353,7 +351,7 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
           event.stopPropagation();
         }}
         onDragStart={(event) => event.preventDefault()}
-        className="flex min-h-7 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="flex h-8 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {children}
       </div>
