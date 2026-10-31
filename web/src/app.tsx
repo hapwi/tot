@@ -90,6 +90,8 @@ import { Launcher } from "@/components/workbench/launcher";
 import { CoordinatorActivity } from "@/components/workbench/coordinator-activity";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { createThreadNavigation } from "@/lib/work-area-client";
+import { knownThreadAgent } from "@/lib/native-thread-agent";
+import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { useWorkAreaActions, surfaceForTarget } from "@/components/workbench/use-work-area-actions";
 import { useOpenedPreviews } from "@/components/workbench/use-opened-previews";
 import type { AddContext } from "@/lib/workbench";
@@ -495,10 +497,19 @@ function useShellNavigation(
   chooseReply: (next: ReplyTarget | null) => void,
 ) {
   const browsers = useSharedBrowsers();
+  const store = useTotStore();
   const navigateThread = useMemo(() => createThreadNavigation(target => {
     if (target.kind === "conversation") returnConversation();
     else if (target.kind !== "preview") open(surfaceForTarget(target));
-  }, error => showNotice(error.message)), [open, returnConversation, showNotice]);
+  }, error => showNotice(error.message), (threadId, environmentId) => {
+    const state = store.getState();
+    const primary = state.meta?.connection?.environmentId;
+    const agent = knownThreadAgent(threadId, environmentId, primary,
+      state.agents?.agents ?? [], state.meta?.workSummary?.items ?? []);
+    if (agent?.environmentId && agent.environmentId === state.meta?.coordinator?.session?.environmentId)
+      nativeThreadSessions.warm(agent.environmentId, threadId);
+    return agent;
+  }), [open, returnConversation, showNotice, store]);
   const navigation = useMemo(
     () => ({
       browser: async (url: string) => {

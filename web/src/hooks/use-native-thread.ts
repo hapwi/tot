@@ -20,6 +20,6 @@ export function useWarmThread() {
   return useCallback((agent: Agent) => {
     const environment = agent.environmentId ?? primary;
     if (main && native?.environmentId && environment === native.environmentId && agent.threadId !== native.threadId)
-      nativeThreadSessions.get(environment, agent.threadId);
+      nativeThreadSessions.warm(environment, agent.threadId);
   }, [main, native?.environmentId, native?.threadId, primary]);
 }

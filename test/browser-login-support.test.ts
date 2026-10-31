@@ -23,7 +23,7 @@ import {
   type ImportedCookie,
 } from "../desktop/browser-cookie-readers.ts";
 import { parseBinaryCookies } from "../desktop/browser-safari-cookies.ts";
-import { linuxPasswordStore, storageCapability } from "../desktop/linux-secret-storage.ts";
+import { initializeBrowserStorage, linuxPasswordStore, storageCapability } from "../desktop/linux-secret-storage.ts";
 
 const cookie: ImportedCookie = {
   url: "https://example.test/",
@@ -401,4 +401,11 @@ test("Zen profiles are discovered on Mac and Linux using the Firefox reader with
       "synthetic discovery marker",
     );
   }
+});
+
+test("Mac protected browsing accepts the available async keychain provider when legacy OSCrypt is unavailable", async () => {
+  const storage = { isEncryptionAvailable: () => false, isAsyncEncryptionAvailable: async () => true, getSelectedStorageBackend: () => "basic_text" };
+  assert.deepEqual(await initializeBrowserStorage("darwin", storage), { status: "protected", backend: "keychain" });
+  assert.equal((await initializeBrowserStorage("linux", { ...storage, isEncryptionAvailable: () => true })).status, "unavailable", "a plaintext Linux backend remains blocked");
+  assert.equal((await initializeBrowserStorage("darwin", { ...storage, isAsyncEncryptionAvailable: async () => false })).status, "unavailable");
 });

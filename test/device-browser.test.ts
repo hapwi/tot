@@ -356,3 +356,18 @@ test("an existing backend grant without browser permission is renewed", (t) => {
   store.set("chat-t3-auth", { ...auth, scopes: [...auth.scopes, "preview:operate"] } as never);
   assert.equal(client.authorized(), true);
 });
+
+test("a desktop open failure reaches Tot without disconnecting the channel or replaying the page", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const mac = connect("mac");
+  const pending = browsers.call(mac.clientId, "parent", "preview_open", { url: "http://127.0.0.1:4462" }, async () => { throw new Error("No debugger should be invoked."); });
+  const rejected = assert.rejects(pending, /Protected storage is unavailable/);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const frame = mac.frames.find(frame => frame.type === "open")!;
+  await browsers.event(mac.clientId, mac.auth, { type: "error", threadId: "parent", tabId: frame.tabId, message: "Protected storage is unavailable." });
+  await rejected;
+  const status = await browsers.call(mac.clientId, "parent", "preview_status", {}, async () => ({}));
+  assert.equal((status.structuredContent as any).tabId, null, "a confirmed failed creation leaves no stale reservation");
+  assert.equal(browsers.connected(mac.clientId).id, mac.clientId);
+  assert.equal(requests.filter(request => request.name === "preview.open").length, 1);
+});

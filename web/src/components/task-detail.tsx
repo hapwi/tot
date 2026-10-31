@@ -14,7 +14,9 @@ import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { StateMark } from "@/components/work-summary";
 import { ProviderIcon } from "@/components/provider-icon";
 import { ProjectFavicon } from "@/components/agent-task";
-import { useDiscoveryProjects, useAgentList } from "@/state/selectors";
+import { useDiscoveryProjects, useAgentList, useStoreSelector } from "@/state/selectors";
+import { useWarmThread } from "@/hooks/use-native-thread";
+import { knownThreadAgent } from "@/lib/native-thread-agent";
 import { Button } from "@/components/ui/button";
 import { keyedItems } from "@/lib/list-keys";
 
@@ -113,15 +115,18 @@ function TaskRemaining({ remaining }: { remaining: WorkSummaryItem["remaining"] 
   );
 }
 
-function TaskThreads({ threads }: { threads: WorkSummaryItem["threads"] }) {
+function TaskThreads({ task }: { task: WorkSummaryItem }) {
+  const threads = task.threads;
   const navigation = useContext(LocalNavigationContext);
   const agents = useAgentList();
+  const primary = useStoreSelector(state => state.meta?.connection?.environmentId);
+  const warm = useWarmThread();
   if (!threads.length) return null;
   return (
     <Section title="Threads" count={threads.length}>
       <ul className="-mx-2 flex flex-col">
         {threads.map((thread) => {
-          const known = agents.find((agent) => agent.threadId === thread.threadId);
+          const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [task]);
           const providerName =
             thread.provider?.name ??
             (known?.driverKind ? providerLabel(known.driverKind) : "Provider not reported");
@@ -130,7 +135,9 @@ function TaskThreads({ threads }: { threads: WorkSummaryItem["threads"] }) {
             <li key={thread.threadId}>
               <button
                 type="button"
-                onClick={() => navigation?.thread(thread.threadId)}
+                onPointerEnter={() => { if (known) warm(known); }}
+                onFocus={() => { if (known) warm(known); }}
+                onClick={() => navigation?.thread(thread.threadId, known?.environmentId ?? thread.environmentId, known)}
                 aria-label={`Open ${title}, ${thread.status.replaceAll("_", " ")}`}
                 className={`grid min-h-11 w-full grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent ${focusRing}`}
               >
@@ -275,7 +282,7 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
           </div>
           <TaskOutlook task={task} />
           <TaskRemaining remaining={task.remaining} />
-          <TaskThreads threads={task.threads} />
+          <TaskThreads task={task} />
           <TaskDelivery task={task} />
           <TaskDetails task={task} />
         </div>

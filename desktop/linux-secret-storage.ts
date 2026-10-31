@@ -49,3 +49,17 @@ export function storageCapability(
         message: `${platform === "linux" ? "Unlock GNOME Keyring or KWallet" : platform === "darwin" ? "Unlock and allow access to the macOS login keychain" : "Restore operating-system credential protection"} and reopen Tot. Protected storage is locked or unavailable. Persistent browsing is disabled. Existing profile files have been preserved.`,
       };
 }
+
+/** macOS Chromium storage uses the async provider even when legacy OSCrypt is unavailable. */
+export async function initializeBrowserStorage(platform: NodeJS.Platform, storage: {
+  isEncryptionAvailable(): boolean;
+  isAsyncEncryptionAvailable(): Promise<boolean>;
+  getSelectedStorageBackend(): string;
+}): Promise<StorageCapability> {
+  const available = platform === "darwin"
+    ? await storage.isAsyncEncryptionAvailable()
+    : storage.isEncryptionAvailable();
+  const backend = platform === "linux" ? storage.getSelectedStorageBackend()
+    : platform === "darwin" ? "keychain" : "dpapi";
+  return storageCapability(platform, backend, available);
+}
