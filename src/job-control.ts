@@ -4,12 +4,14 @@ import { createHash } from "node:crypto";
 import { stopRun } from "./run-stop.ts";
 import type { Store } from "./store.ts";
 const stopped = new Set(["interrupted", "cancelled"]);
-export function rememberStoppedAgent(store: Store, worker: WorkerRecord) {
+export function rememberStoppedAgent(store: Store, worker: WorkerRecord, stopMode?: "pause" | "stop") {
   if (!worker.runId || !stopped.has(worker.status)) return;
-  const saved = store.get("paused-agents", []).filter((agent) => agent.runId !== worker.runId);
+  const previous = store.get("paused-agents", []);
+  const prior = previous.find(agent => agent.runId === worker.runId && agent.threadId === worker.threadId && agent.environmentId === worker.environmentId);
+  const saved = previous.filter((agent) => agent.runId !== worker.runId);
   store.set(
     "paused-agents",
-    [...saved, { ...worker, resumable: true, stoppedByUser: true }].slice(-50),
+    [...saved, { ...worker, resumable: true, stoppedByUser: true, stopMode: stopMode ?? prior?.stopMode ?? "stop" }].slice(-50),
   );
 }
 /** The client for the environment a run belongs to; the primary when none is named. */
@@ -26,11 +28,13 @@ export async function stopAgent(
     threadId,
     runId,
     environmentId,
-  }: { threadId: string | null; runId: string | null; environmentId?: string },
+    stopMode,
+  }: { threadId: string | null; runId: string | null; environmentId?: string; stopMode?: "pause" | "stop" },
   request = true,
   assertCurrent = () => {},
 ) {
   if (!threadId || !runId) throw new Error("Choose a verified worker thread and run.");
+  if (stopMode !== undefined && !["pause", "stop"].includes(stopMode)) throw new Error("Choose pause or stop.");
   // Stopping works on an environment turned off for new work; the run keeps its own connection.
   const t3 = runClient(primary, environmentId);
   const data = await t3.call("t3_thread_read", {
@@ -48,8 +52,9 @@ export async function stopAgent(
   if (!run) throw new Error("The selected run could not be verified. Refresh its status.");
   assertCurrent();
   if (request)
-    store.set(`stopped-run:${runId}`, { requestedAt: new Date().toISOString(), threadId });
+    store.set(`stopped-run:${runId}`, { requestedAt: new Date().toISOString(), threadId, stopMode: stopMode ?? "pause" });
   const confirmed = await stopRun(store, t3, { threadId, runId }, request);
+  const intent = store.get(`stopped-run:${runId}`);
   if (confirmed.status === "confirmed")
     rememberStoppedAgent(store, {
       environmentId: t3.connection()?.environmentId,
@@ -70,7 +75,7 @@ export async function stopAgent(
           (provider) => provider.providerInstanceId === data.thread.providerInstanceId,
         )?.driverKind,
       model: data.thread.model,
-    });
+    }, stopMode ?? (typeof intent === "object" ? intent.stopMode : undefined));
   return confirmed;
 }
 export async function resumeAgent(
@@ -191,7 +196,7 @@ export async function controlAgent(
   store: Store,
   primary: T3,
   sourceWorkId: string,
-  input: { action: "pause" | "resume"; threadId: string; runId: string; environmentId?: string; evidence: string },
+  input: { action: "pause" | "stop" | "resume"; threadId: string; runId: string; environmentId?: string; evidence: string },
   assertCurrent = () => {},
 ) {
   let source = store.all("work", "id=?", sourceWorkId)[0];
@@ -209,7 +214,7 @@ export async function controlAgent(
     if (sibling) { source = sibling; sourceWorkId = sibling.id; }
   }
   if (
-    !["pause", "resume"].includes(input.action) ||
+    !["pause", "stop", "resume"].includes(input.action) ||
     store.get(`provider-input:${sourceWorkId}`)?.kind !== "user" ||
     store.get(`work-kind:${sourceWorkId}`)?.endsWith("control") ||
     typeof input.evidence !== "string" || !input.evidence.trim() ||
@@ -232,7 +237,7 @@ export async function controlAgent(
       throw new Error("This task still has a manual hold or pending decision. Reconcile that exact task gate before resuming its worker.");
   }
   assertCurrent();
-  return input.action === "pause"
-    ? stopAgent(store, primary, { ...input, environmentId }, true, assertCurrent)
-    : resumeAgent(store, primary, { ...input, environmentId }, assertCurrent);
+  return input.action === "resume"
+    ? resumeAgent(store, primary, { ...input, environmentId }, assertCurrent)
+    : stopAgent(store, primary, { ...input, environmentId, stopMode: input.action }, true, assertCurrent);
 }

@@ -454,7 +454,7 @@ export interface Settings {
   "hapstack-active": InstalledHapstackBundle;
   "hapstack-previous": InstalledHapstackBundle;
   "hapstack-update": HapstackUpdate;
-  "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean })[];
+  "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean; stopMode?: "pause" | "stop" })[];
   "agent-run-starts": { key: string; startedAt?: string | null; requestedAt?: string | null }[];
   [key: `resume-run:${string}`]: {
     environmentId?: string;
@@ -750,7 +750,7 @@ export interface Settings {
   [key: `work-source:${string}`]: WorkSource;
   [key: `stop:${string}`]: { requestedAt: string; completed?: boolean; runId?: string };
   [key: `stopped-run:${string}`]:
-    | { requestedAt?: string; observedAt?: string; reason?: string }
+    | { requestedAt?: string; observedAt?: string; reason?: string; threadId?: string; stopMode?: "pause" | "stop" }
     | boolean;
   [key: `release-required:${string}`]: boolean;
   [key: `runtime-retired:${string}`]: boolean | { epoch: string; acknowledgedAt?: string };

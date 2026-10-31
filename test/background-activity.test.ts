@@ -53,7 +53,7 @@ const input = {
   agentsLive: true,
 };
 
-test("project activity retains active identity and removes stopped workers without changing their resume state", () => {
+test("project activity distinguishes pausing from stopping while retaining resume identity", () => {
   const project = { id: "nicolette", title: "nicolette-0002", environmentId: "worker-env" };
   const worker = agent({
     projectId: project.id,
@@ -77,11 +77,13 @@ test("project activity retains active identity and removes stopped workers witho
     projects: [project],
     agents: [paused],
   });
-  assert.deepEqual(pausedRows, [], "stopped work is not ongoing composer activity");
+  assert.equal(pausedRows[0]?.label, "Paused in nicolette-0002");
+  assert.equal(pausedRows[0]?.spinning, false);
+  assert.equal(pausedRows[0]?.agent?.runId, worker.runId);
   assert.equal(paused.resumable, true, "the task can still be resumed from Tasks");
   assert.equal(paused.runId, worker.runId);
   for (const status of ["interrupted", "cancelled", "completed", "failed"]) {
-    assert.deepEqual(backgroundActivity({ ...input, children: [], agents: [{ ...paused, status }] }), []);
+    assert.deepEqual(backgroundActivity({ ...input, children: [], agents: [{ ...paused, status, stopMode: "stop" }] }), []);
   }
   const resumed = backgroundActivity({ ...input, children: [], projects: [project], agents: [{ ...paused, status: "running" }] });
   assert.equal(resumed[0]?.label, "Working in nicolette-0002");

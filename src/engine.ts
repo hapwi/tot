@@ -2231,7 +2231,7 @@ ${request}`;
       this.store.set(key, true);
       if (target.threadId !== work.thread_id) {
         const completedAt = stamp();
-        rememberStoppedAgent(this.store, { ...target, status: confirmed.runStatus, completedAt });
+        rememberStoppedAgent(this.store, { ...target, status: confirmed.runStatus, completedAt }, "stop");
         this.store.set(
           `workers:${work.id}`,
           this.store
