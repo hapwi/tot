@@ -60,7 +60,7 @@ import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
-import { linuxPasswordStore, storageCapability } from "./linux-secret-storage.ts";
+import { initializeBrowserStorage, linuxPasswordStore, storageCapability } from "./linux-secret-storage.ts";
 import { discoverSources, publicSources, sourceRunning } from "./browser-import-sources.ts";
 import { readSourceCookies } from "./browser-cookie-readers.ts";
 import { BrowserCookieImport } from "./browser-import.ts";
@@ -1372,7 +1372,7 @@ else {
       try {
         browserStorage = earlyStorageError
         ? { status: "unavailable", backend: "invalid-override", message: earlyStorageError }
-        : storageCapability(process.platform, process.platform === "linux" ? safeStorage.getSelectedStorageBackend() : process.platform === "darwin" ? "keychain" : "dpapi", safeStorage.isEncryptionAvailable());
+        : await initializeBrowserStorage(process.platform, safeStorage);
       } catch {
         browserStorage = storageCapability(process.platform, "unavailable", false);
       }

@@ -58,3 +58,37 @@ test("native thread cache is environment scoped, bounded and never evicts a moun
     assert.deepEqual(f.closed, ["two:same-id", "one:same-id"]);
   } finally { f.pool.close(); }
 });
+
+test("a restored conversation paints before the network and starts with its saved replay cursor", async () => {
+  const requests: unknown[] = [];
+  const snapshot = { projection: nativeProjection({ thread: nativeThread("worker") }), sequence: 73,
+    history: { cursor: "older-page", hasMore: true, latestLocalTurnOrdinal: 3 } };
+  const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
+    { subscribe: (_name: string, input: unknown) => { requests.push(input); return { cancel() {}, done: new Promise(() => {}) }; }, close() {} } as never,
+    { getItem: () => null, setItem() {}, removeItem() {} }), 6,
+    { load: async () => snapshot, save: async () => {} });
+  try {
+    const session = pool.get("native", "worker");
+    const release = pool.retain("native", "worker");
+    assert.equal(requests.length, 0, "the cache is read before requesting another full snapshot");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(session.getState().projection?.thread.id, "worker");
+    assert.equal(session.getState().status, "synchronizing", "saved history never claims to be live");
+    assert.equal((requests[0] as any).afterSequence, 73);
+    assert.equal(session.getState().history.cursor, "older-page");
+    release();
+  } finally { pool.close(); }
+});
+
+test("warming an already-cached thread does not start another subscription", () => {
+  const f = fixture();
+  try {
+    const session = f.pool.get("native", "worker");
+    session.thread.receive({ kind: "snapshot", projection: nativeProjection({ thread: nativeThread("worker") }), snapshotSequence: 5 } as never);
+    session.thread.receive({ kind: "synchronized" } as never);
+    const count = f.requests.length;
+    f.pool.warm("native", "worker");
+    f.pool.warm("native", "worker");
+    assert.equal(f.requests.length, count);
+  } finally { f.pool.close(); }
+});

@@ -6,6 +6,7 @@ import { PersonaIcon } from "@/components/act-as";
 import { PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
 import { useAgentList, useAgentsError, useDiscoveryProjects } from "@/state/selectors";
+import { useWarmThread } from "@/hooks/use-native-thread";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Companion } from "@/components/companion";
 import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
@@ -222,6 +223,7 @@ function ActivityCard({
   mood?: CompanionMood;
 } & AgentActions) {
   const label = row.label;
+  const warm = useWarmThread();
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef<string | null>(null);
   const [error, setError] = useState("");
@@ -370,6 +372,8 @@ function ActivityCard({
                       <button
                         type="button"
                         disabled={!member.agent || !onOpenAgent}
+                        onPointerEnter={() => { if (member.agent) warm(member.agent); }}
+                        onFocus={() => { if (member.agent) warm(member.agent); }}
                         onClick={() => {
                           if (!member.agent || !onOpenAgent) return;
                           setOpen(false);

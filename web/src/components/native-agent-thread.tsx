@@ -26,7 +26,6 @@ export function NativeAgentThread({ agent, environmentId, onBack, embedded }: {
   useEffect(() => {
     if (!active) return;
     const release = nativeThreadSessions.retain(environmentId, agent.threadId);
-    session.thread.start();
     const stop = watchForeground({ window, document }, session.thread.resume, session.thread.offline);
     return () => { stop(); release(); };
   }, [session, environmentId, agent.threadId, active]);
@@ -34,6 +33,7 @@ export function NativeAgentThread({ agent, environmentId, onBack, embedded }: {
     <section aria-label={`Conversation: ${title}`} data-work-area-ready={Boolean(state.projection)}
       className="relative flex min-h-0 flex-1 flex-col">
       <SurfaceHeader title={title} actions={!embedded && onBack && <Button variant="ghost" size="xs" onClick={onBack}>Back to Tot</Button>} />
+      {state.projection && state.status !== "live" && !state.error && <p role="status" className="mx-auto w-full max-w-3xl px-5 py-1 text-xs text-muted-foreground">Syncing messages…</p>}
       {(error || state.error) && <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
         <AlertDescription>{error ?? state.error} <Button variant="ghost" size="xs"
           onClick={() => { setError(null); session.thread.resume(); }}>Reconnect</Button></AlertDescription>

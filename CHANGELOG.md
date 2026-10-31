@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Open worker threads from already-loaded task and agent metadata without an extra detail lookup. Warm task and activity links before opening, keep a bounded persistent cache of settled messages and replay cursors, and show cached history while native updates synchronize.
+
+- Recognize the Mac browser's available asynchronous Keychain provider when legacy encryption reports unavailable. Preserve the protected-storage requirement and surface the actual desktop page-opening error to Tot without disconnecting its browser channel or replaying the open.
+
 - Use one composer when viewing a worker in the work area. Reply attaches its quote and exact task to Tot's normal composer, including the floating browser composer, instead of showing a second mini-composer inside the worker. Earlier thread drafts are recovered there on the next Reply.
 
 - Forward the desktop browser's authenticated WebSocket through the development interface so Dev Tot can open and control its in-app browser instead of reporting the computer as disconnected.

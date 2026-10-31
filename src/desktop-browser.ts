@@ -17,6 +17,7 @@ type Tab = DesktopBrowserKey & {
   localTabId?: string;
   attached?: boolean;
   closed?: boolean;
+  failure?: string;
 };
 type Client = { id: string; device: string; response?: BrowserSink; label: string };
 const device = (access: WorkClientAccess) => access.device?.deviceId ?? "local";
@@ -65,7 +66,7 @@ export class DesktopBrowsers {
   save() {
     this.store.set(
       "desktop-browser-tabs",
-      [...this.tabs.values()].map(({ attached: _, ...tab }) => tab),
+      [...this.tabs.values()].map(({ attached: _, failure: _failure, ...tab }) => tab),
     );
   }
   register(input: Record<string, unknown>, access: WorkClientAccess) {
@@ -121,6 +122,7 @@ export class DesktopBrowsers {
    * tab generation. pin() requires the local page id; call() still waits without one.
    */
   private async ensureAttached(tab: Tab, requireLocalId: boolean) {
+    if (tab.failure) throw new Error(tab.failure);
     if (tab.attached || tab.closed) return;
     if (requireLocalId && !tab.localTabId)
       throw new Error(
@@ -340,7 +342,26 @@ export class DesktopBrowsers {
       this.waiting.get(id)?.reject(this.connectionChanged());
       if (this.tabs.get(id) === tab) this.tabs.delete(id);
       this.save();
+    } else if (value.type === "error") {
+      if (typeof value.message !== "string" || !value.message || value.message.length > 2000)
+        throw new Error("Invalid browser failure.");
+      tab.failure = value.message;
+      if (identity(value.localTabId)) {
+        if (tab.localTabId && tab.localTabId !== value.localTabId) throw new Error("The local browser identity changed.");
+        tab.localTabId = value.localTabId;
+      }
+      tab.attached = false;
+      this.write(this.runtime, { type: "detached", ...key });
+      this.waiting.get(id)?.reject(new Error(value.message));
+      if (!tab.localTabId) {
+        // A confirmed failure before a local page existed must not leave a permanent reservation.
+        tab.closed = true;
+        this.tabs.delete(id);
+        this.save();
+        await this.chat.rpc.request("preview.close", key);
+      }
     } else if (value.type === "attached") {
+      delete tab.failure;
       if (identity(value.localTabId)) {
         if (tab.localTabId && tab.localTabId !== value.localTabId)
           throw new Error("The local browser identity changed.");

@@ -51,4 +51,10 @@ test("known agent selection opens independently of a slow resolver, retains exac
   assert.match(requests.at(-1)!, /environmentId=other/);
   finish({ kind: "worker", threadId: "same-thread", agent: { ...a, environmentId: "other" } });
   await mismatched;
+  const count = requests.length;
+  const fromTask = createThreadNavigation(target => { state = workbenchReducer(state, { type: "open", surface: surfaces.agent((target as any).agent) }); }, error => { throw error; },
+    (threadId, environmentId) => threadId === a.threadId && (environmentId === undefined || environmentId === a.environmentId) ? a : undefined);
+  fromTask(a.threadId);
+  assert.equal(requests.length, count, "already-loaded task metadata opens without an HTTP lookup");
+  assert.equal(state.activeId, surfaces.agent(a).id);
 });

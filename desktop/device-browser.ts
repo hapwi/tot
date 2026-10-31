@@ -360,11 +360,18 @@ export class DeviceBrowser {
         this.send({ type: "closed", ...key });
         return;
       }
-      const page =
-        existing ??
-        (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
-      if (connection !== this.connection || connection?.signal.aborted) return;
-      this.attach(page, key);
+      let page: Page | undefined;
+      try {
+        page = existing ??
+          (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
+        if (connection !== this.connection || connection?.signal.aborted) return;
+        this.attach(page, key);
+      } catch (reason) {
+        if (connection !== this.connection || connection?.signal.aborted) return;
+        this.error = reason instanceof Error ? reason.message : "The browser page could not be opened.";
+        this.changed();
+        this.send({ type: "error", ...key, ...(page ? { localTabId: page.id } : {}), message: this.error.slice(0, 2000) });
+      }
       return;
     }
     if (!tab || tab.wc.isDestroyed()) return;

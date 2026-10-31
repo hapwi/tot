@@ -99,12 +99,14 @@ export async function resolveLocalThread(threadId: string, environmentId?: strin
   return getJson<WorkAreaTarget>(`/api/workbench/thread?${query}`);
 }
 
-export function createThreadNavigation(open: (target: WorkAreaTarget) => void, onError: (error: Error) => void) {
+export function createThreadNavigation(open: (target: WorkAreaTarget) => void, onError: (error: Error) => void,
+  knownAgent?: (threadId: string, environmentId?: string) => Agent | undefined) {
   let selection = 0;
   return (threadId: string, environmentId?: string, agent?: Agent) => {
     const current = ++selection;
     const epoch = machineEpoch();
-    const selected = selectedThread(threadId, environmentId, agent);
+    const known = agent ?? knownAgent?.(threadId, environmentId);
+    const selected = selectedThread(threadId, environmentId ?? known?.environmentId ?? undefined, known);
     if (selected) { open(selected); return; }
     void resolveLocalThread(threadId, environmentId).then(target => {
       if (current === selection && epoch === machineEpoch()) open(target);
