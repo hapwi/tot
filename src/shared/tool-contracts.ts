@@ -14,6 +14,7 @@ type ChatRecord0 = {
 type ChatRecord1 = {
   taskId: string;
   action?:
+    | "read"
     | "working"
     | "idle"
     | "rename"

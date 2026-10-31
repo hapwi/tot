@@ -109,6 +109,45 @@ function fixture(t: test.TestContext) {
   const rows = (s = store) => workSummary(s).items;
   return { store, directory, t3, binding, input, rows };
 }
+
+test("task list and explicit reads supply the exact close-out revision without guessing", async t => {
+  const f = fixture(t);
+  const { CoordinatorBase } = await import("../src/provider/coordinator-base.ts");
+  const coordinator = {
+    store: f.store,
+    session: () => ({ ...f.store.get("chat-session:session"), activeInputId: "source" }),
+    work: (id: string) => f.store.all("work", "id=?", id)[0],
+    source: () => ({ assertCurrent() {} }),
+  } as never;
+  const read = () => CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_task_activity", {
+    taskId: f.input.taskId, action: "read",
+  }) as Promise<{ revision: number; statusRevision: number }>;
+  const first = await read();
+  assert.equal(first.revision, 0);
+  assert.equal(first.statusRevision, 0);
+  assert.equal(f.store.get(`task-activity:${f.input.taskId}`), null);
+  const accept = { ...f.input, action: "accept" as const, revision: undefined };
+  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, accept), /action:"read"/);
+  await updateTaskActivity(f.store, f.t3, f.binding, { ...accept, revision: first.revision });
+  // Status overrides use a separate counter, including when no override exists yet.
+  const second = await read();
+  assert.equal(second.revision, 1);
+  assert.equal(second.statusRevision, 0);
+  const page = await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+    includeHistory: true,
+  }) as { items: Array<{ id: string; revision: number; statusRevision: number }> };
+  const task = page.items.find(item => item.id === f.input.taskId)!;
+  assert.equal(task.revision, second.revision);
+  assert.equal(task.statusRevision, second.statusRevision);
+  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, {
+    ...accept, action: "reopen", revision: first.revision, requestId: "stale-reopen",
+  }), /current revision/);
+  assert.ok(f.store.get(`task-user-acceptance:${f.input.taskId}`));
+  await updateTaskActivity(f.store, f.t3, f.binding, {
+    ...accept, action: "reopen", revision: task.revision, requestId: "current-reopen",
+  });
+  assert.equal(f.store.get(`task-user-acceptance:${f.input.taskId}`), null);
+});
 test("explicit direct activity affects only its task without manufacturing work or workers", async (t) => {
   const f = fixture(t);
   assert.equal(f.rows().find((row) => row.id === f.input.taskId)?.state, "queued");
