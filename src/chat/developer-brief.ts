@@ -12,8 +12,9 @@ import {
 import { localWorkerConnection } from "../provider/host-source.ts";
 import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
-import { focusedScope } from "../autonomous-coordination.ts";
+import { focusedScope, continuationGate } from "../autonomous-coordination.ts";
 import type { Store } from "../store.ts";
+import type { InputReceipt } from "../shared/settings.ts";
 import { checkedTaskContract } from "../task-contract.ts";
 import { workerEnvironment } from "../connections.ts";
 import { acceptedRun } from "../accepted-runs.ts";
@@ -369,6 +370,25 @@ export function thenText(store: Pick<Store, "get">, eventBatch: unknown[]) {
   return steps.length
     ? ` First: the user's request is not finished until you do this yourself after the worker succeeds: ${steps.map((item) => JSON.stringify(item.step)).join("; ")}. Do it now with your own tools (tot_run, tot_browser_open, or the exact tool call given), then report the whole outcome. Skip it only if the worker failed and the step says not to, and say so.`
     : "";
+}
+
+/** Acceptance of a coordinator turn is not execution of its promised follow-through. */
+export function capturePromisedSteps(store: Pick<Store, "get">, eventBatch: unknown[]) {
+  return pendingThen(store, eventBatch).flatMap(({ taskId }) => {
+    const receipt = store.get(`task-then:${taskId}`);
+    return receipt ? [{ taskId, receipt: { ...receipt } }] : [];
+  });
+}
+
+/** Consume only this exact successful turn's unchanged promises; failures and holds retain them. */
+export function completePromisedSteps(store: Store, input: InputReceipt, status: string) {
+  if (status !== "completed") return;
+  for (const { taskId, receipt } of input.promisedSteps ?? []) {
+    const current = store.get(`task-then:${taskId}`);
+    if (current?.then === receipt.then && current.sourceWorkId === receipt.sourceWorkId &&
+        current.recordedAt === receipt.recordedAt && !continuationGate(store, taskId))
+      store.set(`task-then:${taskId}`, null);
+  }
 }
 export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const tasks = new Set<string>();
