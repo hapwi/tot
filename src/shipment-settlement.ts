@@ -10,10 +10,13 @@ import {
   closeoutAttempt,
   environmentClient,
   workerEnvironmentIds,
+  completedShipmentRun,
+  verifiedCloseoutDelivery,
 } from "./shipment-closeout.ts";
 import { workerEnvironment } from "./connections.ts";
-import { canonicalTaskId } from "./autonomous-coordination.ts";
+import { canonicalTaskId, continuationGate } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
+import { recordRelease } from "./releases.ts";
 
 const stamp = () => new Date().toISOString();
 
@@ -29,6 +32,7 @@ export class ShipmentSettlement {
   unsubscribe?: () => void;
   /** Reads a thread's native controls from the T3 environment that owns it. */
   readControls?: (threadId: string, environmentId?: string) => Promise<ChatProjection>;
+  recordDelivery = recordRelease;
 
   constructor(store: Store, t3: T3, notify: (topics?: string[]) => void = () => {}) {
     this.store = store;
@@ -76,7 +80,8 @@ export class ShipmentSettlement {
     return this.subjects().filter(match);
   }
   enqueue(release: ReleaseEvent) {
-    if (this.store.get(`shipment-settlement:${release.id}`)?.status === "settled") return;
+    if (this.store.get(`shipment-settlement:${release.id}`)?.status === "settled" &&
+        verifiedCloseoutDelivery(this.store, release.id)) return;
     const key = `shipment-settlement-due:${release.id}` as const,
       previous = this.store.get(key);
     this.store.set(key, { revision: (previous?.revision ?? 0) + 1, pending: true });
@@ -153,6 +158,31 @@ export class ShipmentSettlement {
     return promise;
   }
   async perform(release: ReleaseEvent) {
+    // Retry only the already registered exact receipt. This verifies delivery in place;
+    // it never starts a model, deploys or asks the user to approve completed work again.
+    const attempt = closeoutAttempt(this.store, release.id);
+    if (attempt && !verifiedCloseoutDelivery(this.store, release.id) &&
+        !continuationGate(this.store, attempt.delivery.workId)) {
+      try {
+        const verified = await this.recordDelivery(this.store, this.t3, {
+          workId: attempt.delivery.workId,
+          projectId: attempt.delivery.projectId,
+          repository: new URL(attempt.delivery.repositoryUrl).pathname.slice(1),
+          commit: attempt.delivery.commit,
+          version: attempt.delivery.version,
+          summary: attempt.delivery.summary,
+          changes: attempt.delivery.changes,
+          checks: attempt.delivery.checks,
+          threadId: attempt.source.threadId,
+          runId: attempt.source.runId,
+          itemId: attempt.source.itemId,
+        });
+        release = { ...verified, id: release.id };
+      } catch {
+        // recordRelease retains the exact verification error. Independent cleanup
+        // and native settlement still proceed when their own guards permit it.
+      }
+    }
     const { store } = this,
       source = closeoutSource(store, release.id),
       environmentId = source?.environmentId;
@@ -179,7 +209,9 @@ export class ShipmentSettlement {
       const workers = store.get(`workers:${release.workId}`, []);
       const goal = store.get(`goal:${store.get(`work-goal:${release.workId}`) ?? release.workId}`);
       return (
-        work?.status === "completed" &&
+        (work?.status === "completed" ||
+          (work?.status === "waiting_for_workers" && verifiedCloseoutDelivery(store, release.id))) &&
+        !continuationGate(store, release.workId) &&
         !store.get(`stop:${work.id}`) &&
         !store.get(`stopped-run:${source?.runId}`) &&
         workerEnvironment(store, work.id) === environmentId &&
@@ -236,9 +268,8 @@ export class ShipmentSettlement {
         !page.thread.archived &&
         !page.thread.snoozed &&
         !page.thread.activeRunId &&
-        page.thread.latestRunId === source.runId &&
         page.thread.pendingRequestCount === 0 &&
-        page.recentRuns?.find((run) => run.runId === source.runId)?.status === "completed";
+        completedShipmentRun(page, source.runId);
       let page = await read();
       if (!safe(page))
         return save({

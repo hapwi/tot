@@ -203,6 +203,56 @@ test("pending input, queued follow-up, newer active run, unfinished scope and fa
     });
 });
 
+test("an already settled cleanup acknowledgement does not invalidate the earlier shipment receipt", async (t) => {
+  const f = fixture(t);
+  f.store.put("work", { ...f.store.all("work")[0], status: "waiting_for_workers" });
+  f.thread.settled = true;
+  f.thread.latestRunId = "cleanup-ack";
+  const call = f.t3.call.bind(f.t3);
+  t.mock.method(f.t3, "call", async (name, input) => {
+    const page = await call(name, input);
+    return name === "t3_thread_read" ? { ...page, recentRuns: [
+      { runId: "shipped-run", ordinal: 2, status: "completed" },
+      { runId: "cleanup-ack", ordinal: 3, status: "completed" },
+    ] } : page;
+  });
+  const result = await f.settlement.settle(f.release);
+  assert.equal(result.status, "settled");
+  assert.equal(result.runId, "shipped-run");
+  assert.equal(f.count(), 0, "native settlement is already acknowledged");
+});
+
+test("registered delivery verification recovers on startup without another worker turn", async (t) => {
+  const f = fixture(t), source = f.store.get("release-source:release")!;
+  f.store.set("shipment-closeouts", [{
+    delivery: { ...f.release, status: "unverified" },
+    source, registeredAt: new Date().toISOString(), error: "Readiness was stale",
+  }]);
+  f.store.set("release-events", []);
+  f.store.set("release-source:release", null);
+  f.store.put("work", { ...f.store.all("work")[0], status: "waiting_for_workers" });
+  let verified = 0;
+  t.mock.method(f.settlement, "recordDelivery", async (store, _t3, input) => {
+    assert.deepEqual(input, {
+      workId: "owner", projectId: "project", threadId: "worker", runId: "shipped-run",
+      itemId: "result", repository: "owner/repo", commit: f.release.commit,
+      version: f.release.version, summary: f.release.summary,
+      changes: f.release.changes, checks: f.release.checks,
+    });
+    verified++;
+    store.set("release-events", [f.release]);
+    store.set("release-source:release", source);
+    return f.release;
+  });
+  f.settlement.start();
+  t.after(() => f.settlement.close());
+  await f.settlement.flush();
+  assert.equal(verified, 1);
+  assert.equal(f.count(), 1);
+  assert.equal(f.store.get("shipment-settlement:release")?.status, "settled");
+  assert.equal(f.store.get("shipment-settlement-due:release")?.pending, false);
+});
+
 test("lost settlement acknowledgement recovers through native state without another mutation", async (t) => {
   const f = fixture(t);
   f.lose();
@@ -210,6 +260,34 @@ test("lost settlement acknowledgement recovers through native state without anot
   assert.equal(f.store.get("release-events", [])[0].status, "shipped");
   assert.equal((await new ShipmentSettlement(f.store, f.t3).settle(f.release)).status, "settled");
   assert.equal(f.count(), 1);
+});
+
+test("an unchanged delivery failure parks without a reconciliation loop or invented release", async (t) => {
+  const f = fixture(t), source = f.store.get("release-source:release")!;
+  f.store.set("shipment-closeouts", [{
+    delivery: { ...f.release, status: "unverified" }, source,
+    registeredAt: new Date().toISOString(), error: "Stale readiness",
+  }]);
+  f.store.set("release-events", []);
+  f.store.set("release-source:release", null);
+  let attempts = 0;
+  t.mock.method(f.settlement, "recordDelivery", async (store) => {
+    assert.ok(++attempts < 4, "a saved error must not keep waking its own retry");
+    store.set("shipment-closeouts", store.get("shipment-closeouts", []).map(entry =>
+      ({ ...entry, error: "Verification unavailable" })));
+    throw new Error("Verification unavailable");
+  });
+  f.settlement.start();
+  t.after(() => f.settlement.close());
+  await f.settlement.flush();
+  assert.equal(attempts, 2);
+  assert.deepEqual(f.store.get("release-events", []), []);
+  assert.equal(f.store.get("shipment-closeouts", [])[0].error, "Verification unavailable");
+  assert.equal(f.store.get("shipment-settlement-due:release")?.pending, false);
+  assert.equal(f.count(), 1, "delivery failure must not prevent independently safe settlement");
+  f.store.set("goal:owner", {});
+  await f.settlement.flush();
+  assert.equal(attempts, 3, "a later relevant event can retry the unresolved exact receipt");
 });
 
 test("native pins, explicit keep-active and background work preserve the thread", async (t) => {

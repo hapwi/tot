@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep completed shipment receipts valid after a settled, successful cleanup follow-up. Retry registered delivery verification in Tot's closeout service without another model turn or user review, while preserving active work, pending input, incomplete history and genuine verification failures.
+
 - Keep one canonical integration owner across follow-up messages and replacement workers, rather than treating each message as a conflicting owner. Native-confirmed settled or archived idle threads release historical scope reservations; unregistered settled threads cannot receive new project changes. Active writers, queues, decisions and task holds remain protected, and replacement guidance retains the original unfinished task.
 
 - Provider updates remain inside Tot's own backend. Native Claude update checks follow its installer release channel rather than npm's independently published latest version, and post-update verification clears cached discovery for accounts sharing the updated provider. Update messages identify Tot and explain an unchanged installation without directing users to T3 Code.

@@ -13,6 +13,39 @@ export interface ShipmentCloseout {
   error?: string;
 }
 type Read = Pick<Store, "get">;
+
+/** A settled follow-up may acknowledge cleanup after the exact shipment result.
+ * Keep that result's identity, and require an unbroken successful native run history.
+ */
+export function completedShipmentRun(
+  page: {
+    thread?: { latestRunId?: string | null; settled?: boolean };
+    recentRuns?: { runId: string; status: string; ordinal?: number }[];
+  },
+  runId: string,
+) {
+  const source = page.recentRuns?.find((run) => run.runId === runId);
+  if (source?.status !== "completed") return false;
+  if (page.thread?.latestRunId === runId) return true;
+  const latest = page.recentRuns?.find((run) => run.runId === page.thread?.latestRunId);
+  const sourceOrdinal = source.ordinal, latestOrdinal = latest?.ordinal;
+  if (
+    !page.thread?.settled ||
+    typeof sourceOrdinal !== "number" ||
+    typeof latestOrdinal !== "number" ||
+    !Number.isSafeInteger(sourceOrdinal) ||
+    !Number.isSafeInteger(latestOrdinal) ||
+    sourceOrdinal < 1 || latestOrdinal <= sourceOrdinal
+  ) return false;
+  const following = (page.recentRuns ?? [])
+    .filter((run) => typeof run.ordinal === "number" &&
+      run.ordinal > sourceOrdinal && run.ordinal <= latestOrdinal)
+    .sort((a, b) => a.ordinal! - b.ordinal!);
+  return following.length === latestOrdinal - sourceOrdinal &&
+    following.every((run, index) =>
+      run.status === "completed" && run.ordinal === sourceOrdinal + index + 1);
+}
+
 export function shipmentId(
   environmentId: string,
   projectId: string,
