@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open ordinary reply notifications in Tot’s main conversation, jumping to the matching reply when it is loaded. Keep task results and pending decisions attached to their own views.
+
 - Add native iPhone alerts for replies, finished project work and decisions, with exact task and request navigation. Keep alerts private, honor revoked devices and foreground activity, and retain bounded retries for temporary Apple delivery failures. Apple push requires a matching signed app and host configuration.
 - Restore a protected reading copy of the iPhone conversation and recent tasks before reconnect completes. Keep cached decisions unavailable, verify the host before sending, and show actionable network, access and host errors with retry and last-sync details.
 - Add editable everyday workflows for planning, meeting preparation, email triage, document review and research. Share prepared prompts between devices, show the provider’s installed connections on iPhone, and check actual service access before use. External actions still need authorization.
