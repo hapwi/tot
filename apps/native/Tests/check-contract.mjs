@@ -12,7 +12,7 @@ const swift = dir => readdirSync(dir).flatMap(name => {
   const path = join(dir, name);
   return statSync(path).isDirectory() ? swift(path) : path.endsWith('.swift') ? [path] : [];
 });
-const sources = swift(join(root, 'Shared')).map(path => [path, readFileSync(path, 'utf8')]);
+const sources = [...swift(join(root, 'Shared')), ...swift(join(root, 'iOS'))].map(path => [path, readFileSync(path, 'utf8')]);
 const failures = [];
 const fail = message => failures.push(message);
 
@@ -26,7 +26,7 @@ const scopes = new Set([...pairing.slice(pairing.indexOf('PAIRING_SCOPES'), pair
 
 const calls = [];
 for (const [path, text] of sources) {
-  for (const m of text.matchAll(/\.(get|post|postResult|events)\(\s*"(\/api\/[A-Za-z0-9/_-]+)/g)) calls.push([m[1].startsWith('post') ? 'POST' : 'GET', m[2], path]);
+  for (const m of text.matchAll(/\.(get|getData|post|postResult|events)\(\s*"(\/api\/[A-Za-z0-9/_-]+)/g)) calls.push([m[1].startsWith('post') ? 'POST' : 'GET', m[2], path]);
   if (/\.events\s*\{|api\.events/.test(text)) calls.push(['GET', '/api/events', path]);
   if (/request\("\/api\/events"\)/.test(text)) calls.push(['GET', '/api/events', path]);
   if (/request\("\/api\/photos"/.test(text)) calls.push(['POST', '/api/photos', path]);

@@ -1,0 +1,57 @@
+import Foundation
+
+/// A bounded, device-protected reading copy. Credentials and pending decisions are never cached.
+struct ConversationSnapshot: Codable, Sendable {
+    let savedAt: Date
+    let payload: Data
+
+    private static func file(_ instance: String) throws -> URL {
+        guard UUID(uuidString: instance) != nil else { throw TotError.message("Invalid host identity.") }
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                    appropriateFor: nil, create: true).appending(path: "Conversation")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appending(path: instance + ".json")
+    }
+
+    static func load(_ instance: String) throws -> Self? {
+        let url = try file(instance)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let data = try Data(contentsOf: url)
+        guard data.count <= 8 * 1024 * 1024 else { return nil }
+        let saved = try JSONDecoder().decode(Self.self, from: data)
+        let state = try JSONDecoder().decode(BackendState.self, from: saved.payload)
+        return state.instanceId == instance ? saved : nil
+    }
+
+    static func remove(_ instance: String) throws {
+        let url = try file(instance)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+
+    static func save(_ data: Data, instance: String) throws {
+        guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              source["instanceId"] as? String == instance else { return }
+        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "workSummary", "service"]
+        var safe = source.filter { allowed.contains($0.key) }
+        safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
+        if let summary = source["workSummary"] as? [String: Any] {
+            safe["workSummary"] = ["items": Array((summary["items"] as? [[String: Any]] ?? []).prefix(100))]
+        }
+        let payload = try JSONSerialization.data(withJSONObject: safe)
+        guard payload.count <= 4 * 1024 * 1024 else { return }
+        var url = try file(instance)
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+        #else
+        let options: Data.WritingOptions = [.atomic]
+        #endif
+        try JSONEncoder().encode(Self(savedAt: .now, payload: payload)).write(to: url, options: options)
+        var values = URLResourceValues(); values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+}
+
+actor ConversationSnapshotWriter {
+    static let shared = ConversationSnapshotWriter()
+    func save(_ data: Data, instance: String) throws { try ConversationSnapshot.save(data, instance: instance) }
+}

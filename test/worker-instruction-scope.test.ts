@@ -103,5 +103,8 @@ test("private children sharing Tot's workspace receive an execution role rather 
   assert.match(adapter, /nativeThreadId: threadId,\s+threadId: turnInput\.threadId/);
   const claude = await readFile(join(dir, relative[3]), "utf8");
   assert.match(claude, /makeClaudeQueryOptions\(\{\s+threadId: turnInput\.threadId/);
-  assert.match(claude, /workspace: input\.cwd, threadId: input\.threadId/);
+  assert.match(
+    claude,
+    /workspace: input\.cwd,\s+\.\.\.\(input\.threadId === undefined \? \{\} : \{ threadId: input\.threadId \}\)/,
+  );
 });

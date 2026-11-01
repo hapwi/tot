@@ -55,12 +55,17 @@ final class BackendClient {
     }
 
     func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
-        let (data, response) = try await session.data(for: request(path))
-        try validate(response, data: data)
+        let data = try await getData(path)
         return try await Self.decode(T.self, from: data)
     }
 
-    @concurrent nonisolated private static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> sending T {
+    func getData(_ path: String) async throws -> Data {
+        let (data, response) = try await session.data(for: request(path))
+        try validate(response, data: data)
+        return data
+    }
+
+    @concurrent nonisolated static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> sending T {
         try JSONDecoder().decode(type, from: data)
     }
 

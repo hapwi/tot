@@ -21,7 +21,14 @@ struct ConnectionView: View {
             if let connection = store.connection {
                 Section("Connected backend") {
                     LabeledContent("Address") { Text(connection.endpoint).textSelection(.enabled) }
-                    LabeledContent("Status", value: store.phase)
+                    LabeledContent("Status", value: store.restoredSnapshot ? "Saved conversation · reconnecting" : store.phase)
+                    if let synced = store.lastSynced {
+                        LabeledContent("Last synchronized") { Text(synced, style: .relative) }
+                    }
+                    if let issue = store.connectionIssue {
+                        Text(issue.guidance).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button("Retry connection") { store.reconnect() }
                     LabeledContent("Access", value: connection.canChat ? "Chat enabled" : "Read only")
                     DisclosureGroup("Granted permissions") {
                         ForEach(connection.scopes.sorted(), id: \.self) { Text($0).font(.footnote.monospaced()).textSelection(.enabled) }

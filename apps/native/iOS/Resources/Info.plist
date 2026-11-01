@@ -15,4 +15,6 @@
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
 <key>NSLocalNetworkUsageDescription</key><string>Open web app previews on a computer you choose on your local network.</string>
+    <key>TotPushEnvironment</key>
+    <string>$(TOT_APNS_ENVIRONMENT)</string>
 </dict></plist>

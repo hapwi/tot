@@ -1815,11 +1815,14 @@ export class WorkerStream {
         // Progress pings started most of Tot's background turns, which then said nothing. Wake for
         // progress only when the user wants progress updates, and at most once per task per window;
         // results, failures and questions still wake at once.
-        if (event.update?.kind === "progress") {
+        if (event.update?.kind === "progress" && !saved.inputId) {
           const turnKey = `progress-turn:${event.workId}` as const;
           const last = Date.parse(this.store.get<string>(turnKey) ?? "");
           if (this.store.get("preferences")?.progressUpdates === false || Date.now() - last < PROGRESS_TURN_MS) {
             this.store.set(row.key, { ...saved, event, phase: "coalesced" });
+            if (event.reportKey) this.store.set(event.reportKey, {
+              ...this.store.get(event.reportKey), phase: "dismissed",
+            });
             continue;
           }
           this.store.set(turnKey, new Date().toISOString());

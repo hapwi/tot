@@ -1,3 +1,4 @@
+import { NativePush } from "./native-push.ts";
 import type { T3 } from "./t3.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
 import type { PairedDevice } from "./shared/pairing.ts";
@@ -24,6 +25,8 @@ type PushEvent = {
   environmentId: string;
   threadId: string;
   runId?: string;
+  workId?: string;
+  requestKey?: string;
   /** Task events name no worker run; they carry their own text and are not tied to a live worker. */
   body?: string;
 };
@@ -51,6 +54,7 @@ import type { Store } from "./store.ts";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const terminal = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
 const copy: Record<string, string> = {
+  reply: "Tot has a reply. Open Tot to read it.",
   completed: "Project work finished. Open Tot to review the result.",
   failed: "Project work stopped with an error. Open Tot to review it.",
   question: "Project work needs your input. Open Tot to respond.",
@@ -117,8 +121,10 @@ export class PushNotifications {
   now: () => number;
   vapid: VapidDetails | null;
   enabled: boolean;
+  native: NativePush;
   polling: Promise<void> | null = null;
   closed = false;
+  coordinatorEvents: () => PushEvent[] = () => [];
 
   constructor(
     store: Store,
@@ -131,6 +137,7 @@ export class PushNotifications {
       now = Date.now,
     }: { env?: NodeJS.ProcessEnv; send?: PushSend; now?: () => number } = {},
   ) {
+    this.native = new NativePush(store, pairing, env);
     this.store = store;
     this.worker = worker;
     this.pendingInputs = pendingInputs;
@@ -282,6 +289,7 @@ export class PushNotifications {
       events.push({
         ...base,
         id: hash(["budget", taskId, wait.runId, exhausted ? "manual" : at]),
+        workId: taskId,
         kind: "budget-wait",
         body:
           exhausted || !known
@@ -298,6 +306,7 @@ export class PushNotifications {
         events.push({
           ...base,
           id: hash(["review", taskId, this.store.get(`task-review:${taskId}`)?.recordedAt]),
+          workId: taskId,
           kind: "needs-human",
           body: `Needs your check: ${brief(humanText(review.needs ?? ""), 120)}`,
         });
@@ -470,9 +479,16 @@ export class PushNotifications {
     }));
   }
   async observe() {
-    if (!this.enabled || !this.subscriptions().length || this.closed) return;
+    if (this.closed) return;
+    await this.native.drain();
+    const subscriptions = [
+      ...(this.enabled ? this.subscriptions() : []),
+      ...this.native.subscriptions(),
+    ];
+    if ((!this.enabled && !this.native.configuration) || !subscriptions.length || this.closed)
+      return;
     const targets = this.targets(),
-      floor = Math.min(...this.subscriptions().map((row) => row.created_at));
+      floor = Math.min(...subscriptions.map((row) => row.created_at));
     const observations = targets
       .map((target) => {
         const key =
@@ -542,7 +558,33 @@ export class PushNotifications {
         /* No terminal evidence means no notification. Retry observation later. */
       }
     }
-    for (const event of this.taskEvents()) {
+    const directResults: PushEvent[] = [];
+    for (const work of this.store.all(
+      "work",
+      "status=? AND updated_at>=? ORDER BY updated_at DESC LIMIT 100",
+      "completed",
+      new Date(floor).toISOString(),
+    )) {
+      const source = this.store.get(`work-source:${work.id}`);
+      const input = this.store.get(`provider-input:${source?.inputId ?? work.id}`);
+      if (
+        !source ||
+        !work.result?.trim() ||
+        source?.lane === "background" ||
+        !input?.nativeClient ||
+        !source.threadId ||
+        !source.environmentId
+      )
+        continue;
+      directResults.push({
+        id: hash(["reply", work.id, work.run_id]),
+        kind: "reply",
+        environmentId: source.environmentId,
+        threadId: source.threadId,
+        workId: work.id,
+      });
+    }
+    for (const event of [...this.taskEvents(), ...this.coordinatorEvents(), ...directResults]) {
       const seen = `push-task-seen:${event.id}` as const;
       if (this.store.get(seen) || this.closed) continue;
       // eslint-disable-next-line react-doctor/async-await-in-loop -- each task event claims its delivery rows before the next
@@ -561,13 +603,23 @@ export class PushNotifications {
         ...target,
         id: hash([request.environmentId, request.threadId, request.requestId, "question"]),
         kind: "question",
+        requestKey: request.key,
       });
     }
   }
   async event(event: PushEvent) {
-    if (!this.enabled || !this.vapid || this.closed || !copy[event.kind] || this.muted(event.kind))
-      return;
+    if ((!this.enabled && !this.native.configuration) || this.closed || !copy[event.kind] || this.muted(event.kind)) return;
     const workerEvent = event.runId !== undefined;
+    if (
+      workerEvent &&
+      !this.targets().some(
+        (target) =>
+          target.environmentId === event.environmentId &&
+          target.threadId === event.threadId &&
+          target.runId === event.runId,
+      )
+    )
+      return;
     const at = this.now();
     this.store.db
       .prepare("INSERT OR IGNORE INTO push_events VALUES (?,?,?,?,?)")
@@ -576,6 +628,8 @@ export class PushNotifications {
       .prepare("SELECT observed_at FROM push_events WHERE id=?")
       .get(event.id);
     if (!saved || typeof saved.observed_at !== "number") return;
+    await this.native.event(event, copy[event.kind]);
+    if (!this.enabled || !this.vapid) return;
     for (const row of this.subscriptions()) {
       if (this.closed || row.created_at > saved.observed_at) continue;
       if (

@@ -9,14 +9,14 @@ struct ConnectionStatusView: View {
             CompanionView(appearance: store.appearance, accent: store.accent)
                 .frame(width: 88, height: 88).accessibilityHidden(true)
             VStack(spacing: 10) {
-                Text("Reconnecting to Tot").font(.title2.weight(.semibold))
+                Text(store.connectionIssue?.title ?? "Reconnecting to Tot").font(.title2.weight(.semibold))
                 ProgressView().controlSize(.small)
             }
             if let endpoint = store.connection?.endpoint, let host = URL(string: endpoint)?.host() {
                 Label(host, systemImage: "network").font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).textSelection(.enabled)
             }
-            Text("Waiting for your saved host. We’ll retry automatically and restore your conversation when it responds.")
+            Text(store.connectionIssue?.guidance ?? "Waiting for your saved host. We’ll retry automatically and restore your conversation when it responds.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
             Label("Your pairing and saved draft are kept on this iPhone.", systemImage: "lock.shield")
                 .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
