@@ -127,6 +127,7 @@ struct RootView: View {
             store.error = "This notification belongs to a different Tot host."; return
         }
         section = nil; showBrowser = false
+        notificationTask = nil; notificationWorker = nil; notificationDecision = nil
         if route.kind == "reply" {
             if let workId = route.workId,
                let message = store.messages.last(where: { $0.role == "assistant" && $0.work_id == workId }) {
