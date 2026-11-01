@@ -23,13 +23,18 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
     let shipments: [Shipment]
     let remaining: [Remaining]
     let workIds: [String]
+    let chatRuns: [String]
+    let chatMessages: [String]
+    let resultSummaries: [ResultSummary]
+
+    struct ResultSummary: Decodable, Sendable { let messageId: String; let summary: String }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     private enum Key: String, CodingKey {
         case projectId, blocked, finishedAt, isWorking, id, title, project, state, label, reason, next, progress, activity, result, updatedAt
-        case threads, pullRequests, shipments, remaining, workIds
+        case threads, pullRequests, shipments, remaining, workIds, chatRuns, chatMessages, resultSummaries
     }
 
     init(from decoder: Decoder) throws {
@@ -57,6 +62,9 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
         remaining = ((try? container.decodeIfPresent([Lossy<Remaining>].self, forKey: .remaining)) ?? [])
             .compactMap(\.value)
         workIds = (try? container.decodeIfPresent([String].self, forKey: .workIds)) ?? []
+        chatRuns = (try? container.decodeIfPresent([String].self, forKey: .chatRuns)) ?? []
+        chatMessages = (try? container.decodeIfPresent([String].self, forKey: .chatMessages)) ?? []
+        resultSummaries = (try? container.decodeIfPresent([ResultSummary].self, forKey: .resultSummaries)) ?? []
     }
 
     /// Web `taskReference` (`web/src/lib/task-presentation.ts`).
@@ -73,13 +81,27 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
             let driverKind: String?
         }
         let threadId: String
+        let environmentId: String?
         let title: String
         let status: String
         let model: String?
         var id: String { threadId }
         var reference: WorkerReference {
-            WorkerReference(threadId: threadId, environmentId: nil, title: title, status: status)
+            WorkerReference(threadId: threadId, environmentId: environmentId, title: title, status: status)
         }
+    }
+
+    func conversationHost(in messages: [ChatMessage]) -> String? {
+        guard showsConversationOutcome else { return nil }
+        let replies = messages.filter { $0.role == "assistant" }
+        if let exact = replies.last(where: { chatMessages.contains($0.sourceID) }) { return exact.id }
+        return replies.first(where: { chatRuns.contains($0.run_id ?? "") })?.id
+    }
+
+    var showsConversationOutcome: Bool {
+        guard !working, !["working", "checking", "queued", "held", "budget-wait"].contains(state) else { return false }
+        return [activity, result, reason].contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false } ||
+            !pullRequests.isEmpty || !shipments.isEmpty || remaining.contains { $0.gate == "check" }
     }
 
     struct PullRequest: Decodable, Identifiable, Sendable {

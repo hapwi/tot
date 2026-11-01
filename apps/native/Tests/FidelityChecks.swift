@@ -1,7 +1,8 @@
 import Foundation
 
 extension ProtocolChecks {
-    static func fidelity() throws {
+    @MainActor static func fidelity() throws {
+        try threadCards()
         let grant = ConnectionRecord(endpoint: "https://tot.example", instanceId: "i", origin: "https://tot.example",
                                      deviceId: "device", accessToken: "fixture-not-a-token", expiresAt: 2000, scopes: ["read", "chat:write"])
         let readOnly = ConnectionRecord(endpoint: grant.endpoint, instanceId: "i", origin: grant.origin,
@@ -80,4 +81,81 @@ extension ProtocolChecks {
         check(state.coordinator?.composerCatalog?.providers.first?.models.first?.options?.first?.options?.first?.id == "low")
         print("Composer catalog: exact host model IDs, string and boolean settings: passed")
     }
+
+    @MainActor static func threadCards() throws {
+        let hash = String(repeating: "a", count: 40)
+        let result = ChatMessage(id: "tot-chat-message:env:tot-fact:\(hash)", role: "assistant", text: "**Worker update** · Run completed · Tot: Native cards\n\nImplemented the native cards.\n\n**Handoff**\nPrivate execution details\n_Reported by the worker._", work_id: "w", run_id: "shared", created_at: "2026-10-31T10:00:00Z", photos: nil)
+        check(result.sourceID == "tot-fact:\(hash)")
+        let card = WorkerResult(result)
+        check(card?.status == "Finished" && card?.result == "Implemented the native cards.")
+        var quoted = result
+        quoted.text = "**Worker update** · Run completed · Tot: Native cards\n\n> Installed the update.\n>\n> The remaining check needs a device.\n_Reported by the worker._"
+        check(WorkerResult(quoted)?.result == "Installed the update.\n\nThe remaining check needs a device.", "Remove every generated quote prefix, as desktop does, so result details remain readable")
+        var ordinary = result
+        ordinary.text = "worker t3 thread send is text the user asked about"
+        check(WorkerResult(ordinary) == nil)
+        let plain = ChatMessage(id: "ordinary", role: "assistant", text: result.text, work_id: nil, run_id: nil, created_at: result.created_at, photos: nil)
+        check(WorkerResult(plain) == nil, "Quoted report markup is not a server fact")
+        let task = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"task","title":"Native cards","state":"ready-to-test","result":"Native cards are ready.","chatMessages":["tot-fact:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],"chatRuns":["shared"],"threads":[{"threadId":"worker","environmentId":"exact-env","title":"Native cards","status":"completed"}]}"#.utf8))
+        let later = ChatMessage(id: "later", role: "assistant", text: "Unrelated shared-run reply", work_id: nil, run_id: "shared", created_at: "2026-10-31T10:01:00Z", photos: nil)
+        check(task.conversationHost(in: [result, later]) == result.id, "An exact result wins over a shared run")
+        check(task.workers.first?.reference.environmentId == "exact-env")
+        let active = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"active","title":"Active work","state":"working","activity":"Still working","chatRuns":["shared"]}"#.utf8))
+        check(active.conversationHost(in: [result, later]) == nil, "Active work stays in the dock")
+        let fallback = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"fallback","title":"Result","state":"done","result":"Ready","chatRuns":["shared"]}"#.utf8))
+        check(fallback.conversationHost(in: [result]) == fallback.conversationHost(in: [result, later]), "Unrelated later replies must not move a result card")
+        let rows = ConversationRow.build(messages: [result, later], activityStarts: [:], tasks: [task])
+        check(!rows.contains { if case .task("task") = $0 { return true }; return false }, "A worker result hosts its task actions without a duplicate task card")
+        var live = LiveThread()
+        func apply(_ text: String) throws { check(live.apply(try JSONDecoder().decode(LiveThread.Frame.self, from: Data(text.utf8)))) }
+        try apply(#"{"type":"snapshot","runs":[{"id":"r","status":"running"}],"replies":[],"activity":[]}"#)
+        check(live.coordinatorWorking)
+        try apply(#"{"type":"reply","reply":{"id":"reply","runId":"r","text":"Answer","streaming":false,"createdAt":"2026-10-31T10:00:00Z"}}"#)
+        check(!live.coordinatorWorking)
+        try apply(#"{"type":"activity","activity":{"itemId":"tool","runId":"r","type":"dynamic_tool","title":"worker t3 thread send","createdAt":"2026-10-31T10:00:01Z"}}"#)
+        check(live.coordinatorWorking && live.activity.allSatisfy { !$0.isTranscriptActivity })
+        try apply(#"{"type":"run","run":{"id":"r","status":"completed"}}"#)
+        check(!live.coordinatorWorking)
+        print("Native thread cards: exact result/run ownership, environment, fact provenance and working-pill transitions passed")
+    }
+    @MainActor static func completionRows() throws {
+        let opening = ChatMessage(id: "opening", role: "assistant", text: "Working on the accepted task.", work_id: "original-task", run_id: "initial-run", created_at: "2026-10-31T17:14:46Z", photos: nil)
+        let followup = ChatMessage(id: "followup", role: "user", text: "My phone is unlocked.", work_id: "followup-work", run_id: nil, created_at: "2026-10-31T20:51:00Z", photos: nil)
+        let answer = ChatMessage(id: "answer", role: "assistant", text: "Continuing the phone check.", work_id: "followup-work", run_id: "followup-run", created_at: "2026-10-31T20:51:01Z", photos: nil)
+        let fact = ChatMessage(id: "tot-chat-message:env:tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: "**Worker update** · Run completed · Tot: Native cards\n\nBuild 48 is installed.\n_Reported by the worker._", work_id: "original-task", run_id: nil, created_at: "2026-10-31T20:58:53Z", photos: nil)
+        let before = ConversationRow.build(messages: [opening, followup, answer], activityStarts: [:])
+        let live = ConversationRow.build(messages: [opening, followup, answer, fact], activityStarts: [:])
+        let factRow = live.firstIndex { $0.contains(message: fact.id) }!
+        let answerRow = live.firstIndex { $0.contains(message: answer.id) }!
+        check(factRow > answerRow, "A finished worker fact belongs at its own canonical time, not the original task response four hours earlier")
+        check(live[factRow].id == "message:\(fact.id)", "A completion has its own stable message identity")
+        check(before.filter { if case .day = $0 { false } else { true } }.allSatisfy { row in live.contains { $0.id == row.id } }, "Appending a result retains existing row identities")
+        let payload: [String: Any] = ["instanceId": "fixture", "preferences": [:], "messages": try JSONSerialization.jsonObject(with: JSONEncoder().encode([opening, followup, answer, fact]))]
+        let state = try JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: payload))
+        let restored = ConversationRow.build(messages: state.messages, activityStarts: [:])
+        check(restored == live, "Restored history and the live snapshot must place the same completion identically")
+        check(WorkerResult(fact)?.summary == "Build 48 is installed.")
+        print("Completion chronology: live and restored runless worker facts follow newer conversation, preserve message identity and expose summaries: passed")
+    }
+
+    @MainActor static func completionState() throws {
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        let raw = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let expected = (raw["messages"] as! [[String: Any]]).filter { ($0["id"] as? String ?? "").contains(":tot-fact:") }
+        check(!expected.isEmpty, "Use the current host's existing worker facts")
+        let state = try JSONDecoder().decode(BackendState.self, from: data)
+        let facts = state.messages.filter { WorkerResult($0) != nil }
+        check(facts.count == expected.count, "No server worker completion may be silently dropped while decoding history")
+        let rows = ConversationRow.build(messages: state.messages, activityStarts: [:], tasks: state.tasks)
+        for fact in facts {
+            let row = rows.first { $0.contains(message: fact.id) }
+            check(row?.id == "message:\(fact.id)", "Each actual host completion must own its chronological row")
+        }
+        let at = rows.compactMap { row -> String? in
+            if case .workerResult(let message) = row { message.created_at } else { nil }
+        }
+        check(at == facts.map(\.created_at).sorted(), "Native completion order must retain the actual host chronology")
+        print("Actual host current window and earlier history: \(facts.count) worker completions decoded, distinct chronological cards and summaries preserved: passed")
+    }
+
 }

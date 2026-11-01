@@ -43,9 +43,44 @@ final class TotStore {
     private var workerControls: Set<String> = []
 
     init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
+            connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write"])
+            draft = ComposerState((try? ComposerDraft.load(for: "00000000-0000-4000-8000-000000000043")) ?? ComposerDraft())
+            phase = ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" ? "Reconnecting" : "Connected"
+            return
+        }
+        #endif
         do { if let saved = try CredentialVault.read() { try activate(saved) } }
         catch { self.error = error.localizedDescription }
     }
+
+    #if DEBUG
+    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false) {
+        let payload: [String: Any] = [
+            "instanceId": "00000000-0000-4000-8000-000000000043", "preferences": [:],
+            "messages": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(messages)),
+            "agents": ["agents": activity ? [["threadId": "fixture", "title": "Viewport check", "status": "running", "runId": "fixture", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture", "environmentId": "fixture"]] : []],
+            "workSummary": ["items": cards ? [["id": "fixture-task", "title": "Native thread cards", "state": "ready-to-test", "label": "Ready for review", "project": "Viewport", "chatMessages": ["fixture-outcome"], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Viewport check", "status": "completed"]], "result": "Native thread cards keep the exact accepted thread."]] : []]
+        ]
+        var snapshot = payload
+        if ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1", let fact = messages.first(where: { WorkerResult($0) != nil }) {
+            snapshot["workSummary"] = ["items": [["id": "completion-task", "title": "Native completion", "state": "working", "chatMessages": [fact.sourceID], "resultSummaries": [["messageId": fact.sourceID, "summary": WorkerResult(fact)?.result ?? ""]], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Completion fixture thread", "status": "completed"]]]]]
+        }
+        state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
+        rebuildConversation()
+    }
+
+    func setViewportFixtureWorking(_ working: Bool) {
+        let payload = working ? #"{"type":"snapshot","runs":[{"id":"fixture-run","status":"running"}],"replies":[],"activity":[]}"# : #"{"type":"snapshot","runs":[],"replies":[],"activity":[]}"#
+        _ = live.apply(try! JSONDecoder().decode(LiveThread.Frame.self, from: Data(payload.utf8)))
+    }
+
+    func finishViewportReconnectFixture() {
+        phase = "Connected"
+        installViewportFixture([ChatMessage(id: "fixture-recovered", role: "user", text: "The saved host recovered.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:00:00Z", photos: nil)], activity: false)
+    }
+    #endif
 
     var nickname: String { state?.preferences.nickname ?? "Tot" }
     var theme: String { state?.preferences.theme ?? UserDefaults.standard.string(forKey: "Tot.theme") ?? "system" }
@@ -62,7 +97,7 @@ final class TotStore {
         for reply in live.replies { items[reply.id] = reply.message }
         let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
         if next != messages { messages = next }
-        let rows = ConversationRow.build(messages: next, activityStarts: activityStarts)
+        let rows = ConversationRow.build(messages: next, activityStarts: activityStarts, tasks: state?.tasks ?? [])
         if rows != conversationRows { conversationRows = rows }
     }
 
@@ -102,9 +137,9 @@ final class TotStore {
     var executingAgents: [Agent] { agents.filter(\.isExecuting) }
     var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
     var coordinatorActivityLabel: String? {
-        guard phase == "Connected", coordinatorRequests.isEmpty,
-              let run = live.runs.last(where: { ProjectActivity.activeStates.contains($0.status) }),
-              !live.replies.contains(where: { $0.runId == run.id && !$0.text.isEmpty }) else { return nil }
+        guard phase == "Connected", coordinatorRequests.isEmpty else { return nil }
+        if sending { return "\(nickname) is working" }
+        guard live.coordinatorWorking else { return nil }
         return "\(nickname) is working"
     }
     var agentErrors: String? {
@@ -234,6 +269,7 @@ final class TotStore {
         connectionTask?.cancel(); connectionTask = nil
         refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
         guard foreground, api != nil else { return }
+        phase = "Reconnecting"
         connectionTask = Task { [weak self] in await self?.run() }
     }
 

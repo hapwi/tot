@@ -6,11 +6,24 @@ struct TotApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            Group {
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
+                    BrowserFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" {
+                    ReconnectionFixtureView()
+                } else if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
+                    ViewportFixtureView()
+                } else { RootView() }
+                #else
+                RootView()
+                #endif
+            }
 
                 .environment(store)
                 .preferredColorScheme(preferredScheme)
                 .tint(store.tintColor)
+                .background { SnapshotPrivacyShield() }
         }
     }
     private var preferredScheme: ColorScheme? {

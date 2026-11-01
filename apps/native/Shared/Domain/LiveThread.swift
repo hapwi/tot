@@ -7,6 +7,13 @@ struct LiveThread {
     private(set) var runs: [Run] = []
     static let terminal: Set<String> = ["completed", "failed", "interrupted", "cancelled", "rolled_back", "blocked"]
 
+    var coordinatorWorking: Bool {
+        guard let run = runs.last(where: { ProjectActivity.activeStates.contains($0.status) }) else { return false }
+        let reply = replies.last(where: { $0.runId == run.id && !$0.text.isEmpty })
+        let latest = activity.last(where: { $0.runId == run.id })
+        return reply == nil || (latest?.createdAt ?? "") > reply!.createdAt
+    }
+
     struct Frame: Decodable, Sendable {
         let type: String
         let threadId: String?

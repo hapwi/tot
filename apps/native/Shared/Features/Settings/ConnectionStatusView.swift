@@ -5,20 +5,24 @@ struct ConnectionStatusView: View {
     @Binding var showPairing: Bool
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             CompanionView(appearance: store.appearance, accent: store.accent)
                 .frame(width: 88, height: 88).accessibilityHidden(true)
-            ProgressView("Connecting to your Tot host")
-                .font(.headline)
-            if let endpoint = store.connection?.endpoint {
-                Text(endpoint).font(.callout).foregroundStyle(.secondary)
+            VStack(spacing: 10) {
+                Text("Reconnecting to Tot").font(.title2.weight(.semibold))
+                ProgressView().controlSize(.small)
+            }
+            if let endpoint = store.connection?.endpoint, let host = URL(string: endpoint)?.host() {
+                Label(host, systemImage: "network").font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).textSelection(.enabled)
             }
-            Text("Your conversation will appear after the host confirms this connection. Your saved draft is retained.")
+            Text("Waiting for your saved host. We’ll retry automatically and restore your conversation when it responds.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
-            ErrorBanner()
+            Label("Your pairing and saved draft are kept on this iPhone.", systemImage: "lock.shield")
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("Retry connection") { store.reconnect() }.buttonStyle(.glassProminent)
-            Button("Use a new pairing link") { showPairing = true }.buttonStyle(.glass)
+            Button("Choose another host") { showPairing = true }.buttonStyle(.glass)
+                .accessibilityHint("Open pairing settings without removing the saved host or draft")
         }
         .padding(24).frame(maxWidth: 420)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

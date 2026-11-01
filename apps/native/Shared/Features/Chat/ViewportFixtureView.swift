@@ -1,0 +1,110 @@
+#if DEBUG
+import SwiftUI
+
+/// Isolated native layout fixture. It never reads credentials or contacts a host.
+struct ViewportFixtureView: View {
+    @Environment(TotStore.self) private var store
+    @State private var activity = false
+    @State private var sent: ChatMessage?
+    @State private var cards = false
+    @State private var working = false
+    @State private var result = ProcessInfo.processInfo.environment["TOT_UI_RESULT_FIXTURE"] == "1"
+
+    private let completionScenario = ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1"
+    private let richResult = ProcessInfo.processInfo.environment["TOT_UI_RICH_RESULT_FIXTURE"] == "1"
+    @State private var proofBrowser = BrowserModel()
+    @State private var showProofBrowser = false
+
+    private var resultText: String {
+        let body = richResult
+            ? "The update is installed.\n\n> Quoted result stays readable with a [Proof link](https://example.com/proof).\n\nRead the [Full details](https://example.com/details)."
+            : "Native thread cards are ready.\n\nThe existing worker thread remains available."
+        let quoted = body.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
+        return "**Worker update** · Run completed · Viewport: Native cards\n\n" + quoted + "\n\n**Handoff**\nPrivate fixture handoff\n_Reported by the worker._"
+    }
+
+    private var messages: [ChatMessage] {
+        (completionScenario ? [ChatMessage(id: "fixture-original", role: "assistant", text: "Working on the original task.", work_id: "fixture-original-work", run_id: "fixture-original-run", created_at: "2026-10-31T09:00:00Z", photos: nil)] : []) + (0..<40).map {
+            ChatMessage(id: "fixture-\($0)", role: "user", text: "History message \($0). A stable reading position in the native conversation.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:00:00Z", photos: nil)
+        } + (sent.map { [$0] } ?? []) + (cards ? [ChatMessage(id: "fixture-outcome", role: "assistant", text: "The native result is ready for review.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:01:30Z", photos: nil)] : []) + (result ? [ChatMessage(id: "tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: resultText, work_id: completionScenario ? "fixture-original-work" : nil, run_id: nil, created_at: "2026-10-31T10:02:00Z", photos: nil)] : [])
+    }
+
+    var body: some View {
+        NavigationStack {
+            ConversationView()
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Activity") { activity.toggle(); update() }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("Short") { insert("See") }
+                        Button("Long") { insert(String(repeating: "Long messages wrap naturally. ", count: 24)) }
+                        Button("Ack") { sent?.localEcho = false; update() }
+                    }
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        if completionScenario { Button("Result") { result.toggle(); update() } }
+                        Button("Cards") { cards.toggle(); update() }
+                        Button("Working") { working.toggle(); store.setViewportFixtureWorking(working) }
+                    }
+                }
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard richResult, BrowserAddress.permits(url) else { return .discarded }
+            proofBrowser.open(url.absoluteString); showProofBrowser = true
+            return .handled
+        })
+        .fullScreenCover(isPresented: $showProofBrowser) { BrowserView(model: proofBrowser) }
+        .onAppear { update() }
+    }
+
+    private func insert(_ text: String) {
+        sent = ChatMessage(id: "fixture-sent", role: "user", text: text, work_id: nil, run_id: nil, created_at: "2026-10-31T10:01:00Z", photos: nil, localEcho: true)
+        update()
+    }
+
+    private func update() { store.installViewportFixture(messages, activity: activity, cards: cards) }
+}
+
+struct ReconnectionFixtureView: View {
+    @Environment(TotStore.self) private var store
+
+    var body: some View {
+        RootView()
+            .overlay(alignment: .bottom) {
+                Button("Restore fixture host") { store.finishViewportReconnectFixture() }.padding()
+            }
+    }
+}
+
+struct BrowserFixtureView: View {
+    @State private var open = true
+    @State private var browser = BrowserModel()
+
+    var body: some View {
+        Text("Browser closed")
+            .fullScreenCover(isPresented: $open) { BrowserView(model: browser) }
+    }
+}
+
+struct BrowserScrollProbe: Hashable {
+    let x: CGFloat
+    let description: String
+    init(_ geometry: ScrollGeometry) {
+        x = geometry.contentOffset.x
+        description = "x=\(x),content=\(geometry.contentSize),container=\(geometry.containerSize),insets=\(geometry.contentInsets)"
+    }
+}
+
+enum BrowserViewportProbe {
+    static let script = #"""
+    return JSON.stringify({url: location.href, userAgent: navigator.userAgent,
+      platform: navigator.platform, touchPoints: navigator.maxTouchPoints,
+      screenWidth: screen.width, screenHeight: screen.height, pixelRatio: devicePixelRatio,
+      innerWidth, innerHeight, documentWidth: document.documentElement.clientWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      viewportMeta: document.querySelector('meta[name="viewport"]')?.content ?? null,
+      visualWidth: visualViewport?.width, visualHeight: visualViewport?.height,
+      scale: visualViewport?.scale, offsetTop: visualViewport?.offsetTop});
+    """#
+}
+#endif

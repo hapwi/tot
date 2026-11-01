@@ -14,6 +14,13 @@ struct RootView: View {
             if store.connection == nil || store.phase == "Pairing required" || showPairing {
                 OnboardingView()
                     .safeAreaInset(edge: .top, spacing: 0) { ErrorBanner().padding(.horizontal, 12) }
+                    .toolbar {
+                        if showPairing && store.connection != nil {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Back to saved host") { showPairing = false }
+                            }
+                        }
+                    }
             } else if store.state == nil {
                 ConnectionStatusView(showPairing: $showPairing)
             } else {
@@ -72,7 +79,6 @@ struct RootView: View {
             store.setForeground(phase == .active)
         }
         .onChange(of: store.connection?.deviceId) { _, _ in showPairing = false }
-        .privacySensitive()
     }
 
     @ContentBuilder

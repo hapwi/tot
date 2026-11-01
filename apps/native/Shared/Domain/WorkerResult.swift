@@ -1,0 +1,28 @@
+import Foundation
+
+/// Only server-created worker facts receive result-card presentation.
+struct WorkerResult {
+    let title: String
+    let result: String
+    let failed: Bool
+    let unreported: Bool
+
+    init?(_ message: ChatMessage) {
+        guard message.role == "assistant",
+              message.sourceID.range(of: #"^tot-fact:[a-f0-9]{40}$"#, options: .regularExpression) != nil,
+              let match = message.text.firstMatch(of: /^\*\*(?:Sol's update|Worker update)\*\* · Run (completed|failed)(?: · ([^\n]+))?\n\n([\s\S]*)$/) else { return nil }
+        failed = match.1 == "failed"
+        title = match.2.map(String.init) ?? (failed ? "Worker problem" : "Worker result")
+        let body = String(match.3).replacingOccurrences(of: #"_Reported by the worker\.\s*[^\n]*_\s*$"#, with: "", options: .regularExpression)
+        result = String(body.components(separatedBy: "\n\n**Handoff**\n")[0])
+            .replacingOccurrences(of: #"(?m)^>[ \t]?"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        unreported = !failed && result.count < 200 && !result.contains("\n") &&
+            result.range(of: #"^(?:I'll|I’ll|I will|I'm going to|I’m going to|Let me|Going to|First,? I'll)\b"#, options: .regularExpression) != nil
+    }
+
+    var status: String { failed ? "Needs attention" : unreported ? "No result" : "Finished" }
+    var summary: String {
+        unreported ? "The worker stopped before reporting a result." : String(result.split(separator: "\n").first ?? "")
+    }
+}

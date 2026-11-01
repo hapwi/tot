@@ -8,10 +8,15 @@ final class BrowserModel {
     var error: String?
     var confirmation: URL?
     var started = false
+    #if DEBUG
+    var viewportDiagnostic = ""
+    var diagnosticContentMode = ""
+    #endif
     private var navigation: Task<Void, Never>?
     private var allowedHTTPHosts: Set<String> = []
     @ObservationIgnored lazy var page: WebPage = {
         var configuration = WebPage.Configuration()
+        configuration.applicationNameForUserAgent = WKWebViewConfiguration().applicationNameForUserAgent
         configuration.websiteDataStore = .default()
         return WebPage(configuration: configuration, navigationDecider: BrowserNavigation(model: self))
     }()
@@ -57,6 +62,9 @@ private struct BrowserNavigation: WebPage.NavigationDeciding {
     weak var model: BrowserModel?
 
     mutating func decidePolicy(for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
+        #if DEBUG
+        model?.diagnosticContentMode = String(describing: preferences.preferredContentMode)
+        #endif
         guard let url = action.request.url, BrowserAddress.permits(url) else {
             if action.target?.isMainFrame != false { model?.error = "This browser opens HTTP and HTTPS websites. This link uses another address type." }
             return .cancel

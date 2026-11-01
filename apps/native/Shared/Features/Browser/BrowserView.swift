@@ -6,14 +6,36 @@ struct BrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var model: BrowserModel
     @FocusState private var addressFocused: Bool
-    @State private var showInfo = false
-    @State private var controlsHidden = false
+    @State private var isFullScreen = false
+    #if DEBUG
+    @State private var diagnosticGeneration = 0
+    @State private var layoutDiagnostic = ""
+    @State private var scrollDiagnostic = ""
+    @State private var maximumHorizontalOffset: CGFloat = 0
+    #endif
 
     var body: some View {
         Group {
             if model.started {
-                WebView(model.page)
-                    .accessibilityIdentifier("tot.browser-page")
+                GeometryReader { _ in
+                    WebView(model.page)
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        #if DEBUG
+                        .webViewOnScrollGeometryChange(for: BrowserScrollProbe.self, of: { BrowserScrollProbe($0) }) { _, value in
+                            maximumHorizontalOffset = max(maximumHorizontalOffset, abs(value.x))
+                            scrollDiagnostic = " nativeScroll=" + value.description + " maxHorizontalOffset=" + String(describing: maximumHorizontalOffset)
+                        }
+                        #endif
+                        // WebView expands its UIKit surface internally; clip it to this mode's visible bounds.
+                        .clipped()
+                        #if DEBUG
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
+                            layoutDiagnostic = " nativeLayoutTop=\(frame.minY) nativeLayoutHeight=\(frame.height)"
+                        }
+                        #endif
+                        .accessibilityIdentifier("tot.browser-page")
+                }
+                .ignoresSafeArea(.container, edges: isFullScreen ? .all : [.horizontal, .bottom])
             } else {
                 ContentUnavailableView {
                     Label("Browse with Tot", systemImage: "globe")
@@ -22,40 +44,47 @@ struct BrowserView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 6) {
-                if !controlsHidden { addressBar }
-                HStack(spacing: 6) {
-                    Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
-                        .accessibilityIdentifier("tot.browser-close")
-                    if !controlsHidden {
-                        Spacer(minLength: 0)
-                        HStack(spacing: 0) {
-                            Button("Back", systemImage: "chevron.left") {
-                                if let item = model.page.backForwardList.backList.last { model.go(item) }
-                            }.frame(width: 44, height: 44).disabled(model.page.backForwardList.backList.isEmpty).accessibilityIdentifier("tot.browser-back")
-                            Button("Forward", systemImage: "chevron.right") {
-                                if let item = model.page.backForwardList.forwardList.first { model.go(item) }
-                            }.frame(width: 44, height: 44).disabled(model.page.backForwardList.forwardList.isEmpty).accessibilityIdentifier("tot.browser-forward")
-                        }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: .capsule)
-                        Spacer(minLength: 0)
-                        Button("Browser details", systemImage: "info.circle") { showInfo = true }
-                        Button("Hide browser controls", systemImage: "arrow.up.left.and.arrow.down.right") {
-                            addressFocused = false; controlsHidden = true
-                        }
-                    } else {
-                        Spacer(minLength: 0)
-                        Text(model.page.url?.host ?? "Tot browser").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button("Show browser controls", systemImage: "arrow.down.right.and.arrow.up.left") { controlsHidden = false }
-                    }
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 0) {
+                Button(isFullScreen ? "Leave full screen" : "Enter full screen",
+                       systemImage: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                    addressFocused = false; isFullScreen.toggle()
                 }
-                .labelStyle(.iconOnly).buttonStyle(BrowserControlStyle())
+                Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
+                    .accessibilityIdentifier("tot.browser-close")
             }
-            .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)
-            .background(.background)
+            .labelStyle(.iconOnly).font(.body)
+            .buttonStyle(FloatingBrowserControlStyle())
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .padding(.trailing, 12).padding(.top, 4)
+        }
+        .overlay(alignment: .bottom) {
+            addressBar.padding(.horizontal, 12).padding(.bottom, 8)
         }
         .tint(.primary)
+        #if DEBUG
+        .task(id: "\(model.page.isLoading)-\(isFullScreen)") {
+            guard ProcessInfo.processInfo.environment["TOT_UI_BROWSER_DIAGNOSTICS"] == "1",
+                  ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1",
+                  model.started, !model.page.isLoading else { return }
+            await refreshDiagnostics()
+        }
+        .overlay(alignment: .bottomLeading) {
+            if ProcessInfo.processInfo.environment["TOT_UI_BROWSER_DIAGNOSTICS"] == "1" {
+                VStack {
+                    Button("Add test overflow") {
+                        Task { _ = try? await model.page.callJavaScript("document.body.style.minWidth = '200vw';") }
+                    }.accessibilityIdentifier("tot.browser-test-overflow")
+                    Button("Refresh viewport diagnostics") {
+                        Task { await refreshDiagnostics() }
+                    }.accessibilityIdentifier("tot.browser-refresh-diagnostics")
+                    Text("Browser diagnostics").font(.caption2)
+                        .accessibilityIdentifier("tot.browser-diagnostics")
+                        .accessibilityValue(model.viewportDiagnostic + scrollDiagnostic + layoutDiagnostic)
+                }
+            }
+        }
+        #endif
         .onChange(of: model.page.url) { _, url in
             if !addressFocused, let url { model.address = url.absoluteString }
         }
@@ -71,30 +100,30 @@ struct BrowserView: View {
         } message: {
             Text(model.confirmation?.absoluteString ?? "")
         }
-        .sheet(isPresented: $showInfo) {
-            NavigationStack {
-                List {
-                    Section("Reach your development server") {
-                        Text("localhost and 127.0.0.1 point to this iPhone. They do not point to the computer running Tot.")
-                        Text("Use a deployed HTTPS address, or your computer’s reachable Tailscale or Wi-Fi address and port. The server must already listen on that address. Tot does not start servers or expose ports here.")
-                    }
-                    Section("Website sign-in") {
-                        Text("Website cookies are kept in this app’s WebKit storage. You may need to sign in again. Safari and desktop sessions are not copied, and Tot’s pairing credentials are never sent to websites.")
-                        Text("Some external-app sign-ins, downloads, permissions and browser extensions require a full browser. This preview does not emulate native app APIs.")
-                    }
-                }
-                .navigationTitle("Browser details").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { showInfo = false } }
-            }.presentationDetents([.large])
-        }
     }
+
+    #if DEBUG
+    private func refreshDiagnostics() async {
+        let value = try? await model.page.callJavaScript(BrowserViewportProbe.script)
+        diagnosticGeneration += 1
+        model.viewportDiagnostic = (value as? String ?? "") + " nativeMeasurement=\(diagnosticGeneration) nativeContentMode=" + model.diagnosticContentMode + " nativeFullScreen=\(isFullScreen) nativeApplicationName=" + (WKWebViewConfiguration().applicationNameForUserAgent ?? "nil")
+    }
+    #endif
 
     private var addressBar: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 0) {
-                Image(systemName: model.page.url?.scheme == "http" ? "lock.open" : "magnifyingglass")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.leading, 14).padding(.trailing, 8)
-                    .accessibilityHidden(true)
+                Button("Back", systemImage: "chevron.left") {
+                    if let item = model.page.backForwardList.backList.last { model.go(item) }
+                }
+                .disabled(model.page.backForwardList.backList.isEmpty)
+                .accessibilityIdentifier("tot.browser-back")
+                Button("Forward", systemImage: "chevron.right") {
+                    if let item = model.page.backForwardList.forwardList.first { model.go(item) }
+                }
+                .disabled(model.page.backForwardList.forwardList.isEmpty)
+                .accessibilityIdentifier("tot.browser-forward")
+                Divider().frame(height: 20).padding(.trailing, 10)
                 TextField("Search Brave or enter address", text: $model.address).addressEntry().keyboardType(.webSearch).focused($addressFocused)
                     .submitLabel(.go).onSubmit { addressFocused = false; model.open(model.address) }
                     .accessibilityIdentifier("tot.browser-address")
@@ -112,6 +141,8 @@ struct BrowserView: View {
                 .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 .accessibilityIdentifier("tot.browser-reload")
             }
+            .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle())
+            .padding(.horizontal, 4)
             .glassEffect(.regular.interactive(), in: .capsule)
             if let url = model.page.url, BrowserAddress.isLoopback(url) {
                 Text("Localhost is this iPhone").font(.caption).foregroundStyle(.orange).padding(.horizontal, 14)
@@ -129,10 +160,9 @@ struct BrowserView: View {
     }
 }
 
-private struct BrowserControlStyle: ButtonStyle {
+private struct FloatingBrowserControlStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.frame(width: 44, height: 44)
+        configuration.label.frame(width: 44, height: 44).contentShape(.rect)
             .opacity(configuration.isPressed ? 0.55 : 1)
-            .glassEffect(.regular.interactive(), in: .circle)
     }
 }
