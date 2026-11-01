@@ -100,4 +100,35 @@ Exit marker is0, chunk `2f1a95`. Signature, bundle metadata, installation and in
 
 Model the Domain shaped the independent worker-result row. Prove It Works required actual host history, native rendering and device execution; a renderer existing in source was insufficient. The contrast check uses rendered pixels and native element bounds. Broad review, routine full-suite checks, multi-agent work and speculative transport replacement were omitted under user/repository scope.
 
-PR #286 remains stacked on #284. Required GitHub Actions were budget-blocked before any steps; no bypass or merge is authorized by a report. The prior physical app-switcher appearance limitation is separate and remains unverified by this follow-up. HTTPS result links are tested; desktop-local filesystem references retain the existing secure-browser restriction and are not converted into remote file access. Detailed worker-thread transport retains its existing supported read path.
+PR #286 remains stacked on #284. Earlier GitHub Actions attempts were budget-blocked; the latest run executes and fails the five backend harness cases recorded below. No bypass or merge was performed. The prior physical app-switcher appearance limitation is separate and remains unverified by this follow-up. HTTPS result links are tested; desktop-local filesystem references retain the existing secure-browser restriction and are not converted into remote file access. Detailed worker-thread transport retains its existing supported read path.
+
+
+## Final build-50 delivery and remaining blockers
+
+The final signed Release build was installed in place, exit0 / native chunk `a60508`, after checking signature and CFBundleVersion50. Independent `devicectl` inventory returned success with bundle `dev.tot.native`, version0.6.0, build50; readback chunk `608abf`. Exact inventory command:
+
+```sh
+xcrun devicectl device info apps --device iPhone --filter "bundleIdentifier == 'dev.tot.native'" --json-output /tmp/tot-build50-final-info.json
+```
+
+Final normal launch also succeeded, chunk `f6b24c`:
+
+```sh
+xcrun devicectl device process launch --device iPhone dev.tot.native --json-output /tmp/tot-build50-final-launch.json
+```
+
+No uninstall or data reset was used. The build includes the earlier accepted viewport/bubble, cards/pills, reconnect/privacy and browser fixes plus the completion chronology and expanded-details corrections. Final draft equality and physical theme appearance are **not verified on build50**.
+
+The physical Debug appearance retry exited65, completion `e73d45`. After an unlock preparation warning, XCTest failed on its first normal-app snapshot with **Not authorized for performing UI testing actions**, before entering either appearance fixture. Native extraction `c2d4ea`; needs-input receipt `b957e7e5b6579dd3f68ce64c947f8247`. Developer mode was enabled, but that did not grant UI-testing access. No OS security bypass was attempted.
+
+After restoring final Release50, the exact existing-history/draft acceptance command was:
+
+```sh
+node apps/native/Tools/verify-phone-completion.mjs 50
+```
+
+It exited65, native completion `799901`, because the test runner timed out enabling automation mode before any case ran. Its exact expanded command and existing source-message ID are in ignored `Evidence/completion50-phone-command.json`; result bundle `Evidence/completion50-phone.xcresult`. This is not a product assertion failure or a passing device check. Build48's genuine history/reopen/draft acceptance remains the last passing physical completion check. Build50's genuine quotes, HTTPS links, light/dark contrast and full card layout remain physically unverified. Installation success does not resolve that acceptance criterion.
+
+Required CI at implementation head `81e789ef1eda4a20af248265c902689533be4239` ran in GitHub Actions run `41262722053`, job `124719095580`, and exited1. Five cases fail: coordinator ownership/instruction defaults; private-child execution-role scoping; coalesced progress wake frequency; settling routine progress after a silent turn; and redelivery after a failed coordinator turn. The exact executed `node --test ...` command is retained from the native CI log in the exact-run JSON. `git diff 65aa464f73cf701521aede3b99dc4d131f7f0af6..81e789ef -- src backend test` is empty. Those affected implementation/tests were not changed by this follow-up; baseline execution was not separately established. Do not patch unrelated backend policy to bypass this gate. PR286 is unmerged. Current CI failures supersede the historical Actions-budget blocker.
+
+The local exact-run handoff retains full commands, outcomes, native transcript references and final source/delivery metadata. Provider command-item IDs remain unavailable; missing native proof IDs are a handoff limitation, not substituted with receipt or chunk IDs. Reports do not establish review eligibility.
