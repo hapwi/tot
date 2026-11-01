@@ -1,0 +1,8 @@
+// Copy to Local.xcconfig (ignored by Git) next to this file and uncomment the values.
+// TOT_APP_VERSION and TOT_BUILD_NUMBER are required numeric bundle metadata for a local
+// development build. They are not a release or a version approval.
+// TOT_APP_VERSION = 0.0.1
+// TOT_BUILD_NUMBER = 1
+// DEVELOPMENT_TEAM = ABCDE12345
+// TOT_IOS_BUNDLE_ID = dev.tot.native
+// TOT_MACOS_BUNDLE_ID = dev.tot.native.macos

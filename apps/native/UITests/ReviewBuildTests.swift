@@ -1,0 +1,389 @@
+import XCTest
+import UIKit
+
+@MainActor
+final class ReviewBuildTests: XCTestCase {
+    func testWorkingStatusPlacement() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", ProcessInfo.processInfo.environment["TOT_TEST_TEXT_CATEGORY"] ?? "UICTContentSizeCategoryL"]
+        app.launchEnvironment["TOT_UI_APPEARANCE"] = ProcessInfo.processInfo.environment["TOT_TEST_APPEARANCE"] ?? "light"
+        app.launchEnvironment["TOT_UI_REDUCE_MOTION"] = "1"
+        app.launch()
+        let pairing = app.secureTextFields["tot.pairing-link"]
+        if pairing.waitForExistence(timeout: 10) {
+            let link = try XCTUnwrap(ProcessInfo.processInfo.environment["TOT_TEST_PAIRING_LINK"])
+            UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
+            app.buttons["tot.paste"].tap()
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["tot.connect"])
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+            app.buttons["tot.connect"].tap()
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["tot.composer"].firstMatch.waitForExistence(timeout: 40))
+        XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Working…"].exists)
+        XCTAssertFalse(app.staticTexts["Thinking"].exists)
+        XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
+        XCTAssertFalse(app.staticTexts["t3 worker send"].exists)
+        capture("working-status-only-in-task-cards")
+        let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        capture("accessible-focused-composer")
+        dismissKeyboard(in: app, composer: composer)
+        capture("accessible-idle-composer")
+    }
+
+    func testDeliveryLatency() throws {
+        guard ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" else { throw XCTSkip("Explicit live connectivity probe only") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_TEST_SEND_PROBE"] = "1"
+        app.launch()
+        if app.secureTextFields["tot.pairing-link"].waitForExistence(timeout: 10) {
+            let link = try XCTUnwrap(ProcessInfo.processInfo.environment["TOT_TEST_PAIRING_LINK"])
+            UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
+            app.buttons["tot.paste"].tap(); app.buttons["tot.connect"].tap()
+        }
+        let composer = app.textViews["tot.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        composer.tap()
+        let existing = composer.value as? String ?? ""
+        if !existing.isEmpty {
+            XCTAssertTrue((existing.contains("Review draft") || existing == "Draft kept on this iPhone") || existing.contains("performance probe"), "Preserve unknown drafts")
+            clear(composer, in: app)
+        }
+        let marker = "TOT_IOS_CONNECTIVITY_" + UUID().uuidString.prefix(8)
+        let text = "\(marker): harmless iPhone send check. Reply only Connected \(marker). Do not use tools or change files, tasks or permissions."
+        composer.typeText(text)
+        let send = app.buttons["tot.send"]
+        let start = Date()
+        send.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch.waitForExistence(timeout: 5), "Publish the exact user message immediately")
+        let observed = Int(Date().timeIntervalSince(start) * 1000)
+        for _ in 0..<8 {
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Send must retain focus without keyboard flicker")
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        composer.typeText("Review draft after connectivity check")
+        let receipt = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'ack='"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [receipt], timeout: 50), .completed)
+        print("TOT_SEND_MEASUREMENTS uiObserved=\(observed)ms \(send.value as? String ?? "") marker=\(marker)")
+        XCTAssertEqual(composer.value as? String, "Review draft after connectivity check")
+        capture("live-send-acknowledged-keyboard-retained")
+        let reply = app.staticTexts["Connected \(marker)"]
+        if reply.waitForExistence(timeout: 60) {
+            print("TOT_SEND_MEASUREMENTS matchingReplyObserved=\(Int(Date().timeIntervalSince(start) * 1000))ms marker=\(marker)")
+        } else { print("TOT_SEND_MEASUREMENTS matchingReplyNotObservedWithin60s marker=\(marker)") }
+        dismissKeyboard(in: app, composer: composer)
+        app.terminate(); app.launch()
+        XCTAssertTrue(composer.waitForExistence(timeout: 30))
+        XCTAssertEqual(composer.value as? String, "Review draft after connectivity check")
+        XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
+        XCTAssertFalse(app.staticTexts["t3 worker send"].exists)
+    }
+
+    func testBrowserSearch() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let pairing = app.secureTextFields["tot.pairing-link"]
+        if pairing.waitForExistence(timeout: 10) {
+            let link = try XCTUnwrap(ProcessInfo.processInfo.environment["TOT_TEST_PAIRING_LINK"])
+            UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
+            app.buttons["tot.paste"].tap()
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["tot.connect"])
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+            app.buttons["tot.connect"].tap()
+        }
+        XCTAssertTrue(app.buttons["tot.browser"].waitForExistence(timeout: 40))
+        app.buttons["tot.browser"].tap()
+        let address = app.textFields["tot.browser-address"]
+        address.tap(); address.typeText("native SwiftUI\n")
+        let query = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "native SwiftUI")).firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 40), "Brave must render the submitted search, not merely update the address")
+        capture("brave-rendered-search-results")
+        app.buttons["Hide browser controls"].tap()
+        XCTAssertFalse(address.exists)
+        XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
+        capture("browser-expanded-page-exit-strip")
+        app.buttons["Show browser controls"].tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap(); app.buttons["tot.browser-clear"].tap()
+        address.typeText("google.com\n")
+        let back = app.buttons["tot.browser-back"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: back)], timeout: 30), .completed)
+        capture("browser-google-top-glass-controls")
+        back.tap()
+        let brave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'search.brave.com'"), object: address)
+        XCTAssertEqual(XCTWaiter.wait(for: [brave], timeout: 20), .completed)
+        let forward = app.buttons["tot.browser-forward"]
+        XCTAssertTrue(forward.isEnabled); forward.tap()
+        let google = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'google.com'"), object: address)
+        XCTAssertEqual(XCTWaiter.wait(for: [google], timeout: 20), .completed)
+        let reload = app.buttons["tot.browser-reload"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Reload'"), object: reload)], timeout: 30), .completed)
+        reload.tap()
+        app.buttons["tot.browser-close"].tap()
+    }
+
+    func testKeyboardLayout() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", ProcessInfo.processInfo.environment["TOT_TEST_TEXT_CATEGORY"] ?? "UICTContentSizeCategoryL"]
+        app.launchEnvironment["TOT_UI_GEOMETRY"] = "1"
+        app.launch()
+        let pairing = app.secureTextFields["tot.pairing-link"]
+        if pairing.waitForExistence(timeout: 10) {
+            let link = try XCTUnwrap(ProcessInfo.processInfo.environment["TOT_TEST_PAIRING_LINK"])
+            UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
+            app.buttons["tot.paste"].tap(); app.buttons["tot.connect"].tap()
+        }
+        let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        capture("layout-before-keyboard")
+        composer.tap(); composer.typeText("\nReview draft diagnostic edit"); capture("layout-with-keyboard")
+        print("TOT_KEYBOARD_DRAG_READY")
+        Thread.sleep(forTimeInterval: 1)
+        dismissKeyboard(in: app, composer: composer)
+        Thread.sleep(forTimeInterval: 1)
+        capture("layout-after-keyboard")
+        let messages = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).allElementsBoundByIndex
+        XCTAssertTrue(messages.contains { $0.isHittable })
+    }
+
+    func testAttachmentImport() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_APPEARANCE"] = ProcessInfo.processInfo.environment["TOT_TEST_APPEARANCE"] ?? "light"
+        app.launch()
+        let pairing = app.secureTextFields["tot.pairing-link"]
+        if pairing.waitForExistence(timeout: 10) {
+            let link = try XCTUnwrap(ProcessInfo.processInfo.environment["TOT_TEST_PAIRING_LINK"])
+            UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
+            app.buttons["tot.paste"].tap()
+            app.buttons["tot.connect"].tap()
+        }
+        let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        let original = composer.value as? String
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { context in
+            UIColor.systemGray.setFill(); context.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        }
+        UIPasteboard.general.setItems([["public.png": try XCTUnwrap(image.pngData())]], options: [.localOnly: true])
+        app.buttons["tot.attach"].tap()
+        let paste = app.buttons["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5)); XCTAssertTrue(paste.isEnabled)
+        paste.tap()
+        let remove = app.buttons["Remove Pasted image.jpg"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 30), "A real PNG clipboard transfer must upload through the paired host")
+        capture("real-image-attachment")
+        remove.tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: remove)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 15), .completed)
+        XCTAssertEqual(composer.value as? String, original)
+        app.buttons["tot.attach"].tap(); app.buttons["Choose file"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10))
+        capture("native-file-picker")
+        app.buttons["Cancel"].tap()
+    }
+
+    func testReviewBuild() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let visualOnly = ProcessInfo.processInfo.environment["TOT_TEST_VISUAL_ONLY"] == "1"
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", ProcessInfo.processInfo.environment["TOT_TEST_TEXT_CATEGORY"] ?? "UICTContentSizeCategoryL"]
+        app.launchEnvironment["TOT_UI_APPEARANCE"] = ProcessInfo.processInfo.environment["TOT_TEST_APPEARANCE"] ?? "light"
+        app.launch()
+        let pairing = app.secureTextFields["tot.pairing-link"]
+        if pairing.waitForExistence(timeout: 10) {
+            let link = try XCTUnwrap(ProcessInfo.processInfo.environment["TOT_TEST_PAIRING_LINK"])
+            UIPasteboard.general.setItems([["public.utf8-plain-text": Data(link.utf8)]], options: [.localOnly: true])
+            app.buttons["tot.paste"].tap()
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["tot.connect"])
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
+            app.buttons["tot.connect"].tap()
+        }
+        let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        capture("initial-chat-layout")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Working…"].exists, "Internal worker status must not become a standalone chat row")
+        capture("live-conversation-cards")
+
+        if !visualOnly {
+            composer.tap()
+            let existing = composer.value as? String ?? ""
+            if !existing.isEmpty && !existing.hasPrefix("Ask ") {
+                XCTAssertTrue(existing.contains("performance probe") || (existing.contains("Review draft") || existing == "Draft kept on this iPhone"), "Only clear this dedicated simulator's own known probe text")
+                clear(composer, in: app)
+            }
+            XCTAssertTrue((composer.value as? String ?? "").isEmpty)
+            dismissKeyboard(in: app, composer: composer)
+            let idleHeight = composer.frame.height
+            capture("compact-idle-left-placeholder")
+            composer.tap()
+            XCTAssertTrue(composer.frame.height >= idleHeight)
+            let text = "Review draft " + String(repeating: "longword", count: 24) + "\n" + Array(repeating: "A long pasted composer line that remains editable and wraps within the iPhone screen.", count: 12).joined(separator: "\n")
+            composer.typeText(text)
+            XCTAssertEqual(composer.value as? String, text)
+            XCTAssertTrue(app.keyboards.firstMatch.exists)
+            capture("long-composer-overflow")
+            dismissKeyboard(in: app, composer: composer)
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            Thread.sleep(forTimeInterval: 0.5)
+            let visibleMessages = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).allElementsBoundByIndex
+            XCTAssertTrue(visibleMessages.contains { $0.isHittable }, "Keyboard dismissal must retain a visible transcript, without blank overscroll")
+            capture("keyboard-dismissed")
+
+            app.buttons["tot.attach"].tap()
+            XCTAssertTrue(app.staticTexts["Add an attachment"].waitForExistence(timeout: 5))
+            capture("attachment-popover")
+            app.tapCoordinate(x: 0.5, y: 0.2)
+
+            XCUIDevice.shared.press(.home)
+            app.terminate(); app.launch()
+            XCTAssertTrue(composer.waitForExistence(timeout: 30))
+            XCTAssertEqual(composer.value as? String, text, "The long draft must survive background and process relaunch")
+            if ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" {
+                composer.tap()
+                clear(composer, in: app)
+                let marker = "TOT_IOS_FOCUS_" + UUID().uuidString.prefix(8)
+                composer.typeText("iOS keyboard and native Markdown check. Reply with exactly three short Markdown paragraphs: **\(marker)**, a bullet item, and a fenced Swift code block containing let ok = true. Do not use tools, create tasks, or change project state.")
+                app.buttons["Send message"].tap()
+                for _ in 0..<10 {
+                    XCTAssertTrue(app.keyboards.firstMatch.exists, "Sending must not dismiss the keyboard")
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                composer.typeText("Review draft after send")
+                let reply = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.reply.'"))
+                    .containing(NSPredicate(format: "label CONTAINS %@", String(marker))).firstMatch
+                XCTAssertTrue(reply.waitForExistence(timeout: 90), "A genuine assistant reply must render through the native SDK")
+                XCTAssertEqual(composer.value as? String, "Review draft after send")
+                capture("send-focus-native-markdown")
+                dismissKeyboard(in: app, composer: composer)
+            }
+        }
+
+        let activity = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tot.project-activity.'")).firstMatch
+        if activity.exists {
+            activity.tap(); capture("project-activity-threads")
+            app.buttons["Done"].tap()
+        }
+        let pause = app.buttons["Pause project work"]
+        if pause.exists && pause.isEnabled {
+            pause.tap()
+            XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
+            if app.buttons["Cancel"].waitForExistence(timeout: 2) { app.buttons["Cancel"].tap() }
+            else { app.tapCoordinate(x: 0.5, y: 0.3) }
+        }
+        // Start the settings check after restoring the saved draft, independently of a
+        // just-dismissed worker confirmation sheet's UIKit transition.
+        app.terminate(); app.launch()
+        XCTAssertTrue(app.buttons["tot.settings"].waitForExistence(timeout: 30))
+        app.buttons["tot.settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
+        capture("settings-sections")
+        for (label, title) in [("Appearance", "Appearance"), ("Companion", "Companion"), ("Replies & instructions", "Conversation")] {
+            reveal(app.buttons[label], in: app)
+            app.buttons[label].tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+            if title == "Companion" { reveal(app.switches["Motion"], in: app); XCTAssertTrue(app.switches["Motion"].exists) }
+            if title == "Conversation" { XCTAssertTrue(app.switches["Detailed replies"].exists); XCTAssertTrue(app.switches["Progress updates"].exists) }
+            capture("settings-" + title.lowercased())
+            app.navigationBars[title].buttons["BackButton"].tap()
+        }
+        reveal(app.buttons["Connection & access"], in: app)
+        app.buttons["Connection & access"].tap()
+        XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 5))
+        reveal(app.staticTexts["Status, Connected"], in: app)
+        XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
+        capture("connection-access")
+        app.navigationBars["Connection"].buttons["BackButton"].tap()
+        app.buttons["Done"].tap()
+
+        app.buttons["tot.browser"].tap()
+        let address = app.textFields["tot.browser-address"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap(); address.typeText("https://dashboard.builtbypete.dev\n")
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 20))
+        let signIn = app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Sign in'")).firstMatch
+        XCTAssertTrue(signIn.waitForExistence(timeout: 30), "The real website sign-in must load")
+        capture("browser-real-dashboard")
+        app.buttons["Browser details"].tap()
+        capture("browser-reachability-guidance")
+        app.buttons["Done"].tap()
+        address.tap(); app.buttons["tot.browser-clear"].tap()
+        address.typeText("native SwiftUI\n")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue((address.value as? String ?? "").contains("search.brave.com"))
+        capture("browser-brave-search")
+        address.tap(); app.buttons["tot.browser-clear"].tap()
+        address.typeText("google.com\n")
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue((address.value as? String ?? "").contains("google.com"))
+        capture("browser-public-google")
+        if let tailURL = ProcessInfo.processInfo.environment["TOT_TEST_TAILSCALE_URL"] {
+            address.tap(); app.buttons["tot.browser-clear"].tap()
+            address.typeText(tailURL + "\n")
+            Thread.sleep(forTimeInterval: 3)
+            XCTAssertFalse(app.staticTexts["tot.browser-error"].exists)
+            capture("browser-reachable-tailscale")
+        }
+        app.buttons["tot.browser-close"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
+
+        app.buttons["More"].tap(); app.buttons["Workers"].tap()
+        XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
+        capture("workers-area")
+        app.buttons["Done"].tap()
+        try app.performAccessibilityAudit(for: [.sufficientElementDescription]) { issue in
+            // The diagnostic response contains an intentional machine-readable sentinel.
+            issue.element?.label.hasPrefix("TOT_IOS_FOCUS_") == true
+        }
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+        XCTAssertTrue(element.isHittable)
+    }
+
+    private func clear(_ field: XCUIElement, in app: XCUIApplication) {
+        field.press(forDuration: 1.2)
+        let selectAll = app.menuItems["Select All"]
+        if selectAll.waitForExistence(timeout: 3) { selectAll.tap() }
+        else {
+            field.doubleTap()
+            if selectAll.waitForExistence(timeout: 2) { selectAll.tap() }
+            else {
+                let button = app.buttons["Select All"]
+                XCTAssertTrue(button.waitForExistence(timeout: 3), "Native text selection must expose Select All")
+                button.tap()
+            }
+        }
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+    }
+
+    private func dismissKeyboard(in app: XCUIApplication, composer: XCUIElement) {
+        let originalDraft = composer.value as? String
+        let start = composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 40))
+        start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        XCTAssertEqual(composer.value as? String, originalDraft, "Interactive dismissal must preserve the draft")
+    }
+
+    private func capture(_ name: String) {
+        Thread.sleep(forTimeInterval: 0.4)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+}
+
+private extension XCUIApplication {
+    func tapCoordinate(x: CGFloat, y: CGFloat) { coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap() }
+}

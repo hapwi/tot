@@ -1,0 +1,192 @@
+"""Write Tot.xcodeproj and its shared schemes from the source tree.
+
+Run from anywhere: python3 apps/native/Tools/generate-project.py
+The iOS app compiles every Swift file under Shared/ and iOS/. Adding or
+moving a source file means rerunning this script before the next Xcode build.
+"""
+import hashlib
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+
+
+def ident(*parts):
+    return hashlib.md5(':'.join(parts).encode()).hexdigest()[:24].upper()
+
+
+def q(value):
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def settings(values):
+    return '{ ' + ' '.join(f'{key} = {value if value.replace("_", "").replace(".", "").isalnum() else q(value)};' for key, value in values.items()) + ' }'
+
+
+FILE_TYPES = {
+    '.swift': 'sourcecode.swift', '.plist': 'text.plist.xml', '.xcprivacy': 'text.plist.xml',
+    '.entitlements': 'text.plist.entitlements', '.xcconfig': 'text.xcconfig', '.txt': 'text',
+    '.xcassets': 'folder.assetcatalog',
+}
+
+shared_sources = sorted(p.relative_to(root).as_posix() for p in (root / 'Shared').rglob('*.swift'))
+platforms = {
+    'iOS': {
+        'target': 'Tot iOS',
+        'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')),
+        'resources': ['Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
+                      'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
+        'plain': ['iOS/Resources/Info.plist'],
+    },
+
+}
+plain_files = ['Config/Base.xcconfig'] + [f for p in platforms.values() for f in p['plain']]
+test_sources = sorted(p.relative_to(root).as_posix() for p in (root / 'UITests').rglob('*.swift'))
+all_files = sorted(set(shared_sources + test_sources + plain_files + [f for p in platforms.values() for f in p['sources'] + p['resources']]))
+
+objects = []
+package_ref = ident('package', 'EnrichedMarkdown')
+package_product = ident('package-product', 'EnrichedMarkdown')
+package_build = ident('package-build', 'EnrichedMarkdown')
+objects.append((package_ref, '{ isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/software-mansion-labs/enriched-markdown-ios.git"; requirement = { kind = exactVersion; version = 0.4.0; }; }'))
+objects.append((package_product, f'{{ isa = XCSwiftPackageProductDependency; package = {package_ref}; productName = EnrichedMarkdown; }}'))
+objects.append((package_build, f'{{ isa = PBXBuildFile; productRef = {package_product}; }}'))
+file_ref = {path: ident('file', path) for path in all_files}
+for path in all_files:
+    suffix = Path(path).suffix
+    objects.append((file_ref[path], f'{{ isa = PBXFileReference; lastKnownFileType = {FILE_TYPES[suffix]}; path = {q(Path(path).name)}; sourceTree = "<group>"; }}'))
+
+group_children = {}
+for path in all_files:
+    parts = Path(path).parts
+    for depth in range(len(parts)):
+        parent = '/'.join(parts[:depth])
+        child = '/'.join(parts[:depth + 1])
+        group_children.setdefault(parent, [])
+        if child not in group_children[parent]:
+            group_children[parent].append(child)
+
+products = {name: ident('product', name) for name in platforms}
+for name, product in products.items():
+    objects.append((product, '{ isa = PBXFileReference; explicitFileType = wrapper.application; path = Tot.app; sourceTree = BUILT_PRODUCTS_DIR; }'))
+products_group = ident('group', 'Products')
+objects.append((products_group, f'{{ isa = PBXGroup; children = ({",".join(products.values())},); name = Products; sourceTree = "<group>"; }}'))
+
+
+def group_id(path):
+    return ident('group', path) if path else ident('group', 'main')
+
+
+def child_id(path):
+    return file_ref[path] if path in file_ref else group_id(path)
+
+
+for parent, children in sorted(group_children.items()):
+    children = sorted(children, key=lambda c: (c in file_ref, c))
+    ids = ','.join(child_id(c) for c in children) + ','
+    if parent:
+        objects.append((group_id(parent), f'{{ isa = PBXGroup; children = ({ids}); path = {q(Path(parent).name)}; sourceTree = "<group>"; }}'))
+    else:
+        objects.append((group_id(''), f'{{ isa = PBXGroup; children = ({ids}{products_group},); sourceTree = "<group>"; }}'))
+
+targets = {}
+for name, platform in platforms.items():
+    sources = shared_sources + platform['sources']
+    build = {}
+    for path in sources + platform['resources']:
+        build[path] = ident('build', name, path)
+        objects.append((build[path], f'{{ isa = PBXBuildFile; fileRef = {file_ref[path]}; }}'))
+    sources_phase, frameworks_phase, resources_phase = (ident('phase', name, kind) for kind in ('sources', 'frameworks', 'resources'))
+    objects.append((sources_phase, f'{{ isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(build[p] for p in sources)},); runOnlyForDeploymentPostprocessing = 0; }}'))
+    objects.append((frameworks_phase, f'{{ isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = ({package_build},); runOnlyForDeploymentPostprocessing = 0; }}'))
+    objects.append((resources_phase, f'{{ isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(build[p] for p in platform["resources"])},); runOnlyForDeploymentPostprocessing = 0; }}'))
+    common = {
+        'ASSETCATALOG_COMPILER_APPICON_NAME': 'AppIcon', 'CODE_SIGN_STYLE': 'Automatic',
+        'GENERATE_INFOPLIST_FILE': 'NO', 'PRODUCT_NAME': 'Tot', 'ENABLE_USER_SCRIPT_SANDBOXING': 'YES',
+        'ENABLE_PREVIEWS': 'YES', 'SWIFT_EMIT_LOC_STRINGS': 'YES',
+    }
+    if name == 'iOS':
+        specific = {
+            'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator',
+            'INFOPLIST_FILE': 'iOS/Resources/Info.plist', 'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID)',
+            'TARGETED_DEVICE_FAMILY': '1', 'SUPPORTS_MACCATALYST': 'NO',
+            'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks',
+        }
+    else:
+        specific = {
+            'SDKROOT': 'macosx', 'SUPPORTED_PLATFORMS': 'macosx',
+            'INFOPLIST_FILE': 'macOS/Resources/Info.plist', 'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_MACOS_BUNDLE_ID)',
+            'CODE_SIGN_ENTITLEMENTS': 'macOS/Tot.entitlements', 'ENABLE_HARDENED_RUNTIME': 'YES',
+            'COMBINE_HIDPI_IMAGES': 'YES', 'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/../Frameworks',
+        }
+    deployment = {'IPHONEOS_DEPLOYMENT_TARGET': '27.0'} if name == 'iOS' else {'MACOSX_DEPLOYMENT_TARGET': '27.0'}
+    config_ids = []
+    for configuration, extra in (
+        ('Debug', {'SWIFT_OPTIMIZATION_LEVEL': '-Onone', 'DEBUG_INFORMATION_FORMAT': 'dwarf', 'SWIFT_ACTIVE_COMPILATION_CONDITIONS': 'DEBUG', 'ONLY_ACTIVE_ARCH': 'YES'}),
+        ('Release', {'SWIFT_OPTIMIZATION_LEVEL': '-O', 'DEBUG_INFORMATION_FORMAT': 'dwarf-with-dsym', 'VALIDATE_PRODUCT': 'YES'}),
+    ):
+        config = ident('config', name, configuration)
+        config_ids.append(config)
+        objects.append((config, f'{{ isa = XCBuildConfiguration; buildSettings = {settings({**common, **specific, **deployment, **extra})}; name = {configuration}; }}'))
+    config_list = ident('configlist', name)
+    objects.append((config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(config_ids)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
+    target = ident('target', name)
+    targets[name] = target
+    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},); buildRules = (); dependencies = (); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
+
+test_target = ident('target', 'UITests')
+test_product = ident('product', 'UITests')
+objects.append((test_product, '{ isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = TotUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; }'))
+test_builds = []
+for path in test_sources:
+    build_id = ident('build', 'UITests', path)
+    test_builds.append(build_id)
+    objects.append((build_id, f'{{ isa = PBXBuildFile; fileRef = {file_ref[path]}; }}'))
+test_phase = ident('phase', 'UITests', 'sources')
+objects.append((test_phase, f'{{ isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(test_builds)},); runOnlyForDeploymentPostprocessing = 0; }}'))
+proxy = ident('proxy', 'UITests')
+dependency = ident('dependency', 'UITests')
+objects.append((proxy, f'{{ isa = PBXContainerItemProxy; containerPortal = {ident("project")}; proxyType = 1; remoteGlobalIDString = {targets["iOS"]}; remoteInfo = "Tot iOS"; }}'))
+objects.append((dependency, f'{{ isa = PBXTargetDependency; target = {targets["iOS"]}; targetProxy = {proxy}; }}'))
+test_configs = []
+for configuration in ('Debug', 'Release'):
+    config = ident('config', 'UITests', configuration)
+    test_configs.append(config)
+    values = {'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator', 'IPHONEOS_DEPLOYMENT_TARGET': '27.0',
+              'TARGETED_DEVICE_FAMILY': '1', 'GENERATE_INFOPLIST_FILE': 'YES', 'PRODUCT_NAME': 'TotUITests',
+              'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID).uitests', 'TEST_TARGET_NAME': 'Tot iOS', 'CODE_SIGN_STYLE': 'Automatic'}
+    objects.append((config, f'{{ isa = XCBuildConfiguration; buildSettings = {settings(values)}; name = {configuration}; }}'))
+test_config_list = ident('configlist', 'UITests')
+objects.append((test_config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(test_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
+objects.append((test_target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {test_config_list}; buildPhases = ({test_phase},); buildRules = (); dependencies = ({dependency},); name = TotUITests; productName = TotUITests; productReference = {test_product}; productType = "com.apple.product-type.bundle.ui-testing"; }}'))
+
+project_configs = []
+for configuration, extra in (('Debug', {}), ('Release', {})):
+    config = ident('projectconfig', configuration)
+    project_configs.append(config)
+    values = {'CLANG_ENABLE_MODULES': 'YES', 'SWIFT_VERSION': '6.0', 'SWIFT_STRICT_CONCURRENCY': 'complete', **extra}
+    objects.append((config, f'{{ isa = XCBuildConfiguration; baseConfigurationReference = {file_ref["Config/Base.xcconfig"]}; buildSettings = {settings(values)}; name = {configuration}; }}'))
+project_config_list = ident('configlist', 'project')
+objects.append((project_config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(project_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
+project = ident('project')
+attributes = ' '.join(f'{target} = {{ CreatedOnToolsVersion = 27.1; }};' for target in targets.values())
+objects.append((project, f'{{ isa = PBXProject; attributes = {{ BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2710; LastUpgradeCheck = 2710; TargetAttributes = {{ {attributes} }}; }}; buildConfigurationList = {project_config_list}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base,); mainGroup = {group_id("")}; packageReferences = ({package_ref},); productRefGroup = {products_group}; projectDirPath = ""; projectRoot = ""; targets = ({",".join(targets.values())},{test_target},); }}'))
+
+body = '\n'.join(f'\t\t{key} = {value};' for key, value in sorted(objects))
+pbxproj = f'// !$*UTF8*$!\n{{\n\tarchiveVersion = 1;\n\tclasses = {{}};\n\tobjectVersion = 56;\n\tobjects = {{\n{body}\n\t}};\n\trootObject = {project};\n}}\n'
+bundle = root / 'Tot.xcodeproj'
+(bundle / 'xcshareddata/xcschemes').mkdir(parents=True, exist_ok=True)
+(bundle / 'project.pbxproj').write_text(pbxproj)
+
+for name, platform in platforms.items():
+    ref = f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{targets[name]}" BuildableName="Tot.app" BlueprintName={q(platform["target"])} ReferencedContainer="container:Tot.xcodeproj"/>'
+    scheme = f'''<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="2710" version="1.3">
+<BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">{ref}</BuildActionEntry></BuildActionEntries></BuildAction>
+<TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES"><Testables><TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{test_target}" BuildableName="TotUITests.xctest" BlueprintName="TotUITests" ReferencedContainer="container:Tot.xcodeproj"/></TestableReference></Testables></TestAction>
+<LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES"><BuildableProductRunnable runnableDebuggingMode="0">{ref}</BuildableProductRunnable></LaunchAction>
+<ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES"><BuildableProductRunnable runnableDebuggingMode="0">{ref}</BuildableProductRunnable></ProfileAction>
+<AnalyzeAction buildConfiguration="Debug"/><ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
+</Scheme>
+'''
+    (bundle / f'xcshareddata/xcschemes/{platform["target"]}.xcscheme').write_text(scheme)
+print(f'Wrote Tot.xcodeproj: {len(shared_sources)} shared Swift files, targets {", ".join(p["target"] for p in platforms.values())}')

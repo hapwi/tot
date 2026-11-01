@@ -1,0 +1,205 @@
+import Foundation
+
+/// One worker thread read through `GET /api/agent`, and its presentation as the web app folds it:
+/// `web/src/lib/agent-turns.ts` (adapted from T3 MessagesTimeline.logic deriveTurnFolds, MIT) and
+/// the activity labels in `web/src/lib/thread-presentation.ts`.
+enum WorkerTranscript {
+    struct Item: Decodable, Identifiable, Equatable, Sendable {
+        let itemId: String?
+        let type: String?
+        let title: String?
+        var text: String?
+        var status: String?
+        let createdBy: String?
+        let creationSource: String?
+        let runId: String?
+        let position: Int?
+        var nextTextOffset: Int?
+        var id: String { itemId ?? "position:\(position ?? 0)" }
+
+        var isUser: Bool { type == "user_message" || createdBy == "user" }
+        var isAssistant: Bool { type == "assistant_message" }
+        /// Web `isTaskUpdate`: a message another agent sent into this thread.
+        var isTaskUpdate: Bool { type == "user_message" && createdBy == "agent" && creationSource == "mcp" }
+        var running: Bool { ["running", "in_progress", "inprogress", "started", "streaming", "pending"].contains((status ?? "").lowercased()) }
+        var failed: Bool {
+            let value = (status ?? "").lowercased()
+            return value.contains("error") || value.contains("fail")
+        }
+    }
+
+    struct Page: Decodable, Sendable {
+        let items: [Item]
+        let historyBefore: Int?
+        let thread: Thread?
+        let recentRuns: [Run]?
+
+        private enum Key: String, CodingKey { case items, historyBefore, thread, recentRuns }
+        // Thread chrome is optional presentation; an unexpected field never hides the transcript.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            items = try container.decode([Lossy<Item>].self, forKey: .items).compactMap(\.value)
+            historyBefore = try? container.decodeIfPresent(Int.self, forKey: .historyBefore)
+            thread = try? container.decodeIfPresent(Thread.self, forKey: .thread)
+            recentRuns = ((try? container.decodeIfPresent([Lossy<Run>].self, forKey: .recentRuns)) ?? []).compactMap(\.value)
+        }
+    }
+    struct Thread: Decodable, Sendable {
+        let title: String?
+        let status: String?
+        let activeRunId: String?
+        let latestRunId: String?
+        let relationshipToParent: String?
+
+        private enum Key: String, CodingKey { case title, status, activeRunId, latestRunId, relationshipToParent }
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Key.self)
+            func text(_ key: Key) -> String? { try? container.decodeIfPresent(String.self, forKey: key) }
+            title = text(.title); status = text(.status); activeRunId = text(.activeRunId)
+            latestRunId = text(.latestRunId); relationshipToParent = text(.relationshipToParent)
+        }
+    }
+    struct Run: Decodable, Sendable {
+        let runId: String?
+        let status: String?
+        let startedAt: String?
+        let completedAt: String?
+    }
+
+    enum Row: Identifiable {
+        case message(Item)
+        case turn(key: String, items: [Item], label: String, active: Bool, failed: Bool)
+        var id: String {
+            switch self {
+            case .message(let item): item.id
+            case .turn(let key, _, _, _, _): key
+            }
+        }
+    }
+
+    private static func live(_ status: String?) -> Bool {
+        ["preparing", "queued", "starting", "running", "waiting", "in_progress", "inProgress", "started", "streaming", "pending"].contains(status ?? "")
+    }
+
+    /// Prompt boundaries, one stable fold for each run's intermediate work, terminal reply outside it.
+    @MainActor
+    static func rows(_ items: [Item], runs: [Run], activeRunId: String?) -> [Row] {
+        var rows: [Row] = []
+        var prompts: [String: Int] = [:]
+        for item in items where item.isUser { prompts[item.runId ?? "", default: 0] += 1 }
+        var entries: [Item] = []
+        var boundary = "history"
+        func flush(closed: Bool) {
+            guard let first = entries.first else { return }
+            let runId = first.runId
+            let run = runs.first { $0.runId == runId }
+            let active = !closed && runId != nil && runId == activeRunId && live(run?.status)
+            // Historical in-progress payloads can outlive their run; only the live run's last entry can be in flight.
+            let projected = entries.enumerated().map { index, item in
+                var item = item
+                if live(item.status) && (!active || index != entries.count - 1) {
+                    item.status = run?.status == "interrupted" || run?.status == "cancelled" ? run?.status : "completed"
+                }
+                return item
+            }
+            let terminal = projected.last { $0.isAssistant && !($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let work = projected.filter { $0 != terminal }
+            if work.contains(where: { !$0.isAssistant }) {
+                let completeRun = items.first?.position == 0 && prompts[runId ?? ""] == 1
+                var elapsed = ""
+                if completeRun, boundary != "history",
+                   let start = run?.startedAt.flatMap(NativeTimestampParser.parse),
+                   let end = run?.completedAt.flatMap(NativeTimestampParser.parse) {
+                    let seconds = max(0, Int(end.timeIntervalSince(start).rounded()))
+                    elapsed = seconds >= 60 ? "\(seconds / 60)m \(seconds % 60)s" : "\(seconds)s"
+                }
+                let label = active ? "Working"
+                    : run?.status == "interrupted" || run?.status == "cancelled" ? "Stopped"
+                    : elapsed.isEmpty ? "Worked" : "Worked for \(elapsed)"
+                rows.append(.turn(key: "turn:\(runId ?? "unknown"):\(boundary)", items: work, label: label,
+                                  active: active, failed: work.contains(where: \.failed)))
+                if let terminal { rows.append(.message(terminal)) }
+            } else {
+                rows.append(contentsOf: projected.map(Row.message))
+            }
+            entries = []
+        }
+        for item in items {
+            if item.isUser {
+                flush(closed: true)
+                rows.append(.message(item))
+                boundary = item.id
+            } else {
+                if let first = entries.first, first.runId != item.runId {
+                    flush(closed: true)
+                    boundary = item.id
+                }
+                if !(item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || item.type != "reasoning" {
+                    entries.append(item)
+                }
+            }
+        }
+        flush(closed: false)
+        return rows
+    }
+
+    /// Web `activityLabel`.
+    static func label(_ item: Item) -> String {
+        let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        switch item.type {
+        case "command_execution": return commandSummary(text)
+        case "file_change": return "Edit \(text.split(separator: "\n").first.map(String.init) ?? "file")"
+        case "reasoning": return "Thinking"
+        case "dynamic_tool":
+            if let data = text.data(using: .utf8),
+               let tool = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let name = (tool["toolName"] as? String)?.components(separatedBy: "__").last?.components(separatedBy: ".").last
+                var input = tool["input"]
+                if let string = input as? String, let nested = string.data(using: .utf8).flatMap({ try? JSONSerialization.jsonObject(with: $0) }) {
+                    input = nested
+                }
+                let fields = input as? [String: Any]
+                if let command = (fields?["cmd"] ?? fields?["command"]) as? String { return commandSummary(command) }
+                let detail = (fields?["path"] ?? fields?["query"] ?? fields?["title"]) as? String
+                let parts = [name?.replacingOccurrences(of: "_", with: " "), detail?.split(separator: "\n").first.map(String.init)].compactMap { $0 }
+                return parts.isEmpty ? "Use tool" : parts.joined(separator: " · ")
+            }
+            if let range = text.range(of: #""toolName"\s*:\s*"([^"]+)""#, options: .regularExpression) {
+                let match = text[range]
+                if let start = match.dropLast().lastIndex(of: "\"") {
+                    return String(match[match.index(after: start)..<match.index(before: match.endIndex)])
+                        .components(separatedBy: "__").last?.replacingOccurrences(of: "_", with: " ") ?? "Use tool"
+                }
+            }
+            return "Use tool"
+        default:
+            if let title = item.title, !title.isEmpty { return title }
+            return (item.type ?? "Activity").replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    /// Web `commandSummary`: the first command line, with common reads and checks named plainly.
+    static func commandSummary(_ value: String) -> String {
+        var first = String(value.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false).first ?? "")
+        if first.hasPrefix("$") { first = String(first.dropFirst()).trimmingCharacters(in: .whitespaces) }
+        var command = first
+        if let match = first.range(of: #"^(?:/\S*/)?(?:zsh|bash|sh)\s+-\S*c\s+['"]?"#, options: .regularExpression) {
+            command = String(first[match.upperBound...])
+            if command.hasSuffix("'") || command.hasSuffix("\"") { command.removeLast() }
+        }
+        func starts(_ pattern: String) -> Bool { command.range(of: pattern, options: .regularExpression) != nil }
+        if starts(#"^(?:cat|sed|head|tail)\s"#) {
+            let file = command.range(of: #"[^\s'";]+\.[a-zA-Z0-9]+(?=['"]?$)"#, options: .regularExpression).map { String(command[$0]) }
+            return "Read \(file ?? "file")"
+        }
+        if starts(#"^(?:rg|grep|find)\s"#) { return "Search the project" }
+        if starts(#"^git\s+status"#) { return "Check working tree" }
+        if starts(#"^git\s+diff"#) { return "Inspect changes" }
+        if starts(#"^(?:ls|stat|file|readlink)\s"#) { return "Inspect project files" }
+        if starts(#"^(?:for|while|if)\s"#) { return "Run shell script" }
+        if starts(#"(?:^|\s)(?:--test|test:|test\s)"#) { return "Run focused checks" }
+        if starts(#"^(?:python3?|node)\b"#) { return "Run \(command.split(separator: " ").first.map(String.init) ?? command) script" }
+        if command.count > 100 { return String(command.prefix(97)) + "…" }
+        return command.isEmpty ? "Run command" : command
+    }
+}

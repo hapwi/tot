@@ -1,0 +1,151 @@
+import Foundation
+
+/// One line of Tot's task list, from `workSummary` in `/api/state`. The backend derives it from
+/// durable task records; this client only presents it.
+struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let projectId: String?
+    let project: String?
+    let state: String
+    let blocked: Bool?
+    let finishedAt: String?
+    let isWorking: Bool?
+    let label: String
+    let reason: String?
+    let next: String?
+    let progress: String?
+    let activity: String?
+    let result: String?
+    let updatedAt: String?
+    let workers: [Worker]
+    let pullRequests: [PullRequest]
+    let shipments: [Shipment]
+    let remaining: [Remaining]
+    let workIds: [String]
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
+    private enum Key: String, CodingKey {
+        case projectId, blocked, finishedAt, isWorking, id, title, project, state, label, reason, next, progress, activity, result, updatedAt
+        case threads, pullRequests, shipments, remaining, workIds
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        blocked = try? container.decodeIfPresent(Bool.self, forKey: .blocked)
+        finishedAt = try? container.decodeIfPresent(String.self, forKey: .finishedAt)
+        isWorking = try? container.decodeIfPresent(Bool.self, forKey: .isWorking)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        state = try container.decode(String.self, forKey: .state)
+        label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? state
+        projectId = try? container.decodeIfPresent(String.self, forKey: .projectId)
+        project = try? container.decodeIfPresent(String.self, forKey: .project)
+        reason = try? container.decodeIfPresent(String.self, forKey: .reason)
+        next = try? container.decodeIfPresent(String.self, forKey: .next)
+        progress = try? container.decodeIfPresent(String.self, forKey: .progress)
+        activity = try? container.decodeIfPresent(String.self, forKey: .activity)
+        result = try? container.decodeIfPresent(String.self, forKey: .result)
+        updatedAt = try? container.decodeIfPresent(String.self, forKey: .updatedAt)
+        workers = ((try? container.decodeIfPresent([Lossy<Worker>].self, forKey: .threads)) ?? []).compactMap(\.value)
+        pullRequests = ((try? container.decodeIfPresent([Lossy<PullRequest>].self, forKey: .pullRequests)) ?? [])
+            .compactMap(\.value)
+        shipments = ((try? container.decodeIfPresent([Lossy<Shipment>].self, forKey: .shipments)) ?? [])
+            .compactMap(\.value)
+        remaining = ((try? container.decodeIfPresent([Lossy<Remaining>].self, forKey: .remaining)) ?? [])
+            .compactMap(\.value)
+        workIds = (try? container.decodeIfPresent([String].self, forKey: .workIds)) ?? []
+    }
+
+    /// Web `taskReference` (`web/src/lib/task-presentation.ts`).
+    var reference: TaskReference {
+        TaskReference(taskId: id, title: title, projectId: projectId, project: project ?? "",
+                      workIds: workIds, threadIds: workers.map(\.threadId))
+    }
+
+    struct Worker: Decodable, Identifiable, Sendable {
+        let provider: Provider?
+        struct Provider: Decodable, Sendable {
+            let instanceId: String?
+            let name: String?
+            let driverKind: String?
+        }
+        let threadId: String
+        let title: String
+        let status: String
+        let model: String?
+        var id: String { threadId }
+        var reference: WorkerReference {
+            WorkerReference(threadId: threadId, environmentId: nil, title: title, status: status)
+        }
+    }
+
+    struct PullRequest: Decodable, Identifiable, Sendable {
+        let id: String
+        let url: String
+        let repository: String
+        let number: Int
+        let title: String?
+        let state: String?
+        let isDraft: Bool?
+        let checks: Checks?
+        struct Checks: Decodable, Sendable { let total: Int; let passed: Int; let failed: Int; let pending: Int }
+    }
+
+    struct Shipment: Decodable, Identifiable, Sendable {
+        let version: String?
+        let shippedAt: String?
+        let commitUrl: String?
+        var id: String { (version ?? "") + (shippedAt ?? "") + (commitUrl ?? "") }
+    }
+
+    struct Remaining: Decodable, Identifiable, Sendable {
+        let title: String
+        let gate: String
+        var id: String { title + "\u{0}" + gate }
+    }
+
+    /// The backend lists what needs the user first. Unknown states keep the backend's own order
+    /// after the known ones.
+    private static let order = [
+        "needs-input", "working", "checking", "budget-wait", "queued", "blocked", "failed", "partial",
+        "ready-to-test", "held", "done", "shipped"
+    ]
+
+    static func ordered(_ items: [TaskSummary]) -> [TaskSummary] {
+        func rank(_ item: TaskSummary) -> Int { Self.order.firstIndex(of: item.state) ?? Self.order.count }
+        return items.enumerated().sorted { lhs, rhs in
+            (rank(lhs.element), lhs.offset) < (rank(rhs.element), rhs.offset)
+        }.map(\.element)
+    }
+
+    var needsUser: Bool { state == "needs-input" || state == "ready-to-test" }
+    // Match web/src/lib/task-presentation.ts, including its explicit flag semantics.
+    var working: Bool { isWorking ?? ["working", "checking"].contains(state) }
+    var isBlocked: Bool { blocked == true || ["blocked", "needs-input", "budget-wait"].contains(state) }
+    /// Web `taskStatus`: the state a task's mark shows.
+    var status: String { state == "failed" ? "failed" : isBlocked ? "blocked" : state }
+    var finished: Bool { isWorking != true && blocked != true && ["done", "shipped"].contains(state) }
+    @MainActor func visible(at now: Date) -> Bool {
+        guard finished else { return true }
+        guard let value = finishedAt ?? updatedAt, let date = NativeTimestampParser.parse(value) else { return false }
+        return now.timeIntervalSince(date) < 120
+    }
+
+    static func headline(_ items: [TaskSummary]) -> String {
+        let needs = items.count { $0.state == "needs-input" }
+        let working = items.count { $0.working }
+        let testing = items.count { $0.state == "ready-to-test" }
+        let blocked = items.count { $0.isBlocked } + items.count { $0.state == "failed" }
+        var parts: [String] = []
+        if needs > 0 { parts.append("\(needs) \(needs == 1 ? "needs you" : "need you")") }
+        if working > 0 { parts.append("\(working) working") }
+        if testing > 0 { parts.append("\(testing) to test") }
+        if blocked > 0 { parts.append("\(blocked) blocked") }
+        if !parts.isEmpty { return parts.joined(separator: " · ") }
+        let open = items.count { !$0.finished }
+        return open > 0 ? "\(open) open" : "All finished"
+    }
+}
