@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep native iOS worker completion cards and summaries at their own chronological position in live updates and restored history. Preserve the existing glass design and reading anchor, remove generated quote prefixes from result details, theme genuine quotes and links for light/dark contrast, avoid repeating the preview when details are open, retain exact-task reply/thread/details actions, and avoid duplicate task cards and internal tool rows.
+
 - Keep iPhone chat anchored through keyboard, composer and activity changes, preserve a scrolled-up reading position, and keep short sent bubbles compact through acknowledgement. Add compact native thread/result cards only for inspectable outcomes, keep active work in the dock, recover Tot's working pill after further activity, and retain exact worker environments. Give saved-host reconnects a dedicated recovery screen and protect the full app-switcher preview with one private Tot cover while retaining pairing and drafts. Float a single bottom row for browser address/search and navigation over the website, respecting the top safe area in normal mode and filling the screen only in full-screen mode. Prevent sideways bounce on fitting pages while preserving horizontal scrolling for wider content. Keep full-screen and close at the top right in both modes, remove the info button, and retain search, navigation and exit.
 
 - Preserve WebKit’s platform-default mobile user-agent application name in the iPhone browser. The browser retains its native engine identity, device-width viewport and full-screen floating controls.

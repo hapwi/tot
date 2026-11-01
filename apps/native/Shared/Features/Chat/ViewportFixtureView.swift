@@ -10,10 +10,23 @@ struct ViewportFixtureView: View {
     @State private var working = false
     @State private var result = ProcessInfo.processInfo.environment["TOT_UI_RESULT_FIXTURE"] == "1"
 
+    private let completionScenario = ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1"
+    private let richResult = ProcessInfo.processInfo.environment["TOT_UI_RICH_RESULT_FIXTURE"] == "1"
+    @State private var proofBrowser = BrowserModel()
+    @State private var showProofBrowser = false
+
+    private var resultText: String {
+        let body = richResult
+            ? "The update is installed.\n\n> Quoted result stays readable with a [Proof link](https://example.com/proof).\n\nRead the [Full details](https://example.com/details)."
+            : "Native thread cards are ready.\n\nThe existing worker thread remains available."
+        let quoted = body.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
+        return "**Worker update** · Run completed · Viewport: Native cards\n\n" + quoted + "\n\n**Handoff**\nPrivate fixture handoff\n_Reported by the worker._"
+    }
+
     private var messages: [ChatMessage] {
-        (0..<40).map {
+        (completionScenario ? [ChatMessage(id: "fixture-original", role: "assistant", text: "Working on the original task.", work_id: "fixture-original-work", run_id: "fixture-original-run", created_at: "2026-10-31T09:00:00Z", photos: nil)] : []) + (0..<40).map {
             ChatMessage(id: "fixture-\($0)", role: "user", text: "History message \($0). A stable reading position in the native conversation.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:00:00Z", photos: nil)
-        } + (sent.map { [$0] } ?? []) + (cards ? [ChatMessage(id: "fixture-outcome", role: "assistant", text: "The native result is ready for review.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:01:30Z", photos: nil)] : []) + (result ? [ChatMessage(id: "tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: "**Worker update** · Run completed · Viewport: Native cards\n\nNative thread cards are ready.\n\n**Handoff**\nPrivate fixture handoff\n_Reported by the worker._", work_id: nil, run_id: nil, created_at: "2026-10-31T10:02:00Z", photos: nil)] : [])
+        } + (sent.map { [$0] } ?? []) + (cards ? [ChatMessage(id: "fixture-outcome", role: "assistant", text: "The native result is ready for review.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:01:30Z", photos: nil)] : []) + (result ? [ChatMessage(id: "tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: resultText, work_id: completionScenario ? "fixture-original-work" : nil, run_id: nil, created_at: "2026-10-31T10:02:00Z", photos: nil)] : [])
     }
 
     var body: some View {
@@ -29,11 +42,18 @@ struct ViewportFixtureView: View {
                         Button("Ack") { sent?.localEcho = false; update() }
                     }
                     ToolbarItemGroup(placement: .bottomBar) {
+                        if completionScenario { Button("Result") { result.toggle(); update() } }
                         Button("Cards") { cards.toggle(); update() }
                         Button("Working") { working.toggle(); store.setViewportFixtureWorking(working) }
                     }
                 }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            guard richResult, BrowserAddress.permits(url) else { return .discarded }
+            proofBrowser.open(url.absoluteString); showProofBrowser = true
+            return .handled
+        })
+        .fullScreenCover(isPresented: $showProofBrowser) { BrowserView(model: proofBrowser) }
         .onAppear { update() }
     }
 

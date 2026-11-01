@@ -63,7 +63,11 @@ final class TotStore {
             "agents": ["agents": activity ? [["threadId": "fixture", "title": "Viewport check", "status": "running", "runId": "fixture", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture", "environmentId": "fixture"]] : []],
             "workSummary": ["items": cards ? [["id": "fixture-task", "title": "Native thread cards", "state": "ready-to-test", "label": "Ready for review", "project": "Viewport", "chatMessages": ["fixture-outcome"], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Viewport check", "status": "completed"]], "result": "Native thread cards keep the exact accepted thread."]] : []]
         ]
-        state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: payload))
+        var snapshot = payload
+        if ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1", let fact = messages.first(where: { WorkerResult($0) != nil }) {
+            snapshot["workSummary"] = ["items": [["id": "completion-task", "title": "Native completion", "state": "working", "chatMessages": [fact.sourceID], "resultSummaries": [["messageId": fact.sourceID, "summary": WorkerResult(fact)?.result ?? ""]], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Completion fixture thread", "status": "completed"]]]]]
+        }
+        state = try! JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: snapshot))
         rebuildConversation()
     }
 

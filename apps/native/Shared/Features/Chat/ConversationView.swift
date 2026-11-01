@@ -175,6 +175,7 @@ struct ConversationView: View {
         switch row {
         case .day(let date): DayMarker(date: date)
         case .user(let message): UserMessageView(message: message)
+        case .workerResult(let message): ResponseView(workId: nil, messages: [message])
         case .response(let workId, let messages): ResponseView(workId: workId, messages: messages)
         case .workLog(let workId): WorkLogRowView(workId: workId)
         case .task(let id): ConversationTaskCard(taskID: id)

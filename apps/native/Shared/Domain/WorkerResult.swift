@@ -15,7 +15,7 @@ struct WorkerResult {
         title = match.2.map(String.init) ?? (failed ? "Worker problem" : "Worker result")
         let body = String(match.3).replacingOccurrences(of: #"_Reported by the worker\.\s*[^\n]*_\s*$"#, with: "", options: .regularExpression)
         result = String(body.components(separatedBy: "\n\n**Handoff**\n")[0])
-            .replacingOccurrences(of: #"^>[ \t]?"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^>[ \t]?"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         unreported = !failed && result.count < 200 && !result.contains("\n") &&
             result.range(of: #"^(?:I'll|I’ll|I will|I'm going to|I’m going to|Let me|Going to|First,? I'll)\b"#, options: .regularExpression) != nil

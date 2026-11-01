@@ -56,6 +56,44 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, draft)
     }
 
+    func testFinishedResultHistory() throws {
+        guard let sourceID = ProcessInfo.processInfo.environment["TOT_TEST_COMPLETION_ID"], sourceID.hasPrefix("tot-fact:") else {
+            throw XCTSkip("Provide the exact existing completion from the current host; this check never creates a message")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let composer = app.textViews["tot.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        let draft = composer.value as? String
+        for restore in [false, true] {
+            if restore {
+                app.terminate(); app.launch()
+                XCTAssertTrue(composer.waitForExistence(timeout: 40))
+            }
+            scrollToLatest(app)
+            let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.' AND identifier ENDSWITH %@", sourceID)).firstMatch
+            for _ in 0..<12 {
+                if card.exists && card.isHittable && card.frame.midY > 120 && card.frame.midY < composer.frame.minY { break }
+                app.collectionViews.firstMatch.swipeDown(velocity: .slow)
+            }
+            XCTAssertTrue(card.exists && card.isHittable, "The existing desktop completion must be visible in native history")
+            XCTAssertTrue(card.staticTexts["Finished"].exists)
+            XCTAssertGreaterThan(card.staticTexts.count, 1, "Retain the customer-facing summary")
+            XCTAssertTrue(card.buttons["Reply"].isHittable)
+            let thread = card.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Open thread for '")).firstMatch
+            XCTAssertTrue(thread.exists && thread.isHittable)
+            capture(restore ? "phone-restored-completion-card" : "phone-existing-completion-card")
+            card.buttons["Details"].tap()
+            XCTAssertTrue(card.buttons["Copy result"].exists)
+            capture(restore ? "phone-restored-completion-summary" : "phone-existing-completion-summary")
+            card.buttons["Less"].tap()
+            XCTAssertEqual(composer.value as? String, draft, "Reading a completion must preserve the existing draft")
+        }
+        scrollToLatest(app)
+        XCTAssertEqual(composer.value as? String, draft)
+    }
+
     private func scrollToLatest(_ app: XCUIApplication) {
         let jump = app.buttons["Scroll to latest message"]
         if jump.exists { jump.tap() }

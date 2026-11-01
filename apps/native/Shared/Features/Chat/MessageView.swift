@@ -129,7 +129,7 @@ struct ResponseView: View {
                 }
             }
             if let error = work?.error { TurnErrorRow(text: error) }
-            if let last = messages.last, last.streaming != true {
+            if let last = messages.last, last.streaming != true, WorkerResult(last) == nil {
                 MessageMeta(text: last.visibleText, createdAt: last.created_at,
                             reply: replyAction(for: last))
             }

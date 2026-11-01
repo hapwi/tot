@@ -2,10 +2,11 @@ import XCTest
 
 @MainActor
 final class ViewportTests: XCTestCase {
-    private func launch(result: Bool = false) -> XCUIApplication {
+    private func launch(result: Bool = false, completion: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
         app.launchEnvironment["TOT_UI_RESULT_FIXTURE"] = result ? "1" : "0"
+        app.launchEnvironment["TOT_UI_COMPLETION_FIXTURE"] = completion ? "1" : "0"
         app.launch()
         XCTAssertTrue(app.buttons["Short"].waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
@@ -114,13 +115,110 @@ final class ViewportTests: XCTestCase {
 
     func testWorkerResultCard() {
         let app = launch(result: true)
-        let result = app.descendants(matching: .any)["tot.reply.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
+        let result = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertTrue(result.staticTexts["Finished"].exists)
         result.buttons["Details"].tap()
         XCTAssertTrue(app.staticTexts["Native thread cards are ready."].exists)
         XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
         capture("native-worker-result-card")
+    }
+
+    func testCompletionChronologyLiveAndRestored() {
+        continueAfterFailure = false
+        var app = launch(completion: true)
+        app.buttons["Short"].tap()
+        app.buttons["Result"].tap()
+        let cardID = "tot.message.tot-fact:" + String(repeating: "a", count: 40)
+        var card = app.descendants(matching: .any)[cardID].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.isHittable, "A live completion must appear after recent conversation, not inside the earlier task response")
+        XCTAssertTrue(card.staticTexts["Finished"].exists)
+        XCTAssertTrue(card.staticTexts["Native thread cards are ready."].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["tot.task-card.completion-task"].exists)
+        let composer = app.textViews["tot.composer"]
+        let draft = composer.value as? String
+        card.buttons["Reply"].tap()
+        XCTAssertTrue(app.buttons["Remove task reference"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Cancel reply"].exists)
+        XCTAssertEqual(composer.value as? String, draft)
+        app.buttons["Cancel reply"].tap(); app.buttons["Remove task reference"].tap()
+        dismissKeyboard(app, composer)
+        card.buttons["Details"].tap()
+        XCTAssertFalse(app.staticTexts["Private fixture handoff"].exists)
+        card.buttons["Work details"].tap()
+        XCTAssertTrue(app.navigationBars["Task"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        card.buttons["Less"].tap()
+        capture("live-completion-after-recent-chat")
+
+        let list = app.collectionViews.firstMatch
+        list.swipeDown(velocity: .slow); list.swipeDown(velocity: .slow)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
+        let reading = rows.allElementsBoundByIndex.first { $0.frame.minY > 150 && $0.frame.maxY < composer.frame.minY - 100 }!
+        let position = reading.frame.minY
+        app.buttons["Result"].tap()
+        XCTAssertEqual(reading.frame.minY, position, accuracy: 2)
+        app.buttons["Result"].tap()
+        XCTAssertEqual(reading.frame.minY, position, accuracy: 2, "New completion must preserve a reader's position")
+        app.terminate()
+        app = launch(result: true, completion: true)
+        card = app.descendants(matching: .any)[cardID].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertTrue(card.isHittable, "Restored history must show the same completion at the latest chronological position")
+        XCTAssertTrue(card.staticTexts["Native thread cards are ready."].exists)
+        XCTAssertFalse(app.staticTexts["worker t3 thread send"].exists)
+        capture("restored-completion-at-canonical-position")
+    }
+
+    func testExpandedResultThemes() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let verifyHostDraft = ProcessInfo.processInfo.environment["TOT_TEST_PHYSICAL_RESULT_THEMES"] == "1"
+        var originalDraft: String?
+        if verifyHostDraft {
+            app.launch()
+            XCTAssertTrue(app.textViews["tot.composer"].waitForExistence(timeout: 40))
+            originalDraft = app.textViews["tot.composer"].value as? String
+            app.terminate()
+        }
+        for appearance in ["dark", "light"] {
+            app.launchEnvironment = ["TOT_UI_VIEWPORT_FIXTURE": "1", "TOT_UI_RESULT_FIXTURE": "1", "TOT_UI_COMPLETION_FIXTURE": "1", "TOT_UI_RICH_RESULT_FIXTURE": "1", "TOT_UI_APPEARANCE": appearance]
+            app.launch()
+            let card = app.descendants(matching: .any)["tot.message.tot-fact:" + String(repeating: "a", count: 40)].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 10))
+            let collapsedHeight = card.frame.height
+            XCTAssertTrue(card.staticTexts["The update is installed."].exists)
+            card.buttons["Details"].tap()
+            let link = card.links["Proof link"]
+            XCTAssertTrue(link.waitForExistence(timeout: 10))
+            XCTAssertEqual(card.staticTexts.matching(NSPredicate(format: "label == 'The update is installed.'")).count, 1, "Expanded result must replace its preview, not repeat it")
+            XCTAssertLessThan(card.frame.height, collapsedHeight + 350, "Keep spacing compact without hiding the result")
+            for (label, path) in [("Proof link", "/proof"), ("Full details", "/details")] {
+                card.links[label].tap()
+                let address = app.textFields["tot.browser-address"]
+                XCTAssertTrue(address.waitForExistence(timeout: 10))
+                XCTAssertTrue((address.value as? String ?? "").contains("https://example.com" + path))
+                app.buttons["tot.browser-close"].tap()
+                XCTAssertTrue(card.buttons["Less"].waitForExistence(timeout: 5))
+            }
+            let quote = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Quoted result stays readable'")).firstMatch
+            XCTAssertTrue(quote.exists)
+            let quoteFrame = quote.frame.union(link.frame)
+            let metrics: [String: Any] = ["appearance": appearance, "quote": [quoteFrame.minX, quoteFrame.minY, quoteFrame.width, quoteFrame.height], "link": [link.frame.minX, link.frame.minY, link.frame.width, link.frame.height], "appWidth": app.frame.width]
+            let attachment = XCTAttachment(data: try! JSONSerialization.data(withJSONObject: metrics), uniformTypeIdentifier: "public.json")
+            attachment.name = "result-theme-" + appearance + "-metrics"; attachment.lifetime = .keepAlways; add(attachment)
+            capture("expanded-result-" + appearance)
+            card.buttons["Less"].tap()
+            XCTAssertTrue(card.staticTexts["The update is installed."].exists)
+            app.terminate()
+        }
+        if verifyHostDraft {
+            app.launchEnvironment = [:]
+            app.launch()
+            XCTAssertTrue(app.textViews["tot.composer"].waitForExistence(timeout: 40))
+            XCTAssertEqual(app.textViews["tot.composer"].value as? String, originalDraft, "Appearance fixtures must not replace the real host or draft")
+        }
     }
 
     func testPrivatePreviewAndDraftLifecycle() {
