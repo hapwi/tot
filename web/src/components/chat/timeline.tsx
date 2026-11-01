@@ -41,7 +41,7 @@ import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-up
 import { internalBackgroundItem, mainConversationNotice } from "@/lib/chat/background-visibility";
 import { outcomeHosts } from "@/lib/chat/outcome-hosts";
 export { outcomeHosts } from "@/lib/chat/outcome-hosts";
-import { ConversationNotices } from "./activity";
+import { Activity, ConversationNotices, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -61,10 +61,10 @@ type ProjectedItem = Projection["visibleTurnItems"][number];
 type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
   | { key: string; kind: "visual"; row: ProjectedItem }
-  | { key: string; kind: "message"; row: ProjectedItem }
+  | { key: string; kind: "message"; row: ProjectedItem; source?: Projection["messages"][number] }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
 
-function messageContent(item: TurnItem) {
+function messageContent(item: TurnItem, source?: Projection["messages"][number]) {
   const text =
     "text" in item && typeof item.text === "string"
       ? item.text
@@ -72,7 +72,7 @@ function messageContent(item: TurnItem) {
         ? item.markdown
         : "";
   const attachments =
-    "attachments" in item && Array.isArray(item.attachments) ? item.attachments : [];
+    source?.attachments ?? ("attachments" in item && Array.isArray(item.attachments) ? item.attachments : []);
   const visible = stripReplyLink(taskMessage(text).text);
   const persona = item.type === "assistant_message" ? actAsReply(visible) : null;
   return { text, visibleText: persona ? persona.text : visible, attachments, personaId: persona?.id ?? null };
@@ -97,8 +97,8 @@ function PersonaByline({ id }: { id: string }) {
  * content. Wake notices that Tot answers with nothing produce these, and each would otherwise
  * reserve a blank padded row, or a bare task chip repeated down the thread.
  */
-function hasVisibleContent(item: TurnItem) {
-  const { visibleText, attachments } = messageContent(item);
+function hasVisibleContent(item: TurnItem, source?: Projection["messages"][number]) {
+  const { visibleText, attachments } = messageContent(item, source);
   return visibleText.trim() !== "" || attachments.length > 0;
 }
 
@@ -142,15 +142,18 @@ export function directTimelineRows(
   resultOnly: ReadonlySet<string> = new Set(),
   optimistic: readonly PendingMessage[] = [],
   messages: Projection["messages"] = [],
+  fullActivity = false,
 ): Row[] {
   const rows: Row[] = [];
+  const messagesById = new Map(messages.map(message => [String(message.id), message]));
   for (const row of mergeOptimisticMessages(items, optimistic, messages)) {
     if (!("item" in row)) {
       rows.push({ key: `user:${row.command.messageId}`, kind: "optimistic", message: row });
       continue;
     }
     const item = row.item;
-    if (internalBackgroundItem(item)) continue;
+    const source = "messageId" in item ? messagesById.get(String(item.messageId)) : undefined;
+    if (!fullActivity && internalBackgroundItem(item)) continue;
     if (
       item.type === "dynamic_tool" &&
       /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
@@ -163,7 +166,7 @@ export function directTimelineRows(
       item.type === "proposed_plan"
     ) {
       if (
-        hasVisibleContent(item) ||
+        hasVisibleContent(item, source) ||
         (item.type === "assistant_message" && resultOnly.has(String(item.messageId)))
       )
         rows.push({
@@ -173,8 +176,9 @@ export function directTimelineRows(
               : `${row.sourceThreadId}:${row.sourceItemId}`,
           kind: "message",
           row,
+          source,
         });
-    } else if (mainConversationNotice(item)) {
+    } else if (mainConversationNotice(item) || (fullActivity && isActivityItem(item))) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
       else
@@ -206,16 +210,18 @@ const NO_OUTCOMES: readonly string[] = [];
 /** Public message content and the exact task outcome it hosts. */
 const MessageItem = memo(function MessageItem({
   item,
+  source,
   showResults,
   outcomes,
 }: {
   item: Exclude<TurnItem, { type: "user_message" }>;
+  source?: Projection["messages"][number];
   showResults: boolean;
   outcomes: readonly string[];
 }) {
   const session = useDirectChat()!;
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
-  const { text, visibleText, attachments, personaId } = messageContent(item);
+  const { text, visibleText, attachments, personaId } = messageContent(item, source);
   const streaming = item.type === "assistant_message" && item.streaming;
   const update = item.type === "assistant_message" ? workerUpdate(item.messageId, text) : null;
   const resultTask = useStoreSelector((state) =>
@@ -251,7 +257,7 @@ const MessageItem = memo(function MessageItem({
           actions={outcomes.map(taskId => <MessageOutcome key={taskId} taskId={taskId} actionsOnly />)} />
         <div className="flex flex-wrap gap-2">
           {attachments.map((attachment) => (
-            <ChatAttachment key={attachment.id} attachment={attachment} />
+            <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
           ))}
         </div>
         {showResults && <MessageResults item={item} />}
@@ -266,7 +272,7 @@ const MessageItem = memo(function MessageItem({
       <div data-chat-message={item.id}>
         <WorkerFilesCard caption={fileCaption} count={attachments.length}>
           {attachments.map((attachment) => (
-            <ChatAttachment key={attachment.id} attachment={attachment} />
+            <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
           ))}
         </WorkerFilesCard>
         {showResults && <MessageResults item={item} />}
@@ -292,7 +298,7 @@ const MessageItem = memo(function MessageItem({
       )}
       <div className="flex flex-wrap gap-2">
         {attachments.map((attachment) => (
-          <ChatAttachment key={attachment.id} attachment={attachment} />
+          <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
         ))}
       </div>
     </>
@@ -366,13 +372,15 @@ const TimelineRow = memo(
     row,
     showResults,
     outcomes,
+    fullActivity = false,
   }: {
     row: Row;
     showResults: boolean;
     outcomes: readonly string[];
+    fullActivity?: boolean;
   }) {
     return (
-      <div className="mx-auto w-full max-w-[46rem] px-4 sm:px-6">
+      <div className="tot-thread-content-lane">
         {row.kind === "optimistic" ? (
           <UserMessageRow
             messageId={row.message.command.messageId}
@@ -386,22 +394,22 @@ const TimelineRow = memo(
             <UserMessageRow
               messageId={row.row.item.messageId}
               text={row.row.item.text}
-              attachments={row.row.item.attachments ?? []}
+              attachments={messageContent(row.row.item, row.source).attachments}
               item={row.row.item}
             />
           ) : (
-            <MessageItem item={row.row.item} showResults={showResults} outcomes={outcomes} />
+            <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} />
           )
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
         ) : (
-          row.kind === "activity" && <ConversationNotices rows={row.rows} />
+          row.kind === "activity" && (fullActivity ? <Activity rows={row.rows} /> : <ConversationNotices rows={row.rows} />)
         )}
       </div>
     );
   },
   (previous, next) => {
-    if (previous.showResults !== next.showResults) return false;
+    if (previous.showResults !== next.showResults || previous.fullActivity !== next.fullActivity) return false;
     if (previous.outcomes.join("\n") !== next.outcomes.join("\n")) return false;
     const a = previous.row,
       b = next.row;
@@ -412,6 +420,7 @@ const TimelineRow = memo(
         a.rows.length === b.rows.length &&
         a.rows.every((row, index) => row.item === b.rows[index]?.item)
       );
+    if (a.kind === "message" && b.kind === "message" && a.source !== b.source) return false;
     if (
       (a.kind === "message" || a.kind === "visual") &&
       (b.kind === "message" || b.kind === "visual")
@@ -422,10 +431,12 @@ const TimelineRow = memo(
 );
 
 export function DirectTimeline({
+  surface = "chat",
   composerInset,
   scrollToEndRef,
   onError,
 }: {
+  surface?: "chat" | "work-area";
   composerInset: number;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
   onError: (message: string) => void;
@@ -446,8 +457,8 @@ export function DirectTimeline({
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const rows = useMemo(
-    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages),
-    [items, resultOnly, state.optimistic, state.projection?.messages],
+    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages, surface === "work-area"),
+    [items, resultOnly, state.optimistic, state.projection?.messages, surface],
   );
   const tasks = useWorkSummary();
   // Resolve task labels before painting the measured rows. Adding them in a passive effect
@@ -549,15 +560,17 @@ export function DirectTimeline({
     ({ item }: { item: Row }) => (
       <TimelineRow
         row={item}
+        fullActivity={surface === "work-area"}
         showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
         outcomes={hosts.get(item.key) ?? NO_OUTCOMES}
       />
     ),
-    [lastAssistant, hosts],
+    [lastAssistant, hosts, surface],
   );
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
+      data-timeline-surface={surface}
       aria-label="Conversation"
       aria-busy={initializing}
       onClickCapture={(event) => {
@@ -607,7 +620,7 @@ export function DirectTimeline({
           aria-hidden={initializing || undefined}
           inert={initializing}
           ListHeaderComponent={
-            <div className="pt-[calc(8rem+var(--tot-safe-top))] pb-3 text-center">
+            <div className={cn("pb-3 text-center", surface === "chat" ? "pt-[calc(8rem+var(--tot-safe-top))]" : "pt-3")}>
               {state.history.hasMore && (
                 <Button variant="ghost" size="sm" disabled={loading} onClick={() => void older()}>
                   {loading ? "Loading…" : "Load earlier messages"}

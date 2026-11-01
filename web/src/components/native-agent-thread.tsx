@@ -32,14 +32,15 @@ export function NativeAgentThread({ agent, environmentId, onBack, embedded }: {
   return <ThreadConversationProvider session={session}>
     <section aria-label={`Conversation: ${title}`} data-work-area-ready={Boolean(state.projection)}
       className="relative flex min-h-0 flex-1 flex-col">
-      <SurfaceHeader title={title} actions={!embedded && onBack && <Button variant="ghost" size="xs" onClick={onBack}>Back to Tot</Button>} />
-      {state.projection && state.status !== "live" && !state.error && <p role="status" className="mx-auto w-full max-w-3xl px-5 py-1 text-xs text-muted-foreground">Syncing messages…</p>}
+      <SurfaceHeader title={title}
+        subtitle={state.projection && state.status !== "live" && !state.error && <span role="status">Syncing messages…</span>}
+        actions={!embedded && onBack && <Button variant="ghost" size="xs" onClick={onBack}>Back to Tot</Button>} />
       {(error || state.error) && <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
         <AlertDescription>{error ?? state.error} <Button variant="ghost" size="xs"
           onClick={() => { setError(null); session.thread.resume(); }}>Reconnect</Button></AlertDescription>
       </Alert>}
-      <DirectTimeline composerInset={0} scrollToEndRef={jump} onError={setError} />
-      <div className="mx-auto flex min-h-9 w-full max-w-3xl shrink-0 items-center gap-2 border-t border-border/50 px-5 text-xs text-muted-foreground">
+      <DirectTimeline surface="work-area" composerInset={0} scrollToEndRef={jump} onError={setError} />
+      <div className="tot-thread-content-lane flex min-h-9 shrink-0 items-center gap-2 border-t border-border/50 text-xs text-muted-foreground">
         <ProviderIcon driverKind={agent.driverKind} className="size-3.5" />
         <span className="truncate">{agent.model || agent.providerInstanceId}</span>
         <span className="truncate">{agent.projectTitle}</span>
