@@ -10,6 +10,7 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--completion-cards") { try completionRows(); return }
         if CommandLine.arguments.contains("--live-host") { try await liveHost(); return }
         try fidelity()
         try await composerRecovery()

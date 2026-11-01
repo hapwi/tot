@@ -115,4 +115,24 @@ extension ProtocolChecks {
         check(!live.coordinatorWorking)
         print("Native thread cards: exact result/run ownership, environment, fact provenance and working-pill transitions passed")
     }
+    @MainActor static func completionRows() throws {
+        let opening = ChatMessage(id: "opening", role: "assistant", text: "Working on the accepted task.", work_id: "original-task", run_id: "initial-run", created_at: "2026-10-31T17:14:46Z", photos: nil)
+        let followup = ChatMessage(id: "followup", role: "user", text: "My phone is unlocked.", work_id: "followup-work", run_id: nil, created_at: "2026-10-31T20:51:00Z", photos: nil)
+        let answer = ChatMessage(id: "answer", role: "assistant", text: "Continuing the phone check.", work_id: "followup-work", run_id: "followup-run", created_at: "2026-10-31T20:51:01Z", photos: nil)
+        let fact = ChatMessage(id: "tot-chat-message:env:tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: "**Worker update** · Run completed · Tot: Native cards\n\nBuild 48 is installed.\n_Reported by the worker._", work_id: "original-task", run_id: nil, created_at: "2026-10-31T20:58:53Z", photos: nil)
+        let before = ConversationRow.build(messages: [opening, followup, answer], activityStarts: [:])
+        let live = ConversationRow.build(messages: [opening, followup, answer, fact], activityStarts: [:])
+        let factRow = live.firstIndex { $0.contains(message: fact.id) }!
+        let answerRow = live.firstIndex { $0.contains(message: answer.id) }!
+        check(factRow > answerRow, "A finished worker fact belongs at its own canonical time, not the original task response four hours earlier")
+        check(live[factRow].id == "message:\(fact.id)", "A completion has its own stable message identity")
+        check(before.filter { if case .day = $0 { false } else { true } }.allSatisfy { row in live.contains { $0.id == row.id } }, "Appending a result retains existing row identities")
+        let payload: [String: Any] = ["instanceId": "fixture", "preferences": [:], "messages": try JSONSerialization.jsonObject(with: JSONEncoder().encode([opening, followup, answer, fact]))]
+        let state = try JSONDecoder().decode(BackendState.self, from: JSONSerialization.data(withJSONObject: payload))
+        let restored = ConversationRow.build(messages: state.messages, activityStarts: [:])
+        check(restored == live, "Restored history and the live snapshot must place the same completion identically")
+        check(WorkerResult(fact)?.summary == "Build 48 is installed.")
+        print("Completion chronology: live and restored runless worker facts follow newer conversation, preserve message identity and expose summaries: passed")
+    }
+
 }
