@@ -1,3 +1,4 @@
+import { EverydayWorkflows } from "@/components/everyday-workflows";
 import { useEffect, useRef, useState } from "react";
 import {
   CheckIcon,
@@ -330,6 +331,7 @@ export function AppsConnections({
 
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
+      <EverydayWorkflows />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <h3 className="text-base font-medium">Apps &amp; connections</h3>

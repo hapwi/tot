@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct TotApp: App {
+    @UIApplicationDelegateAdaptor(NotificationsDelegate.self) private var notificationsDelegate
     @State private var store = TotStore()
 
     var body: some Scene {

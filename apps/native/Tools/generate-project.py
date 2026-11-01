@@ -35,7 +35,7 @@ platforms = {
         'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')),
         'resources': ['Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
                       'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
-        'plain': ['iOS/Resources/Info.plist'],
+        'plain': ['iOS/Resources/Info.plist', 'iOS/Tot.entitlements'],
     },
 
 }
@@ -108,6 +108,7 @@ for name, platform in platforms.items():
         specific = {
             'SDKROOT': 'iphoneos', 'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator',
             'INFOPLIST_FILE': 'iOS/Resources/Info.plist', 'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID)',
+            'CODE_SIGN_ENTITLEMENTS': 'iOS/Tot.entitlements',
             'TARGETED_DEVICE_FAMILY': '1', 'SUPPORTS_MACCATALYST': 'NO',
             'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks',
         }

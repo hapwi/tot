@@ -25,7 +25,11 @@ struct SettingsView: View {
                     Label("Model & options", systemImage: "slider.horizontal.3")
                 }
             }
+            Section("Everyday work") {
+                NavigationLink { EverydayWorkflowsView() } label: { Label("Workflows & connections", systemImage: "sparkles") }
+            }
             Section("Host & security") {
+                NavigationLink { NotificationSettingsView() } label: { Label("Notifications", systemImage: "bell") }
                 NavigationLink { ConnectionView() } label: {
                     Label("Connection & access", systemImage: "network")
                 }

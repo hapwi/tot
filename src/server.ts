@@ -1,6 +1,7 @@
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
+import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
@@ -217,6 +218,24 @@ chatProvider.nativeMcp.browsers = desktopBrowsers;
 const appConnections = new AppConnections({ store, sessions: () => appSessions(chatProvider), changed: () => notify(["connection"]) });
 chatProvider.appConnections = appConnections;
 const provider = new Coordinators(store, nativeProvider, chatProvider);
+push.coordinatorEvents = () =>
+  provider
+    .pending()
+    .filter((request) => request.status === "pending")
+    .flatMap((request) => {
+      const session = provider.session(request.sessionId);
+      return session?.threadId && session.environmentId
+        ? [
+            {
+              id: `coordinator-question:${request.key}`,
+          requestKey: request.key,
+              kind: "question",
+              environmentId: session.environmentId,
+              threadId: session.threadId,
+            },
+          ]
+        : [];
+    });
 connections.provider = provider;
 engine.provider = provider;
 provider.engine = engine;
@@ -572,6 +591,8 @@ const server = createServer(async (req, res) => {
         return json(res, result.status, result.body);
       }
     }
+    if (req.method === "GET" && url.pathname === "/api/push/native")
+      return json(res, 200, push.native.status(access.device?.deviceId));
     if (req.method === "GET" && url.pathname === "/api/push") {
       const clientOrigin = access.device?.origin ?? requestOrigin ?? origin;
       return json(
@@ -708,6 +729,12 @@ const server = createServer(async (req, res) => {
       );
       if (environmentResult && "body" in environmentResult)
         return json(res, environmentResult.status, environmentResult.body);
+      if (url.pathname === "/api/push/native")
+        return json(res, 200, push.native.register(access.device?.deviceId, input));
+      if (url.pathname === "/api/push/native/focus") {
+        push.native.focus(access.device?.deviceId, input.focused === true);
+        return json(res, 200, { ok: true });
+      }
       if (url.pathname === "/api/push/focus")
         return json(
           res,
@@ -1395,6 +1422,24 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
     if (url.pathname === "/api/provider-plugins/detail")
       return json(res, 200, await providerPlugins.detail(url.searchParams.get("instanceId") ?? "", url.searchParams.get("id") ?? ""));
+    if (url.pathname === "/api/workflows") {
+      const instanceId = store.get("chat-selection")?.providerId;
+      let connections: { id: string; name?: string; state: string }[] = [];
+      let connectionNotice =
+        "Installed apps do not establish authenticated access. Tot checks sign-in when you use a workflow.";
+      if (instanceId) {
+        try {
+          const plugins = await providerPlugins.list(instanceId);
+          connections = plugins.entries
+            .filter((entry) => entry.state !== "available")
+            .map(({ id, name, state }) => ({ id, name, state }));
+        } catch {
+          connectionNotice =
+            "App discovery is unavailable. Check your selected provider on the host; workflows remain available.";
+        }
+      }
+      return json(res, 200, { workflows: everydayWorkflows, connections, connectionNotice });
+    }
     if (url.pathname === "/api/provider-plugins") {
       const instanceId = url.searchParams.get("instanceId") ?? "";
       return json(res, 200, await providerPlugins.list(instanceId, url.searchParams.get("discover") === "1"));

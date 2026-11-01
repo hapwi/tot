@@ -75,7 +75,7 @@ export async function stopAgent(
           (provider) => provider.providerInstanceId === data.thread.providerInstanceId,
         )?.driverKind,
       model: data.thread.model,
-    }, stopMode ?? (typeof intent === "object" ? intent.stopMode : undefined));
+    }, stopMode ?? (intent !== null && typeof intent === "object" ? intent.stopMode : undefined));
   return confirmed;
 }
 export async function resumeAgent(

@@ -79,7 +79,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 48);
+  assert.equal(policy.version, 49);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
@@ -89,7 +89,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Answer quick follow-ups directly while accepted children continue/,
     /New messages never cancel unrelated work/,
     /Each independent request has its own canonical task and owner/,
-    /Parallel authorized tasks use focused ordinary threads/,
+    /Explicitly authorized parallel worktrees use focused ordinary threads/,
     /tot_task_activity with workerThreadId associates contributors without transferring ownership/,
     /tot_attach_proof/,
     /Use native attachments and controls, never HTML\/custom cards/,

@@ -18,6 +18,8 @@ final class TotStore {
     @ObservationIgnored private var optimistic: [String: ChatMessage] = [:]
     /// When the host last delivered a full state projection; drives the freshness notice.
     private(set) var lastSynced: Date?
+    private(set) var restoredSnapshot = false
+    private(set) var connectionIssue: ConnectionIssue?
     /// Increments when an action (reply, task reference) should place the cursor in the composer.
     private(set) var composerFocusRequest = 0
     /// A durable message the transcript should scroll to (web `REPLY_JUMP_EVENT`).
@@ -160,10 +162,11 @@ final class TotStore {
     /// Truthful connection state for the transcript: nil while live and current.
     var connectionNotice: String? {
         switch phase {
-        case "Connected", "Paused", "Disconnected": nil
+        case "Connected" where !restoredSnapshot: nil
+        case "Paused", "Disconnected": nil
         case "Pairing required": "This device needs a new pairing link."
         case "Connecting" where state == nil: nil
-        default: state == nil ? "Reconnecting…" : "Reconnecting… Your conversation is retained."
+        default: restoredSnapshot ? "Saved conversation · Reconnecting to your host…" : (connectionIssue?.title ?? "Reconnecting… Your conversation is retained.")
         }
     }
     var running: Bool {
@@ -174,7 +177,7 @@ final class TotStore {
         return chatRunning || restoring || executingAgents.contains { $0.ownedByTot == true }
     }
     var sendAvailability: SendAvailability {
-        SendAvailability.evaluate(connection: connection, verifiedHost: state?.instanceId == connection?.instanceId && state != nil,
+        SendAvailability.evaluate(connection: connection, verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
                                   pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
                                   pending: draft.pending != nil, text: draft.text, photos: draft.photos.count)
     }
@@ -245,7 +248,13 @@ final class TotStore {
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
         publishPending()
         workByID = [:]; rebuildActivity(); rebuildConversation()
-        error = nil; lastSynced = nil; refreshNeeded = false
+        error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
+        if record.expiresAt > Date().timeIntervalSince1970 * 1000,
+           let saved = try? ConversationSnapshot.load(record.instanceId),
+           let restored = try? JSONDecoder().decode(BackendState.self, from: saved.payload) {
+            state = restored; lastSynced = saved.savedAt; restoredSnapshot = true
+            cursor = restored.history?.cursor; rebuildConversation()
+        }
         phase = "Connecting"
         reconnect()
     }
@@ -275,9 +284,10 @@ final class TotStore {
 
     func disconnect() {
         do {
+            if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
-            state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]
+            state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; restoredSnapshot = false; connectionIssue = nil
             workByID = [:]; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
@@ -376,11 +386,11 @@ final class TotStore {
                     } else {
                         // The host's initial unnamed event and subsequent `change` events carry revisions.
                         let revision = try JSONDecoder().decode(StateRevision.self, from: data)
-                        if (self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState {
+                        if self.restoredSnapshot || self.state == nil || ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState) {
                             self.scheduleRefresh()
                         }
                     }
-                    self.phase = "Connected"
+                    if self.state != nil && !self.restoredSnapshot { self.phase = "Connected" }
                     if self.error == streamError { self.error = nil }
                     streamError = nil
                     failures = 0
@@ -390,10 +400,12 @@ final class TotStore {
             catch {
                 guard !Task.isCancelled, self.api === api, streamID == id else { return }
                 if (error as? TotError)?.requiresPairing == true {
-                    phase = "Pairing required"; self.error = error.localizedDescription
+                    if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
+                    phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
                     return
                 }
                 phase = "Reconnecting"
+                connectionIssue = ConnectionIssue.describe(error)
                 streamError = error.localizedDescription
                 failures += 1
                 // A routine foreground reconnect must not flash a full-width error banner.
@@ -438,6 +450,7 @@ final class TotStore {
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled else { return }
+                    self.connectionIssue = ConnectionIssue.describe(error)
                     refreshError = "Conversation refresh failed. Retrying. \(error.localizedDescription)"
                     self.error = refreshError
                     self.refreshNeeded = true
@@ -450,11 +463,12 @@ final class TotStore {
 
     func refresh(resetHistory: Bool = false) async throws {
         guard let api else { return }
-        let next: BackendState = try await api.get("/api/state?messages=150")
+        let payload = try await api.getData("/api/state?messages=150")
+        let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
-        if let revision = next.rev, let current = state?.rev, revision < current { return }
-        if state == nil || resetHistory {
+        if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
+        if state == nil || restoredSnapshot || resetHistory {
             older = []; cursor = next.history?.cursor
         } else {
             let nextIDs = Set(next.messages.map(\.id))
@@ -464,6 +478,10 @@ final class TotStore {
             older = Array(byID.values)
         }
         state = next
+        restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
+        if let instance = connection?.instanceId {
+            Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance) }
+        }
         workByID = Dictionary(next.work.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         lastSynced = .now
         UserDefaults.standard.set(next.preferences.theme ?? "system", forKey: "Tot.theme")
@@ -517,7 +535,7 @@ final class TotStore {
     func retrySubmission() async {
         guard let api, let pending = draft.pending, !sending else { return }
         let eligibility = SendAvailability.evaluate(connection: connection,
-            verifiedHost: state?.instanceId == connection?.instanceId && state != nil,
+            verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
             pairingRequired: phase == "Pairing required", busy: false, uploading: uploading,
             pending: false, text: pending.text, photos: pending.photos.count)
         guard eligibility == .ready else { error = eligibility.reason; return }

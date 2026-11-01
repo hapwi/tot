@@ -64,7 +64,7 @@ Style. Reply once per turn, after tools; never announce then repeat. A preferenc
     "\nVisuals: html_preview checks; html_render publishes. Use tot_browser_*. Prefer tot_browser_act: one action, a semantic wait for hydration, then one snapshot; domContentLoaded navigation. Images are opt-in for visual ambiguity. Named facts need evidence or an explicit unconfirmed status. Bounded, truncated or unread-frame text cannot prove absence; use a focused read, not repeated full snapshots. A failed read never replays a successful action. Timeout is not cancellation. Use accessibilityTree refs. Never reload or reopen to inspect. Device tabs stay on that computer; no device fallback. Localhost is the browser device; Mac to Linux: http://haplinux:3000.";
   const optional: Record<string, string[]> = {
     delivery: ["Release versions.", "Shipments."],
-    workers: ["Worker updates.", "Results and proof.", "Thread awareness."],
+    workers: ["Project work.", "Worker updates.", "Results and proof.", "Thread awareness."],
     tasks: ["Tasks and follow-through.", "Task acceptance."],
     background: ["Background help."],
     format: ["Deliverable formatting."],
@@ -85,9 +85,11 @@ Style. Reply once per turn, after tools; never announce then repeat. A preferenc
   const map = `\nGuide map ${guideHash}. Optional detail: tot_context kind=guide query=delivery|workers|tasks|background|format|browser, only when needed; reuse guidance already in context. Tool schemas describe exact arguments. No turn-start lookup ritual. Keep unknown release targets Unreleased. A change to paused scope stays bounded and paused; wider stops and approvals remain intact. For prompt deliverables, return one complete fenced block.`;
   // Task state changes throughout the day. Putting it in application instructions
   // makes Codex append the policy again on every refresh. Recover it on demand.
-  const instructions = root.join("\n") + map;
+  const ownership =
+    "Project ownership. Each independent outcome keeps its canonical task and exact project/environment/thread/run owner. Related follow-ups return to the unfinished owner. Use Tot-owned project threads for implementation. Use the shared checkout; overlapping writers queue. Worktrees require explicit authorization. Preserve stops, decisions and uncertain sends. Worker completion is not task completion or shipment. Merged or settled threads are history: new changes get a fresh thread. A provider replacement retains the unfinished task through feedbackIds after the old writer is idle. Workers implement and run focused checks in bound project threads. Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates. Never route project execution to the separate T3 Code app. Project actions stay in their bound project thread. Read the workers guide only for missing dispatch, integration or evidence details.";
+  const instructions = root.join("\n") + "\n" + ownership + map;
   return {
-    version: 48,
+    version: 49,
     guides,
     name,
     workflow,

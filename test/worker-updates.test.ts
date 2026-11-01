@@ -2256,7 +2256,7 @@ test("a needs-input report wakes Tot once through the existing path, survives a 
 test("progress folds into one waiting wake with the latest text, then wakes at most once a minute", async (t) => {
   const f = fixture(t);
   Object.assign(f.session, { state: "running" });
-  const at = Date.parse("2026-10-20T12:00:00Z");
+  const at = Date.now();
   const woke = [
     reportWorker(f.store, ref, { kind: "progress", summary: "Reading the code." }, at).wakes,
     reportWorker(f.store, ref, { kind: "progress", summary: "Editing the button." }, at + 5000)
@@ -2313,6 +2313,7 @@ test("a silent coordinator turn settles routine progress once, while newer progr
     [seen.phase, seen.acknowledgement?.kind],
     ["dismissed", "coordinator-turn-completed"],
   );
+  f.store.set("progress-turn:owner", new Date(Date.now() - 360000).toISOString());
   reportWorker(f.store, ref, { kind: "progress", summary: "Editing the button." }, at + 120000);
   await f.stream.wake();
   assert.equal(f.deliveries.length, 2, "a distinct newer progress event is delivered");

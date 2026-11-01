@@ -1,4 +1,5 @@
 import { actAsReply, usePersonas } from "@/lib/act-as";
+import { connectionRecovery } from "@/lib/connection-recovery";
 import { PersonaIcon } from "@/components/act-as";
 import {
   memo,
@@ -587,9 +588,11 @@ export function DirectTimeline({
       {state.error && (
         <p
           role="status"
-          className="absolute top-20 right-4 z-10 rounded-lg border bg-background px-3 py-2 text-xs text-muted-foreground"
+          className="absolute top-20 right-4 left-4 z-10 mx-auto max-w-sm rounded-lg border bg-background px-3 py-2 text-xs text-muted-foreground shadow-sm"
         >
-          Reconnecting… Your conversation is retained.
+          <strong className="block font-medium text-foreground">{connectionRecovery(state.error).title}</strong>
+          <span className="mt-1 block">{connectionRecovery(state.error).detail}</span>
+          <button type="button" className="mt-2 rounded-sm font-medium text-foreground underline underline-offset-2 focus-visible:outline-2" onClick={session.thread.reconnect}>Retry connection</button>
         </p>
       )}
       {state.projection ? (
