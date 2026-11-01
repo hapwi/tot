@@ -65,15 +65,15 @@ export function workerForCapability(
   store: Store,
   environmentId: string | string[] | undefined,
   token: unknown,
-  threadId: unknown,
+  threadId?: unknown,
 ): { capability: WorkerCapability; worker: WorkerRecord; workId: string; rowId: string } {
   const refused = (reason: string) => new Error(`This capability cannot act here: ${reason}`);
   if (
     typeof token !== "string" ||
     !/^totcap_[\w-]{20,}$/.test(token) ||
-    typeof threadId !== "string"
+    (threadId !== undefined && typeof threadId !== "string")
   )
-    throw refused("name your capability and your own threadId.");
+    throw refused("name your capability and, if supplied, your own threadId.");
   const capability = store.get<WorkerCapability>(`worker-capability:${digest(token)}`);
   if (
     !capability ||
@@ -97,6 +97,24 @@ export function workerForCapability(
       ["cancelled", "interrupted", "rolled_back"].includes(work.status)
     )
       throw refused("the task was stopped.");
+  }
+  // The brief's capability identifies its accepted run. Discover it from Tot's receipts,
+  // using exactly the same checks as an explicit ID, without another app's thread-list tool.
+  if (threadId === undefined) {
+    const ids = new Set(store.all("work")
+      .filter(work => canonical(store, work.id) === capability.workId)
+      .flatMap(work => store.get(`workers:${work.id}`, []))
+      .filter(worker => worker.environmentId === capability.environmentId &&
+        worker.projectId === capability.projectId)
+      .map(worker => worker.threadId));
+    const matches = [];
+    for (const id of ids) {
+      try { matches.push(workerForCapability(store, environmentId, token, id)); }
+      catch { /* A different brief, stopped run or replacement is never a candidate. */ }
+    }
+    if (matches.length !== 1)
+      throw refused("no unique accepted live worker matches this capability.");
+    return matches[0];
   }
   for (const work of store.all("work")) {
     if (canonical(store, work.id) !== capability.workId) continue;
@@ -143,7 +161,7 @@ export const workerReportingInstructions = (
   token: string,
   where: { mcp: boolean; url: string | null },
 ) =>
-  `Report to Tot. Send short typed reports while you work, with your own threadId and capability ${token}. If your threadId was not supplied, call the native t3_thread_list with limit 1 and use its currentThreadId; never guess an ID from the task title. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely.${where.mcp ? ` Use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, threadId, kind and the report's fields.` : ""} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. If reporting fails, do not loop on it: put the result and reporting error in your final message. Tot also reads the native completion and final reply.`;
+  `Report to Tot. Send short typed reports while you work with capability ${token}. Omit threadId unless it was supplied: Tot resolves your exact accepted thread and run from this capability. Do not call another app's thread-list tools or ask the user for internal IDs. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely.${where.mcp ? ` Use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional).` : ""} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. If reporting fails, do not loop on it: put the result and reporting error in your final message. Tot also reads the native completion and final reply.`;
 
 /** Where workers reach Tot's private transport right now, read from its own lifecycle record. */
 export const workerReportUrl = (store: Store) => {

@@ -87,8 +87,18 @@ export function prepareDeveloperBrief(
     : store
         .all("work", "thread_id=? AND run_id=?", source.thread_id, source.run_id)
         .filter(
-          (work) =>
-            store.get(`provider-input:${work.id}`)?.nativeClient && !store.get(`stop:${work.id}`),
+          (work) => {
+            const receipt = store.get(`provider-input:${work.id}`);
+            const provenance = store.get(`work-source:${work.id}`);
+            // Mobile sends use the same accepted native provenance without nativeClient.
+            // Keep them in this exact turn; notifications and other sessions grant no feedback.
+            const nativeUser = receipt?.kind === "user" && provenance?.backend === "tot-t3" &&
+              origin?.backend === "tot-t3" && provenance.sessionId === origin.sessionId &&
+              provenance.epoch === origin.epoch && provenance.environmentId === origin.environmentId &&
+              provenance.threadId === origin.threadId && provenance.runId === source.run_id &&
+              receipt.runId === source.run_id;
+            return (receipt?.nativeClient || nativeUser) && !store.get(`stop:${work.id}`);
+          },
         )
         .sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
   // An empty list means the same as none: this turn's own feedback.
