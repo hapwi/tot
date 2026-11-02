@@ -67,8 +67,11 @@ import {
   assertWriterAvailable,
   canonicalTaskId,
   continuationGate,
+  isolatedWorkspace,
+  isolatesOnBusyCheckout,
   reserveAvailableScope,
   WriterBusyError,
+  type WorkspaceBinding,
 } from "../autonomous-coordination.ts";
 import { taskLifecycle } from "../task-lifecycle.ts";
 import { projectOwner } from "../project-routing.ts";
@@ -811,20 +814,33 @@ export class WorkerMcp {
         throw new Error(
           "Select the independent accepted request for this project before launching.",
         );
-      if (launch)
-        await reserveAvailableScope(store, worker, {
-          workId: requestWorkId,
-          projectId: projectId!,
-          environmentId,
-          receiptKey: key,
-          workspace: workspaceBinding(args.workspaceStrategy ?? { type: "root" }),
-          scope: selectedBrief?.coordination ?? {
-            key: requestWorkId,
-            files: ["*"],
-            dependsOn: [],
-            integrationOwnerWorkId: requestWorkId,
-          },
-        });
+      // Read-only research reads the project checkout beside any writers: no reservation, no worktree.
+      if (launch && !contract?.readOnly) {
+        const reserve = (workspace: WorkspaceBinding) =>
+          reserveAvailableScope(store, worker, {
+            workId: requestWorkId,
+            projectId: projectId!,
+            environmentId,
+            receiptKey: key,
+            workspace,
+            scope: selectedBrief?.coordination ?? {
+              key: requestWorkId,
+              files: ["*"],
+              dependsOn: [],
+              integrationOwnerWorkId: requestWorkId,
+            },
+          });
+        const requested = workspaceBinding(args.workspaceStrategy ?? { type: "root" });
+        try {
+          await reserve(requested);
+        } catch (error) {
+          // New work never waits for another writer: it starts now in its own worktree.
+          if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested)) throw error;
+          const isolated = isolatedWorkspace(requestWorkId);
+          await reserve(isolated);
+          args.workspaceStrategy = isolated;
+        }
+      }
       this.pending.add(slot);
       store.set(key, {
         contract,

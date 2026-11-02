@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop project work from waiting behind a busy checkout. When another worker holds a project's checkout, Tot now starts new independent work at once in its own worktree branched from committed HEAD, instead of parking it behind a note that relied on Tot remembering to resume it. Research, review and investigation can be marked read-only: they run in the project checkout beside every writer, need no worktree, and never wait for or block writers. Tot's task list now shows each task's workers with their checkout or worktree branch, so related follow-ups go to the right owner while several worktrees run in parallel. Follow-ups to an existing writer still stay in that writer's checkout.
+
 - Refresh the composer's run settings panel: a header names the model and provider, model options sit under clear labels with a quiet segmented control, access modes show full descriptions with a check on the chosen one, and Hapstack explains what it does.
 
 - Show how long a project has been working on its activity pill above the composer, as a quiet running time (42s, 12m, 1h 5m) in place of the pulsing dot. A pill grouping several threads times from the earliest one still running; a project waiting on you keeps its attention dot.

@@ -12,6 +12,8 @@ export interface TaskContract {
   constraints: string[];
   doneWhen: string[];
   requiredEvidence: { checks: "required" | "not-applicable"; reason?: string; commands?: string[] };
+  /** Reads the project and changes no files, so it holds no checkout and needs no worktree. */
+  readOnly?: true;
 }
 
 const text = { type: "string", minLength: 1, maxLength: 2400 };
@@ -43,6 +45,7 @@ export const taskContractSchema = {
       },
       required: ["checks"],
     },
+    readOnly: { const: true },
   },
   required: [
     "version",
@@ -93,7 +96,8 @@ export function checkedTaskContract(
         ))) ||
     (value.requiredEvidence.checks === "not-applicable" &&
       value.requiredEvidence.commands !== undefined) ||
-    (value.requiredEvidence.checks === "not-applicable" && !bounded(value.requiredEvidence.reason))
+    (value.requiredEvidence.checks === "not-applicable" && !bounded(value.requiredEvidence.reason)) ||
+    (value.readOnly !== undefined && value.readOnly !== true)
   )
     throw new Error(
       "Provide a version 1 task contract for this exact work/project/root, with goal, relative scope, constraints, doneWhen and required evidence; not-applicable checks need a reason.",
@@ -118,6 +122,7 @@ export function checkedTaskContract(
         ? { reason: String(value.requiredEvidence.reason).trim() }
         : {}),
     },
+    ...(value.readOnly === true ? { readOnly: true as const } : {}),
   };
 }
 

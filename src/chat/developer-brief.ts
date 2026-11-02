@@ -210,9 +210,14 @@ export function prepareDeveloperBrief(
         workspaceRoot: project.workspaceRoot,
         goal: input.intendedBehavior,
         scope: coordination?.files ?? ["*"],
-        constraints: input.constraints ?? [
-          "Preserve accepted user scope, repository rules, stops and action-specific authority.",
-        ],
+        constraints: [
+          ...(input.readOnly
+            ? ["Read only: inspect and report. Do not modify, create or delete files, commit or push."]
+            : []),
+          ...(input.constraints ?? [
+            "Preserve accepted user scope, repository rules, stops and action-specific authority.",
+          ]),
+        ].slice(0, 20),
         doneWhen: input.acceptanceCriteria,
         requiredEvidence:
           input.checksNotApplicable === undefined
@@ -225,6 +230,7 @@ export function prepareDeveloperBrief(
                 reason: input.checksNotApplicable,
                 ...(input.checkCommands ? { commands: input.checkCommands } : {}),
               },
+        ...(input.readOnly ? { readOnly: true } : {}),
       },
       { workId: assignmentWorkId, projectId: project.id, workspaceRoot: project.workspaceRoot },
     );

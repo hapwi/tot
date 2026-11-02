@@ -18,6 +18,22 @@ export class WriterBusyError extends Error {
   }
 }
 
+/**
+ * A fresh branch and worktree for new work whose checkout another writer holds, so it starts now
+ * beside that writer instead of waiting. It branches from the checkout's committed HEAD, never
+ * from the other writer's uncommitted edits.
+ */
+export function isolatedWorkspace(workId: string): Extract<WorkspaceBinding, { type: "worktree" }> {
+  const suffix = createHash("sha256")
+    .update(`${workId}:${Date.now()}:${Math.random()}`)
+    .digest("hex")
+    .slice(0, 10);
+  return { type: "worktree", branch: `tot/work-${suffix}`, baseRef: "HEAD" };
+}
+
+/** Only brand-new work in the project's own checkout moves into its own worktree. */
+export const isolatesOnBusyCheckout = (workspace: WorkspaceBinding) => workspace.type === "root";
+
 const lifecycleStatus = (store: ReadStore, id: string): string | null => {
   const receipt = taskLifecycle(store, id);
   return receipt &&
@@ -39,7 +55,43 @@ export interface AcceptedOwner {
   assignmentWorkId?: string;
   providerInstanceId?: string;
   delegatedFrom?: unknown;
+  routingReceipt?: string;
 }
+
+/** A worker whose accepted contract is read-only holds no checkout, so it never blocks a writer. */
+export function readOnlyWorker(store: Pick<ReadStore, "get">, worker: AcceptedOwner): boolean {
+  if (!worker.routingReceipt?.startsWith("native-mcp:")) return false;
+  const receipt = store.get(worker.routingReceipt as `native-mcp:${string}`) as
+    | { contract?: { readOnly?: boolean } }
+    | null
+    | undefined;
+  return receipt?.contract?.readOnly === true;
+}
+/**
+ * Where each accepted worker thread does its work, for routing related follow-ups to the right
+ * owner: the project checkout, its own worktree branch, or read-only beside the writers.
+ */
+export function workerCheckouts(store: Store): Map<string, string> {
+  const checkouts = new Map<string, string>();
+  for (const row of store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+    .all()) {
+    const reservation = JSON.parse(String(row.value)) as {
+      receiptKey?: string;
+      workspace?: WorkspaceBinding;
+    };
+    const threadId = reservation.receiptKey
+      ? (store.get(reservation.receiptKey as `native-mcp:${string}`) as {
+          accepted?: { threadId?: string };
+        } | null)?.accepted?.threadId
+      : undefined;
+    const workspace = reservation.workspace;
+    if (threadId && workspace && workspace.type !== "root")
+      checkouts.set(threadId, `worktree on branch ${workspace.branch}`);
+  }
+  return checkouts;
+}
+
 interface Plan {
   items: { workId?: string; gate: string; title?: string }[];
 }
@@ -273,14 +325,16 @@ export function reserveFocusedScope(
           worker.environmentId === input.environmentId &&
           worker.projectId === input.projectId &&
           !worker.delegatedFrom &&
+          !readOnlyWorker(store, worker) &&
           ["preparing", "queued", "starting", "running", "waiting"].includes(worker.status) &&
           !records.some(
             (reservation) =>
               store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === worker.threadId,
           )
         )
-          throw new Error(
+          throw new WriterBusyError(
             "An existing writer has no verified isolated scope. Sequence its checkout before launching another writer.",
+            work.id,
           );
       }
   store.set(`focused-scope:${digest(input.receiptKey)}`, {
@@ -425,6 +479,8 @@ export async function assertWriterAvailable(
   const owners = store.get<AcceptedOwner[]>(`workers:${workId}`, []) ?? [];
   const target = owners.find((owner) => owner.threadId === threadId);
   if (!target) throw new Error("No exact accepted writer belongs to this task.");
+  // Read-only research shares the checkout with writers and never waits for them.
+  if (readOnlyWorker(store, target)) return;
   const reservations = store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
     .all()
@@ -437,6 +493,7 @@ export async function assertWriterAvailable(
       if (
         worker.threadId === threadId ||
         worker.delegatedFrom ||
+        readOnlyWorker(store, worker) ||
         worker.environmentId !== target.environmentId ||
         worker.projectId !== target.projectId ||
         !["preparing", "queued", "starting", "running", "waiting", "completed"].includes(

@@ -18,7 +18,10 @@ import { ensureGoal, goalView } from "./goal-progress.ts";
 import {
   assertWriterAvailable,
   continuationGate,
+  isolatedWorkspace,
+  isolatesOnBusyCheckout,
   reserveAvailableScope,
+  WriterBusyError,
 } from "./autonomous-coordination.ts";
 import type { Store } from "./store.ts";
 import { checkedTaskContract, assertContractScope } from "./task-contract.ts";
@@ -1107,20 +1110,33 @@ export class ProjectRouter {
     ownerAvailable();
     if (freshResume && !taskResumeCurrent(store, workId, correction!))
       throw new Error("The task resumption changed before dispatch.");
-    if (intent === "new")
-      await reserveAvailableScope(store, t3, {
-        workId,
-        projectId,
-        environmentId,
-        receiptKey: key,
-        workspace: workspaceBinding(input.workspaceStrategy ?? { type: "root" }),
-        scope: input.coordination ?? {
-          key: workId,
-          files: ["*"],
-          dependsOn: [],
-          integrationOwnerWorkId: workId,
-        },
-      });
+    if (intent === "new") {
+      const reserve = (workspace: WorkspaceBinding) =>
+        reserveAvailableScope(store, t3, {
+          workId,
+          projectId,
+          environmentId,
+          receiptKey: key,
+          workspace,
+          scope: input.coordination ?? {
+            key: workId,
+            files: ["*"],
+            dependsOn: [],
+            integrationOwnerWorkId: workId,
+          },
+        });
+      const requested = workspaceBinding(input.workspaceStrategy ?? { type: "root" });
+      try {
+        await reserve(requested);
+      } catch (error) {
+        // New work never waits for another writer: it starts now in its own worktree.
+        if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested) || !launch)
+          throw error;
+        const isolated = isolatedWorkspace(workId);
+        await reserve(isolated);
+        launch.workspaceStrategy = isolated;
+      }
+    }
     store.set(key, {
       contract,
       ...(capability
