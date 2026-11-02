@@ -840,3 +840,36 @@ test("a post-update follow-up reconciles native restart evidence before the stop
   assert.equal(f.calls.length, 2, "one original launch and one authorized follow-up");
   assert.equal(f.store.get("workers:A")![0].continuations?.[0].to, resumed.id);
 });
+
+
+test("a same-turn independent focus prepares and dispatches beside another project's request", async t => {
+  const f = fixture(t, true);
+  f.store.set("goal:B", { workId: "B", projectId: "tot-project" });
+  await f.chat.requestToolCall("session", { action: "focus", workId: "A", revision: 0 });
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+    projectId: "project", intendedBehavior: "Review pricing read only.",
+    context: "Independent accepted review, not the later Tot screenshot.",
+    acceptanceCriteria: ["Report findings without edits."], readOnly: true,
+    checksNotApplicable: "Read-only review.",
+  });
+  assert.equal(brief.assignmentWorkId, "A");
+  assert.equal(f.store.get("chat-retained-request:A")?.retained, true);
+  f.catalog(() => f.input("screenshot"));
+  const result = await f.bridge.call({ workId: "A", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(brief) });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.get("workers:A")?.[0]?.threadId, "worker-A");
+  assert.equal(f.store.get("workers:B"), null);
+  assert.equal(f.store.get("workers:screenshot"), null);
+  assert.deepEqual(await f.bridge.call({ workId: "screenshot", sourceWorkId: "screenshot", coordinatorRunId: "run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(brief) }), result);
+  assert.equal(f.calls.length, 1);
+});
+
+test("preparing an accepted brief retains its request before a failed dispatch or turn end", async t => {
+  const f = fixture(t, true);
+  assert.equal(f.store.get("chat-retained-request:A")?.retained, true);
+  f.chat.receiveRun(nativeRun("run", "thread", "completed", { userMessageId: "A" }));
+  assert.equal(f.store.get("chat-retained-request:A")?.status, "pending");
+  assert.equal(f.store.get("chat-retained-request:B")?.status, "addressed");
+});
