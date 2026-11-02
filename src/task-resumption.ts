@@ -73,13 +73,13 @@ async function verifyDormantOwners(
   for (const worker of workers) {
     if (worker.environmentId !== t3.connection()?.environmentId)
       throw new Error("The prior worker environment changed.");
-    const page = await t3.call("t3_thread_read", {
-      threadId: worker.threadId,
-      limit: 1,
-      runLimit: 1,
-      maxCharsPerItem: 1,
-    });
-    const [pending, queue] = await Promise.all([
+    const [page, pending, queue] = await Promise.all([
+      t3.call("t3_thread_read", {
+        threadId: worker.threadId,
+        limit: 1,
+        runLimit: 1,
+        maxCharsPerItem: 1,
+      }),
       t3.call("t3_pending_request_list", { threadId: worker.threadId }),
       t3.call("t3_queue_list", { threadId: worker.threadId, limit: 1 }),
     ]);

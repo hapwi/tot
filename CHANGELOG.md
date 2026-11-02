@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run independent background and request work concurrently instead of one call after another: refreshing from T3 discovers the primary and remote computers together; Apps & connections starts provider listings and their flag checks at once; app tool calls, task check verification, task resumption, the update pause, thread-title search across projects and the work area's thread worktrees each read in parallel; and saving a draft prepares images and files together while the QR scanner loads its decoder as the camera starts.
+
 - Update this app and its hosting computer together. On a client computer with chat and control, Settings → Updates offers Update everything when both are behind: the host updates first (pausing and resuming its work), then this app downloads, installs and restarts. The plan continues across the reload a host update causes, stops before changing this app if the host update fails, and is never offered on the hosting computer, whose app update already updates its backend.
 
 - Fix host updates rolling back at the backend pause check. systemd records a deliberately stopped backend that exits with status 130 as failed, and the updater required exactly inactive, so it treated a completed pause as unsuccessful and restored the previous installation. Deliberate stops now clear that failed marker, and every stopped-service check accepts inactive or failed.

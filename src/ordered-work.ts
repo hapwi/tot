@@ -339,8 +339,10 @@ async function verifyFinished(store: ReadStore, primary: T3, item: OrderedItem) 
       page.recentRuns?.find((run) => run.runId === accepted.runId)?.status !== "completed"
     )
       return false;
-    const pending = await worker.call("t3_pending_request_list", { threadId: accepted.threadId });
-    const queued = await worker.call("t3_queue_list", { threadId: accepted.threadId, limit: 1 });
+    const [pending, queued] = await Promise.all([
+      worker.call("t3_pending_request_list", { threadId: accepted.threadId }),
+      worker.call("t3_queue_list", { threadId: accepted.threadId, limit: 1 }),
+    ]);
     if (
       !Array.isArray(pending.requestIds) ||
       pending.requestIds.length ||

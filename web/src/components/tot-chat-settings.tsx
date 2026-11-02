@@ -150,8 +150,7 @@ export function TotChatSettings({
     setBusy(true);
     try {
       await post(`/api/chat/${path}`, { epoch: status?.migration?.epoch });
-      await loadSetting(settingsSources.chat);
-      await refresh();
+      await Promise.all([loadSetting(settingsSources.chat), refresh()]);
     } catch (error) {
       onError(error instanceof Error ? error.message : "Tot Chat setup could not continue.");
     } finally {

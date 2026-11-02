@@ -547,7 +547,9 @@ export function DirectComposer({
     const snapshot = { draft, tasks, photoIds: photos.map((photo) => photo.id).sort(), records };
     stashedDraft.current = snapshot;
     const savedPhotos = await attachments.readyPhotos(snapshot.photoIds);
-    const images = await Promise.all(
+    // Images and files are prepared together; neither waits for the other.
+    const [images, files] = await Promise.all([
+      Promise.all(
       savedPhotos
         .filter((photo) => photo.type === "image")
         .map(async (photo) => {
@@ -570,8 +572,8 @@ export function DirectComposer({
             dataUrl,
           };
         }),
-    );
-    const files = await Promise.all(
+      ),
+      Promise.all(
       savedPhotos
         .filter((photo) => photo.type !== "image")
         .map(async (photo) => {
@@ -585,7 +587,8 @@ export function DirectComposer({
             environmentId: session.environmentId,
           };
         }),
-    );
+      ),
+    ]);
     return {
       prompt: attachTaskReferences(draft, tasks),
       attachments: images,

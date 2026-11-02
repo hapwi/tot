@@ -286,6 +286,20 @@ export class ProviderPlugins {
         "This provider version does not expose the required native command flags. Use its CLI or choose a compatible version in Providers.",
       );
   }
+  /**
+   * A read-only listing: probe its flags and run it at the same time instead of one CLI start after
+   * the other. A failed probe still decides the error, so an old provider reports the missing flag
+   * rather than the listing's own failure. Mutations keep probing first.
+   */
+  async readChecked(p: Profile, helpArgs: string[], flags: string[], args: string[]) {
+    const [checked, output] = await Promise.allSettled([
+      this.help(p, helpArgs, flags),
+      this.command(p, args),
+    ]);
+    if (checked.status === "rejected") throw checked.reason;
+    if (output.status === "rejected") throw output.reason;
+    return output.value;
+  }
   capabilities(p: Profile): ExtensionCapability[] {
     const driver = p.provider.driver;
     const actions = PLUGIN_ACTIONS[driver] ?? [];
@@ -543,8 +557,9 @@ export class ProviderPlugins {
       }
       if (driver === "codex") {
         try {
-          await this.help(p, ["mcp", "list"], ["--json"]);
-          const output = parse(await this.command(p, ["mcp", "list", "--json"]));
+          const output = parse(
+            await this.readChecked(p, ["mcp", "list"], ["--json"], ["mcp", "list", "--json"]),
+          );
           if (!Array.isArray(output)) fail(502, "Unsupported Codex MCP listing.");
           for (const row of output) {
             const id = str(obj(row).name);
@@ -597,16 +612,15 @@ export class ProviderPlugins {
     };
   }
   async grokPlugins(p: Profile, discover: boolean): Promise<ProviderExtension[]> {
-    await this.help(p, ["plugin", "list"], ["--json", ...(discover ? ["--available"] : [])]);
-    const raw = parse(
-      await this.command(p, ["plugin", "list", "--json", ...(discover ? ["--available"] : [])]),
-    );
+    const flags = ["--json", ...(discover ? ["--available"] : [])];
+    const raw = parse(await this.readChecked(p, ["plugin", "list"], flags, ["plugin", "list", ...flags]));
     if (!Array.isArray(raw))
       fail(502, "Unsupported Grok plugin listing. Use its native extensions controls.");
     let inspected: unknown[] = [];
     try {
-      await this.help(p, ["inspect"], ["--json"]);
-      inspected = array(obj(parse(await this.command(p, ["inspect", "--json"]))).plugins);
+      inspected = array(
+        obj(parse(await this.readChecked(p, ["inspect"], ["--json"], ["inspect", "--json"]))).plugins,
+      );
     } catch {
       /* Installed registry entries remain visible when enablement cannot be inspected. */
     }
@@ -774,8 +788,14 @@ export class ProviderPlugins {
     }
     if (presentation && ["codex", "claudeAgent"].includes(driver)) {
       try {
-        await this.help(p, [root, "marketplace", "list"], ["--json"]);
-        const listing = parse(await this.command(p, [root, "marketplace", "list", "--json"]));
+        const listing = parse(
+          await this.readChecked(
+            p,
+            [root, "marketplace", "list"],
+            ["--json"],
+            [root, "marketplace", "list", "--json"],
+          ),
+        );
         const markets = Array.isArray(listing) ? listing : array(obj(listing).marketplaces);
         let iconBudget = 2 * 1024 * 1024;
         for (const value of markets.slice(0, 30)) {

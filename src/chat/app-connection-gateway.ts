@@ -100,8 +100,11 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      const listing = await native.rpc("tools/list", {});
-      const instance = (await chat.rpc.config()).providers.find(
+      const [listing, config] = await Promise.all([
+        native.rpc("tools/list", {}),
+        chat.rpc.config(),
+      ]);
+      const instance = config.providers.find(
         (provider) => provider.instanceId === identity.providerInstanceId,
       );
       const compatible = Boolean(
@@ -146,10 +149,11 @@ export async function appConnectionGateway(
         const live = async () => {
           if (chat.rpc.runtime().environmentId !== identity.environmentId)
             throw new Error("The agent environment changed.");
-          await native.rpc("ping", {});
-          const current = await chat.rpc.request("orchestration.getThreadProjection", {
-            threadId: identity.threadId,
-          });
+          // Liveness and the current projection are independent reads; neither changes state.
+          const [, current] = await Promise.all([
+            native.rpc("ping", {}),
+            chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
+          ]);
           if (
             current.thread.activeProviderThreadId !== source.id ||
             !current.runs.some(
