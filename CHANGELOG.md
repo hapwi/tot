@@ -10,6 +10,7 @@ Candidate: 0.6.1
 - Tell Tot that repository limits on subagents never block its own project threads, so a requested change starts a project thread instead of being refused.
 - Tell Tot that global, workspace and repository instruction files guide its project workers, not Tot itself, so a personal "only use subagents when asked" rule no longer makes it ask permission before starting a project thread.
 - Work in project folders that are not Git repositories, or have no commits yet, directly in the folder like T3 Code does, instead of failing to create a worktree.
+- Keep the Mac app's header buttons in the same place when the work area opens or closes.
 - Center the search icon in the Settings sidebar search field.
 
 ## 0.6.0 - 2026-11-02

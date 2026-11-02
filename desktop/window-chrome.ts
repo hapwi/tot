@@ -33,6 +33,12 @@ export const macWindowChromeCss = `
 .tot-workbench[data-overlay] > [data-slot="workbench-header"] > * {
   -webkit-app-region: no-drag;
 }
+/* The chat header centers its controls in this row. Center the work area's tabs and buttons the
+   same way, so the panel toggle and its neighbours stay put when the work area opens or closes. */
+[data-slot="workbench-header"] > * {
+  align-self: center;
+  padding-top: 0;
+}
 [data-slot="workbench-header"] :is(button, a, input, select, textarea, [role="tablist"], [tabindex]) {
   -webkit-app-region: no-drag;
 }
