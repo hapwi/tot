@@ -103,9 +103,9 @@ export class WorkArea {
     }
     const projects = this.store.get("discovery");
     client.nativePreview = input.nativePreview === true;
-    client.sharedBrowser = input.sharedBrowser === true;
+    client.sharedBrowser = !client.nativePreview && input.sharedBrowser === true;
     client.browserClientId =
-      !client.sharedBrowser && typeof input.browserClientId === "string"
+      client.nativePreview && typeof input.browserClientId === "string"
         ? input.browserClientId
         : undefined;
     client.visible = input.visible === true;
@@ -132,9 +132,10 @@ export class WorkArea {
     if (previous) return;
     this.store.set(`work-client:${workId}`, {
       clientId: client.clientId,
+      nativePreview: client.nativePreview,
       browserClientId:
         client.browserClientId ??
-        (client.nativePreview && !client.sharedBrowser ? `disconnected:${client.clientId}` : undefined),
+        (client.nativePreview ? `disconnected:${client.clientId}` : undefined),
       bootId: this.bootId,
       environmentId: client.environmentId,
     });

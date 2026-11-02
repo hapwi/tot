@@ -519,7 +519,9 @@ test("registered personas have native browser tools with exact per-request devic
   f.projections.set(threadId, projection);
   const claims = { threadId, providerInstanceId: "grok", runtimeProviderSessionId: "persona-session" };
   const routed: unknown[][] = [];
+  const managed: unknown[][] = [];
   f.chat.nativeMcp.browsers = {
+    manage: async (...args: unknown[]) => { managed.push(args.slice(0, 4)); return { content: [] }; },
     call: async (...args: unknown[]) => { routed.push(args.slice(0, 4)); return { content: [], structuredContent: { tabId: "persona-tab" } }; },
     callHost: async () => { throw new Error("A persona must never fall back to the host browser."); },
   } as never;
@@ -543,6 +545,11 @@ test("registered personas have native browser tools with exact per-request devic
   projection.thread.createdBy = "user";
   assert.notEqual((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
   assert.deepEqual(routed[0], ["device-one", threadId, "preview_open", { url: "https://sleeper.com" }]);
+  await f.invoke("tot_browser_list", {}, claims);
+  await f.invoke("tot_browser_close", { tabRef: "fresh-mac-reference", userAuthorized: true }, claims);
+  assert.deepEqual(managed.map((call) => call.slice(0, 3)), [
+    ["device-one", threadId, "preview_list"], ["device-one", threadId, "preview_close"],
+  ]);
   // A queued request from another computer must not redirect the currently running persona.
   f.store.set("work-client:other-input", { browserClientId: "device-two" });
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "queued-message", "other-input");
@@ -703,7 +710,7 @@ test("tab management closes Tot and persona tabs across owners through the authe
   f.store.set("work-client:input", { browserClientId: "different-device" });
   assert.equal((await f.invoke("tot_browser_list")).result.isError, true);
   f.store.set("work-client:input", {});
-  assert.match((await f.invoke("tot_browser_list")).result.content[0].text, /require Tot Desktop/);
+  assert.match((await f.invoke("tot_browser_list")).result.content[0].text, /unresolved/);
   send({ action: "quit" });
   const [exitCode] = await exited;
   assert.equal(exitCode, 0, stderr);
@@ -1331,4 +1338,26 @@ test("public conversation facts backfill after upgrade and retry without dispatc
   assert.equal(reads, 2, "Reads coalesce and successful backfill is once per session identity");
   assert.equal(f.store.all("messages", "id=?", "tot-chat-message:native:act-as-reply:existing")[0]?.text, persona.text);
   assert.equal(f.store.all("work").length, 1);
+});
+
+
+test("an accepted browser request never follows a window that reconnects as another device instance", async (t) => {
+  const f = fixture(t);
+  f.store.set("work-client:input", { browserClientId: "mac-original" });
+  f.chat.engine = { workArea: { clientFor: () => ({ browserClientId: "linux-other", nativePreview: true }) } } as never;
+  const seen: string[] = [];
+  f.chat.nativeMcp.browsers = {
+    call: async (client: string) => { seen.push(client); return { content: [] }; },
+    callHost: async () => { throw Error("No host fallback"); },
+  } as never;
+  const result = await f.invoke("tot_browser_open", { url: "https://example.com" });
+  assert.notEqual(result.result.isError, true);
+  assert.deepEqual(seen, ["mac-original"]);
+  f.store.set("work-client:input", {});
+  assert.equal((await f.invoke("tot_browser_open", {})).result.isError, true,
+    "an old host binding cannot borrow a newly registered desktop or fall back to Linux");
+  assert.deepEqual(seen, ["mac-original"]);
+  f.chat.engine = { workArea: { clientFor: () => null } } as never;
+  assert.equal((await f.invoke("tot_browser_open", {})).result.isError, true,
+    "an expired legacy binding with unknown device provenance stays unresolved");
 });

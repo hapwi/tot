@@ -367,7 +367,7 @@ function gateway(t: test.TestContext) {
     runId: "run",
     createdAt: "2026-10-24",
   });
-  store.set("work-client:input", { clientId: "web-client" });
+  store.set("work-client:input", { clientId: "web-client", nativePreview: false });
   store.set("desktop-browser-thread:thread", { binding: "host", clientId: null });
   chat.synchronized = true;
   t.mock.method(chat, "recover", () => {});

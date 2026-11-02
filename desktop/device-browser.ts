@@ -16,6 +16,7 @@ type Attached = Page & {
   key: DesktopBrowserKey;
   relay: CdpRelayConnection | null;
   humanAt: number;
+  humanRevision: number;
   agentAt: number;
   pendingCommands: number;
   closing: boolean;
@@ -236,7 +237,7 @@ export class DeviceBrowser {
     existing?.dispose();
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-    const tab: Attached = { ...page, key, relay: null, humanAt: 0, agentAt: 0, pendingCommands: 0, closing: false, dispose: () => {} };
+    const tab: Attached = { ...page, key, relay: null, humanAt: 0, humanRevision: 0, agentAt: 0, pendingCommands: 0, closing: false, dispose: () => {} };
     const message = (_event: unknown, method: string, params: unknown, sessionId: string) =>
       tab.relay?.event(method, params, sessionId);
     const detached = () => {
@@ -246,6 +247,7 @@ export class DeviceBrowser {
     const input = () => {
       if (Date.now() - tab.agentAt > 100) {
         tab.humanAt = Date.now();
+        tab.humanRevision++;
         wc.send("tot:browser-agent-pointer", null);
       }
     };
@@ -281,12 +283,13 @@ export class DeviceBrowser {
       {
         send: async (method, params, sessionId) => {
           if (tab.closing) throw new Error("This browser tab is closing on the user's request.");
-          if (/^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(method)) {
+          const interactive = /^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(method);
+          if (interactive) {
             if (Date.now() - tab.humanAt < 1500)
               throw new Error(
                 "The user is interacting with this local browser. Wait for them to finish.",
               );
-            tab.agentAt = Date.now();
+            if (method.startsWith("Input.")) tab.agentAt = Date.now();
           }
           if (
             method === "DOM.setFileInputFiles" &&
@@ -301,6 +304,7 @@ export class DeviceBrowser {
             method === "Page.setInterceptFileChooserDialog"
           )
             return {};
+          const humanRevision = tab.humanRevision;
           const started = performance.now();
           tab.pendingCommands++;
           try {
@@ -312,7 +316,10 @@ export class DeviceBrowser {
               );
               return { data: png.toString("base64") };
             }
-            return await tab.wc.debugger.sendCommand(method, params, sessionId);
+            const value = await tab.wc.debugger.sendCommand(method, params, sessionId);
+            if (interactive && humanRevision !== tab.humanRevision)
+              throw new Error("The user interacted with this local browser during automation. Refresh the page observation before acting again.");
+            return value;
           } finally {
             tab.pendingCommands--;
             if (process.env.TOT_BROWSER_TIMING === "1")

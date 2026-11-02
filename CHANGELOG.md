@@ -8,6 +8,8 @@
 - Load routine history with the routine list so opening History needs no extra request. Refresh open outcomes with status, bound failed reads, and retain saved data on errors. Show “Run finished” rather than implying the routine achieved its goal; retain persona outcomes for History and distinguish pending chat delivery and empty replies from success.
 - Keep provider reconnect attempts and recovered retries out of chat work failures. Reconcile matching stale retry errors on replay, preserve terminal failures, and show stopped retries as stopped. Recovery retains accepted actions without resending messages.
 
+- Restore each desktop instance's local Browser for user actions, Tot and personas, including Mac clients connected to a Linux backend. Keep request-bound device identity, remove the streamed-viewer takeover flow from desktop browsing, and interrupt automation observations when local human input intervenes. Device-scoped tab discovery and authorized closing never fall back to another computer.
+
 ## 0.8.3 - 2026-11-02
 
 Published as [`v0.8.3`](https://github.com/hapwi/tot/releases/tag/v0.8.3) from `77d1bb5f0a46e578705e4c952aa402a02aebb882` by [release workflow run 41441025228](https://github.com/hapwi/tot/actions/runs/41441025228). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
