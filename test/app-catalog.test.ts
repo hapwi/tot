@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appSlug, describeApp, filterApps, groupApps } from "../web/src/lib/app-catalog.ts";
+import { appSlug, describeApp, filterApps, groupApps, reconcileCatalog } from "../web/src/lib/app-catalog.ts";
 
 const entry = (id: string, state: "available" | "installed" = "available") => ({
   id,
@@ -9,6 +9,16 @@ const entry = (id: string, state: "available" | "installed" = "available") => ({
   state,
   version: null,
   actions: ["install" as const],
+});
+
+test("action results update browse state without losing available apps or retaining removed installs", () => {
+  const catalog = [entry("mail@m"), entry("drive@m"), entry("old@m", "installed")];
+  const installed = [{ ...entry("mail@m", "installed"), actions: ["remove" as const] }];
+  const reconciled = reconcileCatalog(catalog, installed);
+  assert.deepEqual(reconciled, [catalog[1], installed[0]]);
+  assert.equal(reconciled.find((app) => app.id === "mail@m")?.state, "installed");
+  assert.deepEqual(reconciled.find((app) => app.id === "mail@m")?.actions, ["remove"]);
+  assert.deepEqual(reconcileCatalog(reconciled, []), [catalog[1]]);
 });
 
 test("native ids resolve to one app slug", () => {

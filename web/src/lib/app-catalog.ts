@@ -191,6 +191,16 @@ export function describeApp(entry: ProviderExtension, index: number): CatalogApp
 
 export const isAdded = (entry: ProviderExtension) => entry.state !== "available";
 
+/** Retain browse results while replacing installed state with the provider's latest observation. */
+export function reconcileCatalog(catalog: ProviderExtension[], installed: ProviderExtension[]) {
+  const key = (entry: ProviderExtension) => `${entry.kind}:${entry.scope}:${entry.id}`;
+  const observed = new Set(installed.map(key));
+  return [
+    ...catalog.filter((entry) => !isAdded(entry) && !observed.has(key(entry))),
+    ...installed,
+  ];
+}
+
 export type CatalogFilter = { query: string; category: "all" | "added" | Category };
 
 export function filterApps(apps: CatalogApp[], { query, category }: CatalogFilter) {

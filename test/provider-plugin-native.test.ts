@@ -132,7 +132,6 @@ for (const driver of ["codex", "claudeAgent"]) {
         kind: "plugin" as const,
         id: "sample@fixture",
         scope: "user" as const,
-        reviewed: true as const,
         profileKey: before.profileKey,
       };
       const installed = await manager.change({ ...request, action: "install" }, true);

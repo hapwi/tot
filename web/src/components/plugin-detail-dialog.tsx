@@ -3,6 +3,9 @@ import { ArrowRightIcon, CheckIcon, ExternalLinkIcon, PlusIcon } from "@/compone
 import { AppIcon } from "@/components/app-icon";
 import { getJson } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { machineEpoch } from "@/lib/machines";
+import type { ExtensionAction } from "../../../src/shared/provider-plugins.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 
 type Detail = {
@@ -40,7 +43,7 @@ export type PluginPreview = {
 // One request per plugin, shared by hover prefetch and the open dialog.
 const details = new Map<string, Promise<Detail>>();
 const detailFor = (instanceId: string, pluginId: string) => {
-  const key = `${instanceId}\u0000${pluginId}`;
+  const key = `${machineEpoch()}\u0000${instanceId}\u0000${pluginId}`;
   let pending = details.get(key);
   if (!pending) {
     pending = getJson<Detail>(
@@ -57,13 +60,15 @@ export const prefetchPluginDetail = (instanceId: string, pluginId: string) => {
 
 /**
  * One plugin's page, the way ChatGPT and Codex present it: who makes it, what to ask it, what it
- * brings, and its links. Install goes through the same reviewed native change as the list.
+ * brings, and its links. Add runs the same direct provider action as the list.
  */
 export function PluginDetailDialog({
   instanceId,
   pluginId,
   initial,
   canInstall,
+  pending,
+  message,
   onOpenChange,
   onInstall,
   onTryPrompt,
@@ -72,6 +77,8 @@ export function PluginDetailDialog({
   pluginId: string | null;
   initial: PluginPreview | null;
   canInstall: boolean;
+  pending: ExtensionAction | null;
+  message: { text: string; error: boolean } | null;
   onOpenChange: (open: boolean) => void;
   onInstall: () => void;
   onTryPrompt?: (prompt: string) => void;
@@ -95,7 +102,7 @@ export function PluginDetailDialog({
   const icon = detail?.icon ?? initial?.icon ?? null;
   const developer = detail?.developer ?? initial?.developer ?? null;
   const summary = detail?.description ?? initial?.description ?? null;
-  const installed = detail?.installed ?? initial?.installed ?? false;
+  const installed = initial?.installed ?? detail?.installed ?? false;
   const tint = detail?.brandColor ?? "var(--primary)";
   const info: [string, string | null][] = detail
     ? [
@@ -126,17 +133,27 @@ export function PluginDetailDialog({
             </DialogDescription>
           </div>
           <div className="mr-8 shrink-0">
-            {installed ? (
+            {pending ? (
+              <span role="status" className="flex h-8 items-center gap-1.5 text-sm text-muted-foreground">
+                <Spinner className="size-4" /> {pending === "install" ? "Adding…" : "Updating…"}
+              </span>
+            ) : installed ? (
               <span className="flex h-8 items-center gap-1.5 text-sm text-muted-foreground">
                 <CheckIcon className="size-4 text-emerald-500" /> Installed
               </span>
             ) : (
               <Button size="sm" disabled={!canInstall} onClick={onInstall}>
-                <PlusIcon data-icon="inline-start" /> Install
+                <PlusIcon data-icon="inline-start" /> Add
               </Button>
             )}
           </div>
         </div>
+
+        {message && (
+          <p role={message.error ? "alert" : "status"} className={`px-6 pb-4 text-sm ${message.error ? "text-destructive" : "text-muted-foreground"}`}>
+            {message.text}
+          </p>
+        )}
 
         {/* The rest fills in place; the header above is already complete. */}
         {!detail && !error && (
@@ -161,7 +178,7 @@ export function PluginDetailDialog({
                   <button
                     key={prompt}
                     type="button"
-                    disabled={!onTryPrompt || !detail.installed}
+                    disabled={!onTryPrompt || !installed}
                     onClick={() => onTryPrompt?.(prompt)}
                     className="group flex items-center gap-3 rounded-xl border border-border/60 bg-background/80 px-3.5 py-2.5 text-left text-sm backdrop-blur-sm transition-colors enabled:hover:bg-background disabled:cursor-default"
                   >

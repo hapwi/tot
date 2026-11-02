@@ -382,7 +382,7 @@ export class ProviderPlugins {
   }
   // The last listing per provider and mode. Settings open on it at once and refresh quietly.
   private listings = new Map<string, { at: number; view?: PluginManagerView; pending?: Promise<PluginManagerView> }>();
-  async list(instanceId: string, discover = false): Promise<PluginManagerView> {
+  async list(instanceId: string, discover = false, force = false): Promise<PluginManagerView> {
     const key = `${instanceId}:${discover ? "discover" : "installed"}`;
     const cached = this.listings.get(key);
     const refresh = () => {
@@ -401,6 +401,7 @@ export class ProviderPlugins {
       this.listings.set(key, { at: cached?.at ?? 0, view: cached?.view, pending });
       return pending;
     };
+    if (force) return cached?.pending ?? refresh();
     if (cached?.view) {
       if (Date.now() - cached.at > LISTING_FRESH_MS && !cached.pending) void refresh().catch(() => {});
       return cached.view;
@@ -863,17 +864,16 @@ export class ProviderPlugins {
         "Manage plugins and services from Tot on its host computer. Remote clients can view them.",
       );
     if (
-      input.reviewed !== true ||
       input.scope !== "user" ||
       !kinds.includes(input.kind) ||
       !ACTIONS.includes(input.action) ||
       typeof input.id !== "string" ||
       input.id.length > 210
     )
-      fail(400, "Review a supported user-scope action before applying it.");
+      fail(400, "Choose a supported user-scope action.");
     const p = await this.profile(input.instanceId);
     if (input.profileKey !== this.profileKey(p))
-      fail(409, "This provider profile changed. Refresh and review its scope again.");
+      fail(409, "This provider profile changed. Refresh before trying again.");
     const lock = `${p.provider.driver}:${this.profilePath(p)}`;
     if (this.locks.has(lock))
       fail(409, "Another action is using this provider profile. Wait and refresh.");
@@ -933,11 +933,26 @@ export class ProviderPlugins {
                       entry.state !== "error",
                     )
                   : Boolean(entry && entry.state !== "error");
+        const name =
+          before.entries.find(
+            (e) => e.kind === input.kind && e.id === this.nativeId(p, input.id),
+          )?.name ?? input.id;
+        const completed: Record<ExtensionAction, string> = {
+          install: p.provider.driver === "opencode"
+            ? "configured. OpenCode will install it at its next start."
+            : input.kind === "mcp"
+              ? "registered. Complete sign-in and tool approval in the provider."
+              : "added. Complete any required sign-in in the provider.",
+          remove: "removed.",
+          enable: "enabled.",
+          disable: "disabled.",
+          update: "updated.",
+        };
         return {
           outcome: observed ? "confirmed" : "unconfirmed",
           message: observed
-            ? `${input.kind === "mcp" ? "MCP registration changed. Sign-in and tool approval are still required in the provider." : p.provider.driver === "opencode" ? "Configuration changed. OpenCode installs and loads packages at its next start; installation is pending." : "Native state confirmed."} ${NOTICE}`
-            : `The native command finished, but the requested final state could not be confirmed. Refresh or inspect it in the provider before retrying. ${NOTICE}`,
+            ? `${name} ${completed[input.action]}`
+            : "The native command finished, but the requested final state could not be confirmed. Refresh or inspect it in the provider before retrying.",
           view: after,
         };
       } catch {

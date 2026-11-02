@@ -1442,7 +1442,11 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/provider-plugins") {
       const instanceId = url.searchParams.get("instanceId") ?? "";
-      return json(res, 200, await providerPlugins.list(instanceId, url.searchParams.get("discover") === "1"));
+      return json(res, 200, await providerPlugins.list(
+        instanceId,
+        url.searchParams.get("discover") === "1",
+        url.searchParams.get("refresh") === "1",
+      ));
     }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
